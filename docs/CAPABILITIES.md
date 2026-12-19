@@ -130,60 +130,8 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Body metrics | Weight, body fat, BMI from Apple Health or manual entry, shown under Body › Results › Body Composition. Moved into v1 with the Body tab. | v1 |
 | HealthKit write | Completed strength workouts with duration and energy to Apple Health. Two-way sync is in v1 per the owner. | v1 |
 | HealthKit read: workouts | Cardio and other workouts from Apple Health, including those recorded by Apple Watch or other apps, imported into the training log and recovery model. Duplicates of Hearth Fit's own workouts are ignored. | v1 |
-| HealthKit read: body and readiness | Body metrics; sleep, HRV, resting heart rate for readiness. | P2 |
+| HealthKit read: body and readiness | Body metrics (v1, see Body metrics). Sleep, HRV, resting heart rate for readiness (P2). | v1 / P2 |
 | Imported activity mapping | Map each Apple Health activity type to muscles and a fatigue weight (running: legs high; cycling: legs medium; swimming: upper and full body). Editable. | v1 |
-
-## 8. Information Architecture and Screen Patterns (v1)
-
-Anonymized product patterns drawn from a review of a leading strength app's current iOS screens. Only the patterns are recorded here; no screenshots, personal data, or user numbers.
-
-### 8.1 Four-tab structure
-
-Bottom tab bar on standard iPhone; side rail on iPhone Duo. Four tabs:
-
-| Tab | Contents | Phase |
-| --- | --- | --- |
-| **Workout** (today's plan) | Split title with a one-tap **Switch** button (the session split and mood switch). Quick-pick pills on the workout card for **Duration** and **Gym / Equipment Profile**. Inline **"Why this workout"** card. Exercise list with superset grouping labeled "Superset · N Rounds". Sticky **Start Workout** button. | v1 |
-| **Body** | Segmented control: **Results** and **Recovery**. | v1 |
-| Body › Recovery | Days since last workout, count of fresh muscle groups, rotatable front and back muscle recovery heatmap, manual recovery edit. | v1 |
-| Body › Results | **Overall Strength** score (0 to 100) on a segmented bar, with per-region scores for Push, Pull, and Legs and trend indicators. **Benchmark Lifts** carousel: estimated 1RM per benchmark lift with a trend line. **Body Composition** read from Apple Health (weight, body fat, BMI where available). | v1 |
-| **Targets** (weekly set targets) | Current week date range. Completion shape showing percent of weekly targets complete, with segments color-coded by Push, Pull, and Legs. Per-group rows: completed vs target sets, remaining sets ("N to go"), completion check. Tap a group for its muscles. | v1 |
-| **Log** (calendar and past workouts) | Lifetime workout count, weekly goal (days done / days planned), current streak. Expandable weekly or monthly calendar showing workout minutes per day. **Past Workouts** timeline. | v1 |
-| Log › Past Workouts timeline | Hearth Fit strength workouts and Apple Health imported cardio or other workouts in one time-ordered list. Each entry shows duration, exercises or activity type, total volume for strength, active calories where available, and a small diagram of targeted muscles. Add a past workout manually. | v1 |
-
-### 8.2 Rationale cards (deterministic in v1)
-
-| Capability | Detail | Phase |
-| --- | --- | --- |
-| "Why this workout" | On the Workout tab. Built from templates filled with engine facts: which muscles are freshest, the chosen split, and why key lifts were chosen (preference level, pinned, equipment, recovery). No language model in v1. | v1 |
-| "Why this progression" | On the exercise sheet. Compares today's sets, reps, and load with the prior session and states the rule applied (for example double progression, added reps, ramp scheme). | v1 |
-| Rationale feedback | Thumbs up / thumbs down on each rationale card. Stored on device. Used to review wording quality; does not change generation in v1. | v1 |
-
-### 8.3 Exercise sheet
-
-| Capability | Detail | Phase |
-| --- | --- | --- |
-| Quick-action pill bar | Under the exercise title: **Rest Timer** (shows and edits rest), **History**, **Replace** (equipment-aware swap), **More**. | v1 |
-| Preferences in More | **More** holds Preferred / Favorite, Neutral, Deprioritize, Exclude / Never Recommend, with optional tag or note, plus lock and notes. | v1 |
-| How-to | Text cues for the exercise. | v1 |
-| **Added Weight** | Bodyweight movements (for example pull-ups, dips) log added weight separately from bodyweight. 0 means bodyweight only. Estimated 1RM, volume, and progression for these movements account for added weight; how bodyweight is counted is documented in the formula. | v1 |
-| Assisted movements | Assisted pull-up or dip machines log assistance as a negative or separate assistance value. | P2 |
-
-### 8.4 Weekly set targets
-
-| Capability | Detail | Phase |
-| --- | --- | --- |
-| Target calculation | Weekly set target per group (Push, Pull, Legs) from workouts per week, duration, goal, and split. Working sets only; warm-up sets excluded. Secondary muscles count partially, consistent with recovery weighting. | v1 |
-| Progress | Completed sets vs target, percent complete, remaining sets. Week start day follows settings. | v1 |
-| Targets adapt to session switch | A session split switch changes today's workout but not the weekly targets. | v1 |
-
-### 8.5 Later
-
-| Capability | Detail | Phase |
-| --- | --- | --- |
-| Year-in-review / recap cards | Yearly or weekly recap cards. Nice to have. | P2 |
-| Milestone badges | Workout-count and streak milestones. Nice to have. | P2 |
-| Population comparisons | Ranking against other lifters. Needs outside data and conflicts with no-server design. | Cut |
 
 ## 8. Information Architecture and Screen Patterns (v1)
 
