@@ -38,6 +38,8 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Non-flat loading | Heavy Compound working sets use the assigned loading scheme; for ramp / pyramid and top set + back-off, working-set weights are not all identical | Unit and property tests per scheme |
 | Apple Health write | 100% of completed Hearth Fit strength workouts appear in Apple Health | Device test with Health permissions granted |
 | Apple Health read | 100% of new external workouts in Apple Health appear in the Hearth Fit log after sync, with 0 duplicates of Hearth Fit's own workouts | Device test with seeded Health workouts |
+| Tab reach | Each of the 4 tabs reachable in 1 tap from any other tab, on standard iPhone and iPhone Duo | UI test |
+| Weekly target accuracy | Displayed completed, target, and remaining sets match fixture logs exactly | Unit tests on fixtures |
 | Cardio affects recovery | A seeded run in Apple Health lowers leg recovery versus the same history without the run | Fixture test |
 | Data loss on crash | 0 logged sets lost after force-quit or crash mid-workout, across 20 trials | Manual and automated kill test |
 | Offline | 100% of v1 features except syncing itself work in airplane mode or signed out of iCloud; queued changes sync after reconnecting | Manual checklist in airplane mode and signed out of iCloud |
@@ -62,11 +64,18 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 10. **Data ownership:** on-device database, no account, full JSON export and import, CSV export.
 11. **Two-way Apple Health sync:** write completed strength workouts to Apple Health; read cardio and other workouts from Apple Health into the training log and recovery model. Strength-first: no generated cardio.
 12. **Private iCloud sync (v1):** CloudKit private database syncs workouts, logged sets, equipment profiles, routines, and exercise preferences across the user's own Apple devices. Local-first: every change is written on device first and synced later. Works fully offline, signed out of iCloud, or in airplane mode.
+13. **Four-tab information architecture:** Workout, Body, Targets, Log. Bottom tab bar on standard iPhone; side rail on iPhone Duo. See [CAPABILITIES.md](CAPABILITIES.md) section 8.
+   - **Workout:** split title with one-tap **Switch**; quick-pick pills for **Duration** and **Gym / Equipment Profile**; inline **"Why this workout"** card; superset grouping ("Superset · N Rounds"); sticky **Start Workout**.
+   - **Body:** Results | Recovery. Recovery shows days since last workout, fresh muscle group count, and rotatable front/back recovery heatmap. Results shows Overall Strength (0 to 100) with Push / Pull / Legs scores and trends, a **Benchmark Lifts** carousel with estimated 1RM and trend line per lift, and **Body Composition** from Apple Health.
+   - **Targets:** weekly set targets with week range, completion shape color-coded by Push / Pull / Legs, and per-group completed vs target sets with remaining sets.
+   - **Log:** lifetime workout count, weekly goal, streak, expandable calendar with daily minutes, and a **Past Workouts** timeline that places Apple Health imported cardio and other workouts alongside Hearth Fit strength workouts.
+14. **Exercise sheet patterns:** quick-action pills under the exercise title (**Rest Timer**, **History**, **Replace**, **More**, with preferences under More); inline **"Why this progression"** note; **Added Weight** for bodyweight movements. Rationale cards are deterministic in v1, built from engine facts, with thumbs up / down feedback stored on device.
 
 ## 5. Non-goals for v1
 
 - Apple Watch live logging and Watch app (Phase 2 / future; owner says not needed on day one).
-- Readiness from sleep and HRV, body metrics from HealthKit (P2). Workout read and write are in v1.
+- Readiness from sleep and HRV (P2). Workout read and write, and body composition read, are in v1.
+- Year-in-review / recap cards and milestone badges (P2, nice to have).
 - Importers from Fitbod, Hevy, Strong (P2).
 - Injury-pattern filtering or warnings across related movements (Phase 2 / future).
 - Any Hearth server, account, or web app.
@@ -162,6 +171,14 @@ v1 is accepted when all are true:
 22. **Private iCloud sync:** with two devices signed into the same iCloud account, a workout with all its sets, an equipment profile, a saved routine, and an exercise preference created or changed on one device appear on the other with identical contents, with 0 lost logged sets and 0 duplicate workouts, across 20 trials.
 23. **Offline and signed out:** signed out of iCloud or in airplane mode, every v1 feature except syncing works; changes made offline sync after reconnecting with 0 lost sets.
 24. **Conflict merge:** when both devices log sets in the same workout while offline, reconnecting keeps every set from both devices, and both devices end with the same data.
+25. **Four tabs:** Workout, Body, Targets, and Log exist and show the contents in scope item 13, on standard iPhone and iPhone Duo.
+26. **Workout tab controls:** the Duration pill changes duration and regenerates; the Gym pill switches equipment profile and regenerates within that profile; **Switch** changes today's split in one tap; **Start Workout** stays visible while scrolling the exercise list.
+27. **Rationale cards:** "Why this workout" names the freshest muscles used for the choice and the reason for each key lift; "Why this progression" states the change from the prior session and the rule applied. Both are produced on device with no network, and identical inputs produce identical text. Thumbs up / down is saved.
+28. **Weekly set targets:** per-group completed, target, and remaining sets match the logged working sets; warm-up sets are not counted; the completion percent equals completed divided by target, capped at 100%.
+29. **Unified timeline:** the Log timeline shows strength workouts and imported Apple Health workouts in time order, each with duration and targeted-muscle diagram, plus volume for strength and active calories where available; imported workouts are visually marked as imported.
+30. **Benchmark Lifts and strength scores:** each benchmark lift shows estimated 1RM and a trend line matching its logged history; Overall Strength and Push / Pull / Legs scores are 0 to 100 and match the documented formula on fixtures.
+31. **Exercise sheet:** Rest Timer, History, Replace, and More are reachable in 1 tap from the exercise sheet; preference levels are set from More.
+32. **Added Weight:** a bodyweight exercise logs added weight; 0 is stored and displayed as bodyweight only; progression and estimated 1RM use the documented added-weight formula.
 
 ## 9. Assumptions
 
@@ -172,6 +189,8 @@ Marked as assumptions until the owner confirms.
 - A3. Locked by owner: purely iOS, on-device storage plus private iCloud sync; no server, no accounts, no web app, zero external data retention.
 - A8. Locked by owner: injury-pattern filtering deferred past v1.
 - A9. Locked by owner: v1 distribution is TestFlight; iPhone Duo support is first class.
+- A10. Strength score formula (Overall and Push / Pull / Legs, 0 to 100) is defined during design from the user's own estimated 1RM history, with no population comparison. Assumption until reviewed.
+- A11. Body composition read from Apple Health moves from P2 to v1 because the Body › Results pattern shows it.
 - A4. Workout engine is deterministic and on device. Optional own-key coaching is P3 and advisory only.
 - A5. License AGPL-3.0, matching Hearth Mail and Hearth Money.
 - A6. Free and open source, no paid tier.
