@@ -110,7 +110,8 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Full import | Restore from Hearth Fit JSON with no loss. | v1 |
 | Fitbod importer | Fitbod CSV export: date, exercise, reps, weight, warm-up flag, notes. | P2 |
 | Hevy and Strong importers | Their CSV exports. | P2 |
-| iCloud sync | Private iCloud database across the user's own Apple devices: workouts, equipment profiles, routines, preferences. Locked architecture. | P2 |
+| iCloud sync | Private iCloud database across the user's own Apple devices: workouts, equipment profiles, routines, preferences. Locked architecture; owner moved it into Phase 1. Works offline and catches up when connected. | v1 |
+| iCloud sync status | Shows last sync time and errors (signed out, iCloud storage full, offline). Never blocks logging. | v1 |
 | Self-hosted sync or web app | | Cut |
 | Optional own-key coaching | Calls the chosen endpoint directly from the device, no middleman server. User supplies a model endpoint and key. Used for plan critique, weekly review, and plain-language questions about history. Output is advisory; any change to a workout needs confirmation and passes the same equipment and increment checks as the engine. | P3 |
 | Network log | List of outbound requests, as in Hearth Money's "What Left My Server". Only needed once sync or own-key features exist. | P3 |

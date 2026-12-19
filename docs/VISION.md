@@ -74,7 +74,7 @@ Decided by the owner: Hearth Fit is a purely iOS app, native Apple only. There i
 | Layer | Decision |
 | --- | --- |
 | Data home | Local-first on-device database on the iPhone. |
-| Sync | Private iCloud (CloudKit) in the user's own iCloud account, for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in the user's iCloud, nowhere else. |
+| Sync | Private iCloud (CloudKit) in v1, in the user's own iCloud account, for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in the user's iCloud, nowhere else. |
 | Server, accounts, web | None. No Hearth backend, no sign-in, no browser app, zero external data retention. |
 | Apple Health | Two-way HealthKit sync on device. |
 | Export | Full open JSON and CSV export and import, so data can leave at any time. |

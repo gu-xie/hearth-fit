@@ -40,7 +40,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Apple Health read | 100% of new external workouts in Apple Health appear in the Hearth Fit log after sync, with 0 duplicates of Hearth Fit's own workouts | Device test with seeded Health workouts |
 | Cardio affects recovery | A seeded run in Apple Health lowers leg recovery versus the same history without the run | Fixture test |
 | Data loss on crash | 0 logged sets lost after force-quit or crash mid-workout, across 20 trials | Manual and automated kill test |
-| Offline | 100% of v1 features work in airplane mode | Manual checklist in airplane mode |
+| Offline | 100% of v1 features except syncing itself work in airplane mode or signed out of iCloud; queued changes sync after reconnecting | Manual checklist in airplane mode and signed out of iCloud |
 | Export round trip | Export then import restores 100% of workouts, sets, routines, profiles, and preferences | Automated round-trip test comparing record counts and field values |
 | Recovery accuracy vs spec | Recovery values match the documented formula for all fixture histories | Unit tests on fixtures |
 | Owner adoption | Owner logs every workout in Hearth Fit for 4 consecutive weeks and does not renew another workout subscription | Owner report after 4 weeks of dogfooding |
@@ -52,22 +52,22 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
    - **Differentiator: one-tap session split and mood switch.** On the generator screen, switch today's session between Push, Pull, Legs, Upper, Lower, Full Body, Fresh Muscle Groups, or Light / Recovery day. Applies to today only and never resets the long-term default split, equipment profile, preferences, or recovery history.
 3. **Sticky routines and exercises:** save routines with three reload modes (weight-update mode keeps varied reps); pin exercises; lock exercises within a generated workout.
    - **Differentiator: exercise preferences.** One tap sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend, with an optional short tag or note. Excluded exercises never appear in generated routines or swap suggestions. One screen manages all preferences. Preferences are stored on device and in private iCloud.
-11. **iPhone Duo:** first-class layouts for iPhone Duo postures.
-4. **Recovery:** per-muscle recovery percentage with primary and secondary weighting, front and back body map, manual override, recovery-aware muscle selection that avoids consecutive-day repeats unless the split requires them. Cardio and other workouts imported from Apple Health reduce recovery for the muscles they use and add systemic fatigue.
-5. **Logging:** fast set logging, set types, optional RIR/RPE, previous values inline, auto rest timer with Live Activity and Dynamic Island, haptics, supersets, reorder/add/remove, crash-safe persistence, full offline use.
-6. **Progression:** targets from history and effort, increment-aware progression, rep ranges, plate calculator, PRs, estimated 1RM.
+4. **iPhone Duo:** first-class layouts for iPhone Duo postures.
+5. **Recovery:** per-muscle recovery percentage with primary and secondary weighting, front and back body map, manual override, recovery-aware muscle selection that avoids consecutive-day repeats unless the split requires them. Cardio and other workouts imported from Apple Health reduce recovery for the muscles they use and add systemic fatigue.
+6. **Logging:** fast set logging, set types, optional RIR/RPE, previous values inline, auto rest timer with Live Activity and Dynamic Island, haptics, supersets, reorder/add/remove, crash-safe persistence, full offline use.
+7. **Progression:** targets from history and effort, increment-aware progression, rep ranges, plate calculator, PRs, estimated 1RM.
    - **Differentiator: heavy compound warm-ups and loading schemes.** Every exercise has a tier: Heavy Compound (squat, deadlift, bench press, overhead press, barbell row), Secondary Compound, or Isolation / Accessory. Heavy Compounds automatically get structured warm-up ramp sets (empty bar or lightest load, about 40%, about 60%, about 80%, reps decreasing as weight rises), always when the lift is first of the day or first for a cold muscle group. Working sets follow a loading scheme: straight, ramp / pyramid, top set + back-off, or double progression, chosen by tier and goal, overridable per exercise. Ramp weights respect profile increments.
-7. **Library:** built-in exercises with muscles, equipment, movement pattern, and text cues; custom exercises.
-8. **Analytics:** history calendar, weekly sets per muscle, per-exercise strength trend, consistency.
-9. **Data ownership:** on-device database, no account, full JSON export and import, CSV export.
-10. **Two-way Apple Health sync:** write completed strength workouts to Apple Health; read cardio and other workouts from Apple Health into the training log and recovery model. Strength-first: no generated cardio.
+8. **Library:** built-in exercises with muscles, equipment, movement pattern, and text cues; custom exercises.
+9. **Analytics:** history calendar, weekly sets per muscle, per-exercise strength trend, consistency.
+10. **Data ownership:** on-device database, no account, full JSON export and import, CSV export.
+11. **Two-way Apple Health sync:** write completed strength workouts to Apple Health; read cardio and other workouts from Apple Health into the training log and recovery model. Strength-first: no generated cardio.
+12. **Private iCloud sync (v1):** CloudKit private database syncs workouts, logged sets, equipment profiles, routines, and exercise preferences across the user's own Apple devices. Local-first: every change is written on device first and synced later. Works fully offline, signed out of iCloud, or in airplane mode.
 
 ## 5. Non-goals for v1
 
 - Apple Watch live logging and Watch app (Phase 2 / future; owner says not needed on day one).
 - Readiness from sleep and HRV, body metrics from HealthKit (P2). Workout read and write are in v1.
 - Importers from Fitbod, Hevy, Strong (P2).
-- Private iCloud sync in v1 (planned for Phase 2). v1 keeps data on device with full export.
 - Injury-pattern filtering or warnings across related movements (Phase 2 / future).
 - Any Hearth server, account, or web app.
 - Optional own-key coaching (P3).
@@ -89,7 +89,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | HealthKit | Write strength workouts; read external workouts (cardio and other) | Yes |
 | HealthKit | Body metrics, sleep, HRV, resting heart rate | P2 |
 | watchOS | Watch app | P2 |
-| CloudKit (private database) | Private iCloud sync | P2 |
+| CloudKit (private database) | Private iCloud sync | Yes |
 
 | User-supplied model endpoint and key | Optional coaching | P3 |
 
@@ -121,7 +121,9 @@ v1 ships through **TestFlight**.
 | Repetitive generation | Same complaint users raise about Fitbod | Variability control; consecutive-day muscle check; tests that excluded and "less often" preferences change output |
 | Stale HealthKit readiness (P2) | Wrong volume adjustment from old sleep data | Use only data from the current morning; if missing, do not adjust; show data age |
 | Watch and iPhone conflict (P2) | Duplicate or lost sets | One source of truth per set with stable IDs; merge by ID, never by position |
-| Sync conflict (P2/P3) | Overwritten history | Append-only set records; last-write-wins only on editable metadata; keep conflict copies |
+| iCloud sync conflict between devices (v1) | Lost or overwritten logged sets, duplicated workouts | Logged sets are append-only records with stable IDs; merge by ID, never by position, so sets logged on two devices both survive. Deletions are tombstones. Last-write-wins only on editable metadata (routine names, profile settings, preference levels), by modification time. Same inputs give the same merged result regardless of sync order |
+| Signed out of iCloud, iCloud storage full, or offline | Sync stalls; user fears data loss | Local writes always succeed; changes queue and sync when iCloud is available; sync status shows the problem; no data is deleted locally because sync failed |
+| Same workout logged on two devices offline | Duplicate workouts after sync | Workouts carry stable IDs; duplicates are detected by ID, not merged by time |
 | Unsafe changes from optional coaching (P3) | Dangerous weight jumps | Advisory only; confirmation required; same equipment and increment validation as the engine; cap increase per session |
 | Exercise dataset license | Cannot distribute under AGPL-3.0 | Check license before bundling; otherwise build the library in-house |
 | HealthKit permission denied or partial | Missing imports or writes | App works fully without Health access; show sync status; retry imports when permission is granted |
@@ -156,7 +158,10 @@ v1 is accepted when all are true:
 18. **Loading schemes:** each exercise's working sets follow its scheme. Ramp / pyramid sets ascend in weight; top set + back-off has one heaviest set followed by lighter sets; double progression adds reps within the range before adding weight. The user can change the scheme per exercise.
 19. **Two-way Apple Health:** with permission granted, each completed Hearth Fit strength workout is written to Apple Health; new cardio and other workouts in Apple Health appear in the Hearth Fit log and reduce recovery for the mapped muscles; Hearth Fit's own workouts are not re-imported. With permission denied, all other features work.
 20. **iPhone Duo:** every v1 screen is usable on iPhone Duo in its supported postures, with no clipped controls or unreadable layouts, checked on the Duo simulator or device.
-21. **No server:** a network inspection during a full v1 session shows no requests to any Hearth-run server. Data leaves the device only through Apple Health, iCloud (when enabled), or user-initiated export.
+21. **No server:** a network inspection during a full v1 session shows no requests to any Hearth-run server. Data leaves the device only through Apple Health, iCloud, or user-initiated export.
+22. **Private iCloud sync:** with two devices signed into the same iCloud account, a workout with all its sets, an equipment profile, a saved routine, and an exercise preference created or changed on one device appear on the other with identical contents, with 0 lost logged sets and 0 duplicate workouts, across 20 trials.
+23. **Offline and signed out:** signed out of iCloud or in airplane mode, every v1 feature except syncing works; changes made offline sync after reconnecting with 0 lost sets.
+24. **Conflict merge:** when both devices log sets in the same workout while offline, reconnecting keeps every set from both devices, and both devices end with the same data.
 
 ## 9. Assumptions
 
@@ -174,8 +179,7 @@ Marked as assumptions until the owner confirms.
 
 ## 10. Open questions
 
-1. Should private iCloud sync move into v1, or stay in Phase 2 as currently planned?
-2. Default loading scheme per tier and goal: which scheme should Heavy Compounds use by default for strength vs hypertrophy?
-3. Light / Recovery day: fixed reduction (for example about half the working sets), or scaled by recovery?
-4. Which equipment profiles does the owner actually use (home, gym, hotel), and what increments and maximums does each have?
-5. Exercise media: are text cues enough for v1?
+1. Default loading scheme per tier and goal: which scheme should Heavy Compounds use by default for strength vs hypertrophy?
+2. Light / Recovery day: fixed reduction (for example about half the working sets), or scaled by recovery?
+3. Which equipment profiles does the owner actually use (home, gym, hotel), and what increments and maximums does each have?
+4. Exercise media: are text cues enough for v1?

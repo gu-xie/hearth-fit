@@ -22,7 +22,7 @@ Every Hearth app follows the same rules:
 4. **Exercise preferences.** One tap marks an exercise Preferred, Neutral, Deprioritize, or Exclude, with an optional short tag or note. Excluded exercises never appear. Filtering related movements for an injury comes later.
 5. **Effort, warm-ups, and progression.** Exercises are tiered as Heavy Compound, Secondary Compound, or Isolation. Heavy compounds get automatic warm-up ramp sets and progressive loading schemes (ramp or pyramid, top set plus back-off, double progression) instead of flat straight sets. Reps in reserve or RPE per set, plate math.
 6. **Native iPhone experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use. Apple Watch live logging is deferred to Phase 2.
-7. **Data ownership.** Purely iOS: on-device database plus private iCloud sync, no Hearth server, no accounts, no web app, zero external data retention. Open JSON and CSV export and import, importers from other workout apps, and optional own-key coaching later that can never change a prescription without confirmation.
+7. **Data ownership.** Purely iOS: on-device database plus private iCloud sync in v1, no Hearth server, no accounts, no web app, zero external data retention. Open JSON and CSV export and import, importers from other workout apps, and optional own-key coaching later that can never change a prescription without confirmation.
 8. **Analytics and Apple Health.** Weekly sets per muscle, strength trends, body metrics, and a combined training log of strength sessions and imported Apple Health activities.
 
 ## Documents
