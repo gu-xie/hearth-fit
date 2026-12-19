@@ -1,6 +1,6 @@
 # Hearth Fit Capabilities
 
-Full inventory by pillar. Each item has a phase: **v1** (first usable release), **P2**, **P3** (see [ROADMAP.md](ROADMAP.md)), or **Cut**. Competitor references point to [COMPETITIVE_ANALYSIS.md](COMPETITIVE_ANALYSIS.md).
+Full inventory by pillar. Sections marked **Differentiator** are the three Fitbod pain points the owner named; they are first-class v1 scope. Each item has a phase: **v1** (first usable release), **P2**, **P3** (see [ROADMAP.md](ROADMAP.md)), or **Cut**. Competitor references point to [COMPETITIVE_ANALYSIS.md](COMPETITIVE_ANALYSIS.md).
 
 ## 1. Gym and Equipment Profiles
 
@@ -27,7 +27,8 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | Body map | Front and back body figure colored by recovery, tap a muscle for history. | v1 |
 | Recovery drives selection | Fresher muscles are favored within the split; recently trained muscles are avoided on consecutive days unless the split requires them. | v1 |
 | Manual override | Edit a muscle's recovery for today, for example "still sore". Override expires after the next session or 48 hours. | v1 |
-| External activity | Runs, rides, swims, and other workouts read from Apple Health reduce recovery for the muscles they use. | P2 |
+| External activity | Runs, rides, swims, and other workouts read from Apple Health reduce recovery for the muscles they use (for example, a 5-mile run lowers leg recovery) and appear in the training log. | v1 |
+| Systemic fatigue | Imported cardio also adds a systemic fatigue factor that slightly lowers overall readiness for the next strength session, scaled by duration and intensity. | v1 |
 | Readiness signal | Optional daily readiness from Apple Health sleep, HRV, and resting heart rate against the user's own baseline. Adjusts suggested volume or intensity within set bounds and shows why. | P2 |
 | Deload suggestion | Suggest a lighter week after sustained high effort or stalled progression. | P3 |
 | Recovery time tuning | Learn per-user recovery speed from effort and performance trends. | P3 |
@@ -38,14 +39,20 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | --- | --- | --- |
 | On-demand generation | Build today's workout from active equipment profile, recovery, goal, split, duration, and history. | v1 |
 | Goals | Strength, hypertrophy, general fitness. Rep ranges, rest, and exercise choice follow the goal. | v1 |
-| Splits | Full Body, Upper/Lower, Push/Pull/Legs, Fresh Muscle Groups. | v1 |
+| Splits | Full Body, Upper/Lower, Push/Pull/Legs, Fresh Muscle Groups. Default split lives in the long-term plan. | v1 |
+| **One-tap session split and mood switch (Differentiator)** | On the workout generator screen, switch today's session between Push, Pull, Legs (PPL), Upper, Lower, Full Body, Fresh Muscle Groups, or Light / Recovery day. Applies to today only. Does not change the long-term default split, equipment profile, preferences, or recovery history. Next session returns to the plan unless changed again. | v1 |
+| Light / Recovery day | Lower volume and intensity: fewer working sets, higher target RIR, no heavy top sets, optional mobility. Still respects equipment and exclusions. | v1 |
 | Duration | Target minutes; sets and exercise count scale to fit, including warm-up and rest estimates. | v1 |
 | Regenerate | New workout with one tap. Per-exercise reroll keeps the rest. | v1 |
 | Variability control | Consistent, Balanced, Variable. Controls how many exercises repeat from recent sessions. | v1 |
 | Sticky routines | Save any generated or completed workout as a named routine. Load it with: as saved; keep sets and reps, update weights; regenerate sets, reps, and weights. Unlike Fitbod, the weight-update mode keeps varied rep schemes. | v1 |
 | Sticky exercises | Pin an exercise so it appears in every generated workout that targets its muscles and fits the equipment. | v1 |
 | Lock in place | Lock an exercise in the current generated workout so regenerate keeps it. | v1 |
-| Preferences | Prefer more, prefer less, exclude. Excluded never appears. Preferences persist and are listed in one place. | v1 |
+| **Exercise preferences with reasons (Differentiator)** | One tap on any exercise (in a workout, swap list, or library) sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend. Preferred appears more often and is favored for sticky slots; Deprioritize appears less often; Exclude never appears. | v1 |
+| Preference reason | Optional structured reason: Injury / joint pain, Equipment / setup incompatibility, Personal dislike. Free-text note optional. | v1 |
+| Injury-aware filtering | For Exclude or Deprioritize with reason Injury / joint pain, optionally warn about or filter exercises that share the same movement pattern or load the same joint. Default: warn, with a one-tap filter. | v1 |
+| Preference manager | One screen lists every preference with its level and reason; change or clear any of them. | v1 |
+| Preferences respected everywhere | Generation, regenerate, per-exercise reroll, swap suggestions, sticky routine reloads, and hybrid fill all honor exclusions. A sticky routine that contains an excluded exercise flags it and offers a swap. | v1 |
 | Hybrid mode | Sticky template plus dynamic fill: fixed exercises stay, remaining slots are generated for the target muscles, duration, and equipment. | P2 |
 | Scheduled sticky routines | Assign sticky routines to weekdays. | P2 |
 | Explanation | Each generated workout shows a short "why this" for muscle choice and each exercise. | v1 |
@@ -63,7 +70,10 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | Rep ranges | Target range per exercise; double progression within the range. | v1 |
 | Previous values inline | Last session's weight, reps, and effort shown on each set row. | v1 |
 | Plate calculator | Plates per side for the profile's bar and plates. | v1 |
-| Warm-up sets | Suggested warm-up ramp before working sets. | v1 |
+| **Exercise tiers (Differentiator)** | Every exercise is classified Heavy Compound (for example squat, deadlift, bench press, overhead press, barbell row), Secondary Compound, or Isolation / Accessory. Tier is editable per exercise, including custom exercises. | v1 |
+| **Automatic warm-up ramps (Differentiator)** | Heavy Compounds get structured warm-up ramp sets automatically, progressing toward the working weight: empty bar (or lightest load), about 40%, about 60%, about 80%, with reps decreasing as weight rises. Always applied when the heavy compound is the first movement of the day or the first movement for a cold muscle group. Ramp weights round to the profile's increments. Secondary compounds get a shorter ramp; isolation gets none by default. Ramp sets are logged as warm-up sets and excluded from working volume and PRs. | v1 |
+| **Loading schemes (Differentiator)** | Working sets follow a scheme instead of one flat weight by default: Straight sets, Ramp / pyramid (ascending weight, descending reps), Top set + back-off sets, Double progression (add reps within a range, then add weight). Default scheme depends on tier and goal; user can override per exercise. | v1 |
+| Warm-up ramp settings | Number of ramp steps and percentages configurable; option to skip ramps for a session. | P2 |
 | Personal records | Best weight, reps, volume, estimated 1RM; flagged when hit. | v1 |
 | Estimated 1RM | From weight and reps (formula documented in code and tests). | v1 |
 | Progression rules | Named rules per exercise: linear, double progression, deload after N failures (Liftin' approach). | P2 |
@@ -85,7 +95,7 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | Custom exercises | User-defined, with muscles and equipment. | v1 |
 | Exercise history | Per-exercise log, charts, PRs. | v1 |
 | Illustrations or video demos | Form media. Depends on licensing. | P2 or later |
-| Apple Watch app | Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 |
+| Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
 | iPad layout | Adaptive layout. | P3 |
 
@@ -99,8 +109,8 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | Full import | Restore from Hearth Fit JSON with no loss. | v1 |
 | Fitbod importer | Fitbod CSV export: date, exercise, reps, weight, warm-up flag, notes. | P2 |
 | Hevy and Strong importers | Their CSV exports. | P2 |
-| iCloud sync | Private iCloud database across the user's own devices. | P2 |
-| Self-hosted sync | Optional sync server the user runs, matching Hearth Money's self-hosted model. | P3 |
+| iCloud sync | Private iCloud database across the user's own devices. Part of architecture Option A (open decision). | P2, pending architecture decision |
+| Self-hosted sync | Optional sync server the user runs, matching Hearth Money's self-hosted model. Part of architecture Option B (open decision). | P3, pending architecture decision |
 | Optional own-key coaching | User supplies a model endpoint and key. Used for plan critique, weekly review, and plain-language questions about history. Output is advisory; any change to a workout needs confirmation and passes the same equipment and increment checks as the engine. | P3 |
 | Network log | List of outbound requests, as in Hearth Money's "What Left My Server". Only needed once sync or own-key features exist. | P3 |
 | Social, sharing, feeds | | Cut |
@@ -116,5 +126,7 @@ Full inventory by pillar. Each item has a phase: **v1** (first usable release), 
 | Consistency | Workouts per week, streak. | v1 |
 | Muscle balance | Push vs pull, upper vs lower distribution. | P2 |
 | Body metrics | Weight, body fat from Apple Health or manual entry. | P2 |
-| HealthKit write | Completed workouts with duration and energy to Apple Health. | P2 |
-| HealthKit read | Body metrics, external workouts, sleep, HRV, resting heart rate. | P2 |
+| HealthKit write | Completed strength workouts with duration and energy to Apple Health. Two-way sync is in v1 per the owner. | v1 |
+| HealthKit read: workouts | Cardio and other workouts from Apple Health, including those recorded by Apple Watch or other apps, imported into the training log and recovery model. Duplicates of Hearth Fit's own workouts are ignored. | v1 |
+| HealthKit read: body and readiness | Body metrics; sleep, HRV, resting heart rate for readiness. | P2 |
+| Imported activity mapping | Map each Apple Health activity type to muscles and a fatigue weight (running: legs high; cycling: legs medium; swimming: upper and full body). Editable. | v1 |

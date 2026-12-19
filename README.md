@@ -2,7 +2,7 @@
 
 **Status: Product Discovery.** No app code yet. This repo holds the product definition for Hearth Fit, the third app in the Hearth family after [Hearth Mail](https://github.com/gu-xie/hearth-mail) and [Hearth Money](https://github.com/gu-xie/hearth-money).
 
-Hearth Fit is an iPhone-first strength and workout app. It builds each session around the equipment you actually have, tracks how recovered each muscle is, and generates workouts that mix fresh variety with the routines you want to keep. Your training history stays on your devices.
+Hearth Fit is an iPhone-first strength training app. It builds each session around the equipment you actually have, tracks how recovered each muscle is, and generates workouts that mix fresh variety with the routines you want to keep. Your training history stays on your devices.
 
 ## The Hearth philosophy
 
@@ -17,12 +17,13 @@ Every Hearth app follows the same rules:
 ## Core pillars
 
 1. **Gym and equipment profiles.** Multiple locations (home gym, commercial gym, hotel, bodyweight only), with the weights and increments each one has. Every generated exercise and swap respects the active profile.
-2. **Muscle recovery and readiness.** A recovery estimate per muscle group, shown on a body map, that shapes what gets trained next. Optional sleep and heart-rate-variability signals from Apple Health.
-3. **Randomized and sticky routines.** Generate a fresh workout on demand, save the ones you like, pin exercises, and mix a saved template with generated fill.
-4. **Effort and progression.** Reps in reserve or RPE per set, set types, weight and rep targets that progress from logged performance, plate math.
-5. **Native iPhone and Apple Watch experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use.
-6. **Data ownership.** On-device database, open JSON and CSV export, importers from other workout apps, optional self-hosted sync, optional own-key coaching that can never change a prescription without confirmation.
-7. **Analytics and Apple Health.** Weekly sets per muscle, strength trends, body metrics, two-way HealthKit sync.
+2. **Muscle recovery and readiness.** A recovery estimate per muscle group, shown on a body map, that shapes what gets trained next. Two-way Apple Health sync in v1: strength workouts are written out, and cardio or other workouts are pulled in and woven into the log and recovery (a long run lowers leg recovery).
+3. **Randomized and sticky routines.** Generate a fresh workout on demand, save the ones you like, pin exercises, and mix a saved template with generated fill. One tap switches today's split or mood (Push/Pull/Legs, Upper/Lower, Full Body, Light/Recovery day) without changing long-term settings.
+4. **Exercise preferences with reasons.** One tap marks an exercise Preferred, Neutral, Deprioritize, or Exclude, with an optional reason: injury or joint pain, equipment or setup incompatibility, or personal dislike. Excluded exercises never appear.
+5. **Effort, warm-ups, and progression.** Exercises are tiered as Heavy Compound, Secondary Compound, or Isolation. Heavy compounds get automatic warm-up ramp sets and progressive loading schemes (ramp or pyramid, top set plus back-off, double progression) instead of flat straight sets. Reps in reserve or RPE per set, plate math.
+6. **Native iPhone experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use. Apple Watch live logging is deferred to Phase 2.
+7. **Data ownership.** On-device database, open JSON and CSV export, importers from other workout apps, optional self-hosted sync, optional own-key coaching that can never change a prescription without confirmation.
+8. **Analytics and Apple Health.** Weekly sets per muscle, strength trends, body metrics, and a combined training log of strength sessions and imported Apple Health activities.
 
 ## Documents
 

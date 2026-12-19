@@ -135,6 +135,18 @@ Sources: [wger](https://github.com/wger-project/wger), [wger iOS listing](https:
 - **Ryot** (GPL-3.0, about 3.7k stars): self-hosted tracker for media and fitness, workout logging, measurements, GraphQL API, PWA for mobile.
 - **Why they fall short for this product:** they solve ownership and hosting, not the in-gym experience. None of the sources describe adaptive per-workout generation from equipment and recovery, a native Apple Watch logger, or Live Activities. They are server-and-browser first; the phone is a client of a server, not the home of the data.
 
+## Owner's Fitbod pain points vs Hearth Fit
+
+The owner named three things Fitbod does badly. Each is a first-class v1 differentiator for Hearth Fit.
+
+| Pain point (owner) | What Fitbod offers (from its help center) | Gap | Hearth Fit v1 answer |
+| --- | --- | --- | --- |
+| "It oftentimes recommends workouts that I absolutely hate." Wants easy ways to mark likes and avoids, by reason such as injury or incompatibility. | Recommend More, Recommend Less, Exclude per exercise, managed under My Plan. No reason field is documented. | A Reddit user reports "suggest less often" not sticking, with the exercise returning every other workout (anecdotal, linked above). No way to record why an exercise is avoided, so injury-related avoidance cannot protect related movements. | One-tap Preferred / Favorite, Neutral, Deprioritize, Exclude / Never Recommend, with optional reason: Injury / joint pain, Equipment / setup incompatibility, Personal dislike. Excluded never appears in generation or swaps. Injury reasons can warn about or filter related movement patterns. |
+| "I can't easily swap between" Push/Pull/Legs, Upper/Lower, Full Body, or a light day. "Sometimes you're just in the mood." | Training split is a My Plan setting. Generated workouts can be swapped or replaced. | Changing the split means changing a plan setting; a per-session mood change is not a documented one-tap action on the generator. Whether Fitbod offers a session-level split switch was not verified. | One-tap session split and mood switch on the generator screen: Push, Pull, Legs, Upper, Lower, Full Body, Fresh Muscle Groups, Light / Recovery day. Today's choice only; long-term profile, equipment, and recovery history stay as they are. |
+| Heavy lifts such as squats, deadlifts, and bench press need warm-ups and progressive loading. Owner reports Fitbod giving the first exercise of the day as 200 lb for four straight sets with no warm-up. | Warm-Up Sets is an optional toggle in My Plan. Fitbod varies rep ranges and weights between workouts and supports Focus Exercises with structured progression. | When warm-ups are off, or not applied to the first heavy lift, the user is sent straight into working weight. Flat straight sets are common in generated output. Whether warm-ups are tier-aware was not verified. | Exercises are tiered Heavy Compound, Secondary Compound, Isolation. Heavy compounds automatically get ramp sets (empty bar, about 40%, 60%, 80%) when first of the day or first for a cold muscle group, and working sets use a loading scheme: ramp / pyramid, top set + back-off, or double progression. |
+
+Also from the owner: strength-first scope, two-way Apple Health sync in v1, Apple Watch live logging deferred. Fitbod already imports Apple Health workouts into recovery, so importing cardio is table stakes; Hearth Fit matches it in v1 and adds a combined training log.
+
 ## Takeaways
 
 **Take (proven, users value it):**
@@ -148,6 +160,7 @@ Sources: [wger](https://github.com/wger-project/wger), [wger iOS listing](https:
 8. Boostcamp and Hevy weekly sets per muscle.
 
 **Improve (gaps and complaints):**
+0. The owner's three Fitbod pain points above: preference reasons, one-tap split switching, heavy-compound warm-ups and loading schemes.
 1. Explain recommendations. Repetition complaints suggest users cannot see why the same movements return.
 2. Make "less often" and "exclude" stick, and verify it with tests.
 3. Avoid training the same muscles on consecutive days unless the split requires it.
