@@ -1,0 +1,42 @@
+# Xcode / Swift
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xcscmblueprint
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+.swiftpm/
+.build/
+
+# Local databases & app data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets & environment (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+Config.local.xcconfig
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Agent instruction files (never commit)
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+[Cc][Ll][Aa][Uu][Dd][Ee].[Mm][Dd]
+[Gg][Ee][Mm][Ii][Nn][Ii].[Mm][Dd]

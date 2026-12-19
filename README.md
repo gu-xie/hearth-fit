@@ -1,0 +1,39 @@
+# Hearth Fit
+
+**Status: Product Discovery.** No app code yet. This repo holds the product definition for Hearth Fit, the third app in the Hearth family after [Hearth Mail](https://github.com/gu-xie/hearth-mail) and [Hearth Money](https://github.com/gu-xie/hearth-money).
+
+Hearth Fit is an iPhone-first strength and workout app. It builds each session around the equipment you actually have, tracks how recovered each muscle is, and generates workouts that mix fresh variety with the routines you want to keep. Your training history stays on your devices.
+
+## The Hearth philosophy
+
+Every Hearth app follows the same rules:
+
+- **Local-first.** Your data lives on your devices, not on a vendor's servers.
+- **No subscription lock-in.** Core features are not rented month to month.
+- **Bring your own systems.** Sync and optional smart features run on services you choose: iCloud, a server you host, or a model endpoint with your own key.
+- **You own your data.** Full export in open formats, and importers so you can bring history in and take it out again.
+- **Open source.** Licensed AGPL-3.0, like Hearth Mail and Hearth Money.
+
+## Core pillars
+
+1. **Gym and equipment profiles.** Multiple locations (home gym, commercial gym, hotel, bodyweight only), with the weights and increments each one has. Every generated exercise and swap respects the active profile.
+2. **Muscle recovery and readiness.** A recovery estimate per muscle group, shown on a body map, that shapes what gets trained next. Optional sleep and heart-rate-variability signals from Apple Health.
+3. **Randomized and sticky routines.** Generate a fresh workout on demand, save the ones you like, pin exercises, and mix a saved template with generated fill.
+4. **Effort and progression.** Reps in reserve or RPE per set, set types, weight and rep targets that progress from logged performance, plate math.
+5. **Native iPhone and Apple Watch experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use.
+6. **Data ownership.** On-device database, open JSON and CSV export, importers from other workout apps, optional self-hosted sync, optional own-key coaching that can never change a prescription without confirmation.
+7. **Analytics and Apple Health.** Weekly sets per muscle, strength trends, body metrics, two-way HealthKit sync.
+
+## Documents
+
+| Doc | What it covers |
+| --- | --- |
+| [docs/VISION.md](docs/VISION.md) | Thesis, philosophy applied to fitness, target user, design principles, anti-goals |
+| [docs/COMPETITIVE_ANALYSIS.md](docs/COMPETITIVE_ANALYSIS.md) | Teardown of leading workout apps, comparison matrix, what to take, improve, and cut |
+| [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | Full capability inventory by pillar, each marked v1, later, or cut |
+| [docs/PRD.md](docs/PRD.md) | Problem, metrics, v1 scope and non-goals, dependencies, risks, acceptance criteria, open questions |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phased plan ordered by value over effort, with explicit cuts |
+
+## License
+
+[AGPL-3.0](LICENSE).
