@@ -11,7 +11,7 @@ The owner wants Fitbod's strengths (equipment-tailored workouts, recovery tracki
 
 The owner also named three Fitbod pain points. Each becomes a first-class v1 differentiator:
 
-1. **Hated exercises.** Fitbod often recommends exercises the owner hates. Hearth Fit needs easy controls for liked and avoided exercises, with reasons such as injury or incompatibility.
+1. **Hated exercises.** Fitbod often recommends exercises the owner hates. Hearth Fit needs easy controls for liked and avoided exercises, with an optional short tag or note such as injury or incompatibility.
 2. **Hard split switching.** Switching between Push/Pull/Legs, Upper/Lower, Full Body, or a light day is not easy. "Sometimes you're just in the mood with certain things."
 3. **Heavy lifts without warm-up or progressive loading.** Heavy lifts such as squats, deadlifts, and bench press need warm-up ramps and progressively increasing weights. The owner reports Fitbod giving the first exercise of the day as 200 lb for four straight sets with no warm-up.
 
@@ -32,7 +32,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Equipment violations | 0 generated or suggested exercises needing equipment missing from the active profile | Property test: 1,000 generated workouts across all starter profiles |
 | Load violations | 0 targets off the profile's increments or above its maximum | Property test over the same 1,000 workouts |
 | Exclusion respected | 0 appearances of an excluded exercise in generated workouts, regenerations, rerolls, swap suggestions, sticky routine reloads, and hybrid fill | Property test over 1,000 generations plus swap lists |
-| Preference tap cost | Set a preference level in 1 tap; add a reason in 1 more tap | UI test |
+| Preference tap cost | Set a preference level in 1 tap; add an optional tag or note in 1 more tap | UI test |
 | Session split switch | Switch today's split or mood in 1 tap from the generator screen; 0 changes to default split, equipment profile, preferences, or recovery history | UI test plus state comparison before and after |
 | Heavy compound warm-up | 100% of Heavy Compound exercises that are first of the day or first for a cold muscle group have at least 3 warm-up ramp sets below the working weight, in ascending order | Property test over 1,000 generations |
 | Non-flat loading | Heavy Compound working sets use the assigned loading scheme; for ramp / pyramid and top set + back-off, working-set weights are not all identical | Unit and property tests per scheme |
@@ -51,7 +51,8 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 2. **Workout generation:** on-demand workout from profile, recovery, goal, split, duration, and history; regenerate and per-exercise reroll; variability control; "why this" explanation.
    - **Differentiator: one-tap session split and mood switch.** On the generator screen, switch today's session between Push, Pull, Legs, Upper, Lower, Full Body, Fresh Muscle Groups, or Light / Recovery day. Applies to today only and never resets the long-term default split, equipment profile, preferences, or recovery history.
 3. **Sticky routines and exercises:** save routines with three reload modes (weight-update mode keeps varied reps); pin exercises; lock exercises within a generated workout.
-   - **Differentiator: exercise preferences with reasons.** One tap sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend, with an optional structured reason: Injury / joint pain, Equipment / setup incompatibility, or Personal dislike. Excluded exercises never appear in generated routines or swap suggestions. Injury reasons can optionally warn about or filter exercises with related movement patterns. One screen manages all preferences.
+   - **Differentiator: exercise preferences.** One tap sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend, with an optional short tag or note. Excluded exercises never appear in generated routines or swap suggestions. One screen manages all preferences. Preferences are stored on device and in private iCloud.
+11. **iPhone Duo:** first-class layouts for iPhone Duo postures.
 4. **Recovery:** per-muscle recovery percentage with primary and secondary weighting, front and back body map, manual override, recovery-aware muscle selection that avoids consecutive-day repeats unless the split requires them. Cardio and other workouts imported from Apple Health reduce recovery for the muscles they use and add systemic fatigue.
 5. **Logging:** fast set logging, set types, optional RIR/RPE, previous values inline, auto rest timer with Live Activity and Dynamic Island, haptics, supersets, reorder/add/remove, crash-safe persistence, full offline use.
 6. **Progression:** targets from history and effort, increment-aware progression, rep ranges, plate calculator, PRs, estimated 1RM.
@@ -66,7 +67,9 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 - Apple Watch live logging and Watch app (Phase 2 / future; owner says not needed on day one).
 - Readiness from sleep and HRV, body metrics from HealthKit (P2). Workout read and write are in v1.
 - Importers from Fitbod, Hevy, Strong (P2).
-- Cross-device sync of any kind in v1. iCloud sync and self-hosted sync depend on the architecture decision in section 6a.
+- Private iCloud sync in v1 (planned for Phase 2). v1 keeps data on device with full export.
+- Injury-pattern filtering or warnings across related movements (Phase 2 / future).
+- Any Hearth server, account, or web app.
 - Optional own-key coaching (P3).
 - Hybrid sticky-plus-generated mode and weekday scheduling (P2).
 - Generated cardio, mobility, or HIIT sessions, and competing with dedicated cardio or running apps.
@@ -86,26 +89,26 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | HealthKit | Write strength workouts; read external workouts (cardio and other) | Yes |
 | HealthKit | Body metrics, sleep, HRV, resting heart rate | P2 |
 | watchOS | Watch app | P2 |
-| CloudKit (private database) | iCloud sync, architecture Option A | P2, pending decision |
-| Self-hosted sync server | Optional sync, architecture Option B | P3, pending decision |
+| CloudKit (private database) | Private iCloud sync | P2 |
+
 | User-supplied model endpoint and key | Optional coaching | P3 |
 
-No Hearth-run server is required for v1.
+No Hearth-run server exists in any phase.
 
-## 6a. Architecture: on device and bring your own (open decision)
+## 6a. Architecture (locked): purely iOS, zero server
 
-The owner wants to think through what on-device and bring-your-own / self-hosted mean for an iPhone-first app. Not locked.
+Decided by the owner. Hearth Fit is purely iOS, native Apple only.
 
-**Shared base (v1, both options):** on-device database (SQLite or SwiftData), all core features offline, full JSON and CSV export, JSON import, two-way Apple Health sync, no account.
+- **Data home:** local-first on-device database (SQLite or SwiftData).
+- **Sync:** private iCloud (CloudKit) in the user's own account for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in iCloud.
+- **No Hearth server, no accounts, no web app, zero external data retention.**
+- **Export:** full open JSON and CSV export and import.
+- **Optional own-key coaching (Phase 3):** calls the user's chosen model endpoint directly from the device. No middleman server.
+- **Devices:** iPhone with first-class iPhone Duo support. Apple Watch in Phase 2.
 
-| | Option A: On device + private iCloud | Option B: On device + optional self-hosted Hearth sync server |
-| --- | --- | --- |
-| Sync | Private iCloud database across the user's Apple devices | Optional server the user runs, as in Hearth Money's self-hosted edition |
-| Extra value | Nothing to host | Web or desktop view, larger-screen analytics, non-Apple devices, user controls where data sits |
-| Build cost | Lower | Higher: server, auth, conflicts, deployment |
-| Main risks | Depends on Apple ID and iCloud | Server operations and exposure |
+## 6b. Distribution (locked)
 
-Sequencing recommendation, not a decision: ship the shared base in v1 and decide A, B, or A then B before Phase 2 sync work. Optional own-key coaching is independent of this choice and stays P3.
+v1 ships through **TestFlight**.
 
 ## 7. Risks and failure modes
 
@@ -147,11 +150,13 @@ v1 is accepted when all are true:
 12. JSON export then import restores all data; CSV export has one row per set with date, exercise, set type, weight, unit, reps, and effort.
 13. No analytics or tracking SDK is present; the app makes no network requests in v1 other than Apple Health and system services.
 14. README and docs describe only shipped behavior.
-15. **Preferences with reasons:** any exercise can be set to Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend in one tap, with an optional reason of Injury / joint pain, Equipment / setup incompatibility, or Personal dislike. Preferred exercises appear more often than Neutral and Deprioritize less often, measured over 1,000 seeded generations. With an injury reason, related movement patterns show a warning, and filtering them removes them from generation and swaps. The preference manager lists every preference with level and reason.
+15. **Exercise preferences:** any exercise can be set to Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend in one tap, with an optional short tag or note. Preferred exercises appear more often than Neutral and Deprioritize less often, measured over 1,000 seeded generations. The preference manager lists every preference with its level and tag or note. v1 does not warn about or filter related movements.
 16. **Session split and mood switch:** from the generator screen, one tap switches today's session to Push, Pull, Legs, Upper, Lower, Full Body, Fresh Muscle Groups, or Light / Recovery day, and the workout regenerates for that choice. Default split, equipment profile, preferences, and recovery history are unchanged afterward. The next new session uses the default split. A Light / Recovery day has fewer working sets and higher target RIR than a normal day for the same inputs.
 17. **Heavy compound warm-ups:** every library exercise has a tier (Heavy Compound, Secondary Compound, Isolation / Accessory). Squat, deadlift, bench press, overhead press, and barbell row are Heavy Compound. When a Heavy Compound is first of the day or first for a cold muscle group, it has at least 3 warm-up ramp sets in ascending weight below the first working set (for example empty bar, about 40%, about 60%, about 80%), rounded to profile increments. A generated 200 lb heavy compound is never prescribed as straight working sets with no ramp.
 18. **Loading schemes:** each exercise's working sets follow its scheme. Ramp / pyramid sets ascend in weight; top set + back-off has one heaviest set followed by lighter sets; double progression adds reps within the range before adding weight. The user can change the scheme per exercise.
 19. **Two-way Apple Health:** with permission granted, each completed Hearth Fit strength workout is written to Apple Health; new cardio and other workouts in Apple Health appear in the Hearth Fit log and reduce recovery for the mapped muscles; Hearth Fit's own workouts are not re-imported. With permission denied, all other features work.
+20. **iPhone Duo:** every v1 screen is usable on iPhone Duo in its supported postures, with no clipped controls or unreadable layouts, checked on the Duo simulator or device.
+21. **No server:** a network inspection during a full v1 session shows no requests to any Hearth-run server. Data leaves the device only through Apple Health, iCloud (when enabled), or user-initiated export.
 
 ## 9. Assumptions
 
@@ -159,7 +164,9 @@ Marked as assumptions until the owner confirms.
 
 - A1. Confirmed by owner: strength training first; cardio is imported from Apple Health, not generated.
 - A2. Confirmed by owner: two-way Apple Health sync in v1; Apple Watch live logging deferred to Phase 2 / future.
-- A3. Data lives on device in v1. Sync architecture (iCloud vs self-hosted) is an open decision, see 6a.
+- A3. Locked by owner: purely iOS, on-device storage plus private iCloud sync; no server, no accounts, no web app, zero external data retention.
+- A8. Locked by owner: injury-pattern filtering deferred past v1.
+- A9. Locked by owner: v1 distribution is TestFlight; iPhone Duo support is first class.
 - A4. Workout engine is deterministic and on device. Optional own-key coaching is P3 and advisory only.
 - A5. License AGPL-3.0, matching Hearth Mail and Hearth Money.
 - A6. Free and open source, no paid tier.
@@ -167,10 +174,8 @@ Marked as assumptions until the owner confirms.
 
 ## 10. Open questions
 
-1. **Key open decision: architecture.** Option A (on device + private iCloud) or Option B (on device + optional self-hosted Hearth sync server), or A then B? See section 6a.
-2. Injury reason behavior: warn by default, or filter related movements by default?
-3. Default loading scheme per tier and goal: which scheme should Heavy Compounds use by default for strength vs hypertrophy?
-4. Light / Recovery day: fixed reduction (for example about half the working sets), or scaled by recovery?
-5. Which equipment profiles does the owner actually use (home, gym, hotel), and what increments and maximums does each have?
-6. Exercise media: are text cues enough for v1?
-7. Distribution: TestFlight only for the owner, or App Store release?
+1. Should private iCloud sync move into v1, or stay in Phase 2 as currently planned?
+2. Default loading scheme per tier and goal: which scheme should Heavy Compounds use by default for strength vs hypertrophy?
+3. Light / Recovery day: fixed reduction (for example about half the working sets), or scaled by recovery?
+4. Which equipment profiles does the owner actually use (home, gym, hotel), and what increments and maximums does each have?
+5. Exercise media: are text cues enough for v1?

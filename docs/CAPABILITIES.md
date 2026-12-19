@@ -49,9 +49,9 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Sticky exercises | Pin an exercise so it appears in every generated workout that targets its muscles and fits the equipment. | v1 |
 | Lock in place | Lock an exercise in the current generated workout so regenerate keeps it. | v1 |
 | **Exercise preferences with reasons (Differentiator)** | One tap on any exercise (in a workout, swap list, or library) sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend. Preferred appears more often and is favored for sticky slots; Deprioritize appears less often; Exclude never appears. | v1 |
-| Preference reason | Optional structured reason: Injury / joint pain, Equipment / setup incompatibility, Personal dislike. Free-text note optional. | v1 |
-| Injury-aware filtering | For Exclude or Deprioritize with reason Injury / joint pain, optionally warn about or filter exercises that share the same movement pattern or load the same joint. Default: warn, with a one-tap filter. | v1 |
-| Preference manager | One screen lists every preference with its level and reason; change or clear any of them. | v1 |
+| Preference tag or note | Optional short tag or free-text note on a preference (for example injury, setup, dislike). Informational only in v1. | v1 |
+| Injury-pattern filtering | Warn about or filter exercises that share a movement pattern or joint with an exercise avoided for injury. Deferred by the owner: maybe later, or handled through plain exercise preferences. | P2 (Future) |
+| Preference manager | One screen lists every preference with its level and tag or note; change or clear any of them. Stored on device and in private iCloud. | v1 |
 | Preferences respected everywhere | Generation, regenerate, per-exercise reroll, swap suggestions, sticky routine reloads, and hybrid fill all honor exclusions. A sticky routine that contains an excluded exercise flags it and offers a swap. | v1 |
 | Hybrid mode | Sticky template plus dynamic fill: fixed exercises stay, remaining slots are generated for the target muscles, duration, and equipment. | P2 |
 | Scheduled sticky routines | Assign sticky routines to weekdays. | P2 |
@@ -97,21 +97,22 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Illustrations or video demos | Form media. Depends on licensing. | P2 or later |
 | Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
+| iPhone Duo layouts | First-class layouts for iPhone Duo, including open, closed, and fold postures. Owner requirement. | v1 |
 | iPad layout | Adaptive layout. | P3 |
 
-## 6. Data Ownership, BYO Sync and BYO Options
+## 6. Data Ownership and Private iCloud Sync
 
 | Capability | Detail | Phase |
 | --- | --- | --- |
-| On-device database | All data stored locally; optional encryption at rest consistent with other Hearth apps. | v1 |
+| On-device database | All data stored locally; optional encryption at rest consistent with other Hearth apps. Purely iOS, no server. | v1 |
 | No account | Usable from first launch without sign-in. | v1 |
 | Full export | JSON (complete: workouts, sets, routines, profiles, preferences, settings) and CSV (one row per set). | v1 |
 | Full import | Restore from Hearth Fit JSON with no loss. | v1 |
 | Fitbod importer | Fitbod CSV export: date, exercise, reps, weight, warm-up flag, notes. | P2 |
 | Hevy and Strong importers | Their CSV exports. | P2 |
-| iCloud sync | Private iCloud database across the user's own devices. Part of architecture Option A (open decision). | P2, pending architecture decision |
-| Self-hosted sync | Optional sync server the user runs, matching Hearth Money's self-hosted model. Part of architecture Option B (open decision). | P3, pending architecture decision |
-| Optional own-key coaching | User supplies a model endpoint and key. Used for plan critique, weekly review, and plain-language questions about history. Output is advisory; any change to a workout needs confirmation and passes the same equipment and increment checks as the engine. | P3 |
+| iCloud sync | Private iCloud database across the user's own Apple devices: workouts, equipment profiles, routines, preferences. Locked architecture. | P2 |
+| Self-hosted sync or web app | | Cut |
+| Optional own-key coaching | Calls the chosen endpoint directly from the device, no middleman server. User supplies a model endpoint and key. Used for plan critique, weekly review, and plain-language questions about history. Output is advisory; any change to a workout needs confirmation and passes the same equipment and increment checks as the engine. | P3 |
 | Network log | List of outbound requests, as in Hearth Money's "What Left My Server". Only needed once sync or own-key features exist. | P3 |
 | Social, sharing, feeds | | Cut |
 | Nutrition | | Cut |

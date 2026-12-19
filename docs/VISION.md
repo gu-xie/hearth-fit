@@ -14,7 +14,7 @@ Hearth Fit combines Fitbod-style adaptive generation with full data ownership. I
 | --- | --- |
 | Local-first | Workout history, equipment profiles, recovery state, and routines are stored in an on-device database. Every core feature works in airplane mode. |
 | No subscription lock-in | Generation, recovery tracking, saved routines, analytics, and export are all included. Nothing core sits behind a paywall. |
-| Bring your own systems | Cross-device sync uses iCloud or a server you host. Optional coaching uses a model endpoint you choose with your own key. |
+| Bring your own systems | Cross-device sync uses your private iCloud. Optional coaching calls a model endpoint you choose with your own key, directly from the device. |
 | You own your data | One-tap export of everything to open JSON and CSV. Import history from Fitbod, Hevy, and Strong CSV exports. |
 | No telemetry by default | No analytics SDKs, no tracking, no account required to use the app. |
 
@@ -37,7 +37,7 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 - iOS-centered experience.
 - Strength-first, with two-way Apple Health sync in v1. Apple Watch live logging is not needed on day one.
 - Fix three Fitbod pain points, each a first-class v1 differentiator:
-  1. **Hated exercises keep coming back.** Easy controls to say which exercises you like and which you avoid, with reasons: injury, incompatibility, or dislike.
+  1. **Hated exercises keep coming back.** Easy controls to say which exercises you like and which you avoid, with an optional short tag or note (for example injury, incompatibility, or dislike).
   2. **Hard to switch splits.** One-tap switching between Push/Pull/Legs, Upper/Lower, Full Body, or a light day, because sometimes you are just in the mood for something different.
   3. **Heavy lifts get no warm-up and flat loading.** Squats, deadlifts, and bench press need warm-up ramp sets and progressively increasing weights. The owner reports Fitbod giving the first exercise of the day as, for example, 200 lb for four straight sets with no warm-up.
 
@@ -61,24 +61,24 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 - **No subscription, ads, or in-app purchase for core features.**
 - **No required account or Hearth-run cloud.**
 - **No generated coaching advice that changes loads without the user confirming.**
-- **No Android, web, or desktop app in the first releases.** iPhone first; Apple Watch later.
+- **No web app, Android, or desktop app.** Purely iOS by decision; iPhone first, Apple Watch later.
+- **No Hearth server or account.** No external data retention.
 - **No competition with cardio or running apps.** No generated cardio, pace, or route tracking. Cardio enters through Apple Health.
 - **No video production pipeline.** Exercise instructions start as text cues and illustrations; licensed video is a later decision.
 - **No medical or injury-rehab claims.** Recovery values are estimates, labeled as such.
 
-## Architecture options: on device and bring your own (open decision)
+## Architecture (locked): purely iOS, zero server
 
-The owner wants to think through what "on device" and "bring your own / self-hosted" mean for an iPhone-first app. This stays an **open product decision**. Both options share the same base: the phone holds the data, every core feature works offline, and full JSON/CSV export is always available.
+Decided by the owner: Hearth Fit is a purely iOS app, native Apple only. There is no web app and no Hearth server.
 
-| | Option A: On device + private iCloud | Option B: On device + optional self-hosted Hearth sync server |
-| --- | --- | --- |
-| Data home | On-device database (SQLite or SwiftData) | Same on-device database |
-| Sync | Private iCloud (CloudKit) across the user's own Apple devices | Optional server the user runs (Mac mini, NAS, Docker), like Hearth Money's self-hosted edition; can coexist with or replace iCloud |
-| Export | Open JSON and CSV, full import | Same, plus server-side API access to your own data |
-| Optional smart features | Optional own-key model endpoint for coaching | Same |
-| Extra value | Nothing to host; Apple handles sync | Web view, analytics on a bigger screen, non-Apple devices, full control of where data sits |
-| Cost to build | Lower | Higher: server, auth, conflict handling, deployment |
-| Cost to user | None beyond iCloud | Running and maintaining a server |
-| Main risks | Tied to Apple ID and iCloud availability; CloudKit limits | Operational burden; security of an exposed server |
+| Layer | Decision |
+| --- | --- |
+| Data home | Local-first on-device database on the iPhone. |
+| Sync | Private iCloud (CloudKit) in the user's own iCloud account, for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in the user's iCloud, nowhere else. |
+| Server, accounts, web | None. No Hearth backend, no sign-in, no browser app, zero external data retention. |
+| Apple Health | Two-way HealthKit sync on device. |
+| Export | Full open JSON and CSV export and import, so data can leave at any time. |
+| Optional own-key coaching (Phase 3) | Calls the user's chosen model endpoint directly from the device with the user's key. No middleman server. |
+| Devices | iPhone, including first-class iPhone Duo layouts. Apple Watch later. |
 
-Product recommendation for sequencing (not a decision): build the shared base in v1 (on-device database, export, import, Apple Health). Decide between A, B, or A then B before Phase 2 sync work starts. Apple Health already gives a second copy of completed workouts in Apple's store, which lowers the cost of having no sync in v1.
+Why: a purely iOS app keeps privacy intact with no further data retention. HealthKit is on device anyway, and most workout use happens on the phone in the gym. Giving up a web app and Android does not cost the core experience.
