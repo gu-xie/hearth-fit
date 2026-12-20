@@ -134,6 +134,7 @@ final class HealthSync {
     private(set) var writingIssue: String?
     private(set) var busy = false
     private var refreshRequested = false
+    private var generation = 0
     #if DEBUG && targetEnvironment(simulator)
     private(set) var nativeMatchSummary: String?
     #endif
@@ -143,6 +144,7 @@ final class HealthSync {
 
     func set(_ direction: HealthDirection, enabled: Bool, in store: WorkoutStore) async {
         guard !store.loadFailed, !busy else { return }
+        let runGeneration = generation
         let reading = direction != .write
         let writing = direction != .read
         var allowWrite = enabled && writing
@@ -157,17 +159,20 @@ final class HealthSync {
                                            write: writing || (settings?.saveWorkouts == true && client.canWrite))
             } catch {
                 busy = false
+                guard runGeneration == generation else { return }
                 if reading { readingIssue = "Couldn’t request workout history. Try again on your iPhone." }
                 if writing { writingIssue = "Couldn’t request permission to save workouts. Try again on your iPhone." }
                 return
             }
             busy = false
+            guard runGeneration == generation else { return }
             if writing && !client.canWrite {
                 writingIssue = Self.permissionMessage
                 guard reading else { return }
                 allowWrite = false
             }
         }
+        guard runGeneration == generation else { return }
         guard store.save({ log in
             var settings = log.health ?? HealthSettings()
             if reading { settings.importWorkouts = enabled }
@@ -196,6 +201,16 @@ final class HealthSync {
         }
     }
 
+    func invalidateForLogReplacement() {
+        generation += 1
+        refreshRequested = false
+        workouts = []
+        lastRead = nil
+        earliestReadDate = nil
+        readingIssue = nil
+        writingIssue = nil
+    }
+
     /// A foreground event, a pull to refresh and a just-finished workout
     /// may overlap. Serialize them, and drain sessions logged during a query.
     func refresh(in store: WorkoutStore) async {
@@ -204,11 +219,18 @@ final class HealthSync {
         busy = true
         defer { busy = false }
         repeat {
+            let runGeneration = generation
             refreshRequested = false
-            if store.log.health?.saveWorkouts == true { await writePending(in: store, using: client) }
+            if store.log.health?.saveWorkouts == true {
+                await writePending(in: store, using: client, generation: runGeneration)
+            }
+            guard runGeneration == generation else { continue }
             if store.log.health?.importWorkouts == true {
                 do {
                     let snapshot = try await client.workouts()
+                    guard runGeneration == generation,
+                          store.log.health?.importWorkouts == true
+                    else { continue }
                     let visible = HealthWorkout.visible(snapshot, at: .now)
                     workouts = visible
                     earliestReadDate = client.earliestReadDate
@@ -218,13 +240,18 @@ final class HealthSync {
                     // the visible snapshot array is unchanged; it safely defers if a sheet is open.
                     store.replanForHealth()
                 } catch {
+                    guard runGeneration == generation,
+                          store.log.health?.importWorkouts == true
+                    else { continue }
                     readingIssue = "Couldn’t refresh your workout history. Unlock your iPhone and try again."
                 }
             }
+            guard runGeneration == generation else { continue }
             #if DEBUG && targetEnvironment(simulator)
             let tracked = (store.log.health?.pending ?? []) + Array(store.log.health?.saved ?? [])
             if !tracked.isEmpty {
-                nativeMatchSummary = await client.nativeMatchSummary(for: tracked.sorted { $0.uuidString < $1.uuidString })
+                let summary = await client.nativeMatchSummary(for: tracked.sorted { $0.uuidString < $1.uuidString })
+                if runGeneration == generation { nativeMatchSummary = summary }
             } else if ProcessInfo.processInfo.environment["HEARTH_TEST_HEALTH"] == "simulator" {
                 nativeMatchSummary = "0"
             }
@@ -234,10 +261,12 @@ final class HealthSync {
 
     private static let permissionMessage = "Allow Hearth Fit to write Workouts in Apple Health to save new sessions."
 
-    private func writePending(in store: WorkoutStore, using client: any WorkoutHealthClient) async {
+    private func writePending(in store: WorkoutStore, using client: any WorkoutHealthClient, generation runGeneration: Int) async {
+        guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
         guard client.canWrite else { writingIssue = Self.permissionMessage; return }
         writingIssue = nil
         for id in store.log.health?.pending ?? [] {
+            guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
             guard let session = store.log.history.first(where: { $0.id == id }),
                   let workout = StrengthWorkout(session) else {
                 writingIssue = "Check the start and end times of the pending workout."
@@ -245,11 +274,16 @@ final class HealthSync {
             }
             do {
                 try await client.save(workout)
+                guard runGeneration == generation,
+                      store.log.health?.saveWorkouts == true,
+                      store.log.history.contains(where: { $0.id == id })
+                else { return }
                 guard store.save({ log in
                     log.health?.pending.removeAll { $0 == id }
                     log.health?.saved.insert(id)
                 }) else { return }
             } catch {
+                guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
                 writingIssue = "Saved on this iPhone. Sync again to retry sending the workout to Apple Health."
             }
         }

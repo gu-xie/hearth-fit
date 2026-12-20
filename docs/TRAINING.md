@@ -65,6 +65,16 @@ A reviewed weight takes priority for this draft. A replay keeps compatible worki
 - A proposed increase requires two recent, complete standard sessions at the same top weight. Each working set must meet its target and show at least two extra reps or three reps in reserve. Add just one available increment, up to 10%, and ask for review. If the increment is larger, keep the old weight.
 - The [starter weights and multipliers](../HearthFit/Core/StrengthProfile.swift) and [adjustment rules](../HearthFit/Core/WeightSuggestion.swift) are product heuristics. They have not been validated as a way to predict individual lifting capacity. The [ACSM position stand](https://pubmed.ncbi.nlm.nih.gov/41843416/) supports individualized resistance training. [Research on strength estimation](https://pubmed.ncbi.nlm.nih.gov/35782675/) studied specific exercises and measurements. Neither source supplies these app coefficients. Check that you can control the load and choose a lighter option whenever needed.
 
+## Saved routines and cross-gym adaptation
+
+Save any lineup from **Today → Save routine** or any completed local session with at least one working set from **Journal → Save routine**. Give it a name, pin priority lifts, and pick a default reload mode:
+
+- **Adapt to gym** keeps eligible original lifts (pinned lifts first) and substitutes unavailable or excluded movements with the closest equipment-aware alternatives.
+- **Update weights** keeps eligible original lifts and preserves varied rep targets (such as 12, 10, 8), refreshing working weights from your suggestions or history and rebuilding barbell ramps when a heavy top load changes.
+- **Keep saved** preserves original lifts and rep targets, snapping each saved load independently down to an available step without rounding up below a gym's minimum.
+
+Opening a routine shows a read-only adaptation preview explaining every substitution, weight change, cap, or missing-equipment reason and letting you customize substitutions before loading into Today. Canceling leaves Today untouched. Loading a routine behaves as a one-off session so your training split rotation and the original saved routine stay intact. Unconfirmed weights stay flagged for review instead of saving placeholder minimums.
+
 ## Motion and privacy
 
 The setup plates slide onto the sleeves, the selected training day moves along the row, a thumb reacts to feedback and the bar and set marker follow the current load. iOS **Settings → Accessibility → Motion → Reduce Motion** switches these to immediate state changes. Labels, colors, checkmarks and numeric values carry the same information.
@@ -73,4 +83,4 @@ The setup plates slide onto the sleeves, the selected training day moves along t
 
 The player uses bundled, silent movies. Watching requires no network, camera, microphone or fitness-data access. During rest the player shows the countdown from the active session. Closing it preserves the next set and any pending edit.
 
-Strength details, familiar sets, private notes and workout history are stored together in the protected local log and included in JSON exports. Clear the optional strength profile in Training settings to remove it without deleting logged sessions. Existing local v1 logs retain their exercises, weights, notes, sessions and active set. A previously saved day selects its matching method. Light and Fresh are now one-off choices.
+Strength details, familiar sets, saved routines, private notes and workout history are stored together in the protected local log and included in **JSON exports**. **CSV export** writes one chronologically sorted row per logged local set (`date,exercise,set_type,weight,unit,reps,effort`), preserving each session's original unit. **JSON import** validates the file, displays a summary preview before replacing your local log (refused while a workout is active), and resets Apple Health sync to off so it remains strictly opt-in on each iPhone. Imported Apple Health workouts stay strictly in memory and never enter JSON or CSV exports. Clear the optional strength profile in Training settings to remove it without deleting logged sessions. Existing local v1 logs retain their exercises, weights, notes, sessions and active set. A previously saved day selects its matching method. Light and Fresh are now one-off choices.

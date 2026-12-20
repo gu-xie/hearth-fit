@@ -368,7 +368,8 @@ private struct RestTimer: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = max(0, Int(ceil(until.timeIntervalSince(context.date))))
+            let raw = until.timeIntervalSince(context.date)
+            let remaining = Int(ceil(raw.isFinite ? min(max(0, raw), 86_400) : 0))
             if remaining > 0 {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {

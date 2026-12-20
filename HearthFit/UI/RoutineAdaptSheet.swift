@@ -12,6 +12,7 @@ struct RoutineAdaptSheet: View {
     @State private var overrides: [UUID: Exercise] = [:]
     @State private var recoverySnapshot: [Muscle: Int]?
     @State private var preview: MovementRoutine?
+    @State private var applyError: String?
 
     init(routine: SavedRoutine, onApplied: (() -> Void)? = nil) {
         self.routine = routine
@@ -61,6 +62,14 @@ struct RoutineAdaptSheet: View {
                 }
             }
             .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+            .alert("Hearth Fit", isPresented: Binding(
+                get: { applyError != nil },
+                set: { if !$0 { applyError = nil } }
+            )) {
+                Button("OK") { applyError = nil }
+            } message: {
+                Text(applyError ?? "")
+            }
             .onAppear {
                 if recoverySnapshot == nil {
                     recoverySnapshot = store.recoverySnapshot()
@@ -309,7 +318,7 @@ struct RoutineAdaptSheet: View {
                     onApplied?()
                     dismiss()
                 } else {
-                    store.message = "Couldn’t load this routine for \(adaptation.targetGym.name). Review your equipment or exclusions and try again."
+                    applyError = "Couldn’t load this routine for \(adaptation.targetGym.name). Review your equipment or exclusions and try again."
                 }
             } label: {
                 Text("Load into Today")

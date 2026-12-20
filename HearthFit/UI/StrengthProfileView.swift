@@ -201,9 +201,9 @@ struct StrengthProfileLink: View {
                 }
                 Spacer(minLength: 0)
                 if store.log.strengthProfile == nil && type <= .large {
-                    Text("Optional").font(.footnote).foregroundStyle(.secondary)
+                    Text("Optional").font(.footnote).foregroundStyle(Brand.secondary)
                 }
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Brand.secondary)
             }
         }
         .accessibilityIdentifier("strengthProfile")

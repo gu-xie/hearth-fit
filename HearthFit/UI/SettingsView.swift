@@ -1,24 +1,28 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
+    @State private var importing = false
+    @State private var pendingImport: PendingImport?
+    @State private var importError: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Training") {
+                Section {
                     Button { methodPicker = true } label: {
                         HStack(spacing: 11) {
                             SplitMark(method: store.log.method)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(store.log.method.rawValue).foregroundStyle(Brand.text)
                                 Text("Training split · Next up is \(store.log.nextDay.shortTitle.lowercased())")
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                    .font(.footnote).foregroundStyle(Brand.secondary)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Brand.secondary)
                         }
                     }
                     .accessibilityIdentifier("settingsMethod")
@@ -29,8 +33,10 @@ struct SettingsView: View {
                     } label: {
                         Label("Exercise preferences", systemImage: "hand.thumbsup")
                     }
+                } header: {
+                    Text("Training").foregroundStyle(Brand.secondary)
                 }
-                Section("Gym profiles") {
+                Section {
                     ForEach(store.log.gyms) { gym in
                         NavigationLink {
                             EditGymView(gym: gym)
@@ -44,22 +50,165 @@ struct SettingsView: View {
                         }
                     }
                     NavigationLink("Add gym") { EditGymView(gym: Gym(name: "", equipment: [])) }
+                } header: {
+                    Text("Gym profiles").foregroundStyle(Brand.secondary)
                 }
-                Section("Your data") {
+                Section {
                     HealthButton(compact: true)
                     Label("Saved on this iPhone", systemImage: "lock.fill")
                     if FileManager.default.fileExists(atPath: store.logURL.path) {
                         ShareLink(item: store.logURL) {
                             Label("Export training log as JSON", systemImage: "square.and.arrow.up")
                         }
+                        .accessibilityIdentifier("exportJSON")
                     }
+                    ShareLink(
+                        item: CSVTransferDocument(csv: store.csvExport),
+                        preview: SharePreview("Hearth Fit Sets.csv")
+                    ) {
+                        Label("Export sets (CSV)", systemImage: "tablecells")
+                    }
+                    .accessibilityIdentifier("exportCSV")
+                    Button {
+                        importing = true
+                    } label: {
+                        Label("Import training log (JSON)", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(store.log.active != nil)
+                    .accessibilityIdentifier("importJSON")
+                } header: {
+                    Text("Your data").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text(store.log.active != nil
+                         ? "Finish your active workout before importing. CSV exports include local sets only."
+                         : "Exports exclude Apple Health imports. Importing previews counts before replacing your log.")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .formSurface()
             .navigationTitle("Training settings")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Brand.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { Button("Done") { dismiss() } }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+                switch result {
+                case .success(let url):
+                    do {
+                        let preview = try store.inspectImport(from: url)
+                        pendingImport = PendingImport(preview: preview)
+                    } catch {
+                        importError = error.localizedDescription
+                    }
+                case .failure(let error):
+                    if (error as? CocoaError)?.code != .userCancelled {
+                        importError = error.localizedDescription
+                    }
+                }
+            }
+            .sheet(item: $pendingImport) { pending in
+                ImportPreviewSheet(preview: pending.preview)
+            }
+            .alert("Couldn’t import log", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("OK") { importError = nil }
+            } message: {
+                Text(importError ?? "")
+            }
         }
+    }
+}
+
+private struct CSVTransferDocument: Transferable {
+    let csv: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .commaSeparatedText) { document in
+            Data(document.csv.utf8)
+        }
+        .suggestedFileName("Hearth Fit Sets.csv")
+    }
+}
+
+private struct PendingImport: Identifiable {
+    let id = UUID()
+    let preview: LogImportPreview
+}
+
+private struct ImportPreviewSheet: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let preview: LogImportPreview
+    @State private var replaceError: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    summaryRow("Gyms", value: String(preview.gymCount))
+                    summaryRow("Workouts", value: String(preview.workoutCount))
+                    summaryRow("Logged sets", value: String(preview.setCount))
+                    summaryRow("Saved routines", value: String(preview.routineCount))
+                    summaryRow("Preferences", value: String(preview.preferenceCount))
+                    summaryRow("Strength profile", value: preview.hasStrengthProfile ? "Included" : "None")
+                    if preview.hasActiveWorkout {
+                        Label("Includes an active workout that will resume on Today.", systemImage: "figure.strengthtraining.traditional")
+                            .font(.footnote)
+                            .foregroundStyle(Brand.secondary)
+                    }
+                } header: {
+                    Text("Backup summary").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Importing replaces your current local log. Export a backup first if you want to keep your current data. Apple Health sync resets to off after import so you can opt in explicitly on this iPhone.")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        if store.applyImport(preview) {
+                            dismiss()
+                        } else {
+                            replaceError = store.message ?? "Couldn’t replace your local log."
+                        }
+                    } label: {
+                        Text("Replace local log")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("confirmImport")
+                }
+            }
+            .formSurface()
+            .navigationTitle("Import training log")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .accessibilityIdentifier("cancelImport")
+                }
+            }
+            .alert("Couldn’t import log", isPresented: Binding(
+                get: { replaceError != nil },
+                set: { if !$0 { replaceError = nil } }
+            )) {
+                Button("OK") { replaceError = nil }
+            } message: {
+                Text(replaceError ?? "")
+            }
+        }
+    }
+
+    private func summaryRow(_ title: String, value: String) -> some View {
+        LabeledContent(title) {
+            Text(value)
+                .monospacedDigit()
+                .foregroundStyle(Brand.secondary)
+        }
+        .accessibilityValue(value)
     }
 }
 

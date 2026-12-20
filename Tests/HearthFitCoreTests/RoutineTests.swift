@@ -1057,22 +1057,33 @@ import Testing
     #expect(steppedAdapt.lifts[0].change.reason?.contains("32 lb") == false)
     #expect(store.applyRoutine(steppedAdapt))
 
-    // 5. M3 raw adaptation.lifts validation rejects empty sets or off-increment topLoad
-    let emptySetsAdapt = RoutineAdaptation(
+    // 5. M3 raw adaptation.lifts validation rejects mixed valid + empty sets and in-range off-increment topLoad
+    let mixedEmptyAdapt = RoutineAdaptation(
         routine: pyramid,
         targetGym: nonAligned,
         mode: .exact,
-        lifts: [AdaptedLift(
-            original: pyramid.lifts[0],
-            exercise: .curl,
-            sets: [],
-            topLoad: nil,
-            change: .kept,
-            alternatives: [],
-            needsWeightReview: false
-        )]
+        lifts: [
+            AdaptedLift(
+                original: pyramid.lifts[0],
+                exercise: .curl,
+                sets: [SetTarget(load: 20, reps: 10)],
+                topLoad: 20,
+                change: .kept,
+                alternatives: [],
+                needsWeightReview: false
+            ),
+            AdaptedLift(
+                original: SavedRoutineLift(exercise: .hammerCurl, sets: [SetTarget(load: 20, reps: 10)]),
+                exercise: .hammerCurl,
+                sets: [],
+                topLoad: nil,
+                change: .kept,
+                alternatives: [],
+                needsWeightReview: false
+            )
+        ]
     )
-    #expect(!store.applyRoutine(emptySetsAdapt))
+    #expect(!store.applyRoutine(mixedEmptyAdapt))
 
     let offIncrementAdapt = RoutineAdaptation(
         routine: pyramid,
@@ -1082,7 +1093,7 @@ import Testing
             original: pyramid.lifts[0],
             exercise: .curl,
             sets: [SetTarget(load: 20, reps: 10)],
-            topLoad: 123,
+            topLoad: 23, // inside 10...32 but off the 5 lb step
             change: .kept,
             alternatives: [],
             needsWeightReview: false
@@ -1118,16 +1129,17 @@ import Testing
 
     #expect(store.updateRoutine(pyramid))
     let rawBefore = try rawRoutinesSlice(from: Data(contentsOf: logURL))
+    let historyBefore = store.log.history.count
     let bw = Gym.starters[2]
     #expect(store.choose(bw))
     let bwAdapt = try #require(store.adaptRoutine(pyramid, mode: .adapt))
     #expect(store.applyRoutine(bwAdapt))
     store.start()
-    if let pos = store.log.active?.next {
-        let target = try #require(store.log.active?.plan.lifts[pos.lift].sets[pos.set])
-        #expect(store.save { try $0.record(pos, load: target.load, reps: target.reps, effort: 2, at: .now) })
-    }
+    let bwPos = try #require(store.log.active?.next)
+    let bwTarget = try #require(store.log.active?.plan.lifts[bwPos.lift].sets[bwPos.set])
+    #expect(store.save { try $0.record(bwPos, load: bwTarget.load, reps: bwTarget.reps, effort: 2, at: .now) })
     store.end()
+    #expect(store.log.history.count == historyBefore + 1)
     let rawAfter = try rawRoutinesSlice(from: Data(contentsOf: logURL))
     #expect(rawBefore == rawAfter)
 }

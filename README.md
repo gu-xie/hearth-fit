@@ -27,11 +27,11 @@ Hearth Fit is a native, local-first iPhone strength log. Pick how you train acro
 - **While lifting**, see exactly how much weight to add or remove on each side of the bar. Adjust by a gym increment or one rep. **Match** copies the previous workout’s corresponding set when it fits today’s equipment and weight limit. Log a set, enter optional reps in reserve, undo or skip rest. Finish early and keep your work, or return to the same set after a relaunch.
 - **Week** shows the current rotation and counts working sets by day toward editable Push, Pull and Legs goals. Tap a day to see which exercises contributed.
 - **Muscles** shows front and back together. Select a muscle to inspect the sets behind its recovery estimate or see which exercises at this gym train it.
-- **Journal** shows active days, training time and workout counts. Filter by 30 days, 12 months or all time. Search for a gym, lift, activity, source or split. **Use again** puts the performed lifts back on Today, checks your current equipment and exclusions, and leaves your defaults alone.
-
+- **Journal** shows active days, training time and workout counts. Filter by 30 days, 12 months or all time. Search for a gym, lift, activity, source or split. **Use again** puts the performed lifts back on Today, checks your current equipment and exclusions, and leaves your defaults alone. **Save routine** keeps a completed session with at least one working set for reuse.
+- **Saved routines** adapt to any gym without altering the original routine or your training split. Save a lineup from **Today** or a completed session with at least one working set from **Journal**, pin priority lifts, and pick **Adapt to gym**, **Update weights** (preserving varied reps like 12, 10, 8), or **Keep saved**. Preview every substitution, weight change, or missing-equipment reason and customize substitutions before loading into Today.
 - **[Apple Health](docs/APPLE_HEALTH.md)** is opt-in from Journal or Training settings. Read workout history, save new strength sessions, or choose both. Imported activity can inform the recovery estimate.
 
-Three starter gyms and custom equipment ranges support lb and kg. Plans run from 20 to 60 minutes. The setup bar, day selector, feedback buttons, weights and set tracker move in response to your actions and respect iOS Reduce Motion. JSON exports include your optional strength profile and preference notes.
+Three starter gyms and custom equipment ranges support lb and kg. Plans run from 20 to 60 minutes. The setup bar, day selector, feedback buttons, weights and set tracker move in response to your actions and respect iOS Reduce Motion. Export your full local log as **JSON**, export every logged set as **CSV**, or import a validated **JSON** backup with a summary preview before replacing your local log. Importing resets Apple Health sync to off so access stays opt-in on each iPhone, and zero imported Apple Health data enters exports.
 
 ### Run on a Mac
 
@@ -54,9 +54,9 @@ Use `name=iPhone Duo` for the additional hinge test. [Core tests](Tests/HearthFi
 
 ### Limits of this build
 
-The app saves a protected JSON snapshot atomically under Application Support. An active workout includes the exact original gym, load targets, completed sets and rest deadline. An unstarted draft stays in memory. The local schema is early and has no migration or import UI yet. Export before deleting the app or resetting a simulator.
+The app saves a protected JSON snapshot atomically under Application Support. An active workout includes the exact original gym, load targets, completed sets and rest deadline. An unstarted draft stays in memory. JSON export/import and CSV set export are built into **Training settings → Your data**; importing shows a validated summary preview before replacing your local log. Export before deleting the app or resetting a simulator.
 
-Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets, effort and eligible imported activity. It cannot measure physiological readiness. Private iCloud, saved routines, advanced progression, Live Activities, file import and CSV export remain on the [roadmap](docs/ROADMAP.md).
+Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets, effort and eligible imported activity. It cannot measure physiological readiness. Private iCloud, advanced progression loading schemes, and Live Activities remain on the [roadmap](docs/ROADMAP.md).
 
 ## The Hearth philosophy
 

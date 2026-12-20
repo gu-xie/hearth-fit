@@ -539,4 +539,40 @@ final class WorkoutStore {
     func end() {
         if save({ try $0.end() }) { resetDraft() }
     }
+
+    var csvExport: String {
+        CSVExporter.export(log)
+    }
+
+    func inspectImport(from url: URL) throws -> LogImportPreview {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.fileSizeKey])
+        if let size = values.fileSize, size > LogImportPreview.maxImportBytes {
+            throw TrainingError.incompatibleFile
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: LogImportPreview.maxImportBytes + 1) ?? Data()
+        guard data.count <= LogImportPreview.maxImportBytes else {
+            throw TrainingError.incompatibleFile
+        }
+        return try LogImportPreview.inspect(data)
+    }
+
+    @discardableResult
+    func applyImport(_ preview: LogImportPreview) -> Bool {
+        guard log.active == nil else {
+            message = TrainingError.active.errorDescription
+            return false
+        }
+        // Keep Apple Health strictly opt-in per device: never let a backup silently
+        // enable HealthKit reads/writes or upload historical sessions from a pending queue.
+        var imported = preview.log
+        imported.health = nil
+        guard save({ $0 = imported }) else { return false }
+        health.invalidateForLogReplacement()
+        resetDraft()
+        return true
+    }
 }

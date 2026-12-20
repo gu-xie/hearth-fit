@@ -549,7 +549,7 @@ import Testing
     // Starting, logging one work set, and ending advances Legs -> Push (not Pull)
     store.start()
     let pos = try #require(store.log.active?.next)
-    #expect(store.save { try $0.record(pos, load: 0, reps: 10, effort: 2, at: when.addingTimeInterval(3600)) })
+    #expect(store.save { try $0.record(pos, load: 0, reps: 10, effort: 2, at: .now) })
     store.end()
     #expect(store.log.nextDay == .push)
 }

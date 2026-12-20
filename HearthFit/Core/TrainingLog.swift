@@ -172,13 +172,33 @@ struct TrainingLog: Codable, Equatable {
             && TrainingGroup.allCases.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
             && [20, 30, 45, 60].contains(minutes)
             && history.allSatisfy { $0.finishedAt != nil && $0.isValid }
-            && active?.finishedAt == nil && (active?.isValid ?? true)
+            && (active == nil || (active?.finishedAt == nil && active?.isValid == true && gym != nil && active?.plan.gym == gym))
     }
 }
 
 extension TrainingSession {
+    private static func isSaneDate(_ date: Date) -> Bool {
+        let interval = date.timeIntervalSinceReferenceDate
+        return interval.isFinite && abs(interval) < 1e11
+    }
+
     var isValid: Bool {
-        guard plan.gym.isValid, !plan.lifts.isEmpty, completed.count <= plan.totalSets else { return false }
+        guard plan.gym.isValid,
+              [20, 30, 45, 60].contains(plan.minutes),
+              !plan.lifts.isEmpty,
+              Set(plan.lifts.map(\.exercise)).count == plan.lifts.count,
+              Self.isSaneDate(startedAt),
+              completed.count <= plan.totalSets
+        else { return false }
+        if let finishedAt {
+            guard Self.isSaneDate(finishedAt), finishedAt >= startedAt else { return false }
+        }
+        if let restUntil {
+            guard Self.isSaneDate(restUntil),
+                  restUntil.timeIntervalSince(startedAt) >= -60,
+                  restUntil.timeIntervalSince(startedAt) <= 86_400 * 30
+            else { return false }
+        }
         var index = 0
         for lift in plan.lifts {
             guard !lift.sets.isEmpty, plan.gym.supports(lift.exercise) else { return false }
@@ -191,6 +211,7 @@ extension TrainingSession {
                 if index < completed.count {
                     let set = completed[index]
                     guard set.exercise == lift.exercise, set.actual.isWarmup == target.isWarmup,
+                          Self.isSaneDate(set.loggedAt),
                           valid(set.actual), (0...4).contains(set.repsInReserve ?? 0)
                     else { return false }
                 }

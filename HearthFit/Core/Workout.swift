@@ -183,7 +183,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 
     mutating func finish(at date: Date) throws {
         guard finishedAt == nil, !completed.isEmpty else { throw TrainingError.nothingLogged }
-        finishedAt = date
+        finishedAt = max(date, startedAt)
         restUntil = nil
     }
 }
