@@ -28,11 +28,29 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("settingsMethod")
                     .sheet(isPresented: $methodPicker) { MethodPickerView() }
+                    Picker("Days per week", selection: Binding(
+                        get: { store.log.trainingDaysPerWeek ?? store.log.method.days.count },
+                        set: { store.setTrainingDays($0) }
+                    )) {
+                        ForEach(TrainingSetup.dayOptions, id: \.self) { days in
+                            Text("\(days) · \(TrainingSetup.method(for: days).rawValue)").tag(days)
+                        }
+                    }
+                    .disabled(store.log.active != nil)
+                    .accessibilityIdentifier("trainingDays")
                     StrengthProfileLink()
                     NavigationLink {
                         PreferencesView { dismiss() }
                     } label: {
-                        Label("Exercise preferences", systemImage: "hand.thumbsup")
+                        HStack(spacing: 11) {
+                            Image(systemName: "hand.thumbsup")
+                                .foregroundStyle(Brand.accent)
+                                .accessibilityHidden(true)
+                            Text("Exercise preferences")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44)
                     }
                     Picker("Training goal", selection: Binding(
                         get: { store.log.effectiveGoal },
@@ -52,6 +70,11 @@ struct SettingsView: View {
                         }
                     }
                     .accessibilityIdentifier("variabilityPicker")
+                    Toggle("Start with shown weights", isOn: Binding(
+                        get: { store.log.startWithSuggestions == true },
+                        set: { value in store.save { $0.startWithSuggestions = value } }
+                    ))
+                    .accessibilityIdentifier("startWithSuggestions")
                 } header: {
                     Text("Training").foregroundStyle(Brand.secondary)
                 } footer: {
@@ -104,7 +127,7 @@ struct SettingsView: View {
                 } footer: {
                     Text(store.log.active != nil
                          ? "Finish your active workout before importing. CSV exports include local sets only."
-                         : "Exports exclude Apple Health imports. Importing previews counts before replacing your log.")
+                         : "Exports exclude Health workouts and their private reviews.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -138,7 +161,7 @@ struct SettingsView: View {
                 .accessibilityIdentifier("confirmResetAllData")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This erases all local workouts, gyms, routines and settings on this iPhone. Export your log first if you want a backup.")
+                Text("This erases local workouts, reviews, gyms, routines and settings. A log export excludes your private reviews of Health workouts. Apple Health stays unchanged.")
             }
             .formSurface()
             .navigationTitle("Training settings")
@@ -216,7 +239,7 @@ private struct ImportPreviewSheet: View {
                 } header: {
                     Text("Backup summary").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text("Importing replaces your current local log. Export a backup first if you want to keep your current data. Apple Health sync resets to off after import so you can opt in explicitly on this iPhone.")
+                    Text("Importing replaces your current local log. Export a backup first if you want to keep your current data. Import clears private reviews of Apple Health workouts and turns off Health access in Hearth Fit.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

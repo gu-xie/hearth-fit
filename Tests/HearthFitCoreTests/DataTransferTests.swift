@@ -34,7 +34,7 @@ import Testing
         sex: nil,
         references: [.benchPress: StrengthReference(load: 135, unit: .lb, reps: 5)]
     )
-    source.health = HealthSettings(importWorkouts: true, saveWorkouts: true, useForRecovery: false)
+    source.health = HealthSettings(importWorkouts: true, useForRecovery: false, includeMetrics: true)
 
     // Completed LB session with warm-up + working sets + RIR + nil RIR
     let base = Date(timeIntervalSince1970: 1_760_000_000)
@@ -275,33 +275,25 @@ import Testing
 @MainActor
 private final class ImportTestHealthClient: WorkoutHealthClient {
     var available = true
-    var canWrite = true
     var earliestReadDate: Date?
     var samples: [HealthWorkout] = []
-    var writes: [StrengthWorkout] = []
+    var requests: [Bool] = []
     var onAuthorize: (() async -> Void)?
     var onWorkouts: (() async -> Void)?
-    var onSave: (() async -> Void)?
 
-    func authorize(read: Bool, write: Bool) async throws {
+    func authorize(includeMetrics: Bool) async throws {
         if let onAuthorize {
             self.onAuthorize = nil
             await onAuthorize()
         }
     }
-    func workouts() async throws -> [HealthWorkout] {
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
+        requests.append(includeMetrics)
         if let onWorkouts {
             self.onWorkouts = nil
             await onWorkouts()
         }
         return samples
-    }
-    func save(_ workout: StrengthWorkout) async throws {
-        writes.append(workout)
-        if let onSave {
-            self.onSave = nil
-            await onSave()
-        }
     }
 }
 
@@ -498,13 +490,12 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
     // Existing disk file untouched after all rejections
     #expect(try Data(contentsOf: existingURL) == diskBefore)
 
-    // H3: Backup with health.saveWorkouts = true + pending workout imports with health == nil and triggers 0 writes
+    // A restored log cannot opt this device into Health reads.
     var healthBackup = baseline
     try healthBackup.begin(validPlan, at: Date.now.addingTimeInterval(-600))
     try healthBackup.record(try #require(healthBackup.active?.next), load: 0, reps: 10, effort: 2, at: Date.now.addingTimeInterval(-540))
-    healthBackup.health = HealthSettings(importWorkouts: true, saveWorkouts: true, useForRecovery: true)
+    healthBackup.health = HealthSettings(importWorkouts: true, useForRecovery: true, includeMetrics: true)
     try healthBackup.end(at: Date.now.addingTimeInterval(-300))
-    #expect(healthBackup.health?.pending.count == 1)
 
     let h3Client = ImportTestHealthClient()
     let h3Store = WorkoutStore(file: LocalLog(url: dir.appending(path: "h3.json")), healthClient: h3Client)
@@ -512,7 +503,7 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
     #expect(h3Store.applyImport(h3Preview))
     #expect(h3Store.log.health == nil)
     await h3Store.health.refresh(in: h3Store)
-    #expect(h3Client.writes.isEmpty)
+    #expect(h3Client.requests.isEmpty)
 
     // H1: In-flight Health refresh started BEFORE applyImport cannot repopulate workouts after replacement
     let h1Client = ImportTestHealthClient()
@@ -539,7 +530,7 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
     await h1Store.health.refresh(in: h1Store)
     #expect(h1Store.log.health == nil)
     #expect(h1Store.health.workouts.isEmpty)
-    #expect(h1Client.writes.isEmpty)
+    #expect(h1Client.requests == [false, false])
 
     // M1: Failed-write rollback on applyImport with a healthy loaded store (read-only parent dir)
     let roDir = dir.appending(path: "readonly")
@@ -562,7 +553,7 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
         try LogImportPreview.inspect(try JSONEncoder().encode(futureLog))
     }
 
-    // H1: In-flight HealthSync.set(.both, enabled: true) during applyImport does NOT enable Health or populate workouts
+    // H1: In-flight HealthSync.set(.read, enabled: true) during applyImport does NOT enable Health or populate workouts
     let authClient = ImportTestHealthClient()
     authClient.samples = h1Client.samples
     let authStore = WorkoutStore(file: LocalLog(url: dir.appending(path: "h1-auth.json")), healthClient: authClient)
@@ -570,27 +561,20 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
     authClient.onAuthorize = {
         _ = authStore.applyImport(cleanPreview)
     }
-    await authStore.health.set(.both, enabled: true, in: authStore)
+    await authStore.health.set(.read, enabled: true, in: authStore)
     #expect(authStore.log.health == nil)
     #expect(authStore.health.workouts.isEmpty)
 
-    // H1: In-flight writePending completion during applyImport does NOT mutate replacement log's health
-    let saveClient = ImportTestHealthClient()
-    let saveStore = WorkoutStore(file: LocalLog(url: dir.appending(path: "h1-save.json")), healthClient: saveClient)
-    #expect(saveStore.choose(gym))
-    await saveStore.health.set(.write, enabled: true, in: saveStore)
-    let tSave = Date.now.addingTimeInterval(-120)
-    #expect(saveStore.save { try $0.begin(validPlan, at: tSave) })
-    let savePos = try #require(saveStore.log.active?.next)
-    #expect(saveStore.save {
-        try $0.record(savePos, load: 0, reps: 10, effort: 2, at: tSave.addingTimeInterval(30))
-        try $0.end(at: tSave.addingTimeInterval(60))
-    })
-    #expect(saveStore.log.health?.pending.count == 1)
-    saveClient.onSave = {
-        _ = saveStore.applyImport(cleanPreview)
-    }
-    await saveStore.health.refresh(in: saveStore)
-    #expect(saveStore.log.health == nil)
-    #expect(saveStore.log.history.isEmpty)
+    // An in-flight metrics request cannot repopulate a replacement log.
+    let metricsClient = ImportTestHealthClient()
+    metricsClient.samples = h1Client.samples
+    let metricsStore = WorkoutStore(file: LocalLog(url: dir.appending(path: "h1-metrics.json")), healthClient: metricsClient)
+    #expect(metricsStore.choose(gym))
+    await metricsStore.health.set(.read, enabled: true, in: metricsStore)
+    metricsClient.onWorkouts = { _ = metricsStore.applyImport(cleanPreview) }
+    await metricsStore.health.set(.metrics, enabled: true, in: metricsStore)
+    #expect(metricsClient.requests == [false, true])
+    #expect(metricsStore.log.health == nil)
+    #expect(metricsStore.health.workouts.isEmpty)
+    #expect(metricsStore.log.history.isEmpty)
 }

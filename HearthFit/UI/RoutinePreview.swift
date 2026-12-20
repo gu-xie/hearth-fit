@@ -21,11 +21,21 @@ extension MovementRoutine.Item {
     }
 }
 
+extension WorkoutPlan {
+    /// A superset partner's warm-ups may precede the first lift's work sets.
+    var firstGuidedLift: Exercise? {
+        guard let first = orderedSetSlots().first else { return nil }
+        return lifts[first.lift].exercise
+    }
+}
+
 struct RoutinePreview: View {
     let routine: MovementRoutine
     private let initialTime: Double
     private let initialHalfSpeed: Bool
     private let initialPlaying: Bool?
+    private let firstLift: Exercise
+    private let onStart: (() -> Void)?
     private let onClose: ((MovementPlaybackState) -> Void)?
     @State private var player = MovementPlayer()
     @State private var index: Int
@@ -42,15 +52,23 @@ struct RoutinePreview: View {
     init(
         routine: MovementRoutine,
         initialPlayback: MovementPlaybackState? = nil,
+        firstLift: Exercise? = nil,
+        onStart: (() -> Void)? = nil,
         onClose: ((MovementPlaybackState) -> Void)? = nil
     ) {
         self.routine = routine
+        self.firstLift = firstLift ?? routine.items[0].id
         self.onClose = onClose
-        let matching = initialPlayback?.exercise == routine.items[routine.startIndex].id ? initialPlayback : nil
+        self.onStart = onStart
+        // A focused demo takes precedence. Otherwise begin a guided preview
+        // on the exercise the lifter will actually perform first.
+        let opening = firstLift.flatMap { first in routine.items.firstIndex { $0.id == first } }
+        let initialIndex = routine.focusOne ? routine.startIndex : (opening ?? routine.startIndex)
+        let matching = initialPlayback?.exercise == routine.items[initialIndex].id ? initialPlayback : nil
         initialTime = matching?.seconds ?? 0
         initialHalfSpeed = matching?.halfSpeed ?? false
         initialPlaying = matching?.playing
-        _index = State(initialValue: routine.startIndex)
+        _index = State(initialValue: initialIndex)
         _alternate = State(initialValue: matching?.angle == 1)
         _replay = State(initialValue: routine.focusOne)
     }
@@ -93,6 +111,9 @@ struct RoutinePreview: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            if let onStart {
+                startBar(onStart)
+            }
         }
         .pageSurface()
         .onAppear {
@@ -114,6 +135,32 @@ struct RoutinePreview: View {
             guard status != nil else { return }
             try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { status = nil }
+        }
+    }
+
+    private func startBar(_ start: @escaping () -> Void) -> some View {
+        ActionBar {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Start with")
+                    .font(.caption)
+                    .foregroundStyle(Brand.secondary)
+                Text(firstLift.title)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("previewFirstLift")
+            }
+        } action: {
+            Button {
+                guard !reportedClose else { return }
+                player.setPlaying(false)
+                start()
+                reportClose()
+                dismiss()
+            } label: {
+                Text("Start workout")
+            }
+            .accessibilityIdentifier("previewStart")
+            .accessibilityHint("Start the workout with \(firstLift.title)")
         }
     }
 
@@ -333,15 +380,33 @@ struct RoutinePreview: View {
             type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            HStack(spacing: 8) {
-                Plate(cut: 2).fill(item.tint).frame(width: 5, height: 13)
-                IndexLabel(item.id.muscle.rawValue, tint: item.tint)
+        return VStack(alignment: .leading, spacing: 4) {
+            layout {
+                HStack(spacing: 8) {
+                    Plate(cut: 2).fill(item.tint).frame(width: 5, height: 13)
+                    IndexLabel(item.id.muscle.rawValue, tint: item.tint)
+                }
+                Text(item.prescription)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Brand.secondary)
+                    .accessibilityIdentifier("previewSets")
             }
-            Text(item.prescription)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Brand.secondary)
-                .accessibilityIdentifier("previewSets")
+            if let unit = item.unit, let targets = item.targets, let first = targets.first,
+               targets.contains(where: { $0.load > 0 }) {
+                let top = targets.filter { !$0.isWarmup }.map(\.load).max() ?? 0
+                let start = first.isWarmup ? "Warm up" : "Start"
+                let each = item.id.perHand ? " each" : ""
+                let weight = item.id.loadDisplay(first.load, unit: unit)
+                let heaviest = top > first.load ? " · Top \(item.id.loadDisplay(top, unit: unit))\(each)" : ""
+                Text("\(start) · \(weight)\(each) × \(first.reps)\(heaviest)")
+                    .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("previewLoad")
+            } else if item.unit != nil, item.targets == nil {
+                Text("Choose a weight before starting.")
+                    .font(.footnote).foregroundStyle(Brand.caution)
+                    .accessibilityIdentifier("previewNeedsWeight")
+            }
         }
     }
 

@@ -3,10 +3,11 @@ import SwiftUI
 struct GymEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
     let gym: Gym
+    var onUse: ((Gym) -> Void)?
 
     var body: some View {
         NavigationStack {
-            EditGymView(gym: gym)
+            EditGymView(gym: gym, onUse: onUse)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { dismiss() }
@@ -22,6 +23,7 @@ struct EditGymView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var type
     @State var gym: Gym
+    var onUse: ((Gym) -> Void)?
     @State private var editing: Equipment?
     @State private var otherUnits: Gym?
     @FocusState private var naming: Bool
@@ -59,7 +61,7 @@ struct EditGymView: View {
                       note: "Choose both cables for an adjustable pulley with a straight bar.")
                 group("Upper body machines", items: [.chestPressMachine, .latPulldownMachine, .rowMachine])
                 group("Lower body machines", items: [.legPressMachine, .legExtensionMachine, .legCurlMachine])
-                Text("Saving selects this gym. Your past workouts keep their equipment and weights.")
+                Text(onUse == nil ? "Saving selects this gym. Your past workouts keep their equipment and weights." : "You can keep adjusting this gym until you finish setup.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
             }
             .padding(18)
@@ -72,9 +74,12 @@ struct EditGymView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
+                Button(onUse == nil ? "Save" : "Use gym") {
                     gym.name = gym.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if store.choose(gym) { dismiss() }
+                    if let onUse {
+                        onUse(gym)
+                        dismiss()
+                    } else if store.choose(gym) { dismiss() }
                 }
                 .disabled(!gym.isValid)
                 .accessibilityIdentifier("saveGym")

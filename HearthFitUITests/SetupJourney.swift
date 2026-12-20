@@ -1,0 +1,42 @@
+import XCTest
+
+/// Use the real setup UI in every journey. Tests of the separate review sheet
+/// explicitly opt into it. New installations can start with the displayed weights.
+@MainActor
+extension XCUIApplication {
+    func openGymChoices(days: Int = 1) {
+        let next = buttons["setup.next"]
+        XCTAssertTrue(next.exists || next.waitForExistence(timeout: 8))
+        if days != 1 { buttons["setup.days.\(days)"].tap() }
+        next.tap()
+        let custom = buttons["setup.custom"]
+        XCTAssertTrue(custom.exists || custom.waitForExistence(timeout: 6))
+    }
+
+    func finishSetupFromGym(requireReview: Bool = true) {
+        let next = buttons["setup.next"]
+        XCTAssertTrue(next.exists || next.waitForExistence(timeout: 6))
+        next.tap()
+        let bench = textFields["setup.weight.benchPress"]
+        XCTAssertTrue(bench.exists || bench.waitForExistence(timeout: 5))
+        next.tap()
+        if requireReview {
+            let toggle = switches["setup.quickStart"]
+            if toggle.exists && toggle.value as? String == "1" {
+                let nested = toggle.switches.firstMatch
+                (nested.exists ? nested : toggle).tap()
+            }
+        }
+        next.tap()
+        let settings = buttons["settings"]
+        XCTAssertTrue(settings.exists || settings.waitForExistence(timeout: 8))
+    }
+
+    func finishSetup(_ name: String, days: Int = 1, requireReview: Bool = true) {
+        openGymChoices(days: days)
+        let gym = buttons["setup.\(name)"]
+        XCTAssertTrue(gym.exists || gym.waitForExistence(timeout: 6))
+        if !gym.isSelected { gym.tap() }
+        finishSetupFromGym(requireReview: requireReview)
+    }
+}

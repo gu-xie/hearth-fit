@@ -4,8 +4,7 @@ struct JournalView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.calendar) private var calendar
-    @State private var inspecting: TrainingSession?
-    @State private var imported: HealthWorkout?
+    @State private var selection: JournalSelection?
     @State private var period = TrainingJourney.Period.all
     @State private var searching = false
     @State private var query = ""
@@ -40,7 +39,7 @@ struct JournalView: View {
                 }
             }
             if searching {
-                TextField("Exercise, gym, activity or source", text: $query)
+                TextField("Exercise, gym, muscle or notes", text: $query)
                     .focused($focused).font(.subheadline)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .submitLabel(.search).textFieldStyle(.roundedBorder)
@@ -79,7 +78,7 @@ struct JournalView: View {
                         Text("No workouts logged on this day.")
                             .font(.subheadline).foregroundStyle(Brand.secondary)
                     } else {
-                        rows(filteredEntries)
+                        rows(filteredEntries, linked: journey.linked)
                     }
                     if !searching {
                         let periodSessions = journey.entries.compactMap { entry -> TrainingSession? in
@@ -108,14 +107,8 @@ struct JournalView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.health.refresh(in: store) }
-        .sheet(item: $inspecting) { session in
-            SessionDetail(session: session, onReplay: onReplay)
-        }
-        .sheet(item: $imported) { workout in
-            HealthWorkoutDetail(workout: workout)
-        }
-        .onChange(of: store.health.workouts) {
-            if let imported { self.imported = store.health.workouts.first { $0.id == imported.id } }
+        .sheet(item: $selection) { target in
+            JournalDetail(target: target, onReplay: onReplay)
         }
         .onChange(of: hasHistory) { _, present in
             if !present {
@@ -129,7 +122,7 @@ struct JournalView: View {
         }
     }
 
-    private func rows(_ history: [JournalWorkout]) -> some View {
+    private func rows(_ history: [JournalWorkout], linked: [UUID: HealthWorkout]) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(history.enumerated()), id: \.element.id) { index, entry in
                 if index == 0 || !calendar.isDate(history[index - 1].start, equalTo: entry.start, toGranularity: .month) {
@@ -140,15 +133,45 @@ struct JournalView: View {
                 }
                 switch entry {
                 case .local(let session):
-                    Button { inspecting = session } label: { JournalEntry(session: session) }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("history.\(index)")
+                    Button { selection = .session(session.id) } label: {
+                        JournalEntry(session: session, linked: linked[session.id])
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("history.\(index)")
                 case .imported(let workout):
-                    Button { imported = workout } label: { HealthJournalEntry(workout: workout) }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("healthHistory.\(index)")
+                    Button { selection = .imported(workout.id) } label: {
+                        HealthJournalEntry(workout: workout)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthHistory.\(index)")
                 }
                 Rule()
+            }
+        }
+    }
+}
+
+/// Resolve the selected ID against the latest snapshot so a Health refresh
+/// changes or removes the open detail along with its row.
+private struct JournalDetail: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let target: JournalSelection
+    let onReplay: () -> Void
+
+    var body: some View {
+        switch target {
+        case .session(let id):
+            if let session = store.log.history.first(where: { $0.id == id }) {
+                SessionDetail(session: session, linked: store.healthMatches.linked[id], onReplay: onReplay)
+            } else {
+                Color.clear.onAppear { dismiss() }
+            }
+        case .imported(let id):
+            if let workout = store.health.workouts.first(where: { $0.id == id }) {
+                HealthWorkoutDetail(workout: workout)
+            } else {
+                Color.clear.onAppear { dismiss() }
             }
         }
     }
@@ -378,8 +401,13 @@ private struct HealthJournalEntry: View {
                 }
                 Text([duration(workout.duration), workout.distanceLabel, workout.energyLabel].compactMap { $0 }
                     .joined(separator: " · ")).font(.footnote).foregroundStyle(Brand.secondary)
-                Label("Apple Health · \(workout.source)", systemImage: "heart.fill")
-                    .foregroundStyle(Brand.success).font(.caption.weight(.medium))
+                if let review = workout.review {
+                    ReviewSummary(review: review, compact: true)
+                } else if workout.activity == .strength {
+                    Label("Add focus and soreness", systemImage: "square.and.pencil")
+                        .font(.footnote.weight(.medium)).foregroundStyle(Brand.accent)
+                }
+                HealthSourceLabel(workout: workout)
             }
         }
         .multilineTextAlignment(.leading).padding(.vertical, 14)
@@ -401,42 +429,105 @@ private extension HealthWorkout {
         guard let kcal = kilocalories, kcal.isFinite, kcal > 0 else { return nil }
         return kcal.formatted(.number.precision(.fractionLength(0))) + " kcal"
     }
+
+    var averageLabel: String? { heartRateLabel(averageHeartRate) }
+    var maximumLabel: String? { heartRateLabel(maximumHeartRate) }
+
+    private func heartRateLabel(_ value: Double?) -> String? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value.formatted(.number.precision(.fractionLength(0))) + " bpm"
+    }
+
+    var effortLabel: String? {
+        guard let effortScore, (1...10).contains(effortScore) else { return nil }
+        return effortScore.formatted(.number.precision(.fractionLength(0...1))) + "/10"
+    }
 }
 
-struct HealthWorkoutDetail: View {
+private struct HealthSourceLabel: View {
+    let workout: HealthWorkout
+
+    var body: some View {
+        let source = ["Apple Health", workout.source, workout.averageLabel.map { "\($0) avg" }]
+            .compactMap { $0 }.joined(separator: " · ")
+        Label(source, systemImage: "heart.fill")
+            .foregroundStyle(Brand.success).font(.caption.weight(.medium))
+    }
+}
+
+private struct HealthWorkoutFacts: View {
+    let workout: HealthWorkout
+    var linked = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Apple Health", systemImage: "heart.fill")
+                .font(.headline).foregroundStyle(Brand.success)
+            if linked {
+                Text("This strength workout overlaps your logged sets. It counts once in Journal and recovery.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+            }
+            field("Recorded by", workout.source, id: "healthSource")
+            field("Started", workout.startedAt.formatted(date: .abbreviated, time: .shortened), id: "healthStartedDate")
+            field("Ended", workout.endedAt.formatted(date: .abbreviated, time: .shortened), id: "healthEndedDate")
+            field("Active time", duration(workout.duration), id: "healthDuration")
+            if let distance = workout.distanceLabel { field("Distance", distance, id: "healthDistance") }
+            if let energy = workout.energyLabel { field("Active energy", energy, id: "healthEnergy") }
+            if let average = workout.averageLabel { field("Average heart rate", average, id: "healthAverageHR") }
+            if let maximum = workout.maximumLabel { field("Peak heart rate", maximum, id: "healthMaximumHR") }
+            if let score = workout.effortLabel { field("Effort from Health", score, id: "healthEffort") }
+        }
+        .panel()
+    }
+
+    private func field(_ name: String, _ value: String, id: String) -> some View {
+        LabeledContent(name, value: value)
+            .font(.subheadline).monospacedDigit()
+            .accessibilityIdentifier(id)
+            .accessibilityValue(value)
+    }
+}
+
+private struct HealthWorkoutDetail: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let workout: HealthWorkout
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Apple Health") {
-                    LabeledContent("Recorded by", value: workout.source)
-                        .accessibilityIdentifier("healthSource")
-                        .accessibilityValue(workout.source)
-                    LabeledContent("Started", value: workout.startedAt.formatted(date: .abbreviated, time: .shortened))
-                        .accessibilityIdentifier("healthStartedDate")
-                        .accessibilityValue(workout.startedAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Ended", value: workout.endedAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Active time", value: duration(workout.duration))
-                    if let distance = workout.distanceLabel { LabeledContent("Distance", value: distance) }
-                    if let energy = workout.energyLabel { LabeledContent("Active energy", value: energy) }
+            TrainingPage {
+                WorkoutReviewView(target: .imported(workout.id), review: workout.review,
+                                  defaultMuscles: workout.activity.muscles)
+                HealthWorkoutFacts(workout: workout)
+                if store.log.health?.useForRecovery == true {
+                    recovery
                 }
-                if store.log.health?.useForRecovery == true, !workout.activity.muscles.isEmpty {
-                    Section("Recovery estimate") {
-                        Text(workout.activity.muscles.map(\.rawValue).joined(separator: " · "))
-                        Text("This activity contributes to the training estimate for up to 48 hours.")
-                            .font(.footnote).foregroundStyle(Brand.secondary)
-                    }
-                }
-                Text("To change or delete this workout, open Apple Health or the app that recorded it.")
+                Text("The original workout stays in Apple Health. To change it, open Health or the recording app.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
             }
-            .formSurface()
             .navigationTitle(workout.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+
+    @ViewBuilder
+    private var recovery: some View {
+        let affected = workout.muscles.filter { workout.review?.feelings[$0] != .fine }
+        if !affected.isEmpty {
+            SectionHeading("Recovery estimate")
+            Text(affected.map(\.rawValue).joined(separator: " · "))
+                .font(.subheadline.weight(.medium))
+            Text(WorkoutReview.remaining(since: workout.endedAt, at: .now) > 0
+                 ? "This workout affects the training estimate for up to 48 hours."
+                 : "More than 48 hours have passed. This workout’s effect on recovery has ended.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+        } else if workout.muscles.isEmpty && workout.activity == .strength {
+            Text("Choose a split or muscles in your review to include this workout in your recovery estimate.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+        } else if !workout.muscles.isEmpty {
+            Text("You marked every muscle fine. This workout adds no fatigue to your recovery estimate.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
         }
     }
 }
@@ -444,6 +535,7 @@ struct HealthWorkoutDetail: View {
 private struct JournalEntry: View {
     @Environment(\.dynamicTypeSize) private var type
     let session: TrainingSession
+    let linked: HealthWorkout?
 
     var body: some View {
         let count = session.workingSets.count
@@ -460,6 +552,10 @@ private struct JournalEntry: View {
                 }
                 Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(count) \(count == 1 ? "work set" : "work sets")")
                     .font(.footnote).foregroundStyle(Brand.secondary)
+                if let review = session.review ?? linked?.review {
+                    ReviewSummary(review: review, compact: true)
+                }
+                if let linked { HealthSourceLabel(workout: linked) }
                 SessionTrace(session: session).padding(.vertical, 3)
                 let lifts = session.plan.lifts.filter { lift in session.completed.contains { $0.exercise == lift.exercise } }
                 Text(lifts.map(\.exercise.title).joined(separator: " · "))
@@ -479,6 +575,7 @@ private struct SessionDetail: View {
     @State private var preview: MovementRoutine?
     @State private var savingRoutine = false
     let session: TrainingSession
+    let linked: HealthWorkout?
     let onReplay: () -> Void
 
     private var performedExercises: [Exercise] {
@@ -494,13 +591,13 @@ private struct SessionDetail: View {
                     .font(.footnote).foregroundStyle(Brand.secondary)
                 Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(session.workingSets.count) \(session.workingSets.count == 1 ? "work set" : "work sets")")
                     .font(.subheadline.weight(.medium))
-                if store.log.health?.saved.contains(session.id) == true {
-                    Label("Sent to Apple Health", systemImage: "heart.fill")
-                        .foregroundStyle(Brand.accent).font(.footnote.weight(.semibold))
-                        .accessibilityIdentifier("healthDelivered")
-                } else if store.log.health?.pending.contains(session.id) == true {
-                    HealthButton()
+                let trained = performedExercises.map(\.muscle)
+                if let linked, let review = linked.review, session.review == nil {
+                    WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained)
+                } else {
+                    WorkoutReviewView(target: .session(session.id), review: session.review, defaultMuscles: trained)
                 }
+                if let linked { HealthWorkoutFacts(workout: linked, linked: true) }
                 ForEach(session.plan.lifts) { lift in
                     let logged = session.completed.filter { $0.exercise == lift.exercise }
                     if !logged.isEmpty {

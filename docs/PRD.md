@@ -1,6 +1,6 @@
 # Hearth Fit PRD: v1 iPhone Core
 
-December 2026 draft for review. Phase 1 is in progress. The [current build](../README.md#in-the-first-build) lists what works today. This document describes the full v1 goals and acceptance criteria.
+December 2026 draft for review. Phase 1 is in progress. The [current build](../README.md#in-the-app) lists what works today. This document describes the full v1 goals and acceptance criteria.
 
 ## 1. Problem
 
@@ -35,14 +35,14 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Training split and day | Three distinct methods. One tap changes the day within the active method. Switching methods remembers where each left off. | UI test plus state comparison before and after |
 | Heavy compound warm-up | 100% of Heavy Compound exercises that are first of the day or first for a cold muscle group have at least 3 warm-up ramp sets below the working weight, in ascending order | Property test over 1,000 generations |
 | Non-flat loading | Heavy Compound working sets use the assigned loading scheme; for ramp / pyramid and top set + back-off, working-set weights are not all identical | Unit and property tests per scheme |
-| Apple Health write | 100% of completed Hearth Fit strength workouts appear in Apple Health | Device test with Health permissions granted |
-| Apple Health read | 100% of new external workouts in Apple Health appear in the Hearth Fit log after sync, with 0 duplicates of Hearth Fit's own workouts | Device test with seeded Health workouts |
+| Apple recording | Zero HealthKit write requests, saved workouts or retried writes, including on upgrades | Verify the native permission prompt and compare Health before and after a local workout |
+| Apple Health history | Show permitted entries once per Health ID. A clear strength match counts once in Journal and recovery. | Isolated full, limited and denied access checks plus synthetic overlapping workouts |
 | Tab reach | Each of the 4 tabs reachable in 1 tap from any other tab, on standard iPhone and iPhone Duo | UI test |
 | Weekly target accuracy | Displayed completed, target, and remaining sets match fixture logs exactly | Unit tests on fixtures |
 | Cardio affects recovery | A seeded run in Apple Health lowers leg recovery versus the same history without the run | Fixture test |
 | Data loss on crash | 0 logged sets lost after force-quit or crash mid-workout, across 20 trials | Manual and automated kill test |
 | Offline | 100% of v1 features except syncing itself work in airplane mode or signed out of iCloud; queued changes sync after reconnecting | Manual checklist in airplane mode and signed out of iCloud |
-| Export round trip | Export then import restores 100% of workouts, sets, routines, profiles, and preferences | Automated round-trip test comparing record counts and field values |
+| Export round trip | Restore local workouts, sets, local reviews, routines, profiles and preferences. Exclude Health records and private imported reviews. | Automated record and field comparison |
 | Recovery accuracy vs spec | Recovery values match the documented formula for all fixture histories | Unit tests on fixtures |
 | Owner adoption | Owner logs every workout in Hearth Fit for 4 consecutive weeks and does not renew another workout subscription | Owner report after 4 weeks of dogfooding |
 
@@ -50,26 +50,26 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 
 1. **Equipment profiles:** multiple named profiles, starter templates, granular inventory, per-equipment increments and maximums, bar and plate setup, lb/kg.
 2. **Workout generation:** on-demand workout from profile, recovery, goal, split, duration, and history; regenerate and per-exercise reroll; variability control; "why this" explanation.
-   - **Training methods.** Choose Full body, Push / Pull / Legs or Upper / Lower at setup or later. Today shows the days of that method. One-off Light day and Fresh muscles are separate choices. The next day in each method persists independently.
+   - **Training methods.** Ask for the goal, days per week and duration. Assign Full body for 1 day, Upper / Lower for 2 and Push / Pull / Legs for 3–7. Keep a next day for each method across weeks. Allow manual changes and one-off Light day or Fresh muscles sessions.
    - **Duration.** Target five to six exercises at 30 minutes and about eight at 45 minutes, centered on three working sets per exercise. Reserve time for a barbell ramp. Show how work, warm-ups, rest and setup add up.
-   - **Starting weights.** Prefer logged work and familiar sets over estimates. An optional local profile can adjust first-time estimates using lifting experience, age range and sex. The user reviews every new suggestion. See [training rules](TRAINING.md).
-3. **Sticky routines and exercises:** save routines with three reload modes (weight-update mode keeps varied reps); pin exercises; lock exercises within a generated workout.
+   - **Starting weights.** Ask for optional comfortable bench press, back squat and deadlift sets with weight, unit and reps. Prefer logged work, then familiar sets, related lifts and starter estimates. Show the source. Let the lifter start with displayed weights or review them separately. Missing weights always require a choice. See [training rules](TRAINING.md).
+3. **Saved routines and exercises.** Keep the three reload modes, including varied reps in Update weights. Allow pins, equipment-aware swaps and review of changes. Start a ready adaptation from its preview or load it into Today for editing. Preserve the original.
    - **Exercise preferences.** A thumb up requests more of a lift. A thumb down requests less. Tap again for neutral. Keep Exclude separate. Support an optional note and a searchable manager. Exclusions apply to plans and swaps. Store feedback on device with private iCloud sync planned for v1.
 4. **iPhone Duo:** first-class layouts for iPhone Duo postures.
-5. **Recovery:** per-muscle recovery percentage with primary and secondary weighting, front and back body map, manual override, recovery-aware muscle selection that avoids consecutive-day repeats unless the split requires them. Cardio and other workouts imported from Apple Health reduce recovery for the muscles they use and add systemic fatigue.
+5. **Recovery.** Show per-muscle estimates on a front and back body map. Use recent work, effort and individual soreness responses. Offer manual overrides. Users can exclude imported activity from recovery while keeping it in Journal.
 6. **Logging:** fast set logging, set types, optional RIR/RPE, previous values inline, auto rest timer with Live Activity and Dynamic Island, haptics, supersets, reorder/add/remove, crash-safe persistence, full offline use.
 7. **Progression:** targets from history and effort, increment-aware progression, rep ranges, plate calculator, PRs, estimated 1RM.
    - **Differentiator: heavy compound warm-ups and loading schemes.** Every exercise has a tier: Heavy Compound (squat, deadlift, bench press, overhead press, barbell row), Secondary Compound, or Isolation / Accessory. Heavy Compounds automatically get structured warm-up ramp sets (empty bar or lightest load, about 40%, about 60%, about 80%, reps decreasing as weight rises), always when the lift is first of the day or first for a cold muscle group. Working sets follow a loading scheme: straight, ramp / pyramid, top set + back-off, or double progression, chosen by tier and goal, overridable per exercise. Ramp weights respect profile increments.
 8. **Library.** Built-in exercises include primary muscles, equipment, movement patterns, timed text cues and offline animated demonstrations. Custom exercises can supply their own details.
 9. **Analytics:** history calendar, weekly sets per muscle, per-exercise strength trend, consistency.
 10. **Data ownership:** on-device database, no account, full JSON export and import, CSV export.
-11. **Two-way Apple Health sync:** write completed strength workouts to Apple Health; read cardio and other workouts from Apple Health into the training log and recovery model. Strength-first: no generated cardio.
+11. **Read-only Apple Health.** Show an optional reminder to track with Apple Fitness. Import permitted history and separately request optional heart rate, active energy and effort. Match overlapping strength workouts to local sessions. Keep imports and private imported reviews out of exports. See [Apple Health](APPLE_HEALTH.md).
 12. **Private iCloud sync (v1):** CloudKit private database syncs workouts, logged sets, equipment profiles, routines, and exercise preferences across the user's own Apple devices. Local-first: every change is written on device first and synced later. Works fully offline, signed out of iCloud, or in airplane mode.
 13. **Training journal.** Four native tabs keep the same names and order on iPhone and iPhone Duo. Use the extra width for the plan or set diagram beside the controls. See [CAPABILITIES.md](CAPABILITIES.md) section 8.
    - **Today** puts gym, time and split above a numbered list. Pin lifts, mix the rest, and inspect the weight and reps of any set. Keep the next action within reach. Group supersets by round.
    - **Week** shows a seven-day grid of working sets for Push, Pull and Legs. Tap a day for the lifts behind its counts. Show each group’s progress and what remains.
-   - **Muscles** pairs front and back illustrations with the time and estimated recovery for each muscle. Show the underlying sessions on demand. Strength scores and trends by region, benchmark lift estimates and body composition from Apple Health belong in deeper views.
-   - **Journal** makes completed sessions searchable. Give each row a miniature record of actual sets and a way to reuse its lifts in the current gym. Include weekly consistency, a calendar and imported activities from Apple Health in the full release.
+   - **Muscles** pairs front and back illustrations with the time and estimated recovery for each muscle. Show the underlying sessions on demand. Strength scores, regional trends and benchmark lift estimates belong in deeper views.
+   - **Journal** combines searchable local sessions and imported activities in a calendar and timeline. Allow reviews with a split or custom muscles, effort, soreness and notes. Reuse recorded local lifts at the current gym.
 14. **Set entry and exercise detail.** Adjust weight and reps inline. Show how much to add or remove on each side of the bar based on the last recorded set. Keep the rest clock beside the action. Offer history, an equipment-aware replacement, preferences and an optional note on the exercise sheet. Explain changes from the last session with local training facts and save feedback on device. Support added weight for bodyweight movements.
 
 ## 5. Non-goals for v1
@@ -95,14 +95,13 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | On-device database (for example SwiftData or SQLite) | Local storage | Yes; choice is engineering's |
 | Exercise dataset | Library seed | Yes; license must allow AGPL-3.0 distribution, to be checked before use |
 | Apple Developer Program | Device builds, TestFlight, Live Activities on device | Yes |
-| HealthKit | Write strength workouts; read external workouts (cardio and other) | Yes |
+| HealthKit | Read shared workouts and optional workout metrics | Yes |
 | HealthKit | Body metrics, sleep, HRV, resting heart rate | P2 |
 | watchOS | Watch app | P2 |
 | CloudKit (private database) | Private iCloud sync | Yes |
-
 | User-supplied model endpoint and key | Optional coaching | P3 |
 
-No Hearth-run server exists in any phase.
+The iPhone app has no Hearth-run training service. The [public website](https://hearthfit.app/) serves product information independently.
 
 ## 6a. Architecture (locked): purely iOS, zero server
 
@@ -111,7 +110,7 @@ Decided by the owner. Hearth Fit is purely iOS, native Apple only.
 - **Data home:** local-first on-device database (SQLite or SwiftData).
 - **Sync:** private iCloud (CloudKit) in the user's own account for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in iCloud.
 - **No Hearth server, no accounts, no web app, zero external data retention.**
-- **Export:** full open JSON and CSV export and import.
+- **Data portability.** Open JSON backup and restore for local training data, plus one CSV row per local set. Imported Health records, metrics and reviews remain excluded.
 - **Optional own-key coaching (Phase 3):** calls the user's chosen model endpoint directly from the device. No middleman server.
 - **Devices:** iPhone with first-class iPhone Duo support. Apple Watch in Phase 2.
 
@@ -135,8 +134,8 @@ v1 ships through **TestFlight**.
 | Same workout logged on two devices offline | Duplicate workouts after sync | Workouts carry stable IDs; duplicates are detected by ID, not merged by time |
 | Unsafe changes from optional coaching (P3) | Dangerous weight jumps | Advisory only; confirmation required; same equipment and increment validation as the engine; cap increase per session |
 | Exercise dataset license | Cannot distribute under AGPL-3.0 | Check license before bundling; otherwise build the library in-house |
-| HealthKit permission denied or partial | Missing imports or writes | App works fully without Health access; show sync status; retry imports when permission is granted |
-| Duplicate workouts from Health | Inflated recovery fatigue and history | Tag workouts Hearth Fit writes; ignore those on read; dedupe external workouts by HealthKit UUID |
+| HealthKit permission denied or partial | Missing history or metrics | Show the shared time range and neutral empty state. Keep local planning and logging available. |
+| Duplicate workouts from Health | Inflated fatigue and training time | Ignore legacy Hearth Fit samples, deduplicate Health IDs and link only clear one-to-one strength matches. |
 | Wrong muscle mapping for imported cardio | Wrong recovery values | Documented activity-to-muscle table; editable; show imported activity's effect on the body map |
 | Exclusion bypass through sticky routine | Hated exercise reappears | Sticky reload checks exclusions and offers a swap |
 | A temporary change advances the wrong split | Save the method independently. Only a logged work set in a standard, saved session advances its cycle. Test warm-ups, discards, replays and method switches. |
@@ -147,27 +146,27 @@ v1 ships through **TestFlight**.
 
 v1 is accepted when all are true:
 
-1. First launch works with no account and no network; user picks or edits a starter equipment profile.
+1. First launch works offline without an account. Choose a goal, days per week and minutes. Edit a gym, enter or skip familiar sets and see the first plan. Replay setup without losing history or saved routines.
 2. User can create at least 3 profiles and switch between them; the generated workout changes to fit the new profile.
 3. Across 1,000 generated workouts on starter and custom profiles, zero exercises require missing equipment, and zero targets are off-increment or above maximum.
 4. Generation finishes in under 1 second on device for 50 consecutive generations.
 5. User can set goal, split, duration, and variability, and each changes the generated workout in the documented direction.
 6. An excluded exercise never appears in generated workouts, regenerations, rerolls, swap suggestions, or sticky routine reloads; a pinned exercise appears whenever its muscles are trained and the profile supports it; a locked exercise survives regenerate.
-7. A saved routine loads in all three modes; the weight-update mode preserves a 12, 10, 8 rep scheme.
+7. A saved routine loads in all three modes. Update weights preserves a 12, 10, 8 rep scheme. The guide and active workout agree on the adapted lifts and loads. Cancel preserves the current draft.
 8. Body map shows per-muscle recovery; editing a muscle's recovery changes the next generated workout's muscle choice and is labeled as manual.
 9. Logging a prescribed set takes 1 tap; completing a set starts the rest timer; the timer appears as a Live Activity.
 10. After force-quit mid-workout, reopening restores the workout with every logged set, in 20 of 20 trials.
 11. All v1 features pass a manual checklist in airplane mode.
-12. JSON export then import restores all data; CSV export has one row per set with date, exercise, set type, weight, unit, reps, and effort.
+12. A JSON round trip restores the local training log and resets Health access in the app. CSV has one row per local set with date, exercise, set type, weight, unit, reps and effort. Neither export contains imported workouts, metrics or private imported reviews.
 13. No analytics or tracking SDK is present; the app makes no network requests in v1 other than Apple Health and system services.
 14. README and docs describe only shipped behavior.
 15. **Exercise preferences:** any exercise can be set to Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend in one tap, with an optional short tag or note. Preferred exercises appear more often than Neutral and Deprioritize less often, measured over 1,000 seeded generations. The preference manager lists every preference with its level and tag or note. v1 does not warn about or filter related movements.
 16. **Split and day selection.** Switch among three methods without losing the next day in any rotation. Saving working sets advances the selected method from the day performed. An abandoned draft, warm-up-only workout, journal replay, Light day or Fresh muscles session preserves the rotation. A Light day uses fewer work sets without heavy barbell lifts.
 17. **Heavy compound warm-ups:** every library exercise has a tier (Heavy Compound, Secondary Compound, Isolation / Accessory). Squat, deadlift, bench press, overhead press, and barbell row are Heavy Compound. When a Heavy Compound is first of the day or first for a cold muscle group, it has at least 3 warm-up ramp sets in ascending weight below the first working set (for example empty bar, about 40%, about 60%, about 80%), rounded to profile increments. A generated 200 lb heavy compound is never prescribed as straight working sets with no ramp.
 18. **Loading schemes:** each exercise's working sets follow its scheme. Ramp / pyramid sets ascend in weight; top set + back-off has one heaviest set followed by lighter sets; double progression adds reps within the range before adding weight. The user can change the scheme per exercise.
-19. **Two-way Apple Health:** with permission granted, each completed Hearth Fit strength workout is written to Apple Health; new cardio and other workouts in Apple Health appear in the Hearth Fit log and reduce recovery for the mapped muscles; Hearth Fit's own workouts are not re-imported. With permission denied, all other features work.
+19. **Apple Health.** Request read access only. Optional metric access is independent of basic workout history. Respect the shared window, show cleared or revoked history after refresh and keep logging usable without permission. The tracking reminder starts no recording and sends no notification.
 20. **iPhone Duo:** every v1 screen is usable on iPhone Duo in its supported postures, with no clipped controls or unreadable layouts, checked on the Duo simulator or device.
-21. **No server:** a network inspection during a full v1 session shows no requests to any Hearth-run server. Data leaves the device only through Apple Health, iCloud, or user-initiated export.
+21. **No workout server.** During a session the app makes no requests to a Hearth-run server. Training records leave the app only through user-initiated export or planned private iCloud sync.
 22. **Private iCloud sync:** with two devices signed into the same iCloud account, a workout with all its sets, an equipment profile, a saved routine, and an exercise preference created or changed on one device appear on the other with identical contents, with 0 lost logged sets and 0 duplicate workouts, across 20 trials.
 23. **Offline and signed out:** signed out of iCloud or in airplane mode, every v1 feature except syncing works; changes made offline sync after reconnecting with 0 lost sets.
 24. **Conflict merge:** when both devices log sets in the same workout while offline, reconnecting keeps every set from both devices, and both devices end with the same data.
@@ -175,13 +174,13 @@ v1 is accepted when all are true:
 26. **Today.** Gym and time changes regenerate within the current method. Pick a day, rate or pin lifts in place and mix without losing pins. Show the estimated minutes and work sets, accounting for warm-ups and rest. Keep the primary action visible during scrolling.
 27. **Explanations.** Identify the split, muscle recovery and preference facts behind a choice. A lift’s progression explains the change and rule applied since the prior session. Identical inputs produce identical text offline. Feedback is saved locally.
 28. **Week.** Count work sets by their local log date, including those in the active session. Show extra sets in the group that earned them. Overall completion is the sum of credits capped at each group’s goal divided by the sum of goals. Tapping a day reveals the exercises behind its counts.
-29. **Journal.** Search by exercise, gym or split. Show duration, activity, targeted muscles, volume and active calories where available. Distinguish imported activities from strength sessions and present both in time order.
+29. **Journal.** Search by lift, gym, source, split, muscle or review note. A unique strength match covering at least 60% of the longer interval counts once. Keep ambiguous matches separate. Classify, rate, edit and clear reviews without rewriting the original workout. Test Fine, Sore, 48-hour decay and independent recovery opt-out.
 30. **Benchmark lifts and strength scores.** Each lift’s estimated 1RM and trend match its history. Overall and Push, Pull and Legs scores from 0 to 100 match the documented formula on fixtures.
 31. **Exercise detail.** The sheet gives direct access to history, preferences, rest settings and eligible replacements. Effort and the next set are editable during a workout.
 32. **Added weight.** A bodyweight exercise logs added weight. Zero displays as bodyweight only. Progression and estimated 1RM use the documented formula.
 33. **Set diagrams.** Inspecting another set leaves the active set unchanged. The first barbell adjustment starts at the gym’s empty bar. Later adjustments use the last actual load on that lift, including edits. The same values are available as text.
 34. **Use again.** Reuse only lifts actually performed. Surface exclusions and unavailable gear before returning to Today. Reuse compatible working weights, ask for missing ones and leave history, defaults and any active workout intact.
-35. **Starting weights.** Confirm that actual working sets outrank profile estimates, that reps and effort affect proposals, and that a gym minimum never forces a suggestion higher. Confirm every suggestion before it becomes a target.
+35. **Starting weights.** Actual work outranks estimates. Match the gym’s units, increments and ceiling. Never force an estimate up to a minimum. Require two qualifying sessions for an increase. High local effort or soreness can hold an increase. Apple metrics never prescribe weights.
 36. **Motion.** Use motion to connect changes in training day, ratings, loading and set completion. With Reduce Motion enabled, provide the same information and actions without those movements.
 37. **Exercise demonstrations.** Preview the actual draft in order or loop one lift from exercise details, training settings or a session. Each built-in exercise has two local camera angles, a synchronized path, and cues for both phases. Support pause, scrubbing, half speed and repeat. Preserve rep position across camera changes. Opening a preview never records progress, changes the draft, or resets the rest deadline. Start paused with Reduce Motion.
 
@@ -190,12 +189,12 @@ v1 is accepted when all are true:
 Marked as assumptions until the owner confirms.
 
 - A1. Confirmed by owner: strength training first; cardio is imported from Apple Health, not generated.
-- A2. Confirmed by owner: two-way Apple Health sync in v1; Apple Watch live logging deferred to Phase 2 / future.
+- A2. The owner chose Apple Fitness for recording and read-only HealthKit access in Hearth Fit, superseding the initial two-way plan. Live logging in a separate Hearth Fit Watch app remains deferred.
 - A3. Locked by owner: purely iOS, on-device storage plus private iCloud sync; no server, no accounts, no web app, zero external data retention.
 - A8. Locked by owner: injury-pattern filtering deferred past v1.
 - A9. Locked by owner: v1 distribution is TestFlight; iPhone Duo support is first class.
 - A10. Strength score formula (Overall and Push / Pull / Legs, 0 to 100) is defined during design from the user's own estimated 1RM history, with no population comparison. Assumption until reviewed.
-- A11. Body composition read from Apple Health moves from P2 to v1 because the Body › Results pattern shows it.
+- A11. Moving body composition from P2 to v1 remains a proposal. The current workout metrics cover heart rate, active energy and Apple effort when shared.
 - A4. Workout engine is deterministic and on device. Optional own-key coaching is P3 and advisory only.
 - A5. License AGPL-3.0, matching Hearth Mail and Hearth Money.
 - A6. Free and open source, no paid tier.

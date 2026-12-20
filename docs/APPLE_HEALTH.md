@@ -1,55 +1,56 @@
 # Apple Health in Hearth Fit
 
-Apple Health integration is completely opt-in. Open **Apple Health** from **Journal** or **Training settings → Your data** to choose what Hearth Fit reads and writes. You can enable workout history import on its own, saving new strength workouts on its own, or both together in either order.
+Record strength training in **Fitness** on iPhone or **Workout** on Apple Watch. Use Hearth Fit for the exercise guide, weights and sets. Hearth Fit only reads from Apple Health. It never starts, stops or saves an Apple workout, even if an earlier build had a pending save.
 
-## What you can turn on
+## Choose what to share
 
-- **Connect both ways** requests read and write access to Workouts in one step when both options are off.
-- **Import workout history** reads workouts from Apple Health into **Journal** as a read-only snapshot. Hearth Fit replaces the snapshot on refresh so deletions, edits, and permission changes stay accurate.
-- **Save new workouts** saves newly finished Hearth Fit sessions that contain at least one logged set to Apple Health as Traditional Strength Training.
-- **Use for recovery** (shown when import is enabled) lets recent imported activity contribute to the **Muscles** recovery estimate. Turning it off removes imported fatigue from Muscles and future unedited drafts while keeping Health workouts visible in Journal.
+Open **Apple Health** at the end of setup, in **Journal** or under **Training settings → Your data**.
 
-When you turn on a second direction later, Hearth Fit requests both selected Workout scopes so Apple Health keeps your earlier authorization.
+- **Remind me to track** shows a prompt before the first logged set and a reminder to end tracking when you finish. It defaults on when Health is available. This is an in-app reminder, with no notification or permission request.
+- **Import workout history** starts off. Turn it on and allow Workouts to see the recording source, times, active duration and distance where available. Return to Hearth Fit, open Journal, pull to refresh or tap the refresh icon in Apple Health settings to update the snapshot.
+- **Workout metrics** is a separate opt-in after import. Shared workouts can include active energy, average and peak heart rate and, on iOS 18 or later, an Apple effort score. Missing values stay blank. Turning metrics off removes these values from view and keeps the workouts.
+- **Use for recovery** defaults on with import. Turn it off to keep Health workouts and their reviews in Journal while excluding them from Muscles and workout planning.
 
-## History window and denied access
+On iOS 27 or later, a recent-history grant shows the earliest shared workout date. Hearth Fit respects each type’s own window. An empty list may mean no matching workouts or no read permission. [HealthKit keeps those cases private](https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data). Check **Health → your profile → Apps and Services → Hearth Fit** to change access. Local training works with access off or unavailable.
 
-iOS lets you limit read access to a recent window (such as 30 days) or share **All Recorded Data**. When Apple Health reports an earliest authorized sample date on iOS 27 and later, Hearth Fit shows that date in Apple Health settings and notes how to expand it in Health.
+## Review a session
 
-If Health access is denied or unavailable on the device:
+In **Journal**, open a workout and tap **Classify & rate**. Choose **Push**, **Pull**, **Legs**, **Upper body**, **Lower body**, **Full body** or **Choose specific muscles**. Optionally rate effort from 1 to 10, select **Auto**, **Fine** or **Sore** for individual muscles and add up to 500 characters of notes. **Show all muscles** lets you mark soreness outside the workout’s focus. Tap **Save**. To revise it, use **Edit workout review**. **Clear review → Save** removes just the review.
 
-- Hearth Fit remains fully usable for planning and local set logging.
-- If saving workouts is denied, **Save new workouts** stays off (or pauses pending writes) and displays a status message in Apple Health settings.
-- Apple Health does not tell apps whether read access was denied or simply has no matching workouts, so an empty result explains where to check permissions in Health.
+For example, mark a recent imported workout **Push**, chest **Sore** and shoulders **Fine**. With recovery enabled, Muscles shows the latest explicit response for each muscle from the past 48 hours. The chest estimate reflects soreness. The shoulders keep any fatigue from other workouts. Search Journal for the split, muscle or a note to find older reviews.
 
-To change permissions later, open **Health**, tap your profile, then **Apps and Services → Hearth Fit**. To edit or delete an imported workout, open Apple Health or the app that recorded it.
+### When both apps recorded the same workout
 
-## Duplicates and retries
+Hearth Fit filters its own older Health records, repeated Health IDs, future workouts and invalid durations. A traditional or functional strength workout can link to a finished local session with logged sets when their overlap covers at least 60% of the longer interval. Each must have exactly one match. When timing is ambiguous, the records stay separate.
 
-- **Imports:** Repeated syncs produce zero duplicates. Hearth Fit deduplicates external workouts by HealthKit UUID and filters out its own saved workouts by source bundle identifier so they are never re-imported. Workouts with missing/zero/negative/future timestamps are also excluded.
-- **Saves:** Each newly finished strength workout gets a stable sync identifier (`app.hearthfit.ios.workout.<UUID>`) stored alongside its local session. Before writing, Hearth Fit queries its own HealthKit samples for that identifier and attaches `HKMetadataKeySyncIdentifier` with version `1`, preventing duplicates even if a write is retried.
-- **Retry after failure or relaunch:** When **Save new workouts** is on, finishing a workout commits the session and its pending HealthKit ID atomically to the local log. If saving fails (for example, while locked), Hearth Fit keeps the ID pending and retries on the next foreground refresh, Journal visit, or **Sync now** tap without duplicating prior entries. Turning **Save new workouts** off cancels pending writes.
+A linked entry shows Apple’s metrics alongside the logged sets. The calendar, duration and recovery count the local session once. A review entered on the local session belongs to the local log. If the import already had a review and the local session has none, Journal keeps editing that private imported review. A local review takes precedence. Health records never create sets, PRs, strength scores, progression history or weekly credits.
 
-## Recovery estimates and weekly sets
+## How recovery uses feedback
 
-Imported workouts never add sets to **Week** goals or to **work sets** in **Journal**. When **Use for recovery** is enabled, each imported workout contributes up to 40 points per affected muscle and decays linearly to zero over 48 hours:
+These are planning estimates. Contributions decline linearly to zero over 48 hours from the logged set or imported workout’s end. The app subtracts the combined points from 100, with a floor of zero. A manual muscle override takes priority while active.
 
-| Activity group | Points per hour |
+- Each local work set contributes **10 minus reps in reserve** to its primary muscle, using 2 if the field is blank. On a linked workout, the logged sets supply the training volume.
+- Standalone imports use duration and the activity defaults below. Selecting a split or specific muscles uses the strength rate for those muscles. A strength workout with no focus adds no assumed training volume.
+- A personal effort rating of 5 or a blank rating leaves points unchanged. Each step above or below 5 changes the multiplier by 8 percentage points. Imported contributions are capped at 40 points per muscle before time decay. Apple effort and heart rate are displayed separately and never fill in a personal rating.
+- **Auto** keeps the estimate. **Fine** removes that workout’s contribution to the muscle. **Sore** raises it to at least 40 points at the workout’s end, decaying over 48 hours. Editing an old review does not restart that clock.
+
+| Activity | Points per hour |
 | --- | ---: |
 | Running | 30 |
-| Cycling, swimming, rowing, stairs/hiking/elliptical/jump rope, upper-body cardio | 20 |
-| Mixed cardio, HIIT, cross-training, court/field sports, climbing | 12 |
-| Walking, social dance | 8 |
-| Strength, core, yoga, pilates, mobility, other | 0 |
+| Strength with a selected focus | 24 |
+| Cycling, swimming, rowing, stairs, hiking and upper-body cardio | 20 |
+| Mixed cardio, intervals and cross-training | 12 |
+| Walking and social dance | 8 |
+| Unclassified strength, yoga, mobility and other unmapped activity | 0 |
 
-These figures are provisional planning heuristics, not measured readiness. Changing recovery settings never rewrites an active workout, a replay, a manually swapped plan, or confirmed weights.
+See [activity defaults](../HearthFit/Core/HealthSync.swift) and [review rules](../HearthFit/Core/WorkoutReview.swift). Recovery changes can update a fresh draft. They leave an active workout, manual changes, replays and confirmed weights intact.
 
-## Privacy and JSON export
+A review saved on a local session can also [hold a suggested load increase](TRAINING.md#how-adjustments-work). Private reviews of imported sessions and Apple metrics never change suggested loads.
 
-- **Inbound data stays in memory:** Imported Apple Health workouts are never written to disk, never saved inside `training.json`, and never included in JSON exports.
-- **App-switcher privacy cover:** While Apple Health import is active, Hearth Fit covers the entire scene (including presented sheets) with an opaque Blue Steel privacy shield whenever the app leaves the active state so imported workout details are not captured in app-switcher snapshots.
-- **Minimal app-supplied outbound payload:** Hearth Fit configures `HKWorkoutBuilder` with `device: nil` (it does not attach `HKDevice.local()`) and sends only `start`, `end`, activity type (`traditionalStrengthTraining`), and the stable `HKMetadataKeySyncIdentifier` (version `1`) of newly finished strength sessions. Apple Health automatically attaches OS-managed source provenance (`sourceRevision.source`) to identify the recording app. Gym names, lifts, weights, reps, effort, notes, inferred calories, and imported records stay on your iPhone.
-- **Local log fields:** Only your Health toggles (`importWorkouts`, `saveWorkouts`, `useForRecovery`) and the UUIDs of local pending/sent sessions are stored in `training.json`.
+## Privacy and testing
 
-## Developer testing
+Health records and their metrics stay in memory. The app hides them in the app switcher. Private reviews of imported workouts live in a protected directory excluded from device backups. It contains user input and opaque lookup keys. Neither Health records nor these reviews enter JSON or CSV exports. Reviews on local sessions are part of the local JSON log.
 
-Debug UI tests use `HEARTH_TEST_HEALTH=fixture` with synthetic workouts and UUID-scoped test logs so automated checks never access personal Health data. Native HealthKit simulator checks in [`HearthFitUITests/NativeHealthProbe.swift`](../HearthFitUITests/NativeHealthProbe.swift) are gated to dedicated disposable QA simulators.
+Turning import off hides the workouts and their reviews. Turning it back on can restore reviews for workouts still shared by Health. **Replay setup** keeps them. **Reset app & clear local data** and replacing the log with a JSON backup remove private imported reviews and switch import off. Edit the source workout in Health or the recording app.
+
+Debug UI tests use a UUID-scoped log and synthetic workouts with `HEARTH_TEST_HEALTH=fixture`. [Native permission checks](../HearthFitUITests/NativeHealthProbe.swift) run only on named, disposable simulators with empty Health stores. See [What to Test](../TestFlight/WhatToTest.en-US.txt) for iPhone checks.

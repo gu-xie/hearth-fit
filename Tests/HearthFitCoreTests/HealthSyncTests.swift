@@ -6,39 +6,27 @@ import Testing
 private final class HealthFixture: WorkoutHealthClient {
     enum Failure: Error { case unavailable }
     var available = true
-    var canWrite = true
-    struct AuthCall: Equatable { let read: Bool; let write: Bool }
     var earliestReadDate: Date?
-    var requested: [HealthDirection] = []
-    var calls: [AuthCall] = []
+    var requested: [Bool] = []
     var queryCount = 0
     var failRead = false
-    var failWrite = false
     var failAuth = false
     var samples: [HealthWorkout] = []
-    var writes: [StrengthWorkout] = []
-    var whileSaving: (() async -> Void)?
+    var whileReading: (() async -> Void)?
 
-    func authorize(read: Bool, write: Bool) async throws {
-        calls.append(AuthCall(read: read, write: write))
-        if read { requested.append(.read) }
-        if write { requested.append(.write) }
+    func authorize(includeMetrics: Bool) async throws {
+        requested.append(includeMetrics)
         if failAuth { throw Failure.unavailable }
     }
 
-    func workouts() async throws -> [HealthWorkout] {
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
         queryCount += 1
-        if failRead { throw Failure.unavailable }
-        return samples
-    }
-
-    func save(_ workout: StrengthWorkout) async throws {
-        writes.append(workout)
-        if let action = whileSaving {
-            whileSaving = nil
+        if let action = whileReading {
+            whileReading = nil
             await action()
         }
-        if failWrite { throw Failure.unavailable }
+        if failRead { throw Failure.unavailable }
+        return samples
     }
 }
 
@@ -47,7 +35,7 @@ private func historySample(
 ) -> HealthWorkout {
     HealthWorkout(id: id, title: "Running", activity: activity, source: "Synthetic Runner",
                   startedAt: date.addingTimeInterval(-3600), endedAt: date,
-                  duration: 3600, distanceMeters: 9950, kilocalories: 431, fromHearthFit: own)
+                  duration: 3600, distanceMeters: 9950, fromHearthFit: own)
 }
 
 @MainActor
@@ -85,9 +73,9 @@ private struct HealthContext {
     #expect(store.health.workouts.isEmpty && store.log.health == nil)
     try ctx.finish(at: .now)
     await store.health.set(.read, enabled: true, in: store)
-    #expect(ctx.client.requested == [.read])
+    #expect(ctx.client.requested == [false])
     #expect(store.health.workouts == [run])
-    #expect(store.log.history.count == 1 && ctx.client.writes.isEmpty)
+    #expect(store.log.history.count == 1)
     let json = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
     #expect(!json.contains(run.source) && !json.contains(run.id.uuidString))
     await store.health.refresh(in: store)
@@ -104,63 +92,31 @@ private struct HealthContext {
     await store.health.set(.read, enabled: false, in: store)
     #expect(store.health.workouts.isEmpty && store.health.lastRead == nil)
     #expect(store.log.history.count == 1)
-    #expect(ctx.client.requested == [.read])
+    #expect(ctx.client.requested == [false])
 }
 
-@MainActor @Test func writesOnlyNewSavedWorkoutsAndRetriesUsingTheSameIDAfterRestart() async throws {
+@MainActor @Test func legacyWritePermissionAndPendingQueueAreRetiredWithoutChangingHistory() async throws {
     let ctx = HealthContext()
     defer { ctx.cleanup() }
-    let store = ctx.store
     try ctx.finish(at: .now)
-    await store.health.set(.write, enabled: true, in: store)
-    #expect(ctx.client.requested == [.write] && ctx.client.queryCount == 0)
-    #expect(ctx.client.writes.isEmpty)
-    try ctx.finish(at: .now, empty: true)
-    #expect(store.log.health?.pending.isEmpty == true)
-    try ctx.finish(at: .now)
-    let session = try #require(store.log.history.first)
-    #expect(try ctx.file.load().health?.pending == [session.id])
-    ctx.client.failWrite = true
+    let session = try #require(ctx.store.log.history.first)
+    var raw = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: ctx.file.url)) as? [String: Any])
+    raw["health"] = ["importWorkouts": false, "useForRecovery": true, "saveWorkouts": true,
+                     "pending": [session.id.uuidString], "saved": []] as [String: Any]
+    try JSONSerialization.data(withJSONObject: raw).write(to: ctx.file.url)
+    let store = WorkoutStore(file: ctx.file, healthClient: ctx.client)
+    #expect(!store.loadFailed && store.log.history == [session])
     await store.health.refresh(in: store)
-    #expect(store.health.writingIssue != nil)
-    #expect(store.log.history.count == 2 && store.log.health?.pending == [session.id])
-    let relaunched = WorkoutStore(file: ctx.file, healthClient: ctx.client)
-    ctx.client.failWrite = false
-    ctx.client.whileSaving = { await relaunched.health.refresh(in: relaunched) }
-    await relaunched.health.refresh(in: relaunched)
-    await relaunched.health.refresh(in: relaunched)
-    let write = try #require(ctx.client.writes.first)
-    #expect(write.start == session.startedAt && write.end == session.finishedAt)
-    #expect(write.syncID.contains(session.id.uuidString))
-    #expect(ctx.client.writes == [write, write])
-    #expect(relaunched.log.health?.pending.isEmpty == true)
-    #expect(try ctx.file.load().health?.saved == [session.id])
-    #expect(relaunched.health.writingIssue == nil && ctx.client.queryCount == 0)
-}
-
-@MainActor @Test func revokedWritingNeverBlocksLoggingAndTurningOffCancelsTheQueue() async throws {
-    let ctx = HealthContext()
-    defer { ctx.cleanup() }
-    let store = ctx.store
-    ctx.client.canWrite = false
-    await store.health.set(.write, enabled: true, in: store)
-    #expect(store.log.health?.saveWorkouts != true && store.health.writingIssue != nil)
-    ctx.client.canWrite = true
-    await store.health.set(.write, enabled: true, in: store)
-    ctx.client.canWrite = false
-    try ctx.finish(at: .now)
-    await store.health.refresh(in: store)
-    #expect(store.log.history.count == 1 && store.log.health?.pending.count == 1)
-    #expect(ctx.client.writes.isEmpty && store.health.writingIssue != nil)
-    await store.health.set(.write, enabled: false, in: store)
-    ctx.client.canWrite = true
-    try ctx.finish(at: .now)
-    await store.health.refresh(in: store)
-    #expect(store.log.history.count == 2 && ctx.client.writes.isEmpty)
-    #expect(store.log.health?.pending.isEmpty == true && store.health.writingIssue == nil)
+    #expect(ctx.client.requested.isEmpty && ctx.client.queryCount == 0)
+    #expect(store.fitnessReminder)
+    store.health.setReminder(false, in: store)
+    #expect(!store.fitnessReminder)
+    let encoded = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
+    #expect(!encoded.contains("saveWorkouts") && !encoded.contains("pending") && !encoded.contains("saved"))
     ctx.client.failAuth = true
     await store.health.set(.read, enabled: true, in: store)
     #expect(store.health.readingIssue != nil && store.log.health?.importWorkouts != true)
+    #expect(try ctx.file.load().history == [session])
 }
 
 @MainActor @Test func importsAffectTheRecoveryEstimateOnlyWhenEnabledAndNeverRewriteALivePlan() async throws {
@@ -206,39 +162,36 @@ private struct HealthContext {
     #expect(none.entries.isEmpty)
 }
 
-@MainActor @Test func bothPermissionOrdersPreserveScopesAndSupportReadOnlyWhenWriteDenied() async throws {
-    // Order A: write-first, then import
-    let writeFirst = HealthContext()
-    defer { writeFirst.cleanup() }
-    let storeA = writeFirst.store
-    await storeA.health.set(.write, enabled: true, in: storeA)
-    #expect(writeFirst.client.calls == [.init(read: false, write: true)])
-    #expect(storeA.log.health?.saveWorkouts == true && storeA.log.health?.importWorkouts == false)
-    await storeA.health.set(.read, enabled: true, in: storeA)
-    #expect(writeFirst.client.calls == [.init(read: false, write: true), .init(read: true, write: true)])
-    #expect(storeA.log.health?.saveWorkouts == true && storeA.log.health?.importWorkouts == true)
-
-    // Order B: import-first, then write
-    let readFirst = HealthContext()
-    defer { readFirst.cleanup() }
-    let storeB = readFirst.store
-    await storeB.health.set(.read, enabled: true, in: storeB)
-    #expect(readFirst.client.calls == [.init(read: true, write: false)])
-    await storeB.health.set(.write, enabled: true, in: storeB)
-    #expect(readFirst.client.calls == [.init(read: true, write: false), .init(read: true, write: true)])
-    #expect(storeB.log.health?.saveWorkouts == true && storeB.log.health?.importWorkouts == true)
-
-    // Connect both ways when write is denied: import still activates, write stays off with issue
-    let partial = HealthContext()
-    defer { partial.cleanup() }
-    let storeC = partial.store
-    partial.client.canWrite = false
-    partial.client.samples = [historySample()]
-    await storeC.health.set(.both, enabled: true, in: storeC)
-    #expect(partial.client.calls == [.init(read: true, write: true)])
-    #expect(storeC.log.health?.importWorkouts == true && storeC.log.health?.saveWorkouts == false)
-    #expect(storeC.health.writingIssue != nil && storeC.health.readingIssue == nil)
-    #expect(storeC.health.workouts.count == 1)
+@MainActor @Test func metricsRequireExplicitAccessAndStaleQueriesCannotRestoreOptedOutData() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store
+    var sample = historySample(activity: .strength)
+    sample.kilocalories = 320
+    sample.averageHeartRate = 132
+    sample.maximumHeartRate = 165
+    sample.effortScore = 7
+    ctx.client.samples = [sample]
+    await store.health.set(.metrics, enabled: true, in: store)
+    #expect(ctx.client.requested.isEmpty)
+    await store.health.set(.read, enabled: true, in: store)
+    var basic = sample
+    basic.removeMetrics()
+    #expect(store.health.workouts == [basic])
+    ctx.client.failAuth = true
+    await store.health.set(.metrics, enabled: true, in: store)
+    #expect(store.health.workouts == [basic] && store.log.health?.includeMetrics != true)
+    ctx.client.failAuth = false
+    await store.health.set(.metrics, enabled: true, in: store)
+    #expect(store.health.workouts == [sample] && store.log.health?.includeMetrics == true)
+    #expect(ctx.client.requested == [false, true, true])
+    ctx.client.whileReading = { await store.health.set(.metrics, enabled: false, in: store) }
+    await store.health.refresh(in: store)
+    #expect(store.health.workouts == [basic] && store.log.health?.includeMetrics == false)
+    ctx.client.whileReading = { await store.health.set(.read, enabled: false, in: store) }
+    await store.health.refresh(in: store)
+    #expect(store.health.workouts.isEmpty && store.log.health?.importWorkouts == false)
+    #expect(store.health.lastRead == nil && !store.health.busy)
 }
 
 @MainActor @Test func limitedHistoryDateClearsWhenUnrestrictedOrDisabledAndNeverLeaksIntoWeeklySets() async throws {
@@ -292,7 +245,7 @@ private struct HealthContext {
     }
 }
 
-@MainActor @Test func visibleFiltersMalformedSamplesAndSettingsValidationGuardsPendingQueue() throws {
+@MainActor @Test func visibleFiltersMalformedSamplesAndUnclassifiedStrengthHasNoImpact() throws {
     let now = Date.now
     let validID = UUID()
     let valid = historySample(id: validID, date: now)
@@ -311,22 +264,10 @@ private struct HealthContext {
     let longRun = HealthWorkout(id: UUID(), title: "Ultra", activity: .run, source: "X",
                                 startedAt: now.addingTimeInterval(-7200), endedAt: now, duration: 7200)
     #expect(longRun.impact(at: now) == 40)
-    let strength = HealthWorkout(id: UUID(), title: "Strength", activity: .other, source: "X",
+    let strength = HealthWorkout(id: UUID(), title: "Strength", activity: .strength, source: "X",
                                  startedAt: now.addingTimeInterval(-3600), endedAt: now, duration: 3600)
     #expect(strength.impact(at: now) == 0)
 
-    // HealthSettings validation rejects inconsistent queues
-    let ctx = HealthContext()
-    defer { ctx.cleanup() }
-    try ctx.finish(at: now)
-    let localID = try #require(ctx.store.log.history.first?.id)
-    let unknownID = UUID()
-    #expect(HealthSettings(saveWorkouts: true, pending: [localID]).isValid(for: ctx.store.log.history))
-    #expect(!HealthSettings(saveWorkouts: false, pending: [localID]).isValid(for: ctx.store.log.history))
-    #expect(!HealthSettings(saveWorkouts: true, pending: [localID, localID]).isValid(for: ctx.store.log.history))
-    #expect(!HealthSettings(saveWorkouts: true, pending: [localID], saved: [localID]).isValid(for: ctx.store.log.history))
-    #expect(!HealthSettings(saveWorkouts: true, pending: [unknownID]).isValid(for: ctx.store.log.history))
-    #expect(!HealthSettings(saveWorkouts: true, saved: [unknownID]).isValid(for: ctx.store.log.history))
 }
 
 @Test func journeyHandlesWeekMonthYearBucketsDstAndAncientEntriesAccurately() throws {
@@ -429,4 +370,187 @@ private struct HealthContext {
     #expect(swim.impact(at: clock) == 0)
     #expect(store.planner?.recovery.isEmpty == true)
     #expect(store.exercises == baseline)
+}
+
+@MainActor @Test func importedReviewSurvivesRelaunchReclassifiesAndStaysOutOfBackups() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let now = Date.now
+    let strength = HealthWorkout(id: UUID(), title: "Strength training", activity: .strength, source: "Fixture Watch",
+                                 startedAt: now.addingTimeInterval(-3600), endedAt: now, duration: 3600,
+                                 kilocalories: 417, averageHeartRate: 132, maximumHeartRate: 165, effortScore: 7)
+    ctx.client.samples = [strength]
+    let store = ctx.store
+    await store.health.set(.read, enabled: true, in: store)
+    await store.health.set(.metrics, enabled: true, in: store)
+    #expect(store.recoverySnapshot().isEmpty)
+    let entry = WorkoutReview(split: .push, effort: 8, feelings: [.chest: .sore, .triceps: .fine], notes: "Incline and dips")
+    #expect(store.health.reviewWorkout(strength.id, review: entry, in: store))
+    let levels = store.log.recovery(at: now, including: store.recoveryActivities)
+    #expect(levels == [.chest: 60, .triceps: 100, .shoulders: 70])
+    #expect(store.log.recentFeelings(at: now, including: store.recoveryActivities) == entry.feelings)
+    #expect(store.log.recovery(at: now.addingTimeInterval(86400), including: store.recoveryActivities)[.chest] == 80)
+    #expect(store.log.recovery(at: now.addingTimeInterval(172800), including: store.recoveryActivities).isEmpty)
+    #expect(store.log.recentFeelings(at: now.addingTimeInterval(172800), including: store.recoveryActivities).isEmpty)
+    #expect(store.log.history.isEmpty && store.log.week(at: now).values.allSatisfy { $0 == 0 })
+    let namespace = try #require(store.log.health?.reviewStoreID)
+    let reviews = ImportedReviews(logURL: ctx.file.url, namespace: namespace)
+    let local = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
+    let privateFile = String(decoding: try Data(contentsOf: reviews.url), as: UTF8.self)
+    #expect(privateFile.contains(entry.notes))
+    #expect(!local.contains(entry.notes) && !store.csvExport.contains(entry.notes))
+    for value in [strength.id.uuidString, strength.source, strength.title, "averageHeartRate", "effortScore", "kilocalories"] {
+        #expect(!local.contains(value) && !privateFile.contains(value) && !store.csvExport.contains(value))
+    }
+    let second = WorkoutStore(file: ctx.file, healthClient: ctx.client)
+    #expect(second.health.workouts.isEmpty)
+    await second.health.refresh(in: second)
+    #expect(second.health.workouts.first?.review == entry)
+    for term in ["PUSH", "Chest", "incline", "sore", "triceps fine"] {
+        let found = TrainingJourney(sessions: [], imports: second.health.workouts, period: .all, search: term)
+        #expect(found.entries.count == 1 && found.workingSets == 0)
+    }
+    second.health.setRecovery(false, in: second)
+    #expect(second.recoverySnapshot().isEmpty && second.health.workouts.first?.review == entry)
+    await second.health.set(.read, enabled: false, in: second)
+    #expect(second.health.workouts.isEmpty && second.log.health?.includeMetrics == nil)
+    #expect(!second.health.reviewWorkout(strength.id, review: nil, in: second))
+    await second.health.set(.read, enabled: true, in: second)
+    #expect(second.health.workouts.first?.review == entry && second.health.workouts.first?.averageHeartRate == nil)
+    second.health.setRecovery(true, in: second)
+    let changed = WorkoutReview(customMuscles: [.back, .biceps], effort: 5)
+    #expect(second.health.reviewWorkout(strength.id, review: changed, in: second))
+    #expect(second.recoverySnapshot() == [.back: 76, .biceps: 76])
+    ctx.client.samples = []
+    await second.health.refresh(in: second)
+    #expect(second.health.workouts.isEmpty && second.recoverySnapshot().isEmpty)
+    ctx.client.samples = [strength]
+    await second.health.refresh(in: second)
+    #expect(second.health.workouts.first?.review == changed)
+    #expect(second.health.reviewWorkout(strength.id, review: nil, in: second))
+    #expect(try reviews.load().isEmpty)
+    #expect(second.health.workouts.first?.review == nil && second.recoverySnapshot().isEmpty)
+    #expect(second.health.reviewWorkout(strength.id, review: entry, in: second))
+    let backup = try LogImportPreview.inspect(Data(contentsOf: ctx.file.url))
+    #expect(second.applyImport(backup))
+    #expect(!FileManager.default.fileExists(atPath: reviews.url.path))
+    #expect(second.log.health == nil && second.health.workouts.isEmpty)
+    await second.health.set(.read, enabled: true, in: second)
+    #expect(second.health.workouts.first?.review == nil)
+    #expect(second.health.reviewWorkout(strength.id, review: changed, in: second))
+    #expect(second.log.health?.reviewStoreID != namespace)
+    #expect(second.resetAllLocalData())
+    #expect(!FileManager.default.fileExists(atPath: reviews.url.deletingLastPathComponent().path))
+}
+
+@MainActor @Test func reviewFailureNeverOverwritesUnreadableDataOrAdvancesVisibleState() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let item = historySample(activity: .strength)
+    let store = ctx.store
+    ctx.client.samples = [item]
+    await store.health.set(.read, enabled: true, in: store)
+    let entry = WorkoutReview(split: .legs, effort: 6)
+    #expect(store.health.reviewWorkout(item.id, review: entry, in: store))
+    let namespace = try #require(store.log.health?.reviewStoreID)
+    let file = ImportedReviews(logURL: ctx.file.url, namespace: namespace).url
+    let damaged = Data("unreadable".utf8)
+    try damaged.write(to: file)
+    #expect(!store.health.reviewWorkout(item.id, review: nil, in: store))
+    #expect(store.health.workouts.first?.review == entry && store.health.reviewIssue != nil)
+    #expect(try Data(contentsOf: file) == damaged)
+    await store.health.refresh(in: store)
+    #expect(store.health.workouts.count == 1 && store.health.reviewIssue != nil)
+    #expect(!store.health.reviewWorkout(item.id, review: entry, in: store))
+    #expect(try Data(contentsOf: file) == damaged)
+    #expect(store.resetAllLocalData())
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test func reviewValidationAndPerWorkoutRecoveryKeepOtherActivitiesAndManualOverrides() {
+    #expect(!WorkoutReview(split: .fresh).isValid && !WorkoutReview(split: .light).isValid)
+    #expect(!WorkoutReview(split: .push, customMuscles: [.quads]).isValid)
+    #expect(!WorkoutReview(effort: 0).isValid && !WorkoutReview(effort: 11).isValid)
+    #expect(!WorkoutReview(notes: String(repeating: "x", count: WorkoutReview.noteLimit + 1)).isValid)
+    #expect(WorkoutReview(notes: "   \n").isEmpty)
+    for split in Split.allCases where split.method != nil {
+        let review = WorkoutReview(split: split, effort: 10)
+        #expect(review.isValid && !review.isEmpty)
+        #expect(review.muscles == Muscle.allCases.filter { split.groups.contains($0.group) })
+    }
+    var log = TrainingLog()
+    let date = Date.now
+    var strength = historySample(activity: .strength, date: date)
+    strength.review = WorkoutReview(split: .lower, effort: 3, feelings: [.quads: .fine, .chest: .sore])
+    var run = historySample(activity: .run, date: date.addingTimeInterval(-86400))
+    run.review = WorkoutReview(feelings: [.quads: .sore])
+    let samples = [strength, run]
+    #expect(log.recovery(at: date, including: samples)[.quads] == 80)
+    #expect(log.recovery(at: date, including: samples)[.chest] == 60)
+    #expect(log.recentFeelings(at: date, including: samples)[.quads] == .fine)
+    log.setRecoveryOverride(34, for: .chest, at: date)
+    #expect(log.recovery(at: date, including: samples)[.chest] == 34)
+    #expect(log.recentFeelings(at: date, including: samples)[.chest] == .sore)
+}
+
+@MainActor @Test func matchingStrengthAddsTelemetryOnceAndReviewingLocalNeverChangesLoggedSets() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store
+    let end = Date.now
+    let start = end.addingTimeInterval(-1800)
+    store.start()
+    let plan = try #require(store.log.active?.plan)
+    #expect(store.save { try $0.end() })
+    #expect(store.save { log in
+        try log.begin(plan, at: start)
+        let position = try #require(log.active?.next)
+        try log.record(position, load: 0, reps: 12, effort: 2, at: end.addingTimeInterval(-60))
+        try log.end(at: end)
+    })
+    let session = try #require(store.log.history.first)
+    let muscle = try #require(session.workingSets.first?.exercise.muscle)
+    let baseline = store.log.recovery(at: end)
+    func external(_ activity: HealthWorkout.Activity = .strength, offset: Double = 0) -> HealthWorkout {
+        HealthWorkout(id: UUID(), title: "Functional strength", activity: activity, source: "Fitness Tracker",
+                      startedAt: start.addingTimeInterval(offset), endedAt: end.addingTimeInterval(offset),
+                      duration: 1750, averageHeartRate: 130)
+    }
+    let watch = external(offset: -35)
+    ctx.client.samples = [watch]
+    await store.health.set(.read, enabled: true, in: store)
+    await store.health.set(.metrics, enabled: true, in: store)
+    let matches = store.healthMatches
+    #expect(matches.linked[session.id] == watch && matches.standalone.isEmpty)
+    #expect(store.log.recovery(at: end, including: store.recoveryActivities) == baseline)
+    for query in ["", "Fitness Tracker", "Apple Health", "Functional strength"] {
+        let journey = TrainingJourney(sessions: [session], imports: [watch], period: .month, search: query)
+        #expect(journey.localCount == 1 && journey.importedCount == 0 && journey.entries.count == 1)
+        #expect(journey.workingSets == 1 && journey.elapsed == 1800)
+        #expect(journey.linked[session.id]?.averageHeartRate == 130)
+    }
+    let other = external(offset: -1200)
+    let cardio = external(.run)
+    let distinct = HealthMatches(sessions: [session], imports: [watch, other, cardio])
+    #expect(distinct.linked[session.id] == watch && distinct.standalone == [other, cardio])
+    let ambiguous = HealthMatches(sessions: [session], imports: [watch, external()])
+    #expect(ambiguous.linked.isEmpty && ambiguous.standalone.count == 2)
+    var another = try TrainingSession(plan: plan, startedAt: start)
+    try another.record(try #require(another.next), load: 0, reps: 12, effort: 2, at: end)
+    try another.finish(at: end)
+    #expect(HealthMatches(sessions: [session, another], imports: [watch]).linked.isEmpty)
+    let week = store.log.week(at: end)
+    let day = store.log.nextDay
+    let review = WorkoutReview(split: .push, effort: 9, feelings: [muscle: .sore], notes: "Last set was hard")
+    #expect(store.reviewSession(session.id, review: review))
+    #expect(store.log.history.first?.completed == session.completed && store.log.history.first?.plan == session.plan)
+    #expect(store.log.week(at: end) == week && store.log.nextDay == day)
+    #expect(store.recoverySnapshot()[muscle] == 60)
+    #expect(!store.reviewSession(session.id, review: WorkoutReview(effort: 11)))
+    #expect(try ctx.file.load().history.first?.review == review)
+    let json = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
+    #expect(json.contains(review.notes) && !json.contains(watch.id.uuidString) && !json.contains(watch.source))
+    #expect(store.reviewSession(session.id, review: nil))
+    #expect(store.log.history.first == session)
+    #expect(store.recoverySnapshot() == baseline)
 }

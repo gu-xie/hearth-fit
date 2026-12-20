@@ -13,7 +13,7 @@ The configured **Internal TestFlight** workflow runs manually on the `main` bran
 3. Check the archive, upload and [internal distribution](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight) results. Verify that the processed build appears under the pilot group in [TestFlight](https://appstoreconnect.apple.com/apps/6849721158/testflight/ios). A successful compile alone doesn’t establish distribution.
 4. Install the build from TestFlight on an iPhone. Use [What to Test](../TestFlight/WhatToTest.en-US.txt) for the device checks. Xcode Cloud [reads this file](https://developer.apple.com/documentation/xcode/including-notes-for-testers-with-a-beta-release-of-your-app) from the TestFlight directory next to the project. A manual upload may require entering those notes in App Store Connect.
 
-When alternating cloud and local uploads, [check the next build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). The app target requires the [HealthKit capability](https://developer.apple.com/documentation/xcode/configuring-healthkit-access), [entitlement](HearthFit.entitlements) and both workout usage strings. No background-delivery entitlement or HealthKit clinical-records access is used.
+When alternating cloud and local uploads, [check the next build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). The app target requires the [HealthKit capability](https://developer.apple.com/documentation/xcode/configuring-healthkit-access), [entitlement](HearthFit.entitlements) and the `NSHealthShareUsageDescription` read permission message. Check that the built app omits `NSHealthUpdateUsageDescription`. No background delivery or clinical-records access is used.
 
 ## Archive on this Mac
 
@@ -49,4 +49,10 @@ xcodebuild -exportArchive -allowProvisioningUpdates \
 
 Wait for processing in App Store Connect. Verify the build number assigned by Xcode, use [What to Test](../TestFlight/WhatToTest.en-US.txt) for the beta notes, and check the owner’s [internal tester access](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/). Confirm the build is available to install in TestFlight.
 
-Before adding an SDK, analytics, networking or new storage APIs, review the [privacy manifest](../HearthFit/PrivacyInfo.xcprivacy) and [encryption declaration](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption). This build uses iOS file protection and keeps training data on the device unless the user exports it.
+Before adding an SDK, analytics, networking or new storage APIs, review the [privacy manifest](../HearthFit/PrivacyInfo.xcprivacy) and [encryption declaration](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption). The app uses iOS file protection. Private reviews of imported workouts stay out of exports and device backups.
+
+## Internal device checks for 0.1.0 (5)
+
+Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone. Check an upgrade with local history and a fresh setup. **Replay setup** preserves existing sessions. Verify that prior Health write preferences and pending saves produce no write prompt or new Health entries.
+
+On a device where you choose to share workouts, check basic read access before enabling optional metrics. Compare one session recorded in Fitness and logged in Hearth Fit. A clear match shows the shared details alongside your sets and counts once. Also try import off, recovery off and declined access. [Apple Health](../docs/APPLE_HEALTH.md) describes the matching and privacy rules.

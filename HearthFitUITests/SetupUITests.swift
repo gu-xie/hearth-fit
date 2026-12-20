@@ -1,0 +1,175 @@
+import XCTest
+
+@MainActor
+final class SetupUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func photo(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func enter(_ value: String, in field: XCUIElement, app: XCUIApplication) {
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(value)
+        let done = app.buttons["setup.doneTyping"]
+        XCTAssertTrue(done.exists || done.waitForExistence(timeout: 3))
+        done.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+    }
+
+    func testStrengthScheduleAndBenchmarksStartTheDisplayedWorkout() throws {
+        let app = launch()
+        let next = app.buttons["setup.next"]
+        let split = app.staticTexts["setup.split"]
+        XCTAssertEqual(split.label, "Full body")
+        app.buttons["setup.goal.strength"].tap()
+        app.buttons["setup.days.2"].tap()
+        XCTAssertEqual(split.label, "Upper / Lower")
+        app.buttons["setup.days.5"].tap()
+        XCTAssertEqual(split.label, "Push / Pull / Legs")
+        photo("Training")
+        next.tap()
+        app.buttons["setup.Full gym"].tap()
+        photo("Gym")
+        XCTAssertTrue(app.staticTexts["setup.available"].label.contains("58"))
+        next.tap()
+        for (lift, weight, reps) in [("benchPress", "165", "5"), ("backSquat", "205", "6"), ("deadlift", "255", "4")] {
+            enter(weight, in: app.textFields["setup.weight.\(lift)"], app: app)
+            XCTAssertFalse(next.isEnabled)
+            enter(reps, in: app.textFields["setup.reps.\(lift)"], app: app)
+            XCTAssertTrue(next.isEnabled)
+            XCTAssertTrue(app.staticTexts["setup.estimate.\(lift)"].exists)
+        }
+        app.swipeDown()
+        photo("Familiar sets")
+        next.tap()
+        let bench = app.buttons["setup.lift.benchPress"]
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        XCTAssertTrue(bench.label.contains("165 lb"))
+        app.buttons["setup.back"].tap()
+        XCTAssertEqual(app.textFields["setup.weight.benchPress"].value as? String, "165")
+        next.tap()
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        photo("First plan")
+        bench.tap()
+        XCTAssertTrue(app.staticTexts["previewTitle"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Bench press")
+        XCTAssertTrue(app.staticTexts["previewLoad"].label.contains("165 lb"))
+        XCTAssertFalse(app.buttons["previewStart"].exists)
+        app.buttons["closePreview"].tap()
+        next.tap()
+        XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        XCTAssertTrue(app.buttons["exercise.benchPress"].label.contains("165 lb"))
+        XCTAssertEqual(app.buttons["start"].label, "Start workout")
+        photo("Ready to start")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["exercise.benchPress"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["exercise.benchPress"].label.contains("165 lb"))
+        app.buttons["start"].tap()
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "45 lb × 10")
+        photo("Guided workout")
+    }
+
+    func testChangingPresetBeforeFinishFiltersTodayAndSurvivesRelaunch() throws {
+        let app = launch()
+        app.buttons["setup.goal.hypertrophy"].tap()
+        app.buttons["setup.duration"].tap()
+        app.buttons["45 min"].tap()
+        XCTAssertEqual(app.buttons["setup.duration"].value as? String, "45 minutes")
+        app.openGymChoices(days: 2)
+        app.buttons["setup.Home gym"].tap()
+        app.buttons["setup.editGym"].tap()
+        app.buttons["inventory.dumbbells"].tap()
+        app.buttons["Just one"].tap()
+        app.buttons["applyInventory"].tap()
+        app.buttons["saveGym"].tap()
+        let home = app.buttons["setup.Home gym"]
+        XCTAssertTrue(home.label.contains("One dumbbell"))
+        let count = app.staticTexts["setup.available"].label
+        app.buttons["setup.Full gym"].tap()
+        XCTAssertNotEqual(app.staticTexts["setup.available"].label, count)
+        app.buttons["setup.next"].tap()
+        app.buttons["setup.back"].tap()
+        home.tap()
+        XCTAssertEqual(app.staticTexts["setup.available"].label, count)
+        app.finishSetupFromGym(requireReview: false)
+        XCTAssertTrue(app.buttons["split.Upper body"].isSelected)
+        XCTAssertFalse(app.buttons["exercise.floorPress"].exists)
+        XCTAssertTrue(app.buttons["exercise.pushUp"].label.contains("Double progression"))
+        app.buttons["split.Lower body"].tap()
+        XCTAssertTrue(app.buttons["exercise.gobletSquat"].waitForExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["split.Upper body"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Upper body"].isSelected)
+        XCTAssertTrue(app.buttons["duration"].label.contains("45 min"))
+        XCTAssertFalse(app.buttons["exercise.floorPress"].exists)
+    }
+
+    func testGuidedPreviewStartsShownWorkoutAndKeepsEditingAvailable() {
+        let app = launch()
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        XCTAssertTrue(app.buttons["editDraftWeights"].exists)
+        app.buttons["previewRoutine"].tap()
+        XCTAssertTrue(app.staticTexts["previewLoad"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["previewLoad"].label.contains("45 lb"))
+        app.buttons["nextPreview"].tap()
+        XCTAssertNotEqual(app.staticTexts["previewTitle"].label, "Bench press")
+        XCTAssertEqual(app.staticTexts["previewFirstLift"].label, "Bench press")
+        XCTAssertTrue(app.buttons["previewStart"].isHittable)
+        app.buttons["previewStart"].tap()
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
+    }
+
+    func testBelowGymMinimumNeedsReviewInSetupAndGuide() {
+        let app = launch()
+        app.openGymChoices(days: 3)
+        app.buttons["setup.next"].tap()
+        let weight = app.textFields["setup.weight.benchPress"]
+        weight.tap()
+        weight.typeText("35")
+        app.buttons["setup.nextField"].tap()
+        app.textFields["setup.reps.benchPress"].typeText("5")
+        app.buttons["setup.doneTyping"].tap()
+        app.buttons["setup.next"].tap()
+        XCTAssertTrue(app.staticTexts["setup.weightGuidance"].label.contains("Review weights"))
+        XCTAssertTrue(app.buttons["setup.lift.benchPress"].label.contains("Choose a weight"))
+        app.buttons["setup.next"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["start"].label, "Review weights")
+        app.buttons["previewRoutine"].tap()
+        XCTAssertTrue(app.staticTexts["previewNeedsWeight"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["previewLoad"].exists)
+        XCTAssertFalse(app.buttons["previewStart"].exists)
+        app.buttons["closePreview"].tap()
+        app.buttons["start"].tap()
+        XCTAssertTrue(app.buttons["weightSwap.benchPress"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["reviewWeights"].isEnabled)
+    }
+
+    func testSetupAccessibility() throws {
+        let app = launch()
+        for _ in 0..<4 {
+            try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .contrast])
+            app.buttons["setup.next"].tap()
+        }
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+    }
+}

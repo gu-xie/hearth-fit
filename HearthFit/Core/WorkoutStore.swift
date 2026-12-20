@@ -62,9 +62,27 @@ final class WorkoutStore {
         }
     }
 
+    var healthMatches: HealthMatches {
+        HealthMatches(sessions: log.history, imports: health.workouts)
+    }
+
+    @discardableResult
+    func reviewSession(_ id: UUID, review: WorkoutReview?) -> Bool {
+        guard save({ try $0.setReview(review, for: id) }) else { return false }
+        if log.active == nil, !isReplay { updateSuggestions() }
+        replanForHealth()
+        return true
+    }
+
+    var fitnessReminder: Bool { health.available && log.health?.remindToTrack != false }
+
     var recoveryActivities: [HealthWorkout] {
         guard let settings = log.health, settings.importWorkouts, settings.useForRecovery else { return [] }
         return health.workouts
+    }
+
+    var hasCustomizedDraft: Bool {
+        draftCustomized || isReplay || !held.isEmpty || !loads.isEmpty || variation != 0
     }
 
     /// A late query must never rewrite a replay, manual swap, confirmed
@@ -98,18 +116,26 @@ final class WorkoutStore {
 
     var planner: Planner? {
         guard let gym = log.gym else { return nil }
-        var recent: [Exercise: Int] = [:]
-        for session in log.history.prefix(3) {
-            for lift in Set(session.workingSets.map(\.exercise)) {
-                recent[lift, default: 0] += 1
-            }
-        }
-        return Planner(
-            gym: gym, split: split, minutes: minutes, preferences: log.preferences,
-            recovery: log.recovery(at: now(), including: recoveryActivities),
-            variability: log.variability ?? .balanced,
-            recentCounts: recent
-        )
+        return log.planner(for: gym, split: split, minutes: minutes, at: now(), including: recoveryActivities)
+    }
+
+    func setupPlan(for setup: TrainingSetup) -> SetupPlan? {
+        SetupPlan(setup: setup, log: log, date: now(), activities: recoveryActivities)
+    }
+
+    @discardableResult
+    func finishSetup(_ setup: TrainingSetup) -> Bool {
+        guard save({ try setup.apply(to: &$0) }) else { return false }
+        resetDraft()
+        return true
+    }
+
+    @discardableResult
+    func setTrainingDays(_ days: Int) -> Bool {
+        let previous = log.method
+        guard save({ try $0.setTrainingDays(days) }) else { return false }
+        if log.method != previous { switchTo(log.nextDay) }
+        return true
     }
 
     var strengthScores: StrengthScores {
@@ -146,9 +172,17 @@ final class WorkoutStore {
         return days
     }
 
+    /// The Start button confirms only the values shown on Today. Never
+    /// infer added bodyweight loads, fill gaps in replays or override edits.
+    func proposedLoad(for lift: Exercise) -> Double? {
+        if let edited = loads[lift] { return edited }
+        guard log.startWithSuggestions == true, !isReplay, log.gym?.range(for: lift) != nil else { return nil }
+        return suggestions[lift]?.load
+    }
+
     var needsWeights: Bool {
         guard let gym = log.gym else { return false }
-        return exercises.contains { gym.range(for: $0) != nil && loads[$0] == nil }
+        return exercises.contains { gym.range(for: $0) != nil && proposedLoad(for: $0) == nil }
     }
 
     var savedRoutines: [SavedRoutine] { log.savedRoutines }
@@ -173,7 +207,7 @@ final class WorkoutStore {
             ))
         }
         return try? PlannedLift.build(
-            exercise, in: gym, topLoad: loads[exercise], light: split == .light,
+            exercise, in: gym, topLoad: proposedLoad(for: exercise), light: split == .light,
             scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
         )
     }
@@ -218,7 +252,12 @@ final class WorkoutStore {
     }
 
     func movementRoutine(focus: Exercise? = nil) -> MovementRoutine? {
-        MovementRoutine(lifts: draftLifts, split: split, minutes: minutes, focus: focus)
+        guard let gym = log.gym else { return nil }
+        let unresolved = Set(exercises.filter {
+            gym.range(for: $0) != nil && loads[$0] == nil && suggestions[$0]?.load == nil
+        })
+        return MovementRoutine(lifts: draftLifts, split: split, minutes: minutes, focus: focus,
+                               unit: gym.unit, unresolved: unresolved)
     }
 
     @discardableResult
@@ -418,7 +457,8 @@ final class WorkoutStore {
         suggestions = [:]
         guard let gym = log.gym else { return }
         for lift in exercises {
-            suggestions[lift] = log.suggestion(for: lift, in: gym, light: split == .light)
+            suggestions[lift] = log.suggestion(for: lift, in: gym, light: split == .light,
+                                               preserving: routineSets[lift], at: now())
         }
     }
 
@@ -611,7 +651,9 @@ final class WorkoutStore {
             if routineSets.isEmpty && !isReplay {
                 plan = try planner.makePlan(
                     exercises: exercises,
-                    loads: loads,
+                    loads: Dictionary(uniqueKeysWithValues: exercises.compactMap { lift in
+                        proposedLoad(for: lift).map { (lift, $0) }
+                    }),
                     schemes: log.loadingSchemes ?? [:],
                     history: log.history,
                     goal: log.effectiveGoal
@@ -627,7 +669,7 @@ final class WorkoutStore {
                         lift = exact
                     } else {
                         lift = try PlannedLift.build(
-                            exercise, in: gym, topLoad: loads[exercise], light: split == .light,
+                            exercise, in: gym, topLoad: proposedLoad(for: exercise), light: split == .light,
                             scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
                         )
                     }
@@ -639,7 +681,11 @@ final class WorkoutStore {
                 plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
             }
             if isReplay { plan.isReplay = true }
-            save { try $0.begin(plan) }
+            if save({ try $0.begin(plan) }) {
+                // Starting from a guide can remove Today and its sheet together.
+                draftSheetCount = 0
+                pendingHealthReplan = false
+            }
         } catch {
             message = error.localizedDescription
         }
@@ -730,12 +776,11 @@ final class WorkoutStore {
             message = TrainingError.active.errorDescription
             return false
         }
-        // Keep Apple Health strictly opt-in per device: never let a backup silently
-        // enable HealthKit reads/writes or upload historical sessions from a pending queue.
+        // Restoring a backup must never opt this device into Health access.
         var imported = preview.log
         imported.health = nil
         guard save({ $0 = imported }) else { return false }
-        health.invalidateForLogReplacement()
+        clearHealthData()
         resetDraft()
         return true
     }
@@ -746,9 +791,18 @@ final class WorkoutStore {
             message = TrainingError.active.errorDescription
             return false
         }
-        guard save({ $0.selectedGymID = nil }) else { return false }
+        guard save({ try $0.beginSetup() }) else { return false }
         resetDraft()
         return true
+    }
+
+    private func clearHealthData() {
+        health.invalidateForLogReplacement()
+        do {
+            try ImportedReviews.erase(for: logURL)
+        } catch {
+            message = "The log was replaced, but the old Apple Health reviews couldn’t be erased. Unlock your iPhone and try again."
+        }
     }
 
     @discardableResult
@@ -758,7 +812,7 @@ final class WorkoutStore {
             return false
         }
         guard save({ $0 = TrainingLog() }) else { return false }
-        health.invalidateForLogReplacement()
+        clearHealthData()
         resetDraft()
         return true
     }

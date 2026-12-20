@@ -5,98 +5,102 @@ import HealthKit
 final class AppleHealthClient: WorkoutHealthClient {
     private let store = HKHealthStore()
     private let type = HKObjectType.workoutType()
+    private let heartRate = HKQuantityType(.heartRate)
+    private let activeEnergy = HKQuantityType(.activeEnergyBurned)
     private(set) var earliestReadDate: Date?
 
     var available: Bool { HKHealthStore.isHealthDataAvailable() }
-    var canWrite: Bool { store.authorizationStatus(for: type) == .sharingAuthorized }
 
-    func authorize(read: Bool, write: Bool) async throws {
-        try await store.requestAuthorization(toShare: write ? [type] : [], read: read ? [type] : [])
+    private func readTypes(includeMetrics: Bool) -> Set<HKObjectType> {
+        guard includeMetrics else { return [type] }
+        var types: Set<HKObjectType> = [type, heartRate, activeEnergy]
+        if #available(iOS 18, *) {
+            types.insert(HKQuantityType(.workoutEffortScore))
+            types.insert(HKQuantityType(.estimatedWorkoutEffortScore))
+        }
+        return types
     }
 
-    func workouts() async throws -> [HealthWorkout] {
-        // Replacing the complete snapshot also reflects deletions, corrections
-        // and permission changes without retaining an on-disk HealthKit cache.
-        if #available(iOS 27.0, *) {
-            let bounds = try? await store.earliestAuthorizedSampleDate(for: [type])
-            earliestReadDate = bounds?[type]
+    func authorize(includeMetrics: Bool) async throws {
+        try await store.requestAuthorization(toShare: [], read: readTypes(includeMetrics: includeMetrics))
+    }
+
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
+        // Fetch a fresh snapshot so deleted workouts and changes to read access
+        // are reflected without keeping a second copy of Health data on disk.
+        var bounds: [HKObjectType: Date] = [:]
+        var readMetrics = includeMetrics
+        if #available(iOS 27, *) {
+            do {
+                bounds = try await store.earliestAuthorizedSampleDate(for: readTypes(includeMetrics: includeMetrics))
+            } catch {
+                // Optional metrics must never block a permitted workout read.
+                // Keep the workout window even when a metric lookup fails.
+                guard includeMetrics else { throw error }
+                bounds = try await store.earliestAuthorizedSampleDate(for: [type])
+                readMetrics = false
+            }
         }
+        earliestReadDate = bounds[type]
         let dates = earliestReadDate.map {
             HKQuery.predicateForSamples(withStart: $0, end: nil, options: .strictStartDate)
         }
-        let query = HKSampleQueryDescriptor(predicates: [.workout(dates)], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)])
+        let query = HKSampleQueryDescriptor(
+            predicates: [.workout(dates)], sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]
+        )
         let samples = try await query.result(for: store)
         let bundle = HKSource.default().bundleIdentifier
+        var efforts: [UUID: Double] = [:]
+        if #available(iOS 18, *), readMetrics, !samples.isEmpty {
+            efforts = await Self.effortScores(in: store, bounds: bounds)
+        }
+        let bpm = HKUnit.count().unitDivided(by: .minute())
         return samples.map { sample in
             let source = sample.sourceRevision.source
             let (title, activity) = sample.workoutActivityType.hearthActivity
-            let calories = sample.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()
+            // Each metric can have its own Health history window. Never fill a
+            // missing statistic with unrelated samples from the same time.
+            func statistics(_ type: HKQuantityType) -> HKStatistics? {
+                guard readMetrics, sample.startDate >= (bounds[type] ?? .distantPast) else { return nil }
+                return sample.statistics(for: type)
+            }
+            let pulse = statistics(heartRate)
+            let calories = statistics(activeEnergy)?.sumQuantity()
             return HealthWorkout(
                 id: sample.uuid, title: title, activity: activity, source: source.name,
                 startedAt: sample.startDate, endedAt: sample.endDate, duration: sample.duration,
                 distanceMeters: sample.totalDistance?.doubleValue(for: .meter()),
                 kilocalories: calories?.doubleValue(for: .kilocalorie()),
-                fromHearthFit: source.bundleIdentifier == bundle
+                fromHearthFit: source.bundleIdentifier == bundle,
+                averageHeartRate: pulse?.averageQuantity()?.doubleValue(for: bpm),
+                maximumHeartRate: pulse?.maximumQuantity()?.doubleValue(for: bpm),
+                effortScore: efforts[sample.uuid]
             )
         }
     }
 
-    func save(_ workout: StrengthWorkout) async throws {
-        // Recovery from an app exit after finishWorkout but before our local
-        // acknowledgment. Restrict the lookup to this app's own samples.
-        let match = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            HKQuery.predicateForObjects(from: .default()),
-            HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: [workout.syncID])
-        ])
-        let existing = HKSampleQueryDescriptor(predicates: [.workout(match)], sortDescriptors: [], limit: 1)
-        let alreadySaved = !(try await existing.result(for: store).isEmpty)
-        #if DEBUG && targetEnvironment(simulator)
-        let failAfterSave = ProcessInfo.processInfo.environment["HEARTH_TEST_FAIL_AFTER_HEALTH_SAVE"] == "1"
-        #endif
-        if alreadySaved {
-            #if DEBUG && targetEnvironment(simulator)
-            if failAfterSave { throw CocoaError(.fileWriteUnknown) }
-            #endif
-            return
+    @available(iOS 18, *)
+    private nonisolated static func effortScores(
+        in store: HKHealthStore, bounds: [HKObjectType: Date]
+    ) async -> [UUID: Double] {
+        // Construct and run this non-Sendable query off the main actor.
+        let dates = bounds[HKObjectType.workoutType()].map {
+            HKQuery.predicateForSamples(withStart: $0, end: nil, options: .strictStartDate)
         }
-
-        let configuration = HKWorkoutConfiguration()
-        configuration.activityType = .traditionalStrengthTraining
-        configuration.locationType = .unknown
-        let builder = HKWorkoutBuilder(healthStore: store, configuration: configuration, device: nil)
-        do {
-            try await builder.beginCollection(at: workout.start)
-            try await builder.addMetadata([HKMetadataKeySyncIdentifier: workout.syncID, HKMetadataKeySyncVersion: 1])
-            try await builder.endCollection(at: workout.end)
-            guard try await builder.finishWorkout() != nil else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        } catch {
-            builder.discardWorkout()
-            throw error
+        // A single query covers the whole history. Skip individual segments of
+        // multisport workouts and let HealthKit choose the most relevant score.
+        let query = HKWorkoutEffortRelationshipQueryDescriptor(predicate: dates, anchor: nil, option: .mostRelevant)
+        guard let result = try? await query.result(for: store) else { return [:] }
+        var scores: [UUID: Double] = [:]
+        for link in result.relationships where link.activity == nil {
+            guard let sample = link.samples?.first as? HKQuantitySample,
+                  sample.startDate >= (bounds[sample.quantityType] ?? .distantPast),
+                  sample.quantity.is(compatibleWith: .appleEffortScore()) else { continue }
+            let score = sample.quantity.doubleValue(for: .appleEffortScore())
+            if (1...10).contains(score) { scores[link.workout.uuid] = score }
         }
-        #if DEBUG && targetEnvironment(simulator)
-        if failAfterSave { throw CocoaError(.fileWriteUnknown) }
-        #endif
+        return scores
     }
-
-    #if DEBUG && targetEnvironment(simulator)
-    func nativeMatchSummary(for sessionIDs: [UUID]) async -> String? {
-        guard !sessionIDs.isEmpty else { return "0" }
-        var counts: [Int] = []
-        for id in sessionIDs {
-            let syncID = "app.hearthfit.ios.workout.\(id.uuidString)"
-            let match = NSCompoundPredicate(andPredicateWithSubpredicates: [
-                HKQuery.predicateForObjects(from: .default()),
-                HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: [syncID])
-            ])
-            let descriptor = HKSampleQueryDescriptor(predicates: [.workout(match)], sortDescriptors: [])
-            let matched = (try? await descriptor.result(for: store)) ?? []
-            counts.append(matched.count)
-        }
-        return counts.map(String.init).joined(separator: ",")
-    }
-    #endif
 }
 
 private extension HKWorkoutActivityType {
@@ -115,8 +119,8 @@ private extension HKWorkoutActivityType {
         case .handCycling: ("Hand cycling", .upper)
         case .wheelchairWalkPace: ("Wheelchair walk pace", .upper)
         case .wheelchairRunPace: ("Wheelchair run pace", .upper)
-        case .traditionalStrengthTraining: ("Strength training", .other)
-        case .functionalStrengthTraining: ("Functional strength", .other)
+        case .traditionalStrengthTraining: ("Strength training", .strength)
+        case .functionalStrengthTraining: ("Functional strength", .strength)
         case .highIntensityIntervalTraining: ("High intensity intervals", .mixed)
         case .crossTraining: ("Cross training", .mixed)
         case .mixedCardio: ("Mixed cardio", .mixed)
@@ -187,32 +191,38 @@ private extension HKWorkoutActivityType {
 }
 
 #if DEBUG
-/// Used only with a UUID-scoped UI test store. No HealthKit calls or personal data.
+/// Used only with a UUID-scoped UI test store. Keep sample IDs stable across
+/// relaunches so a local review can be matched to the same synthetic workout.
 @MainActor
 final class FixtureHealthClient: WorkoutHealthClient {
     let available = true
-    private(set) var canWrite = false
-    private let run = UUID()
-    private let ride = UUID()
-    private let own = UUID()
-    func authorize(read: Bool, write: Bool) async throws {
-        canWrite = write
-    }
-    func workouts() async throws -> [HealthWorkout] {
-        let date = Date.now.addingTimeInterval(-3600)
+    private let strength = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
+    private let run = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
+    private let ride = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
+    private let own = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
+    private let now = Date.now
+
+    func authorize(includeMetrics: Bool) async throws {}
+
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
+        let recent = now.addingTimeInterval(-1200)
+        let date = now.addingTimeInterval(-7200)
         let lastWeek = date.addingTimeInterval(-7 * 86400)
         let running = HealthWorkout(id: run, title: "Running", activity: .run, source: "Test Watch",
                                     startedAt: date.addingTimeInterval(-1800), endedAt: date,
-                                    duration: 1800, distanceMeters: 5000, kilocalories: 320)
+                                    duration: 1800, distanceMeters: 5000, kilocalories: includeMetrics ? 320 : nil)
         return [
+            HealthWorkout(id: strength, title: "Strength training", activity: .strength, source: "Test Watch",
+                          startedAt: recent.addingTimeInterval(-2700), endedAt: recent, duration: 2700,
+                          kilocalories: includeMetrics ? 285 : nil, averageHeartRate: includeMetrics ? 132 : nil,
+                          maximumHeartRate: includeMetrics ? 165 : nil, effortScore: includeMetrics ? 7 : nil),
             running, running,
             HealthWorkout(id: ride, title: "Cycling", activity: .ride, source: "Test Bike",
                           startedAt: lastWeek.addingTimeInterval(-3600), endedAt: lastWeek,
                           duration: 3600, distanceMeters: 22000),
-            HealthWorkout(id: own, title: "Strength training", activity: .other, source: "Hearth Fit",
+            HealthWorkout(id: own, title: "Strength training", activity: .strength, source: "Hearth Fit",
                           startedAt: date.addingTimeInterval(-180), endedAt: date, duration: 180, fromHearthFit: true)
         ]
     }
-    func save(_ workout: StrengthWorkout) async throws {}
 }
 #endif

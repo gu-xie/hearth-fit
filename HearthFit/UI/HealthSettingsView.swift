@@ -9,87 +9,35 @@ struct HealthSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    if !settings.importWorkouts && !settings.saveWorkouts && connection.available {
-                        Button {
-                            Task { await connection.set(.both, enabled: true, in: store) }
-                        } label: {
-                            Label("Connect both ways", systemImage: "heart.fill")
-                                .font(.body.weight(.semibold))
-                                .frame(minHeight: 36)
-                        }
-                        .disabled(connection.busy)
-                        .accessibilityIdentifier("healthBoth")
-                        Text("Choose both Workouts switches in Apple Health, or use either option below on its own.")
-                            .font(.footnote).foregroundStyle(Brand.secondary)
-                    } else {
-                        Label("To import and save, keep both Workouts switches on when Apple asks for access.", systemImage: "heart.fill")
-                            .font(.subheadline)
-                    }
-                }
                 if connection.available {
                     Section {
-                        Toggle("Import workout history", isOn: permission(.read, settings.importWorkouts))
-                            .accessibilityIdentifier("healthImport")
-                        if settings.importWorkouts {
-                            Toggle("Use for recovery", isOn: Binding(
-                                get: { settings.useForRecovery },
-                                set: { connection.setRecovery($0, in: store) }
-                            )).accessibilityIdentifier("healthRecovery")
-                            if let date = connection.lastRead {
-                                LabeledContent("Imported", value: "\(connection.workouts.count) " + (connection.workouts.count == 1 ? "workout" : "workouts"))
-                                    .accessibilityIdentifier("healthImportedCount")
-                                LabeledContent("Last checked", value: date.formatted(date: .abbreviated, time: .shortened))
-                                if let first = connection.earliestReadDate {
-                                    Text("Health is sharing workouts since \(first.formatted(date: .abbreviated, time: .omitted)). Choose all recorded data in Health to see earlier workouts.")
-                                        .font(.footnote).foregroundStyle(Brand.secondary)
-                                        .accessibilityIdentifier("healthReadLimit")
-                                }
-                                if connection.workouts.isEmpty {
-                                    Text("No workouts are visible. Check that you have workouts in Health and that Hearth Fit can read them.")
-                                        .font(.footnote).foregroundStyle(Brand.secondary)
-                                }
-                            }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Track with Apple Fitness", systemImage: "figure.strengthtraining.traditional")
+                                .font(.headline)
+                            Text("Record your workout in Fitness or in Workout on Apple Watch. Log your sets here. Hearth Fit never writes to Apple Health.")
+                                .font(.subheadline)
+                                .foregroundStyle(Brand.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        if let issue = connection.readingIssue { issueLabel(issue) }
-                    } header: { Text("From Apple Health") } footer: {
-                        Text("Journal updates when you open it or return to Hearth Fit. Turning import off hides these workouts here and keeps them in Health.")
+                        Toggle("Remind me to track", isOn: Binding(
+                            get: { settings.remindToTrack != false },
+                            set: { connection.setReminder($0, in: store) }
+                        ))
+                        .accessibilityHint("Show a reminder when starting a strength workout.")
+                        .accessibilityIdentifier("healthReminder")
                     }
-                    .disabled(connection.busy)
 
-                    Section {
-                        Toggle("Save new workouts", isOn: permission(.write, settings.saveWorkouts))
-                            .accessibilityIdentifier("healthSave")
-                        if settings.saveWorkouts {
-                            LabeledContent("Sent to Health", value: "\(settings.saved.count)")
-                                .accessibilityIdentifier("healthSentCount")
-                                .accessibilityValue("\(settings.saved.count)")
-                            if !settings.pending.isEmpty {
-                                Label("\(settings.pending.count) waiting to sync", systemImage: "clock")
-                                    .font(.footnote).foregroundStyle(Brand.caution)
-                                    .accessibilityIdentifier("healthPendingCount")
-                            }
-                            #if DEBUG && targetEnvironment(simulator)
-                            if let summary = connection.nativeMatchSummary,
-                               ProcessInfo.processInfo.environment["HEARTH_TEST_HEALTH"] == "simulator",
-                               let key = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
-                               UUID(uuidString: key) != nil {
-                                LabeledContent("HealthKit matches", value: summary)
-                                    .accessibilityIdentifier("healthNativeMatchCount")
-                                    .accessibilityValue(summary)
-                            }
-                            #endif
-                        }
-                        if let issue = connection.writingIssue { issueLabel(issue) }
-                    } header: { Text("To Apple Health") } footer: {
-                        Text("Save new sessions with logged sets as strength training with start and end times. Turning this off cancels pending writes.")
+                    importSettings
+
+                    if settings.importWorkouts, let date = connection.lastRead {
+                        historyStatus(lastRead: date)
                     }
-                    .disabled(connection.busy)
 
                     Section("Privacy & access") {
-                        Text("Hearth Fit keeps imported workouts in memory. They stay out of your training log export. Gym names, weights, individual sets and notes stay out of Health.")
-                        Text("To change permission, open Health, tap your profile, then Apps and Services → Hearth Fit.")
-                    }.font(.footnote).foregroundStyle(Brand.secondary)
+                        Text("Health workouts stay in memory. Your reviews of imported workouts stay on this iPhone. Both are excluded from exports.")
+                        Text("To change access, open Health, tap your profile, then Apps and Services → Hearth Fit.")
+                    }
+                    .font(.footnote).foregroundStyle(Brand.secondary)
                 } else {
                     Label("Apple Health is unavailable on this device. You can still log every set in Hearth Fit.", systemImage: "info.circle")
                 }
@@ -99,15 +47,15 @@ struct HealthSettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if connection.available && (settings.importWorkouts || settings.saveWorkouts) {
+                    if connection.available && settings.importWorkouts {
                         Button {
                             Task { await connection.refresh(in: store) }
                         } label: {
                             if connection.busy { ProgressView() }
-                            else { Label("Sync now", systemImage: "arrow.triangle.2.circlepath") }
+                            else { Label("Refresh", systemImage: "arrow.clockwise") }
                         }
                         .disabled(connection.busy)
-                        .accessibilityLabel("Sync now")
+                        .accessibilityLabel("Refresh workouts")
                         .accessibilityIdentifier("syncHealth")
                     }
                 }
@@ -118,10 +66,76 @@ struct HealthSettingsView: View {
         }
     }
 
-    private func permission(_ direction: HealthDirection, _ value: Bool) -> Binding<Bool> {
-        Binding(get: { value }, set: { enabled in
-            Task { await connection.set(direction, enabled: enabled, in: store) }
-        })
+    private var importSettings: some View {
+        Section {
+            Toggle("Import workout history", isOn: Binding(
+                get: { settings.importWorkouts },
+                set: { enabled in Task { await connection.set(.read, enabled: enabled, in: store) } }
+            ))
+            .disabled(connection.busy && !settings.importWorkouts)
+            .accessibilityIdentifier("healthImport")
+            if settings.importWorkouts {
+                Toggle(isOn: Binding(
+                    get: { settings.includeMetrics == true },
+                    set: { enabled in Task { await connection.set(.metrics, enabled: enabled, in: store) } }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Workout metrics")
+                        Text(metricsDescription).font(.footnote).foregroundStyle(Brand.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(connection.busy && settings.includeMetrics != true)
+                .accessibilityIdentifier("healthMetrics")
+                Toggle(isOn: Binding(
+                    get: { settings.useForRecovery },
+                    set: { connection.setRecovery($0, in: store) }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Use for recovery")
+                        Text("Include recent activity and your reviews in muscle estimates and upcoming plans.")
+                            .font(.footnote).foregroundStyle(Brand.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityIdentifier("healthRecovery")
+            }
+            if let issue = connection.readingIssue { issueLabel(issue) }
+            if let issue = connection.reviewIssue { issueLabel(issue) }
+        } header: {
+            Text("From Apple Health")
+        } footer: {
+            Text(settings.importWorkouts
+                 ? "Journal refreshes when you open it. Turning import off hides Health workouts and their reviews."
+                 : "Bring your workouts into Journal to add a training day, rate effort and mark sore muscles.")
+        }
+    }
+
+    private var metricsDescription: String {
+        if #available(iOS 18, *) {
+            "Show heart rate, active energy and effort when shared."
+        } else {
+            "Show heart rate and active energy when shared."
+        }
+    }
+
+    private func historyStatus(lastRead: Date) -> some View {
+        Section("Workout history") {
+            let count = connection.workouts.count
+            LabeledContent("Imported", value: "\(count) " + (count == 1 ? "workout" : "workouts"))
+                .accessibilityIdentifier("healthImportedCount")
+            LabeledContent("Last checked", value: lastRead.formatted(date: .abbreviated, time: .shortened))
+            if let first = connection.earliestReadDate {
+                Text("Health is sharing workouts since \(first.formatted(date: .abbreviated, time: .omitted)). Choose All Recorded Data in Health to see earlier workouts.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .accessibilityIdentifier("healthReadLimit")
+            }
+            if connection.workouts.isEmpty {
+                Text("No workouts are visible. Check that you have workouts in Health and that Hearth Fit can read them.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .accessibilityIdentifier("healthNoWorkouts")
+            }
+        }
     }
 
     private func issueLabel(_ message: String) -> some View {
@@ -164,14 +178,12 @@ struct HealthButton: View {
     }
 
     private var subtitle: String {
-        let settings = store.log.health ?? HealthSettings()
-        if store.health.readingIssue != nil || store.health.writingIssue != nil { return "Check sync and permissions" }
-        if !settings.pending.isEmpty { return "\(settings.pending.count) waiting to sync" }
-        if settings.importWorkouts {
+        if !store.health.available { return "Unavailable on this device" }
+        if store.health.readingIssue != nil || store.health.reviewIssue != nil { return "Check workout history" }
+        if store.log.health?.importWorkouts == true {
             let count = store.health.workouts.count
-            let label = count == 0 ? "No workouts visible" : "\(count) imported"
-            return settings.saveWorkouts ? "\(label) · Saving new workouts" : label
+            return count == 0 ? "No workouts visible" : "\(count) imported · Read only"
         }
-        return settings.saveWorkouts ? "Saving new workouts" : "Import your history and save new workouts"
+        return "Import workouts to review in Journal"
     }
 }

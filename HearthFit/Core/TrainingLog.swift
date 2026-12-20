@@ -4,6 +4,7 @@ struct TrainingLog: Codable, Equatable {
     private(set) var version = 1
     var gyms = Gym.starters
     var selectedGymID: UUID?
+    private(set) var setupGymID: UUID?
     // Keep the original v1 day key. A saved Push or Lower day already
     // identifies the right method. Remember paused rotations independently.
     var defaultSplit: Split = .full
@@ -22,6 +23,9 @@ struct TrainingLog: Codable, Equatable {
     private(set) var recoveryOverrides: [Muscle: ManualRecoveryOverride]?
     var variability: GenerationVariability?
     var goal: TrainingGoal?
+    // Missing in older logs. Preserve their manual split and weight review.
+    var trainingDaysPerWeek: Int?
+    var startWithSuggestions: Bool?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -40,6 +44,11 @@ struct TrainingLog: Codable, Equatable {
 
     mutating func chooseMethod(_ selection: TrainingMethod) {
         let day = nextDay(for: selection)
+        // A manual method switch must agree with Settings and replayed setup.
+        // Preserve an explicit 4–7 day schedule across changes within P/P/L.
+        if let days = trainingDaysPerWeek, TrainingSetup.method(for: days) != selection {
+            trainingDaysPerWeek = selection.days.count
+        }
         var paused = pausedDays ?? [:]
         if method.days.count > 1 { paused[method] = nextDay }
         paused[selection] = nil
@@ -72,6 +81,12 @@ struct TrainingLog: Codable, Equatable {
         preferences[exercise] = preference
     }
 
+    mutating func beginSetup() throws {
+        guard active == nil else { throw TrainingError.active }
+        setupGymID = selectedGymID ?? setupGymID
+        selectedGymID = nil
+    }
+
     mutating func saveGym(_ gym: Gym) throws {
         guard gym.isValid else { throw TrainingError.invalidGym }
         if let index = gyms.firstIndex(where: { $0.id == gym.id }) {
@@ -79,6 +94,7 @@ struct TrainingLog: Codable, Equatable {
         } else {
             gyms.append(gym)
         }
+        setupGymID = nil
         selectedGymID = gym.id
     }
 
@@ -169,8 +185,6 @@ struct TrainingLog: Codable, Equatable {
         if !session.completed.isEmpty {
             try session.finish(at: date)
             history.insert(session, at: 0)
-            // The session and its pending write are one atomic local commit.
-            if health?.saveWorkouts == true { health?.pending.append(session.id) }
             if session.plan.isReplay != true, session.plan.split.method == method,
                !session.workingSets.isEmpty {
                 defaultSplit = method.after(session.plan.split)
@@ -205,21 +219,33 @@ struct TrainingLog: Codable, Equatable {
         recoveryOverrides = map.isEmpty ? nil : map
     }
 
-    /// A first-pass training-volume estimate, not a physiological measurement.
-    /// Never-trained muscles have no estimate. Each working set decays over 48h.
+    mutating func setReview(_ review: WorkoutReview?, for id: UUID) throws {
+        guard let index = history.firstIndex(where: { $0.id == id }), review?.isValid != false else {
+            throw TrainingError.incompatibleFile
+        }
+        history[index].review = review?.isEmpty == true ? nil : review
+    }
+
+    /// A planning estimate. Matched Health workouts add telemetry to a local
+    /// session, never a second load or a second set of muscle penalties.
     func recovery(at date: Date, including workouts: [HealthWorkout] = []) -> [Muscle: Int] {
         var fatigue: [Muscle: Double] = [:]
+        let matches = HealthMatches(sessions: history, imports: workouts)
         for session in history + [active].compactMap({ $0 }) {
+            let review = session.review ?? matches.linked[session.id]?.review
+            var points: [Muscle: Double] = [:]
             for set in session.workingSets where set.loggedAt <= date {
-                let age = date.timeIntervalSince(set.loggedAt)
-                let points = Double(10 - (set.repsInReserve ?? 2))
-                fatigue[set.exercise.muscle, default: 0] += points * max(0, 1 - age / (48 * 3600))
+                let remaining = WorkoutReview.remaining(since: set.loggedAt, at: date)
+                let contribution = Double(10 - (set.repsInReserve ?? 2)) * (review?.effortFactor ?? 1)
+                points[set.exercise.muscle, default: 0] += contribution * remaining
             }
+            if let end = session.finishedAt {
+                review?.applyFeelings(to: &points, remaining: WorkoutReview.remaining(since: end, at: date))
+            }
+            fatigue.merge(points, uniquingKeysWith: +)
         }
-        for workout in workouts {
-            let impact = workout.impact(at: date)
-            guard impact > 0 else { continue }
-            for muscle in workout.activity.muscles { fatigue[muscle, default: 0] += impact }
+        for workout in matches.standalone {
+            fatigue.merge(workout.recoveryPoints(at: date), uniquingKeysWith: +)
         }
         var result = fatigue.mapValues { Int(max(0, 100 - $0).rounded()) }
         for muscle in Muscle.allCases {
@@ -230,16 +256,35 @@ struct TrainingLog: Codable, Equatable {
         return result
     }
 
+    /// The newest explicit response for each muscle, independent of the
+    /// estimated percentage or a manual planning override.
+    func recentFeelings(at date: Date, including workouts: [HealthWorkout]) -> [Muscle: WorkoutReview.Feeling] {
+        let matches = HealthMatches(sessions: history, imports: workouts)
+        var values: [Muscle: (Date, WorkoutReview.Feeling)] = [:]
+        func include(_ review: WorkoutReview?, at end: Date) {
+            guard let review, WorkoutReview.remaining(since: end, at: date) > 0 else { return }
+            for (muscle, value) in review.feelings where values[muscle]?.0 ?? .distantPast < end {
+                values[muscle] = (end, value)
+            }
+        }
+        for session in history {
+            if let end = session.finishedAt { include(session.review ?? matches.linked[session.id]?.review, at: end) }
+        }
+        for workout in matches.standalone { include(workout.review, at: workout.endedAt) }
+        return values.mapValues(\.1)
+    }
+
     var isValid: Bool {
         version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
+            && (trainingDaysPerWeek.map(TrainingSetup.dayOptions.contains) ?? true)
             && (strengthProfile?.isValid ?? true)
-            && (health?.isValid(for: history) ?? true)
             && (recoveryOverrides?.values.allSatisfy(\.isValid) ?? true)
             && (routines?.allSatisfy(\.isValid) ?? true)
             && Set((routines ?? []).map(\.id)).count == (routines ?? []).count
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
+            && (setupGymID == nil || (selectedGymID == nil && gyms.contains { $0.id == setupGymID }))
             && TrainingGroup.allCases.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
             && [20, 30, 45, 60].contains(minutes)
             && {
@@ -260,7 +305,8 @@ extension TrainingSession {
     }
 
     var isValid: Bool {
-        guard plan.gym.isValid,
+        guard review == nil || (finishedAt != nil && review?.isValid == true),
+              plan.gym.isValid,
               [20, 30, 45, 60].contains(plan.minutes),
               !plan.lifts.isEmpty,
               plan.hasValidSupersets,

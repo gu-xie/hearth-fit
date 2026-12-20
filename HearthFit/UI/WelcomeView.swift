@@ -1,81 +1,350 @@
 import SwiftUI
 
 struct WelcomeView: View {
-    @Environment(WorkoutStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var assembled = false
-    @State private var methodPicker = false
-    @State private var customGym = false
+    private enum Step: Int, CaseIterable {
+        case training, gym, strength, plan
 
-    var body: some View {
-        TrainingPage(spacing: 16) { columns in
-            HStack {
-                HearthSignature(scale: 0.85)
-                Spacer()
-                IndexLabel("Setup")
-            }.frame(minHeight: 44)
-            columns {
-                VStack(alignment: .leading, spacing: 16) {
-                    SteelBar(draftingLines: true, assembly: assembled || reduceMotion ? 1 : 0)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 114)
-                        .clipped()
-                        .animation(reduceMotion ? nil : .spring(duration: 0.78, bounce: 0.11).delay(0.10), value: assembled)
-                        .onAppear { assembled = true }
-                    VStack(alignment: .leading, spacing: 1) {
-                        IndexLabel("Training split")
-                        MethodButton { methodPicker = true }
-                    }
-                    .panel(padding: 13)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Where are you lifting?")
-                            .font(.title2.bold()).tracking(-0.55)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("Pick your equipment to see today’s plan. You can change either choice anytime.")
-                            .font(.subheadline).foregroundStyle(Brand.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 0) {
-                    Rule()
-                    ForEach(Array(store.log.gyms.enumerated()), id: \.element.id) { index, gym in
-                        Button { store.choose(gym) } label: {
-                            HStack(alignment: .center, spacing: 16) {
-                                IndexLabel(String(format: "%02d", index + 1), tint: Brand.accent)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(gym.name).font(.body.weight(.semibold))
-                                    Text(gym.equipmentSummary)
-                                        .font(.footnote).foregroundStyle(Brand.secondary)
-                                }
-                                Spacer(minLength: 3)
-                                Image(systemName: "arrow.right").foregroundStyle(Brand.accent)
-                            }
-                            .multilineTextAlignment(.leading)
-                            .padding(.vertical, 15).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("setup.\(gym.name)")
-                        Rule()
-                    }
-                    Button { customGym = true } label: {
-                        Label("Choose my equipment", systemImage: "plus.circle")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("setup.custom")
-                    Label("Saved on this iPhone. No account required.", systemImage: "lock")
-                        .font(.footnote)
-                        .foregroundStyle(Brand.secondary)
-                        .padding(.top, 8)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        var title: String {
+            switch self {
+            case .training: "How do you want to train?"
+            case .gym: "Where are you lifting?"
+            case .strength: "What have you lifted?"
+            case .plan: "Your first workout"
             }
         }
-        .sheet(isPresented: $customGym) {
-            GymEditorSheet(gym: Gym(name: "My gym", equipment: []))
+
+        var action: String {
+            switch self {
+            case .training, .gym: "Continue"
+            case .strength: "See my plan"
+            case .plan: "Finish setup"
+            }
         }
-        .sheet(isPresented: $methodPicker) { MethodPickerView() }
+    }
+
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var height
+    @State private var step: Step = .training
+    @State private var setup: TrainingSetup
+    @State private var gyms: [Gym]
+    @State private var sets: [BenchmarkInput]
+    @State private var editingGym: Gym?
+    @State private var preview: MovementRoutine?
+    @State private var assembled = false
+    @AccessibilityFocusState private var headingFocused: Bool
+    @FocusState private var input: BenchmarkFields.Field?
+
+    init(log: TrainingLog) {
+        let draft = TrainingSetup(log: log)
+        _setup = State(initialValue: draft)
+        _gyms = State(initialValue: log.gyms)
+        _sets = State(initialValue: TrainingSetup.benchmarks.map {
+            BenchmarkInput(lift: $0, reference: draft.profile?.references[$0], unit: draft.gym.unit)
+        })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if input == nil || height != .compact { progress }
+            TrainingPage(spacing: 18) { columns in
+                Text(step == .plan && !store.log.history.isEmpty ? "Your next workout" : step.title)
+                    .font(.title.bold()).tracking(-0.7)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($headingFocused)
+                switch step {
+                case .training:
+                    columns {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if type <= .xxLarge {
+                                SteelBar(draftingLines: true, assembly: assembled || reduced ? 1 : 0)
+                                    .frame(height: 78).clipped()
+                                    .animation(reduced ? nil : .spring(duration: 0.65), value: assembled)
+                                    .onAppear { assembled = true }
+                            }
+                            SectionHeading("Training goal")
+                            TrainingGoals(goal: $setup.goal)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        ScheduleChoices(setup: $setup, next: store.log.nextDay(for: setup.method))
+                    }
+                case .gym:
+                    columns {
+                        gymChoices
+                        equipment
+                    }
+                case .strength:
+                    BenchmarkFields(sets: $sets, showEstimate: setup.profile?.age != .under18, focus: $input)
+                case .plan:
+                    if let plan = store.setupPlan(for: setup) {
+                        columns {
+                            planSummary(plan)
+                            planLifts(plan)
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .id(step)
+            if let input, step == .strength {
+                keyboardBar(input)
+            } else {
+                footer
+            }
+        }
+        .pageSurface()
+        .sheet(item: $editingGym) { gym in
+            GymEditorSheet(gym: gym, onUse: stageGym)
+        }
+        .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+        .onChange(of: step) { headingFocused = true }
+    }
+
+    private func keyboardBar(_ field: BenchmarkFields.Field) -> some View {
+        HStack(spacing: 8) {
+            if !type.isAccessibilitySize {
+                Text(field.label)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Brand.secondary)
+            }
+            Spacer(minLength: 0)
+            if let next = field.next {
+                Button {
+                    input = next
+                } label: {
+                    Label("Next", systemImage: "chevron.down")
+                        .frame(minWidth: 52, minHeight: 44)
+                }
+                .accessibilityHint(next.label)
+                .accessibilityIdentifier("setup.nextField")
+            }
+            Button("Done") { input = nil }
+                .fontWeight(.semibold)
+                .frame(minWidth: 52, minHeight: 44)
+                .accessibilityIdentifier("setup.doneTyping")
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: 640)
+        .background(Brand.surface)
+    }
+
+    private var progress: some View {
+        VStack(spacing: 6) {
+            HStack {
+                HearthSignature(scale: 0.80)
+                Spacer()
+                Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minHeight: 42)
+            HStack(spacing: 5) {
+                ForEach(Step.allCases, id: \.self) { item in
+                    Plate(cut: 2).fill(item.rawValue <= step.rawValue ? Brand.accent : Brand.separator)
+                        .frame(height: 4)
+                }
+            }.accessibilityHidden(true)
+        }
+        .padding(.horizontal, 18).padding(.bottom, 14)
+        .frame(maxWidth: 900)
+    }
+
+    private var footer: some View {
+        VStack(spacing: 8) {
+            Rule()
+            HStack(spacing: 12) {
+                if step != .training {
+                    Button {
+                        if let previous = Step(rawValue: step.rawValue - 1) { step = previous }
+                    } label: {
+                        Label("Back", systemImage: "chevron.left")
+                            .labelStyle(.iconOnly).frame(width: 46, height: 46)
+                            .background(Brand.surface, in: Plate(cut: 9))
+                    }
+                    .accessibilityIdentifier("setup.back")
+                }
+                Button(action: advance) {
+                    HStack(spacing: 10) {
+                        Text(step.action)
+                            .font(.title3.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !type.isAccessibilitySize { Image(systemName: "arrow.right") }
+                    }.frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(MainActionStyle())
+                .disabled(step == .strength && sets.contains(where: \.invalid))
+                .accessibilityIdentifier("setup.next")
+            }
+        }
+        .padding(.horizontal, 18).padding(.bottom, 6)
+        .frame(maxWidth: 640)
+    }
+
+    private func advance() {
+        if step == .strength {
+            guard !sets.contains(where: \.invalid) else { return }
+            var profile = setup.profile ?? StrengthProfile()
+            for set in sets { profile.references[set.lift] = set.reference }
+            setup.profile = profile == StrengthProfile() ? nil : profile
+        }
+        if let next = Step(rawValue: step.rawValue + 1) {
+            step = next
+        } else {
+            store.finishSetup(setup)
+        }
+    }
+
+    private func selectGym(_ gym: Gym) {
+        setup.gym = gym
+        for index in sets.indices where sets[index].isEmpty {
+            sets[index].unit = gym.unit
+        }
+    }
+
+    // Compare edited presets without losing a draft. Finishing setup commits
+    // only the chosen gym, so trying a change never overwrites another profile.
+    private func stageGym(_ gym: Gym) {
+        if let index = gyms.firstIndex(where: { $0.id == gym.id }) {
+            gyms[index] = gym
+        } else {
+            gyms.append(gym)
+        }
+        selectGym(gym)
+    }
+
+    private var gymChoices: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Choose a gym and customize its equipment and weights. Only the selected gym changes when you finish setup.")
+                .font(.subheadline).foregroundStyle(Brand.secondary)
+            ForEach(gyms) { gym in
+                SetupChoice(
+                    title: gym.name, detail: gym.equipmentSummary,
+                    symbol: gym.equipment.isEmpty ? "figure.strengthtraining.functional" : "dumbbell",
+                    selected: setup.gym.id == gym.id
+                ) { selectGym(gym) }
+                .accessibilityIdentifier("setup.\(gym.name)")
+            }
+            Button {
+                var name = "My gym"
+                var number = 2
+                while gyms.contains(where: { $0.name == name }) {
+                    name = "My gym \(number)"
+                    number += 1
+                }
+                editingGym = Gym(name: name, equipment: [], unit: setup.gym.unit)
+            } label: {
+                Label("Choose my equipment", systemImage: "plus.circle")
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }.accessibilityIdentifier("setup.custom")
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var equipment: some View {
+        let gym = setup.gym
+        let available = Exercise.allCases.filter { gym.supports($0) && store.log.preferences[$0] != .excluded }
+        return VStack(alignment: .leading, spacing: 9) {
+            IndexLabel("Available at \(gym.name)")
+            Text("\(available.count) exercises · \(gym.unit.rawValue)")
+                .font(.title3.bold()).monospacedDigit()
+                .accessibilityIdentifier("setup.available")
+            Text(gym.equipment.isEmpty ? "Bodyweight only" :
+                 Equipment.allCases.filter(gym.equipment.contains).map { item in
+                     item == .dumbbells && gym.singleDumbbell == true ? "One dumbbell" : item.label
+                 }.joined(separator: " · "))
+                .font(.footnote).foregroundStyle(Brand.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button { editingGym = gym } label: {
+                Label("Customize equipment", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .contentShape(Rectangle())
+            }.accessibilityIdentifier("setup.editGym")
+        }.panel(padding: 15)
+    }
+
+    private func planSummary(_ plan: SetupPlan) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                SplitMark(method: setup.method)
+                Text(setup.method.rawValue).font(.headline)
+            }
+            Text("\(setup.goal.label) · \(setup.days) \(setup.days == 1 ? "day" : "days") a week")
+                .foregroundStyle(Brand.secondary).font(.subheadline)
+            Text("\(plan.gym.name) · \(plan.minutes) min · \(plan.rows.count) \(plan.rows.count == 1 ? "lift" : "lifts")")
+                .font(.subheadline.weight(.semibold))
+            if plan.rows.contains(where: { plan.gym.range(for: $0.id) != nil }) {
+                Toggle("Start with shown weights", isOn: $setup.startWithSuggestions)
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("setup.quickStart")
+                Text(weightGuidance(for: plan))
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("setup.weightGuidance")
+            } else if !plan.rows.isEmpty {
+                Text("No weights to enter. On Today, tap Guide to see the lifts or Start workout to begin.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if store.health.available { HealthButton(compact: true) }
+            Label("Saved on this iPhone. No account required.", systemImage: "lock")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+        }.panel(padding: 14)
+    }
+
+    private func weightGuidance(for plan: SetupPlan) -> String {
+        if plan.rows.contains(where: { $0.lift == nil }) {
+            return "Some lifts need a weight. On Today, tap Review weights to choose a load or swap a lift."
+        }
+        return setup.startWithSuggestions
+            ? "On Today, tap a lift to edit it or Start workout to use the weights below."
+            : "Review your weights in a separate step before starting."
+    }
+
+    private func planLifts(_ plan: SetupPlan) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeading("\(plan.day.rawValue) · Up next").padding(.bottom, 10)
+            if plan.rows.isEmpty {
+                Text("No lifts match this day. Choose another gym, or finish setup to change your exclusions in Settings.")
+                    .font(.subheadline).foregroundStyle(Brand.secondary)
+            }
+            ForEach(plan.rows) { row in
+                Rule()
+                Button {
+                    let lifts = plan.rows.compactMap(\.lift)
+                    // Until every weight is resolved, preview the selected
+                    // movement without presenting a partial plan as complete.
+                    preview = lifts.count == plan.rows.count
+                        ? MovementRoutine(lifts: lifts, split: plan.day, minutes: plan.minutes,
+                                          focus: row.id, unit: plan.gym.unit)
+                        : MovementRoutine(exercise: row.id)
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.id.title).font(.subheadline.weight(.semibold))
+                            Text(row.lift?.trainingSummary(unit: plan.gym.unit) ?? "Choose a weight on Today")
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(row.lift == nil ? Brand.caution : Brand.secondary)
+                            if let suggestion = row.suggestion, plan.gym.range(for: row.id) != nil {
+                                Text(suggestion.setupSource)
+                                    .font(.caption).foregroundStyle(Brand.secondary)
+                            }
+                        }.multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "play.circle").foregroundStyle(Brand.accent)
+                    }
+                    .frame(minHeight: 48).padding(.vertical, 7).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("setup.lift.\(row.id.rawValue)")
+                .accessibilityHint("Watch the movement")
+            }
+            Text("As you log sets, your actual weights, reps and effort guide future suggestions.")
+                .font(.footnote).foregroundStyle(Brand.secondary).padding(.top, 12)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

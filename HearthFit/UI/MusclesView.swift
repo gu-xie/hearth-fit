@@ -11,8 +11,11 @@ struct MusclesView: View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
             let now = max(clock.date, .now)
             let levels = store.log.recovery(at: now, including: store.recoveryActivities)
-            let imports = store.recoveryActivities.filter { $0.impact(at: now) > 0 }.count
-            let latest = latestSets(at: now)
+            let activities = HealthMatches(sessions: store.log.history, imports: store.recoveryActivities).standalone
+                .filter { !$0.recoveryPoints(at: now).isEmpty }
+            let imports = activities.count
+            let feelings = store.log.recentFeelings(at: now, including: store.recoveryActivities)
+            let latest = latestSets(at: now, including: activities)
             TrainingPage(spacing: 9) { columns in
                 PageHeader("Muscles") {
                     Button { showMethod = true } label: {
@@ -68,13 +71,14 @@ struct MusclesView: View {
                         ForEach(Muscle.allCases) { muscle in
                             let isManual = store.log.activeRecoveryOverride(for: muscle, at: now) != nil
                             let last = latest[muscle].map { elapsed(since: $0, now: now) }
+                            let feeling = feelings[muscle]
                             let percentage = levels[muscle].map { "\($0)%" } ?? "–"
                             Button { selected = muscle } label: {
                                 HStack {
                                     Plate(cut: 2).fill(Brand.color(for: muscle.group)).frame(width: 6, height: 12)
                                     if type > .xxLarge {
                                         VStack(alignment: .leading, spacing: 4) {
-                                            Text(muscle.rawValue).font(.subheadline.weight(.medium))
+                                            muscleTitle(muscle, feeling: feeling)
                                             let detail: String = {
                                                 if let last {
                                                     return isManual ? "\(last) ago · Manual · \(percentage)" : "\(last) ago · \(percentage)"
@@ -87,7 +91,7 @@ struct MusclesView: View {
                                         .multilineTextAlignment(.leading).padding(.vertical, 8)
                                         Spacer(minLength: 4)
                                     } else {
-                                        Text(muscle.rawValue).font(.subheadline.weight(.medium))
+                                        muscleTitle(muscle, feeling: feeling)
                                         if isManual {
                                             Text("Manual")
                                                 .font(.caption2.weight(.semibold))
@@ -110,7 +114,9 @@ struct MusclesView: View {
                                 }.frame(minHeight: 44).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityValue(isManual ? "\(percentage) · Manual" : percentage)
+                            .accessibilityLabel(muscle.rawValue)
+                            .accessibilityValue([percentage, feeling?.rawValue, isManual ? "Manual" : nil]
+                                .compactMap { $0 }.joined(separator: " · "))
                             .accessibilityIdentifier("muscle.\(muscle.rawValue)")
                             Rule()
                         }
@@ -130,9 +136,11 @@ struct MusclesView: View {
                 List {
                     Text("The diagrams show the front and back together. Brighter blue means a higher estimate. Gray areas have no estimate.")
                     Text("Each work set subtracts 10 points minus your reps in reserve from its primary muscle. We use 2 if you skip effort. The effect fades evenly over 48 hours.")
+                    Text("Your Journal effort rating adjusts that workout’s effect. A 5 keeps the estimate unchanged. Each step above or below 5 changes its effect by 8%.")
+                    Text("Sore gives the muscle at least 40 points of fatigue from that workout. Fine removes just that workout’s effect on that muscle. Both fade over 48 hours. The most recent response is shown beside each muscle.")
                     if store.log.health?.importWorkouts == true {
                         Text("If you include Apple Health, recent activity also counts. The estimate uses duration and activity type. A one-hour run contributes 30 points to legs, a ride contributes 20 and a walk contributes 8. Each workout is capped at 40 points per affected muscle and fades over 48 hours.")
-                        Text("Open an activity in Journal to see which muscles it affects. Turn off Use for recovery in Apple Health settings to keep imports in Journal only.")
+                        Text("Choose a strength day or specific muscles in Journal. A classified hour starts at 24 points. For matching Fitness and Hearth Fit workouts, only your logged sets count. Turn off Use for recovery in Apple Health settings to keep imports in Journal only.")
                     }
                     Text("Manual overrides stay active for 48 hours or until you log a new work set for that muscle.")
                     Text("Warm-ups don’t count. This is a rough training estimate. It cannot measure readiness or diagnose an injury.")
@@ -230,7 +238,18 @@ struct MusclesView: View {
         .accessibilityIdentifier("strengthScoresCard")
     }
 
-    private func latestSets(at date: Date) -> [Muscle: Date] {
+    private func muscleTitle(_ muscle: Muscle, feeling: WorkoutReview.Feeling?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(muscle.rawValue).font(.subheadline.weight(.medium))
+            if let feeling {
+                Text(feeling.rawValue)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(feeling == .sore ? Brand.caution : Brand.success)
+            }
+        }.multilineTextAlignment(.leading)
+    }
+
+    private func latestSets(at date: Date, including activities: [HealthWorkout]) -> [Muscle: Date] {
         var result: [Muscle: Date] = [:]
         for session in store.log.history + [store.log.active].compactMap({ $0 }) {
             for set in session.workingSets {
@@ -238,8 +257,13 @@ struct MusclesView: View {
                 result[muscle] = max(result[muscle] ?? .distantPast, set.loggedAt)
             }
         }
-        for workout in store.recoveryActivities where workout.impact(at: date) > 0 {
-            for muscle in workout.activity.muscles {
+        for session in store.log.history {
+            guard let review = session.review, let end = session.finishedAt,
+                  WorkoutReview.remaining(since: end, at: date) > 0 else { continue }
+            for muscle in review.feelings.keys { result[muscle] = max(result[muscle] ?? .distantPast, end) }
+        }
+        for workout in activities {
+            for muscle in workout.muscles {
                 result[muscle] = max(result[muscle] ?? .distantPast, workout.endedAt)
             }
         }
@@ -293,6 +317,11 @@ private struct MuscleHistory: View {
                         Text(currentLevel.map { "\($0)%" } ?? "–")
                             .font(.headline.monospacedDigit())
                             .foregroundStyle(currentLevel == nil ? Brand.secondary : Brand.accent)
+                    }
+                    if let feeling = store.log.recentFeelings(at: now, including: store.recoveryActivities)[muscle] {
+                        LabeledContent("Latest Journal check-in", value: feeling.rawValue)
+                            .accessibilityIdentifier("muscle.feeling")
+                            .accessibilityValue(feeling.rawValue)
                     }
                     Button {
                         if !adjustingRecovery {
@@ -359,14 +388,13 @@ private struct MuscleHistory: View {
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                let recent = store.recoveryActivities.filter {
-                    $0.activity.muscles.contains(muscle) && $0.impact(at: now) > 0
-                }
+                let recent = HealthMatches(sessions: store.log.history, imports: store.recoveryActivities)
+                    .standalone.filter { $0.recoveryPoints(at: now)[muscle] != nil }
                 if !recent.isEmpty {
                     Section {
                         ForEach(recent) { workout in
                             VStack(alignment: .leading, spacing: 4) {
-                                Label(workout.title, systemImage: workout.activity.symbol)
+                                Label(workout.review?.focusTitle ?? workout.title, systemImage: workout.activity.symbol)
                                 Text("\(workout.endedAt.formatted(date: .abbreviated, time: .shortened)) · \(duration(workout.duration))")
                                     .font(.footnote).foregroundStyle(Brand.secondary)
                             }

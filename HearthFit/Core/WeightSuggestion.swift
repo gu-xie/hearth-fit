@@ -32,10 +32,13 @@ private struct PreviousLift {
 
     init?(session: TrainingSession, exercise: Exercise) {
         let logged = session.completed.filter { $0.exercise == exercise && !$0.actual.isWarmup }
-        guard let heaviest = logged.max(by: { $0.actual.load < $1.actual.load }),
+        guard let heaviestIndex = logged.indices.max(by: {
+                  let lhs = logged[$0].actual, rhs = logged[$1].actual
+                  return lhs.load == rhs.load ? lhs.reps < rhs.reps : lhs.load < rhs.load
+              }),
               let plan = session.plan.lifts.first(where: { $0.exercise == exercise }) else { return nil }
+        let heaviest = logged[heaviestIndex]
         let targets = plan.sets.filter { !$0.isWarmup }
-        let heaviestIndex = logged.lastIndex(where: { $0.actual.load == heaviest.actual.load && $0.loggedAt == heaviest.loggedAt }) ?? (logged.count - 1)
         let prescribedReps = targets.indices.contains(heaviestIndex)
             ? targets[heaviestIndex].reps
             : (targets.last?.reps ?? (exercise.heavy ? 3 : 10))
@@ -46,11 +49,14 @@ private struct PreviousLift {
         targetReps = prescribedReps
         missed = zip(logged, targets).contains { $0.actual.reps < $1.reps }
         hard = logged.contains { $0.repsInReserve == 0 }
-        hitUpperBound = session.plan.split != .light
+        // A workout-level review may veto an increase. It cannot raise the
+        // weight, replace per-set effort, or turn an import into lift history.
+        let reviewedHard = (session.review?.effort ?? 0) >= 9 || session.review?.feelings[exercise.muscle] == .sore
+        hitUpperBound = !reviewedHard && session.plan.split != .light
             && logged.count == targets.count
             && !missed && !hard
             && logged.allSatisfy { $0.actual.load >= heaviest.actual.load - 1e-6 && $0.actual.reps >= upperBound }
-        roomToAdd = session.plan.split != .light && logged.count == targets.count &&
+        roomToAdd = !reviewedHard && session.plan.split != .light && logged.count == targets.count &&
             !missed && !hard && zip(logged, targets).allSatisfy { set, target in
                 set.actual.load >= target.load && (set.actual.reps >= target.reps + 2 || (set.repsInReserve ?? 0) >= 3)
             }
@@ -61,9 +67,43 @@ extension TrainingLog {
     /// Newest working weights win. Replay and confirmed edits take precedence
     /// at the draft layer. Keep warm-ups, unlogged targets and active sets out.
     func suggestion(
-        for lift: Exercise, in gym: Gym, light: Bool = false, at date: Date = .now
+        for lift: Exercise, in gym: Gym, light: Bool = false,
+        preserving savedSets: [SetTarget]? = nil, at date: Date = .now
     ) -> WeightSuggestion? {
         guard gym.supports(lift), preferences[lift] != .excluded else { return nil }
+        let scheme = loadingScheme(for: lift)
+        var target = LoadingSchemeBuilder.heaviestSetTargetReps(
+            for: lift, scheme: scheme, goal: effectiveGoal, light: light
+        )
+        // A sparse rack can collapse a ramp or a back-off onto the top load.
+        // A saved routine can ask for more reps than the current training goal.
+        // Re-evaluate from the original evidence, never from a rounded estimate.
+        // Each pass raises the target to a distinct rep count in the template.
+        while let result = suggestedLoad(for: lift, in: gym, light: light, targetReps: target,
+                                         reusingSets: savedSets != nil, at: date) {
+            guard let load = result.load, load > 0 else { return result }
+            let sets: [SetTarget]
+            if let savedSets {
+                sets = PlannedLift.retarget(savedSets, for: lift, to: load, in: gym,
+                                            scheme: lift.allowsAddedWeight ? scheme : nil)
+            } else {
+                // Use the starting target here. Double progression can add a
+                // rep at an unchanged weight after completing the prior target.
+                guard lift.heavy || scheme == .rampPyramid || scheme == .topSetBackOff,
+                      let plan = try? PlannedLift.build(lift, in: gym, topLoad: load, light: light,
+                                                       scheme: scheme, goal: effectiveGoal) else { return result }
+                sets = plan.sets
+            }
+            let required = sets.filter { abs($0.load - load) < 1e-7 }.map(\.reps).max() ?? target
+            guard required > target else { return result }
+            target = required
+        }
+        return nil
+    }
+
+    private func suggestedLoad(
+        for lift: Exercise, in gym: Gym, light: Bool, targetReps: Int, reusingSets: Bool, at date: Date
+    ) -> WeightSuggestion? {
         func recent(_ exercise: Exercise) -> [PreviousLift] {
             var matches: [PreviousLift] = []
             for session in history {
@@ -78,8 +118,9 @@ extension TrainingLog {
         let isDoubleProgression = loadingScheme(for: lift) == .doubleProgression
 
         guard let range = gym.range(for: lift), range.isValid else {
-            // H2: Added-weight bodyweight / pull-up history suggestions
-            guard lift.allowsAddedWeight, let latest = recent(lift).first, latest.top.load > 0 else {
+            // On a saved routine, even zero is evidence. Otherwise an older
+            // added plate can silently return after a bodyweight session.
+            guard lift.allowsAddedWeight, let latest = recent(lift).first, latest.top.load > 0 || reusingSets else {
                 return nil
             }
             let step = gym.addedWeightStep
@@ -98,8 +139,8 @@ extension TrainingLog {
                     light: lighten
                 )
             }
-            if latest.missed {
-                let ratio = Double(30 + prior.reps) / Double(30 + latest.targetReps)
+            if latest.missed || ((!light || reusingSets) && prior.reps < targetReps) {
+                let ratio = Double(30 + prior.reps) / Double(30 + max(latest.targetReps, targetReps))
                 return proposeAdded(weight * min(0.90, ratio), change: .missedReps)
             }
             if latest.hard { return proposeAdded(weight * 0.95, change: .highEffort) }
@@ -113,7 +154,7 @@ extension TrainingLog {
                 && next <= gym.addedWeightMaximum + 1e-7
                 && next <= weight * 1.10 + 1e-7
                 && records.allSatisfy {
-                    $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
+                    $0.top.reps >= targetReps && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
                         && date.timeIntervalSince($0.date) <= returnInterval
                         && (isDoubleProgression ? $0.hitUpperBound : $0.roomToAdd)
                 }
@@ -123,12 +164,6 @@ extension TrainingLog {
             return proposeAdded(weight)
         }
 
-        let targetReps = LoadingSchemeBuilder.heaviestSetTargetReps(
-            for: lift,
-            scheme: loadingScheme(for: lift),
-            goal: effectiveGoal,
-            light: light
-        )
         // Invert the Epley relationship only when going to more reps.
         // Do not infer a larger weight from a short or partial workout.
         func reducedWeight(_ weight: Double, reps: Int, target: Int) -> Double {
@@ -149,8 +184,8 @@ extension TrainingLog {
             let prior = latest.top
             let weight = prior.unit.convert(prior.load, to: gym.unit)
             let basis = WeightSuggestion.Basis.history(prior, latest.date)
-            if latest.missed {
-                return propose(reducedWeight(weight, reps: prior.reps, target: latest.targetReps),
+            if latest.missed || ((!light || reusingSets) && prior.reps < targetReps) {
+                return propose(reducedWeight(weight, reps: prior.reps, target: max(latest.targetReps, targetReps)),
                                from: basis, change: .missedReps)
             }
             if latest.hard { return propose(weight * 0.95, from: basis, change: .highEffort) }
@@ -159,7 +194,7 @@ extension TrainingLog {
             }
             if !light, strengthProfile?.age != .under18, records.count == 2, records.allSatisfy({
                 (isDoubleProgression ? $0.hitUpperBound : $0.roomToAdd)
-                    && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
+                    && $0.top.reps >= targetReps && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
                     && date.timeIntervalSince($0.date) <= returnInterval
             }), let next = range.next(after: weight), next <= weight * 1.10 + 1e-7 {
                 return propose(next, from: basis, change: .progress)
@@ -174,15 +209,18 @@ extension TrainingLog {
                            change: short ? .missedReps : .repeatLoad)
         }
         guard strengthProfile?.age != .under18 else { return nil }
-        if let pair = lift.alternativeReference, preferences[pair.lift] != .excluded {
+        for pair in [lift.alternativeReference, lift.benchmarkReference].compactMap({ $0 })
+            where preferences[pair.lift] != .excluded {
             let prior = recent(pair.lift).first
-            if let reference = prior?.top ?? strengthProfile?.references[pair.lift],
-               let trial = lift.trialWeight(in: gym.unit) {
-                let weight = reference.unit.convert(reference.load, to: gym.unit)
-                let reduce = prior.map { $0.hard || $0.missed || date.timeIntervalSince($0.date) > returnInterval } ?? false
-                let estimate = weight * pair.scale * (reduce ? 0.9 : 1)
-                return propose(min(estimate, 3 * trial), from: .related(pair.lift, reference))
-            }
+            guard let reference = prior?.top ?? strengthProfile?.references[pair.lift],
+                  let trial = lift.trialWeight(in: gym.unit) else { continue }
+            let weight = reference.unit.convert(reference.load, to: gym.unit)
+            let reduce = prior.map { $0.hard || $0.missed || date.timeIntervalSince($0.date) > returnInterval } ?? false
+            // Translate a familiar set to the target rep count without projecting
+            // loads upward from high-rep sets. Cap transfers before rounding down.
+            let adjusted = weight * min(1, Double(30 + reference.reps) / Double(30 + targetReps))
+            let estimate = adjusted * pair.scale * (reduce ? 0.9 : 1)
+            return propose(min(estimate, 3 * trial), from: .related(pair.lift, reference))
         }
         let profile = strengthProfile ?? StrengthProfile()
         guard let trial = profile.firstTrial(for: lift, unit: gym.unit) else { return nil }

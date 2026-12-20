@@ -12,8 +12,150 @@ final class RoutineUITests: XCTestCase {
     }
 
     private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(element)", file: file, line: line)
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 8), "Missing \(element)", file: file, line: line)
         element.tap()
+    }
+
+    func testFirstLaunchOffersTrainingDaysAndProtectsTodaysEdits() {
+        let app = launch()
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        let open = app.buttons["openRoutines"]
+        tap(open)
+        let push = app.buttons["routineDay.Push"]
+        XCTAssertTrue(push.waitForExistence(timeout: 5))
+        XCTAssertTrue(push.isSelected)
+        XCTAssertTrue(app.buttons["routineDay.Legs"].exists)
+        XCTAssertTrue(app.buttons["routineDay.Fresh muscles"].exists)
+        XCTAssertTrue(app.buttons["routineDay.Light day"].exists)
+        tap(app.buttons["routineDay.Pull"])
+        XCTAssertTrue(app.buttons["exercise.barbellRow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        XCTAssertEqual(app.buttons["start"].label, "Start workout")
+
+        let pin = app.buttons["hold.barbellRow"]
+        tap(pin)
+        XCTAssertEqual(pin.label, "Release Barbell row")
+        let lineup = visibleExerciseIDs(in: app)
+        tap(open)
+        tap(push)
+        XCTAssertTrue(app.buttons["Load Push"].waitForExistence(timeout: 5))
+        tap(app.buttons["Keep current workout"])
+        tap(app.buttons["routineDay.Pull"])
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        XCTAssertEqual(pin.label, "Release Barbell row")
+        XCTAssertEqual(visibleExerciseIDs(in: app), lineup)
+
+        tap(open)
+        tap(push)
+        tap(app.buttons["Load Push"])
+        XCTAssertTrue(app.buttons["exercise.benchPress"].waitForExistence(timeout: 5))
+        tap(app.buttons["start"])
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
+    }
+
+    func testSupersetGuideIdentifiesThePartnersOpeningWarmup() {
+        let app = launch()
+        app.finishSetup("Full gym", requireReview: false)
+        tap(app.buttons["start"])
+        tap(app.buttons["activePlanEditor"])
+        tap(app.buttons["moveLiftDown.benchPress"])
+        tap(app.buttons["toggleSuperset.dumbbellRow"])
+        tap(app.buttons["closeActivePlan"])
+
+        // The row comes first in the lineup. Bench has the only warm-up.
+        let log = app.buttons["logSet"]
+        XCTAssertTrue(log.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "45 lb × 6")
+        tap(log)
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Dumbbell row")
+        tap(log)
+        tap(log)
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        tap(app.buttons["Journal"])
+        tap(app.buttons["history.0"])
+        tap(app.buttons["saveJournalRoutine"])
+        tap(app.buttons["routineSaveConfirm"])
+        tap(app.buttons["Done"])
+        tap(app.buttons["Today"])
+
+        tap(app.buttons["openRoutines"])
+        tap(app.buttons["routineRow.Full body routine"])
+        tap(app.buttons["previewSavedRoutine"])
+        let first = app.staticTexts["previewFirstLift"]
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(first.label, "Bench press")
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Bench press")
+        tap(app.buttons["closePreview"])
+        tap(app.buttons["applyRoutine"])
+        tap(app.buttons["previewRoutine"])
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(first.label, "Bench press")
+        tap(app.buttons["previewStart"])
+        XCTAssertTrue(log.waitForExistence(timeout: 6))
+        XCTAssertEqual(log.value as? String, "45 lb × 6")
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
+    }
+
+    func testStartSavedRoutineDirectlyAndFromItsGuide() throws {
+        let app = launch()
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        let save = app.buttons["saveRoutine"]
+        for _ in 0..<4 {
+            if save.exists && save.isHittable { break }
+            app.swipeUp()
+        }
+        tap(save)
+        tap(app.buttons["routineSaveConfirm"])
+        XCTAssertTrue(app.buttons["routineSaveConfirm"].waitForNonExistence(timeout: 6))
+        app.terminate()
+        app.launch()
+
+        func openSavedPush() {
+            tap(app.buttons["openRoutines"])
+            tap(app.buttons["routineRow.Push routine"])
+            XCTAssertTrue(app.buttons["startRoutine"].waitForExistence(timeout: 6))
+            XCTAssertTrue(app.buttons["startRoutine"].isHittable)
+        }
+
+        openSavedPush()
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
+            Self.isVerifiedSystemAuditFalsePositive(issue)
+        }
+        tap(app.buttons["startRoutine"])
+        let log = app.buttons["logSet"]
+        XCTAssertTrue(log.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
+        let initialSet = try XCTUnwrap(log.value as? String)
+        tap(app.buttons["end"])
+        tap(app.buttons["Discard empty workout"])
+        XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+
+        // A saved Push routine and today's generated Push plan are distinct.
+        openSavedPush()
+        tap(app.buttons["applyRoutine"])
+        let provenance = app.descendants(matching: .any)["routineProvenance"].firstMatch
+        XCTAssertTrue(provenance.waitForExistence(timeout: 5))
+        tap(app.buttons["openRoutines"])
+        tap(app.buttons["routineDay.Push"])
+        tap(app.buttons["Load Push"])
+        XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 5))
+        XCTAssertFalse(provenance.exists)
+
+        openSavedPush()
+        tap(app.buttons["previewSavedRoutine"])
+        XCTAssertTrue(app.buttons["previewStart"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["previewFirstLift"].label, "Bench press")
+        tap(app.buttons["previewStart"])
+        XCTAssertTrue(log.waitForExistence(timeout: 6))
+        XCTAssertEqual(log.value as? String, initialSet)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(log.waitForExistence(timeout: 8))
+        XCTAssertEqual(log.value as? String, initialSet)
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Bench press")
     }
 
     private func toggle(_ app: XCUIApplication, _ name: String) {
@@ -66,9 +208,7 @@ final class RoutineUITests: XCTestCase {
     func testSaveAndAdaptRoutineAcrossGymsKeepsOriginalIntact() {
         let app = launch()
         // 1. Setup Full gym with Push / Pull / Legs so we can verify rotation preservation.
-        tap(app.buttons["trainingMethod"])
-        tap(app.buttons["method.pushPullLegs"])
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym", days: 3)
         XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 6))
         let originalLineup = visibleExerciseIDs(in: app)
         XCTAssertFalse(originalLineup.isEmpty, "Expected Full gym Push lineup")
@@ -189,7 +329,7 @@ final class RoutineUITests: XCTestCase {
 
     func testRoutinesAndAdaptSheetAccessibility() throws {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         let saveButton = app.buttons["saveRoutine"]
         for _ in 0..<4 {
             if saveButton.exists && saveButton.isHittable { break }
@@ -220,9 +360,14 @@ final class RoutineUITests: XCTestCase {
         // Audit RoutineAdaptSheet.
         tap(app.buttons["routineRow.Audit Routine"])
         XCTAssertTrue(app.buttons["applyRoutine"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["startRoutine"].exists)
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             Self.isVerifiedSystemAuditFalsePositive(issue, allowSavePicker: false)
         }
+        tap(app.buttons["previewSavedRoutine"])
+        XCTAssertTrue(app.staticTexts["previewNeedsWeight"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["previewStart"].exists)
+        tap(app.buttons["closePreview"])
         tap(app.buttons["cancelAdaptRoutine"])
         tap(app.buttons["closeRoutines"])
     }

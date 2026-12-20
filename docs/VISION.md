@@ -1,6 +1,6 @@
 # Hearth Fit Vision
 
-December 2026 draft. The [first iPhone build](../README.md#in-the-first-build) implements part of this vision. [Blue Steel](../design/brand/README.md) is the selected visual identity.
+December 2026 draft. The [current iPhone build](../README.md#in-the-app) implements part of this vision. [Blue Steel](../design/brand/README.md) is the selected visual identity.
 
 ## Thesis
 
@@ -24,7 +24,7 @@ Primary: the product owner. An iPhone user who lifts for strength and muscle, tr
 
 Secondary: lifters who already log in Hevy, Strong, or Fitbod and want an adaptive generator without a subscription, with their history intact.
 
-Training focus, confirmed by the owner: **strength training first**. Hearth Fit does not try to compete with dedicated cardio or running apps. Cardio and other activities are pulled in from Apple Health and woven into the training log and the muscle and systemic recovery model (for example, a 5-mile run lowers leg recovery). Hearth Fit does not generate cardio sessions.
+Hearth Fit focuses on strength training. A lifter can track in Apple Fitness or Workout on Apple Watch, log sets in Hearth Fit and review the session in one place. Optional read-only Apple Health history brings in other activities. A recent run, for example, can lower the estimate for the legs.
 
 ## What the owner wants (captured so far)
 
@@ -35,10 +35,10 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 - Randomized routines generated on demand.
 - "Sticky" routines: saved routines the user cares about and wants to repeat.
 - iOS-centered experience.
-- Strength-first, with two-way Apple Health sync in v1. Apple Watch live logging is not needed on day one.
+- The lifter controls [read-only Apple Health access](APPLE_HEALTH.md) and whether imports influence recovery. A separate Hearth Fit Watch app is deferred.
 - Fix three Fitbod pain points, each a first-class v1 differentiator:
   1. **Hated exercises keep coming back.** Easy controls to say which exercises you like and which you avoid, with an optional short tag or note (for example injury, incompatibility, or dislike).
-  2. **Flexible training splits.** Pick Full body, Push / Pull / Legs or Upper / Lower and switch at any time. Each rotation remembers the next session.
+  2. **Flexible training splits.** Match the rotation to available days. One day means Full body, two mean Upper / Lower, and three or more mean Push / Pull / Legs. Each rotation remembers the next session.
   3. **Heavy lifts get no warm-up and flat loading.** Squats, deadlifts, and bench press need warm-up ramp sets and progressively increasing weights. The owner reports Fitbod giving the first exercise of the day as, for example, 200 lb for four straight sets with no warm-up.
 
 ## Design principles
@@ -52,7 +52,7 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 7. **Weights you can actually load.** Targets are rounded to the increments and capped at the maximums in the active equipment profile.
 8. **Respect heavy lifts.** A heavy compound is never prescribed cold. Warm-up ramp sets come first, and working sets follow a loading scheme rather than one flat weight.
 9. **Train the day you choose.** Keep the training split separate from today’s day choice. A one-off light or recovery-based workout preserves the rotation.
-10. **Show the reasoning.** Explain timing and starting weights using real work sets and available equipment. Starting estimates are editable. Motion should help people track changes, with an equally clear still state.
+10. **Show the reasoning.** Explain starting loads from logged work, optional familiar sets and available equipment. Make every estimate editable. Let the lifter preview the exact routine before starting.
 11. **Native Apple craft.** SwiftUI, HealthKit, Live Activities, Dynamic Island, haptics, widgets. Follows the platform rather than imitating it.
 
 ## Anti-goals
@@ -77,7 +77,7 @@ Decided by the owner: Hearth Fit is a purely iOS app, native Apple only. There i
 | Data home | Local-first on-device database on the iPhone. |
 | Sync | Private iCloud (CloudKit) in v1, in the user's own iCloud account, for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in the user's iCloud, nowhere else. |
 | Server, accounts, web | None. No Hearth backend, no sign-in, no browser app, zero external data retention. |
-| Apple Health | Two-way HealthKit sync on device. |
+| Apple Health | Read permitted workouts and optional metrics on device. Keep imported workouts and private reviews out of exports. |
 | Export | Full open JSON and CSV export and import, so data can leave at any time. |
 | Optional own-key coaching (Phase 3) | Calls the user's chosen model endpoint directly from the device with the user's key. No middleman server. |
 | Devices | iPhone, including first-class iPhone Duo layouts. Apple Watch later. |

@@ -578,7 +578,8 @@ enum RoutineAdapter {
 
         // .updateWeights and .adapt for an eligible original lift:
         // preserve varied rep counts & rebuild ascending heavy barbell ramps via PlannedLift.retarget.
-        let suggestion = log.suggestion(for: exercise, in: gym, light: routine.split == .light)
+        let suggestion = log.suggestion(for: exercise, in: gym, light: routine.split == .light,
+                                        preserving: original.sets)
         let isHistorySuggestion: Bool = {
             if case .history = suggestion?.basis { return true }
             return false
@@ -718,19 +719,19 @@ enum RoutineAdapter {
             )
         }
 
-        // .updateWeights / .adapt: prefer recent positive added-weight history, else keep converted saved load.
-        let suggestion = log.suggestion(for: exercise, in: gym, light: routine.split == .light)
+        // A reduction to zero means bodyweight, even if the saved lift used extra weight.
+        let suggestion = log.suggestion(for: exercise, in: gym, light: routine.split == .light,
+                                        preserving: original.sets)
         let savedTop = original.topLoad
         let convertedTop = savedTop.map { routine.unit.convert($0, to: gym.unit) }
         let targetTop: Double
         var reason: String?
 
-        if let suggestedLoad = suggestion?.load, suggestedLoad > 0 {
+        if let suggestedLoad = suggestion?.load {
             targetTop = suggestedLoad
-            if let convertedTop, abs(suggestedLoad - convertedTop) > 1e-7 {
-                reason = "Updated to +\(suggestedLoad.loadLabel) \(gym.unit.rawValue) from recent training."
-            } else if convertedTop == nil {
-                reason = "Updated to +\(suggestedLoad.loadLabel) \(gym.unit.rawValue) from recent training."
+            if abs(suggestedLoad - (convertedTop ?? 0)) > 1e-7 {
+                let label = suggestedLoad > 0 ? "+\(suggestedLoad.loadLabel) \(gym.unit.rawValue)" : "bodyweight"
+                reason = "Updated to \(label) from recent training."
             }
         } else if let convertedTop, convertedTop > 0 {
             let snapped = snapAdded(convertedTop)
@@ -796,7 +797,9 @@ enum RoutineAdapter {
             )
         }
 
-        let suggestion = log.suggestion(for: replacement, in: gym, light: light)
+        let preserveReps = !replacement.heavy && !original.exercise.heavy && !light
+        let template = preserveReps ? original.workingSets.map { SetTarget(load: 0, reps: $0.reps) } : nil
+        let suggestion = log.suggestion(for: replacement, in: gym, light: light, preserving: template)
         let isHistorySuggestion: Bool = {
             if case .history = suggestion?.basis { return true }
             return false
@@ -812,8 +815,8 @@ enum RoutineAdapter {
         }
         let previewTop = confirmedTop ?? range.minimum
         let sets: [SetTarget]
-        if !replacement.heavy && !original.exercise.heavy && !light {
-            sets = original.workingSets.map { SetTarget(load: previewTop, reps: $0.reps, isWarmup: false) }
+        if let template {
+            sets = template.map { SetTarget(load: previewTop, reps: $0.reps, isWarmup: false) }
         } else {
             sets = (try? PlannedLift.build(
                 replacement, in: gym, topLoad: previewTop, light: light,

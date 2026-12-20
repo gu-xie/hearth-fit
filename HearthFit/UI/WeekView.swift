@@ -108,6 +108,11 @@ struct WeekView: View {
                     IndexLabel("In progress")
                 }
             }
+            if let target = store.log.trainingDaysPerWeek {
+                Text("\(target) \(target == 1 ? "day" : "days") per week")
+                    .font(.footnote.weight(.semibold)).foregroundStyle(Brand.secondary)
+                    .accessibilityIdentifier("weeklyTrainingDays")
+            }
             if days.count == 1 {
                 Text("Train all three groups each session.")
                     .font(.footnote).foregroundStyle(Brand.secondary)

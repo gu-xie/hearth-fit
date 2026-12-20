@@ -136,7 +136,7 @@ struct RootView: View {
                         .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
                 }
             } else {
-                WelcomeView()
+                WelcomeView(log: store.log)
             }
         }
         .onChange(of: scene, initial: true) {
@@ -160,8 +160,7 @@ struct RootView: View {
     }
 
     private func refreshHealth() {
-        guard !store.loadFailed, let settings = store.log.health,
-              settings.importWorkouts || settings.saveWorkouts else { return }
+        guard !store.loadFailed, store.log.health?.importWorkouts == true else { return }
         Task { await store.health.refresh(in: store) }
     }
 }

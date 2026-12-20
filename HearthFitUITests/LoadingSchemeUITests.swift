@@ -18,7 +18,7 @@ final class LoadingSchemeUITests: XCTestCase {
 
     func testExerciseTierAndLoadingSchemeOverridePersists() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         let firstLift = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'")).firstMatch
         XCTAssertTrue(firstLift.waitForExistence(timeout: 8), "Expected first lift on Today")
         let liftID = firstLift.identifier
@@ -51,7 +51,7 @@ final class LoadingSchemeUITests: XCTestCase {
 
     func testAddedWeightOnBodyweightExerciseLogsAndShowsInJournal() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
 
         // Verify initial load shows Bodyweight.
@@ -80,7 +80,7 @@ final class LoadingSchemeUITests: XCTestCase {
     func testReplayOnboardingPreservesHistory() {
         let app = launch()
         // 1. Setup Bodyweight and log 1 working set so Journal has a saved session.
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
@@ -112,8 +112,8 @@ final class LoadingSchemeUITests: XCTestCase {
         replay.tap()
 
         // 3. Verify WelcomeView appears, pick Bodyweight again, and confirm Journal kept history.0.
-        XCTAssertTrue(app.buttons["setup.Bodyweight"].waitForExistence(timeout: 6), "Expected WelcomeView after replayOnboarding")
-        tap(app.buttons["setup.Bodyweight"])
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 6), "Expected WelcomeView after replayOnboarding")
+        app.finishSetup("Bodyweight")
         tap(app.buttons["Journal"])
         XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 6), "Expected local history preserved after replayOnboarding")
     }

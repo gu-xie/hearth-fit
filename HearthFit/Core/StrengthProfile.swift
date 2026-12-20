@@ -91,15 +91,41 @@ extension Exercise {
         }
     }
 
-    /// Transfer only between explicitly paired variations. For instance,
-    /// a barbell total and a single dumbbell are different quantities.
+    /// Calibrate a first practice load from a familiar movement. These are
+    /// deliberately bounded product defaults, not strength equivalences.
+    /// Paired dumbbell factors are per hand, machines use the displayed stack.
+    var benchmarkReference: (lift: Exercise, scale: Double)? {
+        switch self {
+        case .overheadPress: (.benchPress, 0.45)
+        case .floorPress: (.benchPress, 0.30)
+        case .shoulderPress: (.benchPress, 0.18)
+        case .chestFly: (.benchPress, 0.10)
+        case .tricepsExtension, .cablePushdown: (.benchPress, 0.15)
+        case .tricepsKickback, .lateralRaise: (.benchPress, 0.07)
+        case .machineChestPress: (.benchPress, 0.45)
+        case .barbellRow: (.deadlift, 0.35)
+        case .dumbbellRow, .shrug: (.deadlift, 0.15)
+        case .curl, .hammerCurl: (.deadlift, 0.07)
+        case .reverseFly: (.deadlift, 0.04)
+        case .pullover, .cableCurl: (.deadlift, 0.10)
+        case .latPulldown, .seatedRow: (.deadlift, 0.25)
+        case .dumbbellHinge: (.deadlift, 0.30)
+        case .dumbbellBridge, .kettlebellDeadlift: (.deadlift, 0.22)
+        case .legCurl: (.deadlift, 0.14)
+        case .gobletSquat: (.backSquat, 0.30)
+        case .kettlebellSquat: (.backSquat, 0.22)
+        case .weightedCalfRaise: (.backSquat, 0.12)
+        case .legExtension: (.backSquat, 0.18)
+        case .legPress: (.backSquat, 0.55)
+        default: nil
+        }
+    }
+
+    /// A directly related variation takes precedence over a broader benchmark.
     var alternativeReference: (lift: Exercise, scale: Double)? {
         switch self {
-        case .floorPress: (.benchPress, 0.30)
         case .shoulderPress: (.overheadPress, 0.30)
         case .dumbbellRow: (.barbellRow, 0.30)
-        case .dumbbellHinge: (.deadlift, 0.30)
-        case .gobletSquat: (.backSquat, 0.30)
         case .benchPress: (.floorPress, 1.5)
         case .overheadPress: (.shoulderPress, 1.5)
         case .barbellRow: (.dumbbellRow, 1.5)

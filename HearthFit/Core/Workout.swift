@@ -340,6 +340,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
     private(set) var completed: [LoggedSet] = []
     private(set) var restUntil: Date?
     private(set) var finishedAt: Date?
+    var review: WorkoutReview?
 
     init(plan: WorkoutPlan, startedAt: Date) throws {
         guard !plan.lifts.isEmpty, plan.lifts.allSatisfy({ !$0.sets.isEmpty }), plan.hasValidSupersets else {

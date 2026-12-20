@@ -35,11 +35,11 @@ final class PlanningUITests: XCTestCase {
 
     func testPickMethodSwitchDaysAndInspectTiming() {
         let app = launch()
+        app.finishSetup("Full gym", days: 3)
         tap(app.buttons["trainingMethod"])
         XCTAssertTrue(app.buttons["method.fullBody"].waitForExistence(timeout: 5))
         capture("Methods")
         tap(app.buttons["method.pushPullLegs"])
-        tap(app.buttons["setup.Full gym"])
         XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["split.Push"].isSelected)
         XCTAssertFalse(app.buttons["split.Upper body"].exists)
@@ -78,7 +78,7 @@ final class PlanningUITests: XCTestCase {
 
     func testRateWithoutMovingRowsAndClearFromSettings() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         tap(app.buttons["rateLifts"])
         let original = rows(app)
         let up = app.buttons["rate.benchPress.Preferred"]
@@ -112,7 +112,7 @@ final class PlanningUITests: XCTestCase {
 
     func testFamiliarSetChangesEstimateAndManualEditStillWins() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         tap(app.buttons["start"])
         let bench = app.textFields["weight.benchPress"]
         XCTAssertTrue(bench.waitForExistence(timeout: 6))
@@ -154,7 +154,7 @@ final class PlanningUITests: XCTestCase {
 
     func testOwnLoggedWeightBecomesNextSuggestion() {
         let app = launch()
-        tap(app.buttons["setup.Home gym"])
+        app.finishSetup("Home gym")
         tap(app.buttons["exercise.floorPress"])
         tap(app.buttons["preference.Preferred"])
         tap(app.buttons["start"])
@@ -176,7 +176,7 @@ final class PlanningUITests: XCTestCase {
 
     func testChangeSplitOnWeekAndResumeItsOwnRotation() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["Week"])
         tap(app.buttons["weekMethod"])
         tap(app.buttons["method.upperLower"])
@@ -208,7 +208,7 @@ final class PlanningUITests: XCTestCase {
 
     func testBelowMinimumOffersASwapAndNeverRoundsUp() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         tap(app.buttons["start"])
         tap(app.buttons["strengthProfile"])
         tap(app.buttons["addReference"])

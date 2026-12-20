@@ -131,11 +131,30 @@ struct WorkoutView: View {
             case .exercise(let lift): ExerciseView(gym: gym, exercise: lift)
             }
         }
-        .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+        .fullScreenCover(item: $preview) { routine in
+            // Starting replaces Today. The guide owns its lock so it also
+            // releases it when the presenting view has already disappeared.
+            RoutinePreview(
+                routine: routine,
+                firstLift: firstLift(in: routine),
+                onStart: store.needsWeights ? nil : { store.start() },
+                onClose: { _ in store.endDraftSheet() }
+            )
+        }
         .onChange(of: isDraftSheet) { _, open in updateDraftSheet(open) }
         .onChange(of: store.exercises) { expanded = nil }
         .onChange(of: store.split) { rating = false }
         .onDisappear { updateDraftSheet(false) }
+    }
+
+    private func firstLift(in routine: MovementRoutine) -> Exercise? {
+        guard !store.needsWeights, !store.draftSupersets.isEmpty else { return nil }
+        let lifts = routine.items.compactMap { item -> PlannedLift? in
+            guard let targets = item.targets else { return nil }
+            return PlannedLift(exercise: item.id, sets: targets, supersetID: store.draftSupersets[item.id])
+        }
+        let plan = WorkoutPlan(gym: gym, split: store.split, minutes: store.minutes, lifts: lifts)
+        return plan.firstGuidedLift
     }
 
     private var isDraftSheet: Bool {
@@ -155,17 +174,17 @@ struct WorkoutView: View {
         HStack(spacing: 4) {
             HearthSignature(scale: 0.77)
             Spacer()
-            if !type.isAccessibilitySize {
-                IndexLabel(Date.now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
-                    .padding(.trailing, 4)
-            }
             Button { sheet = .routines } label: {
-                Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Brand.accent)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
+                    if type <= .xLarge { Text("Routines") }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.accent)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("Saved routines")
+            .accessibilityLabel("Routines")
+            .accessibilityHint("Choose a training day or a saved routine")
             .accessibilityIdentifier("openRoutines")
             Button { sheet = .settings } label: {
                 Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
@@ -243,43 +262,72 @@ struct WorkoutView: View {
         .frame(minHeight: 44).contentShape(Rectangle())
     }
 
+    private var guideControls: some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            if rating {
+                SectionHeading("Today’s lifts")
+            } else {
+                Button {
+                    if preview == nil, let routine = store.movementRoutine() {
+                        store.beginDraftSheet()
+                        preview = routine
+                    }
+                } label: {
+                    Label("Guide", systemImage: "play.circle.fill")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityLabel("Preview routine")
+                .accessibilityIdentifier("previewRoutine")
+                if !store.needsWeights, store.exercises.contains(where: { gym.range(for: $0) != nil }) {
+                    Button { sheet = .weights } label: {
+                        Text("Weights").frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Edit weights")
+                    .accessibilityIdentifier("editDraftWeights")
+                }
+            }
+        }
+    }
+
+    private var lineupActions: some View {
+        let layout = type > .accessibility1
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            Button { rating.toggle() } label: {
+                Label(rating ? "Done" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
+                    .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("rateLifts")
+            if !rating {
+                Button { store.shuffle() } label: {
+                    Label(store.held.isEmpty ? "Mix" : "Mix rest", systemImage: "shuffle")
+                        .frame(minWidth: 52, minHeight: 44)
+                }
+                .accessibilityIdentifier("shuffle")
+                .disabled(store.held.count == store.exercises.count)
+            }
+        }
+    }
+
     private var lineup: some View {
         VStack(alignment: .leading, spacing: 0) {
-            let layout = type.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                if rating {
-                    SectionHeading("Today’s lifts")
-                } else {
-                    Button { preview = store.movementRoutine() } label: {
-                        Label("Preview", systemImage: "play.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Brand.accent)
-                            .frame(minHeight: 44)
-                    }
-                    .accessibilityLabel("Preview routine")
-                    .accessibilityIdentifier("previewRoutine")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    guideControls.fixedSize()
+                    Spacer(minLength: 0)
+                    lineupActions.fixedSize()
                 }
-                if !type.isAccessibilitySize { Spacer(minLength: 1) }
-                HStack(spacing: 16) {
-                    Button { rating.toggle() } label: {
-                        Label(rating ? "Done" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
-                            .frame(minHeight: 44)
-                    }
-                    .accessibilityIdentifier("rateLifts")
-                    if !rating {
-                        Button { store.shuffle() } label: {
-                            Label(store.held.isEmpty ? "Mix" : "Mix rest", systemImage: "shuffle")
-                                .frame(minWidth: 52, minHeight: 44)
-                        }
-                        .accessibilityIdentifier("shuffle")
-                        .disabled(store.held.count == store.exercises.count)
-                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    guideControls
+                    lineupActions
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Brand.accent)
             }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Brand.accent)
             if rating {
                 Text("More often or less often. Tap again to clear. Changes apply the next time you mix or plan.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
@@ -352,6 +400,12 @@ struct WorkoutView: View {
                             }
                             Text(subtitle(exercise, plan: plan))
                                 .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                            if let note = progressNote(for: exercise) {
+                                Label(note, systemImage: "arrow.up.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Brand.success)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }.multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         if !rating { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Brand.secondary) }
@@ -390,6 +444,15 @@ struct WorkoutView: View {
                 }
             }
         }.padding(.vertical, 7)
+    }
+
+    private func progressNote(for exercise: Exercise) -> String? {
+        guard !store.isReplay, store.loads[exercise] == nil, gym.range(for: exercise) != nil,
+              let suggestion = store.suggestions[exercise], suggestion.change == .progress,
+              case let .history(previous, _) = suggestion.basis,
+              let load = suggestion.load, load > previous.load, previous.unit == gym.unit else { return nil }
+        let each = exercise.perHand ? " each" : ""
+        return "Up from \(previous.load.loadLabel) \(gym.unit.rawValue)\(each) after two full sessions."
     }
 
     private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {

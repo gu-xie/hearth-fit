@@ -401,11 +401,9 @@ import Testing
 @MainActor
 private final class AnalyticsHealthStub: WorkoutHealthClient {
     var available = true
-    var canWrite = true
     var samples: [HealthWorkout] = []
-    func authorize(read: Bool, write: Bool) async throws {}
-    func workouts() async throws -> [HealthWorkout] { samples }
-    func save(_ workout: StrengthWorkout) async throws {}
+    func authorize(includeMetrics: Bool) async throws {}
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] { samples }
 }
 
 @MainActor @Test func storeStrengthScoresTracksPRsMonotonicallyAndIgnoresHealthImports() async throws {

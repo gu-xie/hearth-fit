@@ -18,8 +18,8 @@ final class MotionAccessibilityChecks: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
-        XCTAssertTrue(app.buttons["setup.Full gym"].waitForExistence(timeout: 5))
-        app.buttons["setup.Full gym"].tap()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.finishSetup("Full gym")
         let preview = app.buttons["previewRoutine"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
         // On the short display the large bottom action bar covers the first
@@ -70,8 +70,8 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.buttons["setup.Bodyweight"].waitForExistence(timeout: 5))
-        app.buttons["setup.Bodyweight"].tap()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.finishSetup("Bodyweight")
         let start = app.buttons["start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         start.tap()

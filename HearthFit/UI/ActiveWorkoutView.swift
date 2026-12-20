@@ -38,6 +38,14 @@ struct ActiveWorkoutView: View {
         TrainingPage(spacing: 10) { columns in
             controls.id("activeTop")
             progress
+            if store.fitnessReminder && session.completed.isEmpty {
+                Label("Start Strength Training in Fitness or Workout on your Apple Watch.", systemImage: "applewatch")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Brand.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("fitnessReminder")
+            }
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
                 let set = target(position)
@@ -79,7 +87,7 @@ struct ActiveWorkoutView: View {
                             let plan = session.plan
                             previewPlayback = playback
                             preview = MovementRoutine(lifts: plan.lifts, split: plan.split, minutes: plan.minutes,
-                                                      focus: lift.exercise, restUntil: session.restUntil)
+                                                      focus: lift.exercise, restUntil: session.restUntil, unit: plan.gym.unit)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 10) {
@@ -104,38 +112,7 @@ struct ActiveWorkoutView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
-                VStack(alignment: .leading, spacing: 15) {
-                    Label("All sets logged", systemImage: "checkmark.circle.fill")
-                        .font(.title2.bold()).foregroundStyle(Brand.success)
-                    SessionTrace(session: session).frame(maxWidth: 290)
-                        .transition(reduceMotion ? .identity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
-                    let count = session.plan.lifts.count
-                    Text("\(session.workingSets.count) working sets · \(count) \(count == 1 ? "exercise" : "exercises")")
-                        .font(.subheadline).foregroundStyle(Brand.secondary)
-                    if session.plan.isReplay != true, session.plan.split.method == store.log.method,
-                       store.log.method.days.count > 1 {
-                        Label("Up next · \(store.log.method.after(session.plan.split).shortTitle)", systemImage: "arrow.right")
-                            .font(.subheadline.weight(.medium)).foregroundStyle(Brand.accent)
-                    }
-                    Text("Rate lifts for future workouts. Tap again to clear.")
-                        .font(.footnote).foregroundStyle(Brand.secondary)
-                    ForEach(session.plan.lifts) { lift in
-                        Rule()
-                        let layout = type.isAccessibilitySize
-                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                            : AnyLayout(HStackLayout(spacing: 8))
-                        layout {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(lift.exercise.title).font(.subheadline.weight(.semibold))
-                                Text("\(lift.workingSets) sets").font(.footnote).foregroundStyle(Brand.secondary)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                            RatingControls(exercise: lift.exercise,
-                                           current: store.log.preferences[lift.exercise] ?? .neutral) { preference in
-                                store.setPreference(preference, for: lift.exercise, keepOrder: true)
-                            }
-                        }
-                    }
-                }.padding(.top, 15)
+                completion
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -171,12 +148,12 @@ struct ActiveWorkoutView: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
         .fullScreenCover(item: $preview) { routine in
-            RoutinePreview(routine: routine, initialPlayback: previewPlayback) { state in
+            RoutinePreview(routine: routine, initialPlayback: previewPlayback, onClose: { state in
                 previewPlayback = nil
                 if let position = session.next, state.exercise == session.plan.lifts[position.lift].exercise {
                     pendingPlayback = state
                 }
-            }
+            })
         }
         .sheet(isPresented: $showingPlan) {
             ActivePlanSheet()
@@ -191,8 +168,52 @@ struct ActiveWorkoutView: View {
             }
             Button("Keep training", role: .cancel) {}
         } message: {
-            Text(session.completed.isEmpty ? "No sets have been logged." : "Keep your completed sets and skip the rest.")
+            Text(endMessage)
         }
+    }
+
+    private var endMessage: String {
+        let text = session.completed.isEmpty ? "No sets have been logged." : "Keep your completed sets and skip the rest."
+        return store.fitnessReminder ? text + " If you started a Fitness workout, end it there too." : text
+    }
+
+    private var completion: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Label("All sets logged", systemImage: "checkmark.circle.fill")
+                .font(.title2.bold()).foregroundStyle(Brand.success)
+            SessionTrace(session: session).frame(maxWidth: 290)
+                .transition(reduceMotion ? .identity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
+            let count = session.plan.lifts.count
+            Text("\(session.workingSets.count) working sets · \(count) \(count == 1 ? "exercise" : "exercises")")
+                .font(.subheadline).foregroundStyle(Brand.secondary)
+            if session.plan.isReplay != true, session.plan.split.method == store.log.method,
+               store.log.method.days.count > 1 {
+                Label("Up next · \(store.log.method.after(session.plan.split).shortTitle)", systemImage: "arrow.right")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Brand.accent)
+            }
+            if store.fitnessReminder {
+                Label("End your Fitness workout, then rate the session in Journal.", systemImage: "applewatch")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Brand.accent)
+            }
+            Text("Rate lifts for future workouts. Tap again to clear.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+            ForEach(session.plan.lifts) { lift in
+                Rule()
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(lift.exercise.title).font(.subheadline.weight(.semibold))
+                        Text("\(lift.workingSets) sets").font(.footnote).foregroundStyle(Brand.secondary)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    RatingControls(exercise: lift.exercise,
+                                   current: store.log.preferences[lift.exercise] ?? .neutral) { preference in
+                        store.setPreference(preference, for: lift.exercise, keepOrder: true)
+                    }
+                }
+            }
+        }.padding(.top, 15)
     }
 
     private var controls: some View {

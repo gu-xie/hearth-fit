@@ -29,11 +29,13 @@ enum JournalWorkout: Identifiable {
         if term.isEmpty { return true }
         switch self {
         case .local(let session):
-            return session.plan.split.rawValue.localizedCaseInsensitiveContains(term)
+            return session.review?.matches(term) == true
+                || session.plan.split.rawValue.localizedCaseInsensitiveContains(term)
                 || session.plan.gym.name.localizedCaseInsensitiveContains(term)
                 || session.completed.contains { $0.exercise.title.localizedCaseInsensitiveContains(term) }
         case .imported(let workout):
-            return workout.title.localizedCaseInsensitiveContains(term)
+            return workout.review?.matches(term) == true
+                || workout.title.localizedCaseInsensitiveContains(term)
                 || workout.source.localizedCaseInsensitiveContains(term)
                 || "Apple Health".localizedCaseInsensitiveContains(term)
         }
@@ -56,6 +58,7 @@ struct TrainingJourney {
         var total: Int { local + imported }
     }
 
+    let linked: [UUID: HealthWorkout]
     let entries: [JournalWorkout]
     let buckets: [Bucket]
     let unit: Calendar.Component
@@ -68,8 +71,16 @@ struct TrainingJourney {
     init(sessions: [TrainingSession], imports: [HealthWorkout], period: Period, search: String,
          at date: Date = .now, calendar: Calendar = .current) {
         let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let all = (sessions.map(JournalWorkout.local) + imports.map(JournalWorkout.imported))
-            .filter { $0.matches(term) }.sorted { $0.start > $1.start }
+        let matches = HealthMatches(sessions: sessions, imports: imports)
+        linked = matches.linked
+        let all = (sessions.map(JournalWorkout.local) + matches.standalone.map(JournalWorkout.imported))
+            .filter { entry in
+                if entry.matches(term) { return true }
+                if case .local(let session) = entry, let workout = matches.linked[session.id] {
+                    return JournalWorkout.imported(workout).matches(term)
+                }
+                return false
+            }.sorted { $0.start > $1.start }
         let component: Calendar.Component
         let length: Int
         switch period {

@@ -33,6 +33,7 @@ final class EquipmentAndHealthTests: XCTestCase {
 
     func testPickExactDumbbellsAndChangeProfiles() {
         let app = launch()
+        app.openGymChoices()
         tap(app.buttons["setup.custom"])
         tap(app.buttons["kg"])
         toggle(app, "Dumbbells")
@@ -49,6 +50,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         capture("ExactWeights")
         tap(app.buttons["applyInventory"])
         tap(app.buttons["saveGym"])
+        app.finishSetupFromGym()
         tap(app.buttons["start"])
         XCTAssertTrue(app.staticTexts["5 · 12 · 18 kg"].firstMatch.waitForExistence(timeout: 5))
         tap(app.buttons["Cancel"])
@@ -73,6 +75,7 @@ final class EquipmentAndHealthTests: XCTestCase {
 
     func testMachineSelectionStartsWithItsOwnOfflineDemo() {
         let app = launch()
+        app.openGymChoices()
         tap(app.buttons["setup.custom"])
         let chestPress = app.switches["Chest press"]
         for _ in 0..<4 {
@@ -88,6 +91,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         field.typeText("20")
         tap(app.buttons["applyInventory"])
         tap(app.buttons["saveGym"])
+        app.finishSetupFromGym()
         XCTAssertTrue(app.buttons["exercise.machineChestPress"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["exercise.benchPress"].exists)
         tap(app.buttons["start"])
@@ -109,7 +113,7 @@ final class EquipmentAndHealthTests: XCTestCase {
 
     func testActiveDemoFollowsSetsUndoAndFullScreen() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
         let playback = app.buttons["inlinePlay"]
         XCTAssertTrue(playback.waitForExistence(timeout: 8))
@@ -142,88 +146,156 @@ final class EquipmentAndHealthTests: XCTestCase {
         XCTAssertEqual(playback.label, "Pause demo")
     }
 
-    func testHealthHistoryRecoveryAndNewSessions() {
-        let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+    private func value(_ app: XCUIApplication, _ id: String) -> String? {
+        let item = app.descendants(matching: .any)[id].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 6), id)
+        return item.value as? String
+    }
+
+    private func enableImports(_ app: XCUIApplication, metrics: Bool = false) {
         tap(app.buttons["Journal"])
         tap(app.buttons["appleHealth"])
+        XCTAssertFalse(app.switches["healthSave"].exists)
+        XCTAssertFalse(app.buttons["healthBoth"].exists)
         toggle(app, "healthImport")
         XCTAssertTrue(app.switches["healthRecovery"].waitForExistence(timeout: 5))
-        toggle(app, "healthSave")
+        if metrics { toggle(app, "healthMetrics") }
         tap(app.buttons["syncHealth"])
+    }
+
+    func testFitnessStrengthReviewPersistsAndFeedsMuscles() throws {
+        let app = launch()
+        app.finishSetup("Bodyweight")
+        enableImports(app, metrics: true)
         capture("HealthChoices")
         tap(app.buttons["closeHealth"])
         XCTAssertTrue(app.buttons["healthHistory.0"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["healthHistory.1"].exists)
-        XCTAssertFalse(app.buttons["healthHistory.2"].exists)
         capture("HealthJourney")
         tap(app.buttons["healthHistory.0"])
-        let source = app.descendants(matching: .any)["healthSource"].firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 6))
-        XCTAssertEqual(source.value as? String, "Test Watch")
-        capture("ImportedRun")
+        XCTAssertEqual(value(app, "healthSource"), "Test Watch")
+        XCTAssertEqual(value(app, "healthAverageHR"), "132 bpm")
+        XCTAssertEqual(value(app, "healthMaximumHR"), "165 bpm")
+        XCTAssertEqual(value(app, "healthEffort"), "7/10")
+        capture("ImportedStrength")
+        tap(app.buttons["review.open"])
+        XCTAssertFalse(app.buttons["review.save"].isEnabled)
+        tap(app.buttons["review.focus.Push"])
+        tap(app.buttons["review.effort.8"])
+        tap(app.buttons["review.feeling.Chest.sore"])
+        tap(app.buttons["review.feeling.Triceps.fine"])
+        capture("ClassifyPush")
+        let notes = app.descendants(matching: .any)["review.notes"].firstMatch
+        tap(notes)
+        notes.typeText("Incline and dips")
+        tap(app.buttons["review.save"])
+        let summary = app.descendants(matching: .any)["review.summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 6))
+        for text in ["Push", "8/10", "Chest", "Triceps", "Incline and dips"] {
+            XCTAssertTrue(summary.label.contains(text), summary.label)
+        }
+        XCTAssertEqual(value(app, "healthEffort"), "7/10")
+        capture("ReviewedStrength")
         tap(app.buttons["Done"])
+        tap(app.buttons["Muscles"])
+        XCTAssertTrue(app.staticTexts["healthRecoveryNote"].waitForExistence(timeout: 6))
+        let chest = app.buttons["muscle.Chest"]
+        XCTAssertTrue((chest.value as? String)?.contains("Sore") == true)
+        XCTAssertTrue((app.buttons["muscle.Triceps"].value as? String)?.contains("Fine") == true)
+        capture("MuscleFeedback")
+        tap(chest)
+        XCTAssertEqual(value(app, "muscle.feeling"), "Sore")
+        app.terminate()
+        app.launch()
+        tap(app.buttons["Journal"])
         tap(app.buttons["Search journal"])
         let field = app.textFields["journalSearch"]
         tap(field)
-        field.typeText("Cycling")
-        XCTAssertTrue(app.buttons["healthHistory.0"].exists)
-        XCTAssertFalse(app.buttons["healthHistory.1"].exists)
+        field.typeText("incline")
+        tap(app.buttons["healthHistory.0"])
+        XCTAssertTrue(summary.waitForExistence(timeout: 6))
+        XCTAssertTrue(summary.label.contains("Push"))
+        tap(app.buttons["review.open"])
+        XCTAssertTrue(app.buttons["review.focus.Push"].isSelected)
+        XCTAssertTrue(app.buttons["review.effort.8"].isSelected)
+        tap(app.buttons["review.focus.Pull"])
+        tap(app.buttons["review.save"])
+        XCTAssertTrue(summary.waitForExistence(timeout: 6))
+        XCTAssertTrue(summary.label.contains("Pull"), summary.label)
+        tap(app.buttons["review.open"])
+        tap(app.buttons["review.clear"])
+        tap(app.buttons["review.save"])
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 6))
+        tap(app.buttons["Done"])
         tap(app.buttons["Close search"])
         tap(app.buttons["Muscles"])
-        XCTAssertTrue(app.staticTexts["healthRecoveryNote"].waitForExistence(timeout: 6))
+        XCTAssertFalse((chest.value as? String)?.contains("Sore") == true)
+    }
+
+    func testReadOnlyHistoryLocalReviewAndRecoveryOptOut() {
+        let app = launch()
+        app.finishSetup("Bodyweight")
+        enableImports(app)
+        toggle(app, "healthRecovery")
+        tap(app.buttons["closeHealth"])
+        tap(app.buttons["healthHistory.0"])
+        XCTAssertFalse(app.descendants(matching: .any)["healthAverageHR"].firstMatch.exists)
+        tap(app.buttons["review.open"])
+        tap(app.buttons["review.focus.custom"])
+        tap(app.buttons["review.muscle.Back"])
+        tap(app.buttons["review.feeling.Back.sore"])
+        tap(app.buttons["review.save"])
+        tap(app.buttons["Done"])
+        tap(app.buttons["Muscles"])
+        XCTAssertFalse(app.staticTexts["healthRecoveryNote"].exists)
+        XCTAssertFalse((app.buttons["muscle.Back"].value as? String)?.contains("Sore") == true)
+        tap(app.buttons["Week"])
+        XCTAssertTrue(app.staticTexts["0 of 36 sets"].waitForExistence(timeout: 5))
         tap(app.buttons["Today"])
         tap(app.buttons["start"])
+        XCTAssertTrue(app.staticTexts["fitnessReminder"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
         tap(app.buttons["logSet"])
+        XCTAssertFalse(app.staticTexts["fitnessReminder"].exists)
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
-        XCTAssertTrue(app.staticTexts["healthDelivered"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["healthDelivered"].exists)
+        tap(app.buttons["review.open"])
+        tap(app.buttons["review.effort.6"])
+        tap(app.buttons["review.feeling.Chest.sore"])
+        tap(app.buttons["review.save"])
+        let summary = app.descendants(matching: .any)["review.summary"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 6))
+        XCTAssertTrue(summary.label.contains("6/10"))
         tap(app.buttons["Done"])
         capture("CombinedJournal")
         tap(app.buttons["appleHealth"])
+        toggle(app, "healthReminder")
         toggle(app, "healthImport")
         tap(app.buttons["closeHealth"])
         XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["healthHistory.1"].exists)
-        tap(app.buttons["Muscles"])
-        XCTAssertFalse(app.staticTexts["healthRecoveryNote"].exists)
-    }
-
-    func testHealthWriteFirstThenImportAndRecoveryOptOut() {
-        let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
-        tap(app.buttons["Journal"])
-        tap(app.buttons["appleHealth"])
-        // Order B: enable saving new workouts first, then importing history.
-        toggle(app, "healthSave")
-        XCTAssertEqual(app.switches["healthSave"].value as? String, "1")
-        toggle(app, "healthImport")
-        XCTAssertTrue(app.switches["healthRecovery"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.switches["healthSave"].value as? String, "1")
-        // Opt out of recovery while keeping imports visible in Journal.
-        toggle(app, "healthRecovery")
-        tap(app.buttons["syncHealth"])
-        tap(app.buttons["closeHealth"])
-        XCTAssertTrue(app.buttons["healthHistory.0"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["healthHistory.1"].exists)
-        tap(app.buttons["Muscles"])
-        XCTAssertFalse(app.staticTexts["healthRecoveryNote"].exists)
-        // Week shows zero sets from imported workouts.
-        tap(app.buttons["Week"])
-        XCTAssertTrue(app.staticTexts["0 of 36 sets"].waitForExistence(timeout: 5))
-        // Finish a new strength workout and verify it is still delivered.
-        tap(app.buttons["Today"])
-        tap(app.buttons["start"])
-        tap(app.buttons["logSet"])
-        tap(app.buttons["end"])
-        tap(app.buttons["Save logged sets"])
-        tap(app.buttons["Journal"])
-        tap(app.buttons["history.0"])
-        XCTAssertTrue(app.staticTexts["healthDelivered"].waitForExistence(timeout: 6))
-        tap(app.buttons["Done"])
         tap(app.buttons["Week"])
         XCTAssertTrue(app.staticTexts["1 of 36 sets"].waitForExistence(timeout: 5))
+        tap(app.buttons["Today"])
+        tap(app.buttons["start"])
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["fitnessReminder"].exists)
+    }
+
+    func testImportedReviewAccessibilityAndCancel() throws {
+        let app = launch()
+        app.finishSetup("Bodyweight")
+        enableImports(app)
+        tap(app.buttons["closeHealth"])
+        tap(app.buttons["healthHistory.0"])
+        tap(app.buttons["review.open"])
+        tap(app.buttons["review.focus.Legs"])
+        tap(app.buttons["review.effort.7"])
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped])
+        tap(app.buttons["review.cancel"])
+        XCTAssertFalse(app.descendants(matching: .any)["review.summary"].firstMatch.exists)
     }
 }

@@ -19,7 +19,7 @@ final class AnalyticsAndRecoveryUITests: XCTestCase {
     func testManualRecoveryOverrideStrengthScoresCalendarAndVariability() {
         let app = launch()
         // 1. Log 1 weighted set on Full gym so Strength Scores and Calendar have real data.
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         tap(app.buttons["start"])
         if app.buttons["reviewWeights"].waitForExistence(timeout: 4) {
             tap(app.buttons["reviewWeights"])

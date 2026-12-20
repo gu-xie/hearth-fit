@@ -1,27 +1,20 @@
 import Foundation
 import Observation
 
-/// Only preferences and IDs of local sessions belong in the training log.
-/// Apple Health workouts are a read-only snapshot, never encoded or exported.
+/// Legacy save preferences and pending IDs are intentionally ignored on
+/// decode. No version of this client can submit workouts to Apple Health.
 struct HealthSettings: Codable, Equatable {
     var importWorkouts = false
-    var saveWorkouts = false
     var useForRecovery = true
-    var pending: [UUID] = []
-    var saved: Set<UUID> = []
-
-    func isValid(for history: [TrainingSession]) -> Bool {
-        let queued = Set(pending)
-        let local = Set(history.map(\.id))
-        return (saveWorkouts || pending.isEmpty) && queued.count == pending.count
-            && queued.isDisjoint(with: saved) && queued.union(saved).isSubset(of: local)
-    }
+    var includeMetrics: Bool?
+    var remindToTrack: Bool?
+    var reviewStoreID: UUID?
 }
 
 struct HealthWorkout: Equatable, Identifiable, Sendable {
     /// These are product estimates for planning, never measured readiness.
     enum Activity: Sendable {
-        case run, walk, ride, swim, row, legs, upper, mixed, other
+        case run, walk, ride, swim, row, legs, upper, mixed, strength, other
 
         var symbol: String {
             switch self {
@@ -33,6 +26,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .legs: "figure.stair.stepper"
             case .upper: "figure.hand.cycling"
             case .mixed: "figure.mixed.cardio"
+            case .strength: "figure.strengthtraining.traditional"
             case .other: "figure.cooldown"
             }
         }
@@ -45,7 +39,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .row: [.back, .biceps, .quads, .glutes, .hamstrings]
             case .upper: [.shoulders, .triceps, .biceps, .back]
             case .mixed: Muscle.allCases
-            case .other: []
+            case .strength, .other: []
             }
         }
 
@@ -55,6 +49,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .walk: 8
             case .ride, .swim, .row, .upper, .legs: 20
             case .mixed: 12
+            case .strength: 24
             case .other: 0
             }
         }
@@ -71,10 +66,40 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     var kilocalories: Double?
     var fromHearthFit = false
 
+    var averageHeartRate: Double?
+    var maximumHeartRate: Double?
+    var effortScore: Double?
+    var review: WorkoutReview?
+
+    var muscles: [Muscle] {
+        let focus = review?.muscles ?? []
+        let trained = focus.isEmpty ? activity.muscles : focus
+        return Muscle.allCases.filter { trained.contains($0) || review?.feelings[$0] != nil }
+    }
+
     func impact(at date: Date) -> Double {
-        let age = date.timeIntervalSince(endedAt)
-        guard age >= 0, age < 48 * 3600 else { return 0 }
-        return min(40, activity.pointsPerHour * duration / 3600) * (1 - age / (48 * 3600))
+        guard !muscles.isEmpty else { return 0 }
+        let rate = review?.focusTitle == nil ? activity.pointsPerHour : Activity.strength.pointsPerHour
+        let points = rate * duration / 3600 * (review?.effortFactor ?? 1)
+        return min(40, points) * WorkoutReview.remaining(since: endedAt, at: date)
+    }
+
+    func recoveryPoints(at date: Date) -> [Muscle: Double] {
+        let remaining = WorkoutReview.remaining(since: endedAt, at: date)
+        guard remaining > 0 else { return [:] }
+        let score = impact(at: date)
+        let focus = review?.muscles ?? []
+        let affected = focus.isEmpty ? activity.muscles : focus
+        var points = Dictionary(uniqueKeysWithValues: affected.map { ($0, score) })
+        review?.applyFeelings(to: &points, remaining: remaining)
+        return points
+    }
+
+    mutating func removeMetrics() {
+        kilocalories = nil
+        averageHeartRate = nil
+        maximumHeartRate = nil
+        effortScore = nil
     }
 
     static func visible(_ workouts: [Self], at date: Date) -> [Self] {
@@ -86,42 +111,18 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     }
 }
 
-/// This is the entire payload sent to HealthKit. No gym, profile, lifts,
-/// weights, notes, inferred calories or imported records leave the local log.
-struct StrengthWorkout: Equatable, Sendable {
-    let id: UUID
-    let start: Date
-    let end: Date
-    var syncID: String { "app.hearthfit.ios.workout.\(id.uuidString)" }
-
-    init?(_ session: TrainingSession) {
-        guard let end = session.finishedAt, end >= session.startedAt, !session.completed.isEmpty else { return nil }
-        id = session.id
-        start = session.startedAt
-        self.end = end
-    }
-}
-
-enum HealthDirection { case read, write, both }
+enum HealthScope { case read, metrics }
 
 @MainActor
 protocol WorkoutHealthClient: AnyObject {
     var available: Bool { get }
-    var canWrite: Bool { get }
     var earliestReadDate: Date? { get }
-    func authorize(read: Bool, write: Bool) async throws
-    func workouts() async throws -> [HealthWorkout]
-    func save(_ workout: StrengthWorkout) async throws
-    #if DEBUG && targetEnvironment(simulator)
-    func nativeMatchSummary(for sessionIDs: [UUID]) async -> String?
-    #endif
+    func authorize(includeMetrics: Bool) async throws
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout]
 }
 
 extension WorkoutHealthClient {
     var earliestReadDate: Date? { nil }
-    #if DEBUG && targetEnvironment(simulator)
-    func nativeMatchSummary(for sessionIDs: [UUID]) async -> String? { nil }
-    #endif
 }
 
 @MainActor @Observable
@@ -131,68 +132,61 @@ final class HealthSync {
     private(set) var lastRead: Date?
     private(set) var earliestReadDate: Date?
     private(set) var readingIssue: String?
-    private(set) var writingIssue: String?
+    private(set) var reviewIssue: String?
     private(set) var busy = false
     private var refreshRequested = false
     private var generation = 0
-    #if DEBUG && targetEnvironment(simulator)
-    private(set) var nativeMatchSummary: String?
-    #endif
 
     init(client: (any WorkoutHealthClient)?) { self.client = client }
     var available: Bool { client?.available == true }
 
-    func set(_ direction: HealthDirection, enabled: Bool, in store: WorkoutStore) async {
-        guard !store.loadFailed, !busy else { return }
-        let runGeneration = generation
-        let reading = direction != .write
-        let writing = direction != .read
-        var allowWrite = enabled && writing
+    func set(_ scope: HealthScope, enabled: Bool, in store: WorkoutStore) async {
+        guard !store.loadFailed, !busy || !enabled else { return }
+        guard scope == .read || store.log.health?.importWorkouts == true else { return }
         if enabled {
             guard let client, client.available else { return }
+            let run = generation
             busy = true
             do {
-                // Keep both selected scopes when adding a second direction.
-                // HealthKit can otherwise drop the earlier authorization.
-                let settings = store.log.health
-                try await client.authorize(read: reading || settings?.importWorkouts == true,
-                                           write: writing || (settings?.saveWorkouts == true && client.canWrite))
+                try await client.authorize(includeMetrics: scope == .metrics || store.log.health?.includeMetrics == true)
             } catch {
                 busy = false
-                guard runGeneration == generation else { return }
-                if reading { readingIssue = "Couldn’t request workout history. Try again on your iPhone." }
-                if writing { writingIssue = "Couldn’t request permission to save workouts. Try again on your iPhone." }
+                guard run == generation else { return }
+                readingIssue = "Couldn’t request access. Try again on your iPhone."
                 return
             }
             busy = false
-            guard runGeneration == generation else { return }
-            if writing && !client.canWrite {
-                writingIssue = Self.permissionMessage
-                guard reading else { return }
-                allowWrite = false
-            }
+            guard run == generation else { return }
         }
-        guard runGeneration == generation else { return }
         guard store.save({ log in
             var settings = log.health ?? HealthSettings()
-            if reading { settings.importWorkouts = enabled }
-            if writing {
-                settings.saveWorkouts = allowWrite
-                if !enabled { settings.pending = [] }
+            switch scope {
+            case .read:
+                settings.importWorkouts = enabled
+                if !enabled { settings.includeMetrics = nil }
+            case .metrics:
+                settings.includeMetrics = enabled
             }
             log.health = settings
         }) else { return }
-        if reading {
-            readingIssue = nil
-            if !enabled {
-                workouts = []
-                lastRead = nil
-                earliestReadDate = nil
-                store.replanForHealth()
-            }
+        readingIssue = nil
+        if enabled {
+            await refresh(in: store)
+        } else if scope == .read {
+            invalidateForLogReplacement()
+            store.replanForHealth()
+        } else {
+            generation += 1
+            for index in workouts.indices { workouts[index].removeMetrics() }
         }
-        if writing && (!enabled || allowWrite) { writingIssue = nil }
-        if enabled { await refresh(in: store) }
+    }
+
+    func setReminder(_ enabled: Bool, in store: WorkoutStore) {
+        store.save { log in
+            var settings = log.health ?? HealthSettings()
+            settings.remindToTrack = enabled
+            log.health = settings
+        }
     }
 
     func setRecovery(_ enabled: Bool, in store: WorkoutStore) {
@@ -208,84 +202,80 @@ final class HealthSync {
         lastRead = nil
         earliestReadDate = nil
         readingIssue = nil
-        writingIssue = nil
+        reviewIssue = nil
     }
 
-    /// A foreground event, a pull to refresh and a just-finished workout
-    /// may overlap. Serialize them, and drain sessions logged during a query.
+    @discardableResult
+    func reviewWorkout(_ id: UUID, review: WorkoutReview?, in store: WorkoutStore) -> Bool {
+        guard !store.loadFailed, store.log.health?.importWorkouts == true,
+              let index = workouts.firstIndex(where: { $0.id == id }), review?.isValid != false else {
+            return false
+        }
+        let namespace = store.log.health?.reviewStoreID ?? UUID()
+        if store.log.health?.reviewStoreID == nil,
+           !store.save({ $0.health?.reviewStoreID = namespace }) { return false }
+        let file = ImportedReviews(logURL: store.logURL, namespace: namespace)
+        let value = review?.isEmpty == true ? nil : review
+        do {
+            try file.save(value, for: id)
+            workouts[index].review = value
+            reviewIssue = nil
+            store.replanForHealth()
+            return true
+        } catch {
+            reviewIssue = "Couldn’t save your workout review. Unlock your iPhone and try again."
+            return false
+        }
+    }
+
+    private func withReviews(_ snapshot: [HealthWorkout], in store: WorkoutStore, metrics: Bool) -> [HealthWorkout] {
+        var result = snapshot
+        for index in result.indices {
+            result[index].review = nil
+            if !metrics { result[index].removeMetrics() }
+        }
+        reviewIssue = nil
+        guard let namespace = store.log.health?.reviewStoreID else { return result }
+        let file = ImportedReviews(logURL: store.logURL, namespace: namespace)
+        do {
+            let reviews = try file.load()
+            if !reviews.isEmpty {
+                for index in result.indices {
+                    result[index].review = reviews[file.key(for: result[index].id)]
+                }
+            }
+        } catch {
+            reviewIssue = "Couldn’t read your workout reviews. Unlock your iPhone and refresh."
+        }
+        return result
+    }
+
+    /// A foreground event, pull to refresh and just-finished session can
+    /// overlap. Coalesce refreshes and discard results for an old log or scope.
     func refresh(in store: WorkoutStore) async {
-        guard !store.loadFailed, let client, client.available else { return }
+        guard !store.loadFailed, store.log.health?.importWorkouts == true,
+              let client, client.available else { return }
         guard !busy else { refreshRequested = true; return }
         busy = true
         defer { busy = false }
         repeat {
-            let runGeneration = generation
+            let run = generation
             refreshRequested = false
-            if store.log.health?.saveWorkouts == true {
-                await writePending(in: store, using: client, generation: runGeneration)
-            }
-            guard runGeneration == generation else { continue }
-            if store.log.health?.importWorkouts == true {
-                do {
-                    let snapshot = try await client.workouts()
-                    guard runGeneration == generation,
-                          store.log.health?.importWorkouts == true
-                    else { continue }
-                    let visible = HealthWorkout.visible(snapshot, at: .now)
-                    workouts = visible
-                    earliestReadDate = client.earliestReadDate
-                    lastRead = .now
-                    readingIssue = nil
-                    // Always ask the store to evaluate decay-based replanning even when
-                    // the visible snapshot array is unchanged; it safely defers if a sheet is open.
-                    store.replanForHealth()
-                } catch {
-                    guard runGeneration == generation,
-                          store.log.health?.importWorkouts == true
-                    else { continue }
-                    readingIssue = "Couldn’t refresh your workout history. Unlock your iPhone and try again."
-                }
-            }
-            guard runGeneration == generation else { continue }
-            #if DEBUG && targetEnvironment(simulator)
-            let tracked = (store.log.health?.pending ?? []) + Array(store.log.health?.saved ?? [])
-            if !tracked.isEmpty {
-                let summary = await client.nativeMatchSummary(for: tracked.sorted { $0.uuidString < $1.uuidString })
-                if runGeneration == generation { nativeMatchSummary = summary }
-            } else if ProcessInfo.processInfo.environment["HEARTH_TEST_HEALTH"] == "simulator" {
-                nativeMatchSummary = "0"
-            }
-            #endif
-        } while refreshRequested
-    }
-
-    private static let permissionMessage = "Allow Hearth Fit to write Workouts in Apple Health to save new sessions."
-
-    private func writePending(in store: WorkoutStore, using client: any WorkoutHealthClient, generation runGeneration: Int) async {
-        guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
-        guard client.canWrite else { writingIssue = Self.permissionMessage; return }
-        writingIssue = nil
-        for id in store.log.health?.pending ?? [] {
-            guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
-            guard let session = store.log.history.first(where: { $0.id == id }),
-                  let workout = StrengthWorkout(session) else {
-                writingIssue = "Check the start and end times of the pending workout."
-                continue
-            }
+            guard let settings = store.log.health, settings.importWorkouts else { return }
+            let metrics = settings.includeMetrics == true
             do {
-                try await client.save(workout)
-                guard runGeneration == generation,
-                      store.log.health?.saveWorkouts == true,
-                      store.log.history.contains(where: { $0.id == id })
-                else { return }
-                guard store.save({ log in
-                    log.health?.pending.removeAll { $0 == id }
-                    log.health?.saved.insert(id)
-                }) else { return }
+                let snapshot = try await client.workouts(includeMetrics: metrics)
+                guard run == generation, store.log.health?.importWorkouts == true else { continue }
+                let visible = HealthWorkout.visible(snapshot, at: .now)
+                workouts = withReviews(visible, in: store, metrics: metrics)
+                earliestReadDate = client.earliestReadDate
+                lastRead = .now
+                readingIssue = nil
+                store.replanForHealth()
             } catch {
-                guard runGeneration == generation, store.log.health?.saveWorkouts == true else { return }
-                writingIssue = "Saved on this iPhone. Sync again to retry sending the workout to Apple Health."
+                guard run == generation, store.log.health?.importWorkouts == true else { continue }
+                readingIssue = "Couldn’t refresh your workout history. Unlock your iPhone and try again."
             }
-        }
+        } while refreshRequested
     }
 }

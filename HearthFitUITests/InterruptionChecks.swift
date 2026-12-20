@@ -9,7 +9,7 @@ final class InterruptionChecks: XCTestCase {
         for trial in 0..<2 {
             app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
             app.launch()
-            app.buttons["setup.Bodyweight"].tap()
+            app.finishSetup("Bodyweight")
             app.buttons["duration"].tap()
             app.buttons["45 min"].tap()
             app.buttons["start"].tap()

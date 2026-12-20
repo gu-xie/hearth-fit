@@ -42,9 +42,9 @@ final class WorkoutUITests: XCTestCase {
 
     func testLogAndResume() {
         let app = launch()
-        XCTAssertTrue(app.buttons["setup.Bodyweight"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 10))
         capture("Welcome")
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         method("pushPullLegs", in: app)
         tap(app.buttons["duration"])
         tap(app.buttons["20 min"])
@@ -87,7 +87,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testSearchJournalAndMatchAnEditedSet() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         method("pushPullLegs", in: app)
         tap(app.buttons["start"])
         tap(app.buttons["increase.reps"])
@@ -122,7 +122,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testHoldMixAndRelease() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         let pin = app.buttons["hold.benchPress"]
         let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'"))
         let before = rows.allElementsBoundByIndex.map(\.identifier)
@@ -145,7 +145,7 @@ final class WorkoutUITests: XCTestCase {
         hinge?.angle = 0
         #endif
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         capture("InitialDraft")
         method("pushPullLegs", in: app)
         tap(app.buttons["duration"])
@@ -224,7 +224,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testFinishLightDayAndKeepExclusion() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["exercise.pushUp"])
         tap(app.buttons["preference.Exclude"])
         XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
@@ -253,7 +253,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testPreferenceNoteAndRestoringAnExcludedExercise() {
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["exercise.pushUp"])
         let note = app.descendants(matching: .any)["preferenceNote"].firstMatch
         tap(note)
@@ -276,7 +276,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testCreateMetricGymAndSwitchToBodyweight() {
         let app = launch()
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         XCTAssertTrue(app.buttons["exercise.benchPress"].exists)
         tap(app.buttons["settings"])
         tap(app.buttons["Add gym"])
@@ -308,7 +308,7 @@ final class WorkoutUITests: XCTestCase {
         defer { hinge.angle = original }
         hinge.angle = 0
         let app = launch()
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
         tap(app.buttons["logSet"])
         tap(app.buttons["increase.reps"])

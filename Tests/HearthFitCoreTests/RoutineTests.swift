@@ -106,7 +106,7 @@ import Testing
         lifts: [heavy, varied]
     )
 
-    // Log a newer working set for curl at 25 lb so .updateWeights picks up 25 lb
+    // Show 25 lb for the full 12 reps requested at the top of this saved template.
     var log = TrainingLog()
     try log.saveGym(full)
     let when = Date.now.addingTimeInterval(-3600)
@@ -115,7 +115,7 @@ import Testing
     try log.begin(curlPlan, at: when)
     while let pos = log.active?.next {
         let target = curlPlan.lifts[pos.lift].sets[pos.set]
-        try log.record(pos, load: 25, reps: target.reps, effort: 2, at: when.addingTimeInterval(30))
+        try log.record(pos, load: 25, reps: max(12, target.reps), effort: 2, at: when.addingTimeInterval(30))
     }
     try log.end(at: when.addingTimeInterval(300))
 

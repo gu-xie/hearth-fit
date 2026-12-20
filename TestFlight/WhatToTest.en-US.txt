@@ -1,16 +1,21 @@
-Set up your gym
-Open Equipment on Today. Choose the exact machines, bands, cables or free weights you have. Tap a weight range to enter your own sizes. Try a single dumbbell and switch gyms. Check that suggested lifts and loads still fit.
+Hearth Fit 0.1.0 (5) · Internal testing
 
-Follow a set and adjust your plan
-Start a workout and watch the current lift. Pause it, change the camera, slow it down or expand it during rest. Tap Plan to reorder, add or remove upcoming lifts, or pair two adjacent lifts into a round-by-round superset. Try adding weight (+lb/+kg) to push-ups or pull-ups. Log a set, try Undo, and check your weights, timer and position after reopening the app.
+Set up your week
+On an existing install, finish any active session and open Today → Training settings → Replay setup. Your history, routines and gyms should remain. Choose a goal and minutes. Check that 1 day gives Full body, 2 gives Upper / Lower and 3–7 gives Push / Pull / Legs.
 
-Try Apple Health if you want to
-Open Journal → Apple Health. Import your workout history, save new workouts, or enable both. Compare the timeline and monthly calendar to the dates you chose to share. Finish a session with logged sets and check for one strength workout in Health. Turning import off hides Health workouts while preserving your own journal.
+Choose your equipment and starting weights
+Pick a gym and tap Customize equipment. Try one dumbbell and a few exact weights. Pair-only lifts should disappear. For a familiar bench press, back squat or deadlift, enter the weight including the bar, unit and reps. Leave unfamiliar lifts blank. Tap See my plan, watch a lift, check the suggested weights and finish setup. Estimates are editable. No maximum attempt is needed.
 
-Save and adapt a routine
-Pin a lift on Today, confirm weights and tap Save routine (or save a finished workout from Journal). Switch to a gym with different equipment or one dumbbell, then open Routines. Review the substitution reasons, compare Adapt to gym, Update weights and Keep saved, or pick another swap before tapping Load into Today. Confirm your training split and original saved routine stay unchanged.
+Start from Today
+Pick a day in Routines or use the current plan. Open Guide, switch camera angles, try half speed and tap Start workout. Compare the first set with the preview. If a weight is missing, review it first. Log a set, undo it and log it again. Reopen the app during rest. Check the lift, weight and remaining time. Try a saved routine at another gym and check the proposed swaps before starting. Confirm the original stays intact.
 
-Goals, schemes, recovery, scores & data
-In Training settings, try switching Training goal (Balanced, Strength, Hypertrophy) and Workout variety. Tap any exercise to inspect its tier and override its loading scheme (Straight sets, Ramp / pyramid, Top set + back-off, Double progression). In Muscles, try a 48-hour manual recovery override and review your personal Strength scores and PR trends. In Training settings, try Export sets (CSV), Import training log (JSON), Replay setup (keeps your history), or Reset app to re-test onboarding.
+Check a returning lift
+After two complete, comfortable sessions at the same weight, check whether a higher suggestion fits your gym. A difficult local review of 9 or 10 or a Sore mark for the lift’s primary muscle should hold the increase. Higher rep targets can lower the starting weight.
 
-This is an internal TestFlight beta. Check all weights before lifting. Export your local log before deleting the app. Please keep personal workouts and health details out of feedback screenshots.
+Track with Apple Fitness if you choose
+Open Journal → Apple Health. Import workout history, then optionally turn on Workout metrics. Start and end tracking yourself in Fitness or Workout on Apple Watch. The reminder in Hearth Fit only appears in the app. Log your sets here over the same period. Reopen Journal and refresh. A clear match should appear once, alongside any shared heart rate, active energy and effort. Hearth Fit should create no new Apple Health entry.
+
+Review a recent strength day
+Open a workout in Journal → Classify & rate. Try Push or choose specific muscles, rate effort and mark chest Sore and shoulders Fine. Save, reopen and edit the review. Check Muscles within 48 hours of that workout. Turn off Use for recovery to exclude imported activity while keeping it in Journal. Turning import off hides the Health entries. Local logging should still work.
+
+Check all weights before lifting. Export your local log before deleting the app. Health workouts and their private reviews are excluded from exports. Please keep personal workouts and Health data out of feedback screenshots.

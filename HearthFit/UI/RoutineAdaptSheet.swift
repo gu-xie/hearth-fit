@@ -11,8 +11,22 @@ struct RoutineAdaptSheet: View {
     @State private var mode: RoutineReloadMode
     @State private var overrides: [UUID: Exercise] = [:]
     @State private var recoverySnapshot: [Muscle: Int]?
-    @State private var preview: MovementRoutine?
+    @State private var preview: Guide?
     @State private var applyError: String?
+
+    /// Keep the guide and the Start action on exactly the same set of
+    /// proposed changes, even if a background refresh arrives during playback.
+    private struct Guide: Identifiable {
+        let routine: MovementRoutine
+        let adaptation: RoutineAdaptation
+        var id: UUID { routine.id }
+        var firstLift: Exercise? {
+            WorkoutPlan(
+                gym: adaptation.targetGym, split: adaptation.routine.split,
+                minutes: adaptation.routine.minutes, lifts: adaptation.plannedLifts
+            ).firstGuidedLift
+        }
+    }
 
     init(routine: SavedRoutine, onApplied: (() -> Void)? = nil) {
         self.routine = routine
@@ -61,7 +75,14 @@ struct RoutineAdaptSheet: View {
                         .accessibilityIdentifier("cancelAdaptRoutine")
                 }
             }
-            .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+            .fullScreenCover(item: $preview) { guide in
+                RoutinePreview(
+                    routine: guide.routine,
+                    firstLift: guide.firstLift,
+                    onStart: guide.adaptation.readyToStart && store.log.active == nil
+                        ? { apply(guide.adaptation, start: true) } : nil
+                )
+            }
             .alert("Hearth Fit", isPresented: Binding(
                 get: { applyError != nil },
                 set: { if !$0 { applyError = nil } }
@@ -76,6 +97,18 @@ struct RoutineAdaptSheet: View {
                 }
             }
         }
+    }
+
+    private func showGuide(_ adaptation: RoutineAdaptation, focus: Exercise? = nil) {
+        guard let routine = MovementRoutine(
+            lifts: adaptation.plannedLifts,
+            split: adaptation.routine.split,
+            minutes: adaptation.routine.minutes,
+            focus: focus,
+            unit: adaptation.targetGym.unit,
+            unresolved: adaptation.unconfirmedExercises
+        ) else { return }
+        preview = Guide(routine: routine, adaptation: adaptation)
     }
 
     private func headerCard(_ adaptation: RoutineAdaptation) -> some View {
@@ -147,15 +180,25 @@ struct RoutineAdaptSheet: View {
 
     private func liftsSection(_ adaptation: RoutineAdaptation) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            if adaptation.canApply {
+                Button {
+                    showGuide(adaptation)
+                } label: {
+                    Label("Preview routine", systemImage: "play.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("previewSavedRoutine")
+            }
             Rule()
             ForEach(adaptation.lifts) { lift in
-                liftRow(lift, gym: adaptation.targetGym)
+                liftRow(lift, adaptation: adaptation)
                 Rule()
             }
         }
     }
 
-    private func liftRow(_ lift: AdaptedLift, gym: Gym) -> some View {
+    private func liftRow(_ lift: AdaptedLift, adaptation: RoutineAdaptation) -> some View {
         let group = (lift.exercise ?? lift.original.exercise).muscle.group
         let tint = lift.exercise == nil ? Brand.secondary : Brand.color(for: group)
         let hasOverride = overrides[lift.original.id] != nil
@@ -179,7 +222,7 @@ struct RoutineAdaptSheet: View {
                     }
                     if let target = lift.exercise {
                         HStack(spacing: 8) {
-                            Text(setSummary(lift, gym: gym))
+                            Text(setSummary(lift, gym: adaptation.targetGym))
                                 .font(.footnote.monospacedDigit())
                                 .foregroundStyle(Brand.secondary)
                             if lift.needsWeightReview {
@@ -197,11 +240,11 @@ struct RoutineAdaptSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !type.isAccessibilitySize {
-                    rowControls(lift, hasOverride: hasOverride, tint: tint)
+                    rowControls(lift, adaptation: adaptation, hasOverride: hasOverride, tint: tint)
                 }
             }
             if type.isAccessibilitySize {
-                rowControls(lift, hasOverride: hasOverride, tint: tint)
+                rowControls(lift, adaptation: adaptation, hasOverride: hasOverride, tint: tint)
             }
             if let reason = lift.change.reason {
                 Text(reason)
@@ -218,11 +261,11 @@ struct RoutineAdaptSheet: View {
     }
 
     @ViewBuilder
-    private func rowControls(_ lift: AdaptedLift, hasOverride: Bool, tint: Color) -> some View {
+    private func rowControls(_ lift: AdaptedLift, adaptation: RoutineAdaptation, hasOverride: Bool, tint: Color) -> some View {
         HStack(spacing: 4) {
             if let target = lift.exercise {
                 WatchExerciseButton(exercise: target, compact: true) {
-                    preview = MovementRoutine(exercise: target)
+                    showGuide(adaptation, focus: target)
                 }
             }
             if !lift.alternatives.isEmpty || hasOverride {
@@ -284,11 +327,11 @@ struct RoutineAdaptSheet: View {
         let structureText = warmups > 0
             ? "\(warmups) warm-up\(warmups == 1 ? "" : "s") + \(repsText)"
             : repsText
-        guard let exercise = lift.exercise, gym.range(for: exercise) != nil else {
+        guard let exercise = lift.exercise, let topLoad = lift.topLoad else {
             return structureText
         }
-        guard let topLoad = lift.topLoad else {
-            return structureText
+        if exercise.allowsAddedWeight {
+            return "\(structureText) · \(exercise.loadDisplay(topLoad, unit: gym.unit))"
         }
         let unit = gym.unit.rawValue + (exercise.perHand ? " each" : "")
         let workLoads = working.map(\.load)
@@ -313,19 +356,60 @@ struct RoutineAdaptSheet: View {
                     .foregroundStyle(Brand.text)
             }
         } action: {
-            Button {
-                if store.applyRoutine(adaptation) {
-                    onApplied?()
-                    dismiss()
+            let actions = type > .large
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 12))
+            actions {
+                if adaptation.readyToStart {
+                    Button { apply(adaptation, start: false) } label: {
+                        Text("Load")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.accent)
+                            .frame(minWidth: 48, minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Load into Today")
+                    .accessibilityIdentifier("applyRoutine")
+                    Button("Start workout") { apply(adaptation, start: true) }
+                        .accessibilityIdentifier("startRoutine")
                 } else {
-                    applyError = "Couldn’t load this routine for \(adaptation.targetGym.name). Review your equipment or exclusions and try again."
+                    Button("Load into Today") { apply(adaptation, start: false) }
+                        .accessibilityIdentifier("applyRoutine")
+                        .accessibilityHint("Review weights on Today before starting")
                 }
-            } label: {
-                Text("Load into Today")
-                    .frame(minWidth: 112)
             }
             .disabled(!adaptation.canApply || store.log.active != nil)
-            .accessibilityIdentifier("applyRoutine")
         }
     }
+
+    private func apply(_ adaptation: RoutineAdaptation, start: Bool) {
+        guard store.applyRoutine(adaptation) else {
+            applyError = "Couldn’t load this routine for \(adaptation.targetGym.name). Review your equipment or exclusions and try again."
+            return
+        }
+        if start {
+            store.start()
+            guard store.log.active != nil else {
+                applyError = store.message ?? "Check the weights for this gym."
+                store.message = nil
+                return
+            }
+        }
+        onApplied?()
+        dismiss()
+    }
+}
+
+private extension RoutineAdaptation {
+    var unconfirmedExercises: Set<Exercise> {
+        Set(lifts.compactMap { lift in
+            guard let exercise = lift.exercise else { return nil }
+            if lift.needsWeightReview || (targetGym.range(for: exercise) != nil && lift.topLoad == nil) {
+                return exercise
+            }
+            return nil
+        })
+    }
+
+    var readyToStart: Bool { canApply && unconfirmedExercises.isEmpty }
 }

@@ -7,7 +7,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Capability | Detail | Phase |
 | --- | --- | --- |
 | Multiple profiles | Named locations such as Home Gym, Commercial Gym, Hotel, Bodyweight. One tap to switch. Switching regenerates or re-checks the current unstarted workout. | v1 |
-| Starter templates | Prefilled profiles: Full commercial gym, Home dumbbells, Hotel gym, Bodyweight only. | v1 |
+| Starter templates | Full gym, Home gym and Bodyweight, plus custom named profiles. Customize the selected inventory during setup. | v1 |
 | Granular inventory | Checklist by category: free weights, bars, benches and racks, cable stations, machines, bands, pull-up bar, cardio machines, accessories. | v1 |
 | Weight increments | Per equipment type (dumbbells, kettlebells, plates): list of available weights or min, max, and step. | v1 |
 | Maximum weight | Per equipment item, so targets never exceed what the gym has. Fitbod users have asked for this. | v1 |
@@ -27,8 +27,9 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Body map | Front and back body figure colored by recovery, tap a muscle for history. | v1 |
 | Recovery drives selection | Fresher muscles are favored within the split; recently trained muscles are avoided on consecutive days unless the split requires them. | v1 |
 | Manual override | Edit a muscle's recovery for today, for example "still sore". Override expires after the next session or 48 hours. | v1 |
-| External activity | Runs, rides, swims, and other workouts read from Apple Health reduce recovery for the muscles they use (for example, a 5-mile run lowers leg recovery) and appear in the training log. | v1 |
-| Systemic fatigue | Imported cardio also adds a systemic fatigue factor that slightly lowers overall readiness for the next strength session, scaled by duration and intensity. | v1 |
+| External activity | Optional imported activity and private reviews can influence muscle estimates for up to 48 hours. Keep the Journal history when recovery is off. | v1 |
+| Systemic fatigue | Planned exploration of duration and intensity beyond current per-muscle estimates. | v1 |
+| Workout feedback | Rate effort from 1–10. Mark individual muscles Auto, Fine or Sore. Fine removes only this workout’s contribution. | v1 |
 | Readiness signal | Optional daily readiness from Apple Health sleep, HRV, and resting heart rate against the user's own baseline. Adjusts suggested volume or intensity within set bounds and shows why. | P2 |
 | Deload suggestion | Suggest a lighter week after sustained high effort or stalled progression. | P3 |
 | Recovery time tuning | Learn per-user recovery speed from effort and performance trends. | P3 |
@@ -38,14 +39,14 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Capability | Detail | Phase |
 | --- | --- | --- |
 | On-demand generation | Build today's workout from active equipment profile, recovery, goal, split, duration, and history. | v1 |
-| Goals | Strength, hypertrophy, general fitness. Rep ranges, rest, and exercise choice follow the goal. | v1 |
-| Training split | Choose Full body, Push / Pull / Legs or Upper / Lower. Keep a separate next day for each method and resume it when switching back. | v1 |
-| **Day and one-off choices** | Today shows only days in the selected method. Pick a day directly. Saving working sets advances the rotation from the day performed. Fresh muscles, Light day and journal replays leave the next day alone. | v1 |
+| Goals | Balanced, Build strength and Build muscle select default rep targets and loading schemes. | v1 |
+| Training split | Use Full body for 1 day a week, Upper / Lower for 2 and Push / Pull / Legs for 3–7. Remember each method’s next day when switching. | v1 |
+| **Day and one-off choices** | Today shows only days in the selected method. Pick a day directly. Saving working sets advances the rotation from the day performed. Fresh muscles, Light day, saved routines and Journal replays leave the next day alone. | v1 |
 | Light / Recovery day | Lower volume and intensity: fewer working sets, higher target RIR, no heavy top sets, optional mobility. Still respects equipment and exclusions. | v1 |
 | Duration | Allow for work, warm-ups, rest and changes. About 5–6 lifts in 30 minutes and 8 in 45 minutes, usually 3 work sets each. Explain the estimate on tap. | v1 |
 | Regenerate | New workout with one tap. Per-exercise reroll keeps the rest. | v1 |
 | Variability control | Consistent, Balanced, Variable. Controls how many exercises repeat from recent sessions. | v1 |
-| Sticky routines | Save any generated or completed workout as a named routine. Load it with: as saved; keep sets and reps, update weights; regenerate sets, reps, and weights. Unlike Fitbod, the weight-update mode keeps varied rep schemes. | v1 |
+| Saved routines | Adapt to gym, Update weights or Keep saved. Preview the exact substitutions, retain varied rep targets when updating weights, and start a ready routine without changing its original. | v1 |
 | Sticky exercises | Pin an exercise so it appears in every generated workout that targets its muscles and fits the equipment. | v1 |
 | Lock in place | Lock an exercise in the current generated workout so regenerate keeps it. | v1 |
 | **Exercise preferences with reasons** | Rate in place with thumbs up or down. Tap a selected thumb again for neutral. Keep Exclude separate so avoiding a movement completely takes a deliberate choice. | v1 |
@@ -65,8 +66,8 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | --- | --- | --- |
 | Set types | Warm-up, working, drop set, failure, AMRAP. | v1 |
 | RIR / RPE | Optional effort per set or per exercise, RIR 0 to 4+ or RPE 6 to 10. Prompt can be turned off. | v1 |
-| Weight and rep targets | Prefer actual working sets, reps and effort. Then use a familiar set, a paired variation or an optional profile estimate. Round down to the gym’s increments, flag below-minimum estimates, and require review. See [training logic](TRAINING.md). | v1 |
-| Increment-aware progression | When the next weight jump is too large, add reps first (RP approach). | v1 |
+| Weight and rep targets | Prefer actual sets. Offer optional bench press, back squat and deadlift references during setup. Estimate from related lifts or practice weights and round down to inventory. Require review for missing loads. See [training logic](TRAINING.md). | v1 |
+| Increment-aware progression | After two qualifying sessions, suggest one available step up to 10%. Hold for high effort or soreness in a local review. | v1 |
 | Rep ranges | Target range per exercise; double progression within the range. | v1 |
 | Previous values inline | Last session's weight, reps, and effort shown on each set row. | v1 |
 | Plate calculator | Plates per side for the profile's bar and plates. | v1 |
@@ -94,7 +95,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Exercise library | Built-in library with muscles, equipment, movement pattern, text cues. Size target in PRD. License of any third-party dataset must be checked before use. | v1 |
 | Custom exercises | User-defined, with muscles and equipment. | v1 |
 | Exercise history | Per-exercise log, charts, PRs. | v1 |
-| Exercise demonstrations | Play the complete routine or loop one lift. All 46 built-in movements have two offline angles, timed cues and a motion path. Supports scrubbing and half speed. | v1 |
+| Exercise demonstrations | Guide the entire plan or loop one lift. All 58 movements have two offline angles, timed cues and a motion path. Support scrubbing, half speed and starting a ready workout directly from its guide. | v1 |
 | Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
 | iPhone Duo layouts | First-class layouts for iPhone Duo, including open, closed, and fold postures. Owner requirement. | v1 |
@@ -106,8 +107,8 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | --- | --- | --- |
 | On-device database | All data stored locally; optional encryption at rest consistent with other Hearth apps. Purely iOS, no server. | v1 |
 | No account | Usable from first launch without sign-in. | v1 |
-| Full export | JSON (complete: workouts, sets, routines, profiles, preferences, settings) and CSV (one row per set). | v1 |
-| Full import | Restore from Hearth Fit JSON with no loss. | v1 |
+| Local export | JSON for the local training log, including reviews of local workouts. CSV for logged sets. Exclude Health records, metrics and private imported reviews from both. | v1 |
+| Local import | Validate and preview a Hearth Fit JSON replacement. Reset Health access in the app and remove private imported reviews. | v1 |
 | Fitbod importer | Fitbod CSV export: date, exercise, reps, weight, warm-up flag, notes. | P2 |
 | Hevy and Strong importers | Their CSV exports. | P2 |
 | iCloud sync | Private iCloud database across the user's own Apple devices: workouts, equipment profiles, routines, preferences. Locked architecture; owner moved it into Phase 1. Works offline and catches up when connected. | v1 |
@@ -127,11 +128,11 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Workout history and calendar | Past workouts by date. | v1 |
 | Consistency | Workouts per week, streak. | v1 |
 | Muscle balance | Push vs pull, upper vs lower distribution. | P2 |
-| Body metrics | Weight, body fat and BMI from Apple Health or manual entry in Muscles › Body composition. | v1 |
-| HealthKit write | Completed strength workouts with duration and energy to Apple Health. Two-way sync is in v1 per the owner. | v1 |
-| HealthKit read: workouts | Cardio and other workouts from Apple Health, including those recorded by Apple Watch or other apps, imported into the training log and recovery model. Duplicates of Hearth Fit's own workouts are ignored. | v1 |
-| HealthKit read: body and readiness | Body metrics (v1, see Body metrics). Sleep, HRV, resting heart rate for readiness (P2). | v1 / P2 |
-| Imported activity mapping | Map each Apple Health activity type to muscles and a fatigue weight (running: legs high; cycling: legs medium; swimming: upper and full body). Editable. | v1 |
+| Body metrics | Proposed weight, body fat and BMI from Apple Health or manual entry in Muscles › Body composition. | v1 |
+| Apple Fitness tracking | Optional in-app tracking reminder. The user records in Fitness or Workout. Hearth Fit requests no HealthKit write access. | v1 |
+| HealthKit workout history | Read shared workouts and optionally active energy, heart rate and effort. Link unambiguous matched strength sessions and count them once. | v1 |
+| HealthKit body and readiness | Body metrics are proposed for v1. Sleep, HRV and resting heart rate remain later readiness inputs. | v1 / P2 |
+| Imported activity mapping | Default muscles by activity. Let the lifter choose a split or specific muscles, mark soreness and add notes. See [Apple Health](APPLE_HEALTH.md). | v1 |
 
 ## 8. The training journal
 
@@ -146,7 +147,7 @@ Use native tabs and keep their order across iPhone sizes. Use a second column on
 | **Today** | Pick a method, then a day within it. Choose the gym and minutes. Rate and pin lifts and mix the remaining slots. | Preview warm-ups and work sets in lifting order. Keep Review weights, Start workout or Log set above the tabs. |
 | **Week** | Tap a day to see its lifts. View or change the upcoming rotation. Page back through weeks. | Show weekly targets, group totals, remaining sets, completed goals and muscle detail. |
 | **Muscles** | Compare front and back simultaneously. Select a muscle by name to see its training history or available exercises. | Time since last work, estimated recovery, manual adjustment, number of fresh groups, overall and regional strength trends, benchmark lifts and body composition. |
-| **Journal** | Search by lift, gym or split. Small bars summarize the sets in order, with gaps between lifts. Reopen a workout to inspect its loads, reps and effort. | Lifetime totals, weekly frequency, streak and calendar with daily minutes. Combine strength and imported activities by date with their source, duration, muscles, volume and available energy data. Allow manual entries. |
+| **Journal** | Search by lift, gym, split, source, muscle or note. Review local and imported workouts. | Show a calendar, duration, sets and permitted metrics. Keep imported reviews separate from the local training log. |
 
 ### 8.2 Explanations and reuse
 

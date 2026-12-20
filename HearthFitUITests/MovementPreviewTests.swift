@@ -8,7 +8,7 @@ final class MovementPreviewTests: XCTestCase {
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        tap(app, "setup.\(gym)")
+        app.finishSetup(gym)
         XCTAssertTrue(app.buttons["previewRoutine"].waitForExistence(timeout: 6))
         return app
     }

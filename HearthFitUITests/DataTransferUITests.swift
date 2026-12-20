@@ -24,7 +24,7 @@ final class DataTransferUITests: XCTestCase {
     func testSettingsDataTransferControlsAndAccessibility() throws {
         let app = launch()
         // Setup Bodyweight and log 1 working set so both JSON and CSV exports contain real set data.
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
@@ -62,7 +62,6 @@ final class DataTransferUITests: XCTestCase {
         // On scrolled SwiftUI Form, iOS 27 emits one detached nil-element contrast node from the
         // offscreen cell beneath the opaque navigation bar (screenshot verified visually clean).
         let navBarFrame = app.navigationBars.firstMatch.frame
-        let formFooter = "Exports exclude Apple Health imports. Importing previews counts before replacing your log."
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             let underNavBar = issue.element.map { navBarFrame.intersects($0.frame) } ?? false
             let isDetachedScrollContrast = issue.auditType == .contrast
@@ -71,7 +70,6 @@ final class DataTransferUITests: XCTestCase {
             let ignored = Self.isVerifiedToolbarPillContrast(issue)
                 || (issue.auditType == .contrast && underNavBar)
                 || isDetachedScrollContrast
-                || (issue.auditType == .textClipped && issue.element?.label == formFooter)
             print("A11Y_SETTINGS_DATA:", issue.auditType.rawValue, issue.compactDescription, issue.element?.identifier ?? "-", issue.element?.label ?? "-", issue.element?.frame ?? .zero, "underNav=\(underNavBar)", "detached=\(isDetachedScrollContrast)", "ignored=\(ignored)")
             return ignored
         }

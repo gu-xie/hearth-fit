@@ -73,12 +73,14 @@ struct MovementPlaybackState: Equatable {
 }
 
 /// A read-only snapshot of a draft, a live plan, or one exercise from the library.
-/// A preview has no way to change a weight, start a session or log a set.
+/// Only the presenting screen can offer to start an already verified draft.
 struct MovementRoutine: Identifiable {
     struct Item: Identifiable {
         let id: Exercise
         let workReps: [Int]
         let rest: Int?
+        var targets: [SetTarget]?
+        var unit: WeightUnit?
     }
 
     let id = UUID()
@@ -100,7 +102,8 @@ struct MovementRoutine: Identifiable {
         restUntil = nil
     }
 
-    init?(lifts: [PlannedLift], split: Split, minutes: Int, focus: Exercise? = nil, restUntil: Date? = nil) {
+    init?(lifts: [PlannedLift], split: Split, minutes: Int, focus: Exercise? = nil, restUntil: Date? = nil,
+          unit: WeightUnit? = nil, unresolved: Set<Exercise> = []) {
         guard !lifts.isEmpty else { return nil }
         if let focus {
             guard let index = lifts.firstIndex(where: { $0.exercise == focus }) else { return nil }
@@ -112,7 +115,8 @@ struct MovementRoutine: Identifiable {
         items = lifts.map { lift in
             Item(
                 id: lift.exercise, workReps: lift.sets.filter { !$0.isWarmup }.map(\.reps),
-                rest: lift.exercise.heavy ? WorkoutTiming.heavyRest : timing.regularRest)
+                rest: lift.exercise.heavy ? WorkoutTiming.heavyRest : timing.regularRest,
+                targets: unresolved.contains(lift.exercise) ? nil : lift.sets, unit: unit)
         }
         self.split = split
         self.minutes = minutes

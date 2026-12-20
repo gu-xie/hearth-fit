@@ -27,9 +27,7 @@ final class ActivePlanUITests: XCTestCase {
         let app = launch()
 
         // 1. Launch on Bodyweight (Full body) and start workout.
-        tap(app.buttons["trainingMethod"])
-        tap(app.buttons["method.fullBody"])
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
 
         // 2. Open Plan sheet, read ordered unstarted lifts, and pair the first two as a superset.
@@ -150,7 +148,7 @@ final class ActivePlanUITests: XCTestCase {
         let app = launch()
 
         // Launch on Full gym (Push day by default), confirm starting weights if prompted, start workout.
-        tap(app.buttons["setup.Full gym"])
+        app.finishSetup("Full gym")
         tap(app.buttons["start"])
         if app.buttons["reviewWeights"].waitForExistence(timeout: 4) {
             tap(app.buttons["reviewWeights"])

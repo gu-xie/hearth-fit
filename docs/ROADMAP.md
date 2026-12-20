@@ -1,11 +1,11 @@
 # Hearth Fit Roadmap
 
-Ordered by value over effort. Work proceeds by phase. The [current build](../README.md#in-the-first-build) covers part of Phase 1.
+Ordered by value over effort. Work proceeds by phase. The [current build](../README.md#in-the-app) covers part of Phase 1.
 
 ## Phase 0 · Product discovery
 
 - Vision, competitive analysis, capabilities, PRD, roadmap. Done as drafts.
-- Owner answered the first grilling questions: strength-first; two-way Apple Health in v1; Apple Watch deferred; three Fitbod pain points (hated exercises, split switching, heavy-lift warm-ups and loading) are v1 differentiators.
+- Discovery identified strength training, exercise preferences, flexible splits and heavy-lift warm-ups as priorities. The owner later replaced the original two-way Health plan with read-only history and independent recording in Apple Fitness.
 - Owner locked: purely iOS with on-device storage and private iCloud sync (no server, no web app, zero external data retention); injury-pattern filtering deferred past v1; TestFlight first; first-class iPhone Duo support; private iCloud sync in Phase 1 / v1.
 - Remaining open questions in [PRD.md](PRD.md).
 - Turn v1 scope into tracked GitHub issues on this repo.
@@ -16,7 +16,7 @@ Ordered by value over effort. Work proceeds by phase. The [current build](../REA
 
 Goal: the owner replaces Fitbod for daily lifting. Strength-first.
 
-The first build includes separate training rotations, duration estimates, exercise ratings, a strength profile and [offline exercise previews](../design/motion/README.md). See [how the training rules work](TRAINING.md).
+Version 0.1.0 (5) adds goal and days-per-week setup, customizable equipment, optional bench press, back squat and deadlift sets, guided starts and [Journal reviews](APPLE_HEALTH.md). See [training rules](TRAINING.md) and [offline previews](../design/motion/README.md).
 
 1. On-device data model, exercise library seed, equipment profiles with increments and maximums.
 2. Logging: set entry, set types, rest timer, Live Activity, crash safety, offline.
@@ -24,7 +24,7 @@ The first build includes separate training rotations, duration estimates, exerci
 4. Deterministic generation from equipment, recovery, goals, training method, duration and exercise ratings. Allow day choices, one-off light sessions and clear explanations.
 5. Sticky routines, pins, locks, equipment-aware swaps, and exercise preferences (Preferred, Neutral, Deprioritize, Exclude) with an optional short tag or note.
 6. Exercise tiers, automatic heavy compound warm-up ramps, loading schemes (ramp / pyramid, top set + back-off, double progression), progression targets, plate calculator, PRs, estimated 1RM.
-7. Two-way Apple Health sync: write strength workouts, read cardio and other workouts into the log and recovery.
+7. Read-only Apple Health history, optional workout metrics, one entry for matched strength sessions and private reviews with effort and per-muscle soreness.
 8. Basic analytics, JSON and CSV export, JSON import.
 9. On-device storage, purely iOS, no server.
 10. Private iCloud sync (CloudKit private database) for workouts, equipment profiles, routines, and preferences, with offline queue and conflict merge.

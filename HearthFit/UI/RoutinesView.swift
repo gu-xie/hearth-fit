@@ -122,22 +122,15 @@ struct RoutinesView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var selected: SavedRoutine?
+    @State private var replacing: Split?
     @State private var renaming: SavedRoutine?
     @State private var renameText = ""
 
     var body: some View {
         NavigationStack {
-            Group {
-                if store.savedRoutines.isEmpty {
-                    ContentUnavailableView {
-                        Label("No saved routines", systemImage: "bookmark")
-                    } description: {
-                        Text("Save a workout plan from Today or a finished session from Journal to reuse and adapt it at any gym.")
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Brand.canvas.ignoresSafeArea())
-                } else {
-                    List {
+            List {
+                if !store.savedRoutines.isEmpty {
+                    Section("Saved routines") {
                         ForEach(store.savedRoutines) { routine in
                             Button {
                                 selected = routine
@@ -173,10 +166,31 @@ struct RoutinesView: View {
                             }
                         }
                     }
-                    .formSurface()
+                }
+                Section {
+                    ForEach(planDays, id: \.self) { day in
+                        dayRow(day)
+                    }
+                } header: {
+                    Text("Your plan · \(store.log.minutes) min")
+                } footer: {
+                    Text("Choose a day to preview the lifts and start your workout on Today.")
+                        .foregroundStyle(Brand.secondary)
+                }
+                Section {
+                    dayRow(.fresh)
+                    dayRow(.light)
+                } header: {
+                    Text("This workout only")
+                } footer: {
+                    if store.savedRoutines.isEmpty {
+                        Text("Save a routine from Today or Journal to reuse it at any gym.")
+                            .foregroundStyle(Brand.secondary)
+                    }
                 }
             }
-            .navigationTitle("Saved routines")
+            .formSurface()
+            .navigationTitle("Routines")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -188,6 +202,17 @@ struct RoutinesView: View {
                 RoutineAdaptSheet(routine: routine) {
                     dismiss()
                 }
+            }
+            // An alert keeps both choices visible on compact phones, where a
+            // confirmation menu can replace its cancel button with tap-away.
+            .alert("Change today’s workout?", isPresented: Binding(
+                get: { replacing != nil },
+                set: { if !$0 { replacing = nil } }
+            ), presenting: replacing) { day in
+                Button("Load \(day.rawValue)", role: .destructive) { load(day) }
+                Button("Keep current workout", role: .cancel) { replacing = nil }
+            } message: { day in
+                Text("\(day.rawValue) will replace your current plan on Today. Your saved routines and history stay unchanged.")
             }
             .alert("Rename routine", isPresented: Binding(
                 get: { renaming != nil },
@@ -205,6 +230,59 @@ struct RoutinesView: View {
                 }
             }
         }
+    }
+
+    /// Put the next scheduled day first, independent of today's temporary
+    /// selection. Opening the list never generates or replaces a draft.
+    private var planDays: [Split] {
+        let days = store.log.method.days
+        guard let next = days.firstIndex(of: store.log.nextDay) else { return days }
+        return Array(days[next...] + days[..<next])
+    }
+
+    private func dayRow(_ day: Split) -> some View {
+        let current = store.split == day && !store.isReplay
+        let title = day == store.log.nextDay ? "\(day.rawValue) · Up next" : day.rawValue
+        let detail: String = switch day {
+        case .full: "Push · Pull · Legs"
+        case .upper: "Chest · Shoulders · Back · Arms"
+        case .push, .pull, .legs, .lower:
+            Muscle.allCases.filter { day.groups.contains($0.group) }.map(\.rawValue).joined(separator: " · ")
+        case .fresh: "Prioritize the most recovered muscles."
+        case .light: "Two shorter sets per lift, without heavy barbell work."
+        }
+        return Button {
+            if current { dismiss() }
+            else if store.hasCustomizedDraft { replacing = day }
+            else { load(day) }
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.body.weight(.semibold))
+                        .foregroundStyle(current ? Brand.accent : Brand.text)
+                    Text(detail).font(.footnote).foregroundStyle(Brand.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: current ? "checkmark.circle.fill" : "chevron.right")
+                    .font(current ? .body : .caption.bold())
+                    .foregroundStyle(current ? Brand.accent : Brand.secondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 4)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Brand.surface)
+        .accessibilityAddTraits(current ? .isSelected : [])
+        .accessibilityHint(current ? "Return to your current workout" : "Load this workout into Today")
+        .accessibilityIdentifier("routineDay.\(day.rawValue)")
+    }
+
+    private func load(_ day: Split) {
+        store.switchTo(day)
+        dismiss()
     }
 
     private func beginRename(_ routine: SavedRoutine) {

@@ -48,7 +48,7 @@ final class GoalSettingsUITests: XCTestCase {
         let app = launch(storeID: storeID)
 
         // 1. Setup on Bodyweight (fast, deterministic, no weight review prompt).
-        tap(app.buttons["setup.Bodyweight"])
+        app.finishSetup("Bodyweight")
 
         // 2. Switch Training goal to Hypertrophy -> verify Today shows "Double progression".
         tap(app.buttons["settings"])
