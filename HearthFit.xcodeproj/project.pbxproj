@@ -249,6 +249,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your workouts in Journal and help estimate muscle recovery. You can also choose to see heart rate, active energy and effort for each workout.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit reads workouts for your Journal and recovery estimates. It does not write workouts or changes to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -272,6 +273,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your workouts in Journal and help estimate muscle recovery. You can also choose to see heart rate, active energy and effort for each workout.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit reads workouts for your Journal and recovery estimates. It does not write workouts or changes to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
