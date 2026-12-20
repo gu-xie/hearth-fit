@@ -8,6 +8,7 @@ struct SettingsView: View {
     @State private var importing = false
     @State private var pendingImport: PendingImport?
     @State private var importError: String?
+    @State private var confirmResetAll = false
 
     var body: some View {
         NavigationStack {
@@ -85,6 +86,37 @@ struct SettingsView: View {
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                Section {
+                    Button {
+                        if store.replayOnboarding() { dismiss() }
+                    } label: {
+                        Label("Replay setup", systemImage: "arrow.counterclockwise")
+                    }
+                    .disabled(store.log.active != nil)
+                    .accessibilityIdentifier("replayOnboarding")
+                    Button(role: .destructive) {
+                        confirmResetAll = true
+                    } label: {
+                        Label("Reset app & clear local data", systemImage: "trash")
+                    }
+                    .disabled(store.log.active != nil)
+                    .accessibilityIdentifier("resetAllData")
+                } header: {
+                    Text("Onboarding & reset").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Replay setup keeps your workouts, routines and gyms. Resetting erases all local data on this iPhone.")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .confirmationDialog("Reset app & clear local data?", isPresented: $confirmResetAll, titleVisibility: .visible) {
+                Button("Reset everything", role: .destructive) {
+                    if store.resetAllLocalData() { dismiss() }
+                }
+                .accessibilityIdentifier("confirmResetAllData")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This erases all local workouts, gyms, routines and settings on this iPhone. Export your log first if you want a backup.")
             }
             .formSurface()
             .navigationTitle("Training settings")

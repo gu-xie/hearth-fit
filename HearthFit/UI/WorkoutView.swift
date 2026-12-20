@@ -394,6 +394,8 @@ struct WorkoutView: View {
 
     private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {
         let unit = gym.unit.rawValue + (lift.perHand ? " each" : "")
+        let scheme = store.log.loadingScheme(for: lift)
+        let schemeSuffix = scheme != lift.defaultScheme ? " · \(scheme.label)" : ""
         if let plan {
             let working = plan.sets.filter { !$0.isWarmup }
             let workReps = working.map(\.reps)
@@ -416,25 +418,28 @@ struct WorkoutView: View {
                 sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
             }
             if let maxLoad = workLoads.max(), maxLoad == 0 {
-                return "\(lift.muscle.rawValue) · \(sets)"
+                return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)"
+            }
+            if lift.allowsAddedWeight, let maxLoad = workLoads.max(), maxLoad > 0 {
+                return "\(sets) · \(lift.loadDisplay(maxLoad, unit: gym.unit))\(schemeSuffix)"
             }
             if !isStandardHeavy,
                let firstLoad = workLoads.first,
                workLoads.count > 1,
                !workLoads.allSatisfy({ abs($0 - firstLoad) < 1e-6 }) {
                 let loadSequence = workLoads.map(\.loadLabel).joined(separator: ", ")
-                return "\(sets) · \(loadSequence) \(unit)"
+                return "\(sets) · \(loadSequence) \(unit)\(schemeSuffix)"
             }
             let weight = workLoads.last ?? plan.sets.last?.load
-            guard let weight else { return "\(sets) · Choose weight" }
-            if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
+            guard let weight else { return "\(sets) · Choose weight\(schemeSuffix)" }
+            if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)" }
             let prefix = lift.heavy ? "Up to " : ""
-            return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)"
+            return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)\(schemeSuffix)"
         }
         let sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
-        guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight" }
-        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
-        return "\(sets) · Try \(weight.loadLabel) \(unit)"
+        guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight\(schemeSuffix)" }
+        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)" }
+        return "\(sets) · Try \(weight.loadLabel) \(unit)\(schemeSuffix)"
     }
 }
 

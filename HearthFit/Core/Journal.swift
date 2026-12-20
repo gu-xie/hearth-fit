@@ -17,11 +17,23 @@ struct SessionReplay {
         exercises = ordered.filter(eligible.contains)
         skipped = ordered.filter { !eligible.contains($0) }
         var values: [Exercise: Double] = [:]
-        if session.plan.gym.unit == gym.unit {
-            for lift in exercises {
-                let work = session.workingSets.filter { $0.exercise == lift }
-                if let top = work.map(\.actual.load).max(), gym.range(for: lift)?.contains(top) == true {
+        for lift in exercises {
+            let work = session.workingSets.filter { $0.exercise == lift }
+            guard let top = work.map(\.actual.load).max() else { continue }
+            if let range = gym.range(for: lift) {
+                if session.plan.gym.unit == gym.unit, range.contains(top) {
                     values[lift] = top
+                }
+            } else if lift.allowsAddedWeight, top > 0 {
+                if session.plan.gym.unit == gym.unit, gym.allowsAddedWeight(top) {
+                    values[lift] = top
+                } else if session.plan.gym.unit != gym.unit {
+                    let converted = session.plan.gym.unit.convert(top, to: gym.unit)
+                    let step = gym.addedWeightStep
+                    let snapped = min(gym.addedWeightMaximum, (converted / step + 1e-8).rounded(.down) * step)
+                    if snapped > 0, gym.allowsAddedWeight(snapped) {
+                        values[lift] = snapped
+                    }
                 }
             }
         }
@@ -102,8 +114,14 @@ extension TrainingLog {
             let old = recorded[number]
             let target = old.actual
             let gym = session.plan.gym
-            let range = gym.range(for: lift.exercise)
-            let compatible = range == nil || (prior.plan.gym.unit == gym.unit && range?.contains(target.load) == true)
+            let compatible: Bool
+            if let range = gym.range(for: lift.exercise) {
+                compatible = prior.plan.gym.unit == gym.unit && range.contains(target.load)
+            } else if lift.exercise.allowsAddedWeight {
+                compatible = (prior.plan.gym.unit == gym.unit || target.load == 0) && gym.allowsAddedWeight(target.load)
+            } else {
+                compatible = target.load == 0
+            }
             let withinLimit = target.load <= (lift.sets.map(\.load).max() ?? 0) + 1e-7
             let fitsLightDay = session.plan.split != .light || target.reps <= lift.sets[position.set].reps
             return PriorSet(target: target, unit: prior.plan.gym.unit, date: old.loggedAt,

@@ -208,6 +208,22 @@ struct Gym: Codable, Equatable, Identifiable {
         lift.gear.first(where: \.isWeighted).flatMap(inventory)
     }
 
+    var addedWeightStep: Double { unit == .lb ? 2.5 : 1.25 }
+    var addedWeightMaximum: Double { unit == .lb ? 200 : 100 }
+
+    func allowsAddedWeight(_ load: Double) -> Bool {
+        guard load.isFinite, load >= 0, load <= addedWeightMaximum + 1e-7 else { return false }
+        if load == 0 { return true }
+        let steps = (load / addedWeightStep).rounded()
+        return abs(steps * addedWeightStep - load) < 1e-7
+    }
+
+    func allowsLoad(_ load: Double, for lift: Exercise) -> Bool {
+        if let range = range(for: lift) { return range.contains(load) }
+        if lift.allowsAddedWeight { return allowsAddedWeight(load) }
+        return load == 0
+    }
+
     func supports(_ lift: Exercise) -> Bool {
         equipment.isSuperset(of: lift.gear) && !(singleDumbbell == true && lift.perHand)
     }

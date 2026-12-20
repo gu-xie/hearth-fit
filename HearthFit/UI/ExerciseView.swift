@@ -203,6 +203,9 @@ struct ExerciseView: View {
     private var initial: String {
         (store.loads[exercise] ?? store.suggestions[exercise]?.load)?.loadLabel ?? ""
     }
+    private var currentScheme: LoadingScheme {
+        store.log.loadingScheme(for: exercise)
+    }
     private var replacements: [Exercise] {
         store.planner?.replacements(for: exercise, in: store.exercises) ?? []
     }
@@ -220,6 +223,11 @@ struct ExerciseView: View {
                     }
                     .accessibilityIdentifier("previewExercise")
                     LabeledContent("Primary muscle", value: exercise.muscle.rawValue)
+                    LabeledContent("Tier") {
+                        Text(exercise.tier.rawValue)
+                            .foregroundStyle(Brand.secondary)
+                            .accessibilityIdentifier("exerciseTierBadge")
+                    }
                     LabeledContent("Equipment", value: exercise.equipmentLabel)
                     if let range = gym.range(for: exercise) {
                         if let suggestion = store.suggestions[exercise], store.loads[exercise] == nil {
@@ -228,15 +236,91 @@ struct ExerciseView: View {
                         WeightInput(input: Binding(get: { edited ?? initial }, set: { edited = $0 }),
                                     range: range, unit: gym.unit, exercise: exercise)
                         if let amount = (edited ?? initial).number, range.contains(amount) {
-                            if exercise.heavy { RampPreview(exercise: exercise, gym: gym, top: amount) }
+                            if exercise.heavy || currentScheme != .straight {
+                                RampPreview(exercise: exercise, gym: gym, top: amount)
+                            }
                             Button("Use \(amount.loadLabel) \(gym.unit.rawValue)") {
                                 store.useWeights([exercise: amount])
                                 dismiss()
                             }
                         }
                     } else if let plan = store.preview(exercise), let first = plan.sets.first {
-                        LabeledContent("Plan", value: "\(plan.workingSets) sets of \(first.reps) reps")
+                        let repList = plan.sets.filter { !$0.isWarmup }.map(\.reps)
+                        let repSummary = repList.allSatisfy({ $0 == first.reps })
+                            ? "\(plan.workingSets) sets of \(first.reps) reps"
+                            : "\(repList.map(String.init).joined(separator: ", ")) reps"
+                        LabeledContent("Plan", value: repSummary)
                     }
+                }
+                if gym.range(for: exercise) == nil && exercise.allowsAddedWeight {
+                    let currentLoad = store.loads[exercise] ?? 0
+                    let step = gym.addedWeightStep
+                    Section {
+                        HStack(spacing: 12) {
+                            Text(exercise.loadDisplay(currentLoad, unit: gym.unit))
+                                .font(.body.weight(.semibold).monospacedDigit())
+                                .accessibilityIdentifier("exerciseAddedWeight")
+                            Spacer(minLength: 0)
+                            Button {
+                                let next = max(0, ((currentLoad / step).rounded() - 1) * step)
+                                store.useWeights([exercise: next])
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.subheadline.bold())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(currentLoad <= 1e-7)
+                            .accessibilityLabel("Decrease added weight")
+                            .accessibilityIdentifier("decreaseAddedWeight")
+                            Button {
+                                let next = min(gym.addedWeightMaximum, ((currentLoad / step).rounded() + 1) * step)
+                                store.useWeights([exercise: next])
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.subheadline.bold())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(currentLoad + step > gym.addedWeightMaximum + 1e-7)
+                            .accessibilityLabel("Increase added weight")
+                            .accessibilityIdentifier("increaseAddedWeight")
+                        }
+                        if let suggestion = store.suggestions[exercise],
+                           let suggestedLoad = suggestion.load,
+                           suggestedLoad > 0 {
+                            SuggestionDetail(suggestion: suggestion, lift: exercise)
+                            if abs(currentLoad - suggestedLoad) > 1e-6 {
+                                Button("Use \(exercise.loadDisplay(suggestedLoad, unit: gym.unit))") {
+                                    store.useWeights([exercise: suggestedLoad])
+                                }
+                                .accessibilityIdentifier("acceptAddedWeightSuggestion")
+                            }
+                        }
+                    } header: {
+                        Text("Added weight · Optional").foregroundStyle(Brand.secondary)
+                    } footer: {
+                        Text("Bodyweight workouts start immediately without setting added weight.")
+                            .foregroundStyle(Brand.secondary)
+                    }
+                }
+                Section {
+                    Picker("Loading scheme", selection: Binding(
+                        get: { currentScheme },
+                        set: { store.setLoadingScheme($0, for: exercise) }
+                    )) {
+                        ForEach(LoadingScheme.allCases) { scheme in
+                            Text(scheme.label).tag(scheme)
+                        }
+                    }
+                    .accessibilityIdentifier("loadingSchemePicker")
+                } header: {
+                    Text("Loading scheme").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text(currentScheme.summary + (exercise.heavy ? " Heavy compounds always keep ascending warm-up ramps." : ""))
+                        .foregroundStyle(Brand.secondary)
                 }
                 Section("Replace for today") {
                     if replacements.isEmpty {
@@ -321,11 +405,16 @@ private struct RampPreview: View {
 
     var body: some View {
         if let lift = store.preview(exercise, topLoad: top) {
+            let scheme = store.log.loadingScheme(for: exercise)
+            let workingLoads = lift.sets.filter { !$0.isWarmup }.map(\.load)
+            let showShortfall = (exercise.tier == .heavyCompound && lift.warmups < 3)
+                || (scheme == .rampPyramid && Set(workingLoads).count < 2)
+                || (scheme == .topSetBackOff && Set(workingLoads).count < 2)
             VStack(alignment: .leading, spacing: 7) {
-                SetDiagram(sets: lift.sets, unit: gym.unit, tint: Brand.color(for: exercise.muscle.group))
-                if lift.warmups < 3 || Set(lift.sets.suffix(3).map(\.load)).count < 3 {
+                SetDiagram(sets: lift.sets, unit: gym.unit, tint: Brand.color(for: exercise.muscle.group), exercise: exercise)
+                if showShortfall {
                     Text("There aren’t enough lower weights for a full ramp. Some loads repeat so you stay within your limit.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.footnote).foregroundStyle(Brand.secondary)
                 }
             }
             .font(.subheadline.monospacedDigit())

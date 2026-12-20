@@ -208,6 +208,15 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
 
     var heavy: Bool { gear.contains(.barbell) }
 
+    var allowsAddedWeight: Bool { gear.isEmpty || gear == [.pullUpBar] }
+
+    func loadDisplay(_ load: Double, unit: WeightUnit) -> String {
+        if gear.contains(where: \.isWeighted) {
+            return "\(load.loadLabel) \(unit.rawValue)"
+        }
+        return abs(load) < 1e-7 ? "Bodyweight" : "+\(load.loadLabel) \(unit.rawValue)"
+    }
+
     /// Group close variations so an alternate grip doesn't crowd out
     /// another movement when there's room for only a handful of exercises.
     var movement: Exercise {

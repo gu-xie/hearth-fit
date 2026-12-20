@@ -204,7 +204,11 @@ private struct MuscleHistory: View {
                                     }
                                     VStack(alignment: .leading, spacing: 6) {
                                         Text(lift.exercise.title).font(.headline)
-                                        Text(sets.map { $0.actual.description(unit: session.plan.gym.unit) }.joined(separator: "  ·  "))
+                                        Text(sets.map { set in
+                                            lift.exercise.allowsAddedWeight
+                                                ? "\(lift.exercise.loadDisplay(set.actual.load, unit: session.plan.gym.unit)) × \(set.actual.reps)"
+                                                : set.actual.description(unit: session.plan.gym.unit)
+                                        }.joined(separator: "  ·  "))
                                             .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                                     }
                                 }

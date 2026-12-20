@@ -341,7 +341,17 @@ private struct SessionDetail: View {
                             }
                         }
                         SetDiagram(sets: logged.map(\.actual), unit: session.plan.gym.unit,
-                                   tint: Brand.color(for: lift.exercise.muscle.group))
+                                   tint: Brand.color(for: lift.exercise.muscle.group),
+                                   exercise: lift.exercise)
+                        if lift.exercise.allowsAddedWeight {
+                            let summary = logged.map { set in
+                                "\(lift.exercise.loadDisplay(set.actual.load, unit: session.plan.gym.unit)) × \(set.actual.reps)"
+                            }.joined(separator: " · ")
+                            Text(summary)
+                                .font(.footnote.monospacedDigit())
+                                .foregroundStyle(Brand.secondary)
+                                .accessibilityIdentifier("journalAddedLoad.\(lift.exercise.rawValue)")
+                        }
                         if logged.contains(where: { $0.repsInReserve != nil }) {
                             let effort = logged.map { $0.repsInReserve.map { $0 == 4 ? "4+" : String($0) } ?? "–" }
                             Text("Reps in reserve · " + effort.joined(separator: " / "))

@@ -67,12 +67,31 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
 
     var isValid: Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (1...Self.nameLimit).contains(trimmed.count)
+        guard (1...Self.nameLimit).contains(trimmed.count)
             && [20, 30, 45, 60].contains(minutes)
             && !lifts.isEmpty
             && Set(lifts.map(\.exercise)).count == lifts.count
             && Set(lifts.map(\.id)).count == lifts.count
-            && lifts.allSatisfy(\.isValid)
+        else { return false }
+        let addedStep = unit == .lb ? 2.5 : 1.25
+        let addedMax = unit == .lb ? 200.0 : 100.0
+        return lifts.allSatisfy { lift in
+            guard lift.isValid else { return false }
+            if lift.exercise.gear.contains(where: \.isWeighted) {
+                return true
+            }
+            if lift.exercise.allowsAddedWeight {
+                return lift.sets.allSatisfy { target in
+                    target.load == 0 || (
+                        target.load > 0
+                            && target.load <= addedMax + 1e-7
+                            && abs((target.load / addedStep).rounded() * addedStep - target.load) < 1e-7
+                    )
+                }
+            }
+            // Resistance bands remain strictly reps-only.
+            return lift.sets.allSatisfy { $0.load == 0 }
+        }
     }
 
     static func from(
@@ -193,7 +212,7 @@ struct RoutineAdaptation: Equatable {
         for lift in lifts {
             if let exercise = lift.exercise,
                let load = lift.topLoad,
-               targetGym.range(for: exercise)?.contains(load) == true {
+               targetGym.allowsLoad(load, for: exercise) {
                 result[exercise] = load
             }
         }
@@ -392,6 +411,16 @@ enum RoutineAdapter {
     ) -> AdaptedLift {
         let exercise = original.exercise
         guard let range = gym.range(for: exercise), range.isValid else {
+            // H3: Preserve & convert added weight for bodyweight / pull-up lifts; keep bands reps-only.
+            if exercise.allowsAddedWeight {
+                return buildAddedWeightKept(
+                    original: original,
+                    routine: routine,
+                    gym: gym,
+                    log: log,
+                    mode: mode
+                )
+            }
             let sets = original.sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
             return AdaptedLift(
                 original: original,
@@ -573,6 +602,105 @@ enum RoutineAdapter {
             change: change,
             alternatives: [],
             needsWeightReview: needsReview
+        )
+    }
+
+    private static func buildAddedWeightKept(
+        original: SavedRoutineLift,
+        routine: SavedRoutine,
+        gym: Gym,
+        log: TrainingLog,
+        mode: RoutineReloadMode
+    ) -> AdaptedLift {
+        let exercise = original.exercise
+        let step = gym.addedWeightStep
+        let maxLoad = gym.addedWeightMaximum
+        func snapAdded(_ raw: Double) -> (load: Double, changed: Bool) {
+            guard raw > 0 else { return (0, false) }
+            let snapped = min(maxLoad, max(0, ((raw + 1e-7) / step).rounded(.down) * step))
+            return (snapped, abs(snapped - raw) > 1e-7)
+        }
+
+        if mode == .exact {
+            var adjustedAny = false
+            var cappedAtMax = false
+            let sets = original.sets.map { set -> SetTarget in
+                guard set.load > 0 else { return SetTarget(load: 0, reps: set.reps, isWarmup: set.isWarmup) }
+                let converted = routine.unit.convert(set.load, to: gym.unit)
+                if converted > maxLoad + 1e-6 { cappedAtMax = true }
+                let snapped = snapAdded(converted)
+                if snapped.changed || routine.unit != gym.unit { adjustedAny = true }
+                return SetTarget(load: snapped.load, reps: set.reps, isWarmup: set.isWarmup)
+            }
+            let top = sets.filter { !$0.isWarmup }.map(\.load).max()
+            let nonZeroTop = top.flatMap { $0 > 0 ? $0 : nil }
+            let change: AdaptationChange
+            if cappedAtMax {
+                change = .keptWeightUpdated(reason: "Added weight above \(gym.name)’s limit was capped at +\(maxLoad.loadLabel) \(gym.unit.rawValue).")
+            } else if routine.unit != gym.unit, let rawTop = original.topLoad {
+                let targetLabel = nonZeroTop.map { "+\($0.loadLabel) \(gym.unit.rawValue)" } ?? "Bodyweight"
+                change = .keptWeightUpdated(reason: "Converted from +\(rawTop.loadLabel) \(routine.unit.rawValue) to \(targetLabel).")
+            } else if adjustedAny {
+                change = .keptWeightUpdated(reason: "Adjusted added weight to fit \(gym.name)’s \(step.loadLabel) \(gym.unit.rawValue) steps.")
+            } else {
+                change = .kept
+            }
+            return AdaptedLift(
+                original: original,
+                exercise: exercise,
+                sets: sets,
+                topLoad: nonZeroTop,
+                change: change,
+                alternatives: [],
+                needsWeightReview: false
+            )
+        }
+
+        // .updateWeights / .adapt: prefer recent positive added-weight history, else keep converted saved load.
+        let suggestion = log.suggestion(for: exercise, in: gym, light: routine.split == .light)
+        let savedTop = original.topLoad
+        let convertedTop = savedTop.map { routine.unit.convert($0, to: gym.unit) }
+        let targetTop: Double
+        var reason: String?
+
+        if let suggestedLoad = suggestion?.load, suggestedLoad > 0 {
+            targetTop = suggestedLoad
+            if let convertedTop, abs(suggestedLoad - convertedTop) > 1e-7 {
+                reason = "Updated to +\(suggestedLoad.loadLabel) \(gym.unit.rawValue) from recent training."
+            } else if convertedTop == nil {
+                reason = "Updated to +\(suggestedLoad.loadLabel) \(gym.unit.rawValue) from recent training."
+            }
+        } else if let convertedTop, convertedTop > 0 {
+            let snapped = snapAdded(convertedTop)
+            targetTop = snapped.load
+            if routine.unit != gym.unit || snapped.changed {
+                let label = targetTop > 0 ? "+\(targetTop.loadLabel) \(gym.unit.rawValue)" : "Bodyweight"
+                reason = "Adjusted added weight to \(label) for \(gym.name)."
+            }
+        } else {
+            targetTop = 0
+        }
+
+        let sets: [SetTarget]
+        if targetTop > 0 {
+            sets = PlannedLift.retarget(
+                original.sets,
+                for: exercise,
+                to: targetTop,
+                in: gym,
+                scheme: log.loadingScheme(for: exercise)
+            )
+        } else {
+            sets = original.sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
+        }
+        return AdaptedLift(
+            original: original,
+            exercise: exercise,
+            sets: sets,
+            topLoad: targetTop > 0 ? targetTop : nil,
+            change: reason.map { .keptWeightUpdated(reason: $0) } ?? .kept,
+            alternatives: [],
+            needsWeightReview: false
         )
     }
 

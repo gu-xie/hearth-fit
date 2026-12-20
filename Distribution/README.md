@@ -32,7 +32,7 @@ xcodebuild -project HearthFit.xcodeproj -scheme HearthFit \
   -allowProvisioningUpdates archive
 ```
 
-If the team has no registered development devices, the development signing step can fail. A TestFlight distribution profile doesn't require device registration. You can archive separately with `CODE_SIGNING_ALLOWED=NO` and supply the owning team’s `teamID` in a **local copy** of the export options. The product is unsigned until Xcode successfully signs it at export. Never install or distribute the unsigned archive as a beta.
+If the team has no registered development devices, the development signing step can fail. A TestFlight distribution profile doesn't require device registration. You can archive separately with `CODE_SIGNING_ALLOWED=NO`, embed [HearthFit.entitlements](HearthFit.entitlements) into the archived app before export (`codesign --force --sign - --entitlements Distribution/HearthFit.entitlements "$PWD/build/TestFlight/HearthFit.xcarchive/Products/Applications/HearthFit.app"`), and supply the owning team’s `teamID` in a **local copy** of the export options. Embedding the entitlements before `-exportArchive` is required so Xcode provisions HealthKit (`com.apple.developer.healthkit`) into the Store profile and final signed IPA. Never install or distribute the unsigned archive as a beta.
 
 ## Upload and verify
 

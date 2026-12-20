@@ -132,20 +132,33 @@ final class WorkoutStore {
             guard gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
             if let range = gym.range(for: exercise) {
                 guard let top = loads[exercise], range.contains(top) else { return nil }
-                return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(custom, for: exercise, to: top, in: gym))
+                return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
+                    custom, for: exercise, to: top, in: gym, scheme: log.loadingScheme(for: exercise)
+                ))
             }
-            return PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+            let top = loads[exercise] ?? (custom.filter { !$0.isWarmup }.map(\.load).max() ?? 0)
+            return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
+                custom, for: exercise, to: top, in: gym, scheme: log.loadingScheme(for: exercise)
+            ))
         }
-        return try? PlannedLift.build(exercise, in: gym, topLoad: loads[exercise], light: split == .light)
+        return try? PlannedLift.build(
+            exercise, in: gym, topLoad: loads[exercise], light: split == .light,
+            scheme: log.loadingScheme(for: exercise), history: log.history
+        )
     }
 
     func preview(_ exercise: Exercise, topLoad: Double) -> PlannedLift? {
         guard let gym = log.gym, gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
         if let custom = routineSets[exercise] {
-            if let range = gym.range(for: exercise), !range.contains(topLoad) { return nil }
-            return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(custom, for: exercise, to: topLoad, in: gym))
+            if !gym.allowsLoad(topLoad, for: exercise) { return nil }
+            return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
+                custom, for: exercise, to: topLoad, in: gym, scheme: log.loadingScheme(for: exercise)
+            ))
         }
-        return try? PlannedLift.build(exercise, in: gym, topLoad: topLoad, light: split == .light)
+        return try? PlannedLift.build(
+            exercise, in: gym, topLoad: topLoad, light: split == .light,
+            scheme: log.loadingScheme(for: exercise), history: log.history
+        )
     }
 
     private var draftLifts: [PlannedLift] {
@@ -157,9 +170,14 @@ final class WorkoutStore {
             // used for time only and is never a suggested or confirmed load.
             let estimate = suggestions[lift]?.load ?? range.load(at: range.lastIndex)
             if let custom = routineSets[lift] {
-                return PlannedLift(exercise: lift, sets: PlannedLift.retarget(custom, for: lift, to: estimate, in: gym))
+                return PlannedLift(exercise: lift, sets: PlannedLift.retarget(
+                    custom, for: lift, to: estimate, in: gym, scheme: log.loadingScheme(for: lift)
+                ))
             }
-            return try? PlannedLift.build(lift, in: gym, topLoad: estimate, light: split == .light)
+            return try? PlannedLift.build(
+                lift, in: gym, topLoad: estimate, light: split == .light,
+                scheme: log.loadingScheme(for: lift), history: log.history
+            )
         }
     }
 
@@ -195,7 +213,7 @@ final class WorkoutStore {
             return true
         }
         let compatibleReviewed = sameGym
-            ? loads.filter { gym.supports($0.key) && gym.range(for: $0.key)?.contains($0.value) == true }
+            ? loads.filter { gym.supports($0.key) && gym.allowsLoad($0.value, for: $0.key) }
             : [:]
         if isReplay {
             if let sourceID = replaySourceID,
@@ -252,6 +270,14 @@ final class WorkoutStore {
                 refresh()
             }
         }
+    }
+
+    @discardableResult
+    func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) -> Bool {
+        guard save({ $0.setLoadingScheme(scheme, for: exercise) }) else { return false }
+        routineSets[exercise] = nil
+        updateSuggestions()
+        return true
     }
 
     @discardableResult
@@ -352,7 +378,7 @@ final class WorkoutStore {
 
     func useWeights(_ values: [Exercise: Double]) {
         guard let gym = log.gym else { return }
-        for (exercise, value) in values where gym.range(for: exercise)?.contains(value) == true {
+        for (exercise, value) in values where gym.allowsLoad(value, for: exercise) {
             loads[exercise] = value
             draftCustomized = true
         }
@@ -395,7 +421,10 @@ final class WorkoutStore {
                 if let custom = routineSets[exercise] {
                     return PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
                 }
-                let fallback = try? PlannedLift.build(exercise, in: gym, topLoad: range.minimum, light: split == .light)
+                let fallback = try? PlannedLift.build(
+                    exercise, in: gym, topLoad: range.minimum, light: split == .light,
+                    scheme: log.loadingScheme(for: exercise), history: log.history
+                )
                 let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
                 return PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
             }
@@ -487,14 +516,13 @@ final class WorkoutStore {
                   log.preferences[exercise] != .excluded,
                   adaptation.routine.split != .light || !exercise.heavy
             else { return false }
-            let range = gym.range(for: exercise)
             for set in lift.sets {
                 guard (1...999).contains(set.reps),
-                      range?.contains(set.load) ?? (set.load == 0)
+                      gym.allowsLoad(set.load, for: exercise)
                 else { return false }
             }
             if let load = lift.topLoad {
-                guard range?.contains(load) == true else { return false }
+                guard gym.allowsLoad(load, for: exercise) else { return false }
                 confirmedLoads[exercise] = load
             }
             planned.append(PlannedLift(exercise: exercise, sets: lift.sets))
@@ -520,11 +548,19 @@ final class WorkoutStore {
         do {
             var plan: WorkoutPlan
             if routineSets.isEmpty {
-                plan = try planner.makePlan(exercises: exercises, loads: loads)
+                plan = try planner.makePlan(
+                    exercises: exercises,
+                    loads: loads,
+                    schemes: log.loadingSchemes ?? [:],
+                    history: log.history
+                )
             } else {
                 let lifts: [PlannedLift] = try exercises.map { exercise in
                     if let exact = preview(exercise) { return exact }
-                    return try PlannedLift.build(exercise, in: gym, topLoad: loads[exercise], light: split == .light)
+                    return try PlannedLift.build(
+                        exercise, in: gym, topLoad: loads[exercise], light: split == .light,
+                        scheme: log.loadingScheme(for: exercise), history: log.history
+                    )
                 }
                 guard !lifts.isEmpty else { throw TrainingError.emptyPlan }
                 plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
@@ -571,6 +607,29 @@ final class WorkoutStore {
         var imported = preview.log
         imported.health = nil
         guard save({ $0 = imported }) else { return false }
+        health.invalidateForLogReplacement()
+        resetDraft()
+        return true
+    }
+
+    @discardableResult
+    func replayOnboarding() -> Bool {
+        guard log.active == nil else {
+            message = TrainingError.active.errorDescription
+            return false
+        }
+        guard save({ $0.selectedGymID = nil }) else { return false }
+        resetDraft()
+        return true
+    }
+
+    @discardableResult
+    func resetAllLocalData() -> Bool {
+        guard log.active == nil else {
+            message = TrainingError.active.errorDescription
+            return false
+        }
+        guard save({ $0 = TrainingLog() }) else { return false }
         health.invalidateForLogReplacement()
         resetDraft()
         return true

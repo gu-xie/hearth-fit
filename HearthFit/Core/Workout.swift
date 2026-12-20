@@ -13,16 +13,35 @@ struct PlannedLift: Codable, Equatable, Identifiable {
     var warmups: Int { sets.filter(\.isWarmup).count }
     var workingSets: Int { sets.count - warmups }
 
-    static func build(_ exercise: Exercise, in gym: Gym, topLoad: Double?, light: Bool) throws -> Self {
+    static func build(
+        _ exercise: Exercise,
+        in gym: Gym,
+        topLoad: Double?,
+        light: Bool,
+        scheme: LoadingScheme? = nil,
+        history: [TrainingSession] = []
+    ) throws -> Self {
         guard gym.supports(exercise), !light || !exercise.heavy else { throw TrainingError.unsupported }
         let range = gym.range(for: exercise)
         let load = topLoad ?? 0
-        guard range?.contains(load) ?? (load == 0) else { throw TrainingError.invalidLoad }
-        if exercise.heavy, let range {
-            return PlannedLift(exercise: exercise, sets: ramp(to: load, in: range))
+        guard gym.allowsLoad(load, for: exercise) else { throw TrainingError.invalidLoad }
+        let effectiveScheme = scheme ?? exercise.defaultScheme
+        let working = LoadingSchemeBuilder.workingSets(
+            for: exercise,
+            topLoad: load,
+            in: range,
+            scheme: effectiveScheme,
+            light: light,
+            history: history,
+            unit: gym.unit
+        )
+        let warmups: [SetTarget]
+        if exercise.tier == .heavyCompound, !light, let range, let firstWork = working.first?.load {
+            warmups = LoadingSchemeBuilder.warmups(for: exercise, firstWorkingLoad: firstWork, in: range)
+        } else {
+            warmups = []
         }
-        let target = SetTarget(load: load, reps: light ? 6 : 10)
-        return PlannedLift(exercise: exercise, sets: Array(repeating: target, count: light ? 2 : 3))
+        return PlannedLift(exercise: exercise, sets: warmups + working)
     }
 
     /// The lifter chooses the heaviest weight. Reserve up to three distinct
@@ -56,15 +75,63 @@ struct PlannedLift: Codable, Equatable, Identifiable {
 
     /// Canonical set-retargeting used by RoutineAdapter, WorkoutStore, and ExerciseView.
     /// Rebuilds ascending heavy barbell ramps whenever a heavy lift's top load changes,
-    /// while preserving custom varied working rep counts (e.g. 12, 10, 8).
-    static func retarget(_ sets: [SetTarget], for exercise: Exercise, to topLoad: Double, in gym: Gym) -> [SetTarget] {
-        guard let range = gym.range(for: exercise) else {
-            return sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
-        }
-        let end = range.index(atOrBelow: topLoad)
-        let snappedTop = range.load(at: end)
+    /// preserves scheme patterns (e.g. top set + back-off) and added bodyweight loads,
+    /// and preserves custom varied working rep counts (e.g. 12, 10, 8).
+    static func retarget(
+        _ sets: [SetTarget],
+        for exercise: Exercise,
+        to topLoad: Double,
+        in gym: Gym,
+        scheme: LoadingScheme? = nil
+    ) -> [SetTarget] {
         let working = sets.filter { !$0.isWarmup }
         let warmups = sets.filter(\.isWarmup)
+
+        guard let range = gym.range(for: exercise) else {
+            if exercise.allowsAddedWeight {
+                let snapped: Double
+                if topLoad <= 0 {
+                    snapped = 0
+                } else {
+                    let step = gym.addedWeightStep
+                    let clamped = min(topLoad, gym.addedWeightMaximum)
+                    snapped = ((clamped / step).rounded(.down) * step * 100).rounded() / 100
+                }
+                let existingTop = working.map(\.load).max() ?? 0
+                if !working.isEmpty
+                    && abs(existingTop - snapped) < 1e-6
+                    && sets.allSatisfy({ gym.allowsLoad($0.load, for: exercise) }) {
+                    return sets
+                }
+                let looksLikeAddedBackOff = scheme == .topSetBackOff
+                    || (working.count >= 2 && working[0].load > working[1].load + 1e-6
+                        && working.dropFirst().allSatisfy { abs($0.load - working[1].load) < 1e-6 })
+                if snapped > 0 && looksLikeAddedBackOff {
+                    let step = gym.addedWeightStep
+                    let maxStep = Int((snapped / step).rounded())
+                    let backOffRaw = min(max(0, maxStep - 1), Int(((snapped * 0.85) / step).rounded(.down)))
+                    let backOffLoad = (Double(backOffRaw) * step * 100).rounded() / 100
+                    return sets.enumerated().map { idx, set in
+                        if set.isWarmup { return SetTarget(load: 0, reps: set.reps, isWarmup: true) }
+                        let workIdx = sets.prefix(idx).filter { !$0.isWarmup }.count
+                        return SetTarget(load: workIdx == 0 ? snapped : backOffLoad, reps: set.reps, isWarmup: false)
+                    }
+                }
+                if let scheme, snapped > 0, scheme == .rampPyramid {
+                    return LoadingSchemeBuilder.workingSets(
+                        for: exercise, topLoad: snapped, in: nil,
+                        scheme: scheme, light: false, history: [], unit: gym.unit
+                    )
+                }
+                return sets.map {
+                    SetTarget(load: $0.isWarmup ? 0 : snapped, reps: $0.reps, isWarmup: $0.isWarmup)
+                }
+            }
+            return sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
+        }
+
+        let end = range.index(atOrBelow: topLoad)
+        let snappedTop = range.load(at: end)
 
         let existingTop = working.map(\.load).max() ?? 0
         if !working.isEmpty
@@ -74,33 +141,55 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             return sets
         }
 
-        if exercise.heavy {
-            let standard = ramp(to: snappedTop, in: range)
-            if working.isEmpty || working.map(\.reps) == [5, 4, 3] {
-                return standard
+        // Preserve top-set + back-off load drop pattern if present in saved sets or requested scheme.
+        let looksLikeBackOff = scheme == .topSetBackOff
+            || (working.count >= 2 && working[0].load > working[1].load + 1e-6
+                && working.dropFirst().allSatisfy { abs($0.load - working[1].load) < 1e-6 })
+        if looksLikeBackOff {
+            let backOffIndex = end == 0 ? 0 : min(end - 1, range.index(atOrBelow: snappedTop * 0.85))
+            let backOffLoad = range.load(at: backOffIndex)
+            let newWork: [SetTarget] = working.enumerated().map { idx, set in
+                SetTarget(load: idx == 0 ? snappedTop : backOffLoad, reps: set.reps, isWarmup: false)
             }
-            // Preserve custom varied working reps with valid ascending warm-ups below topLoad.
-            let rampWarmups = standard.filter(\.isWarmup)
+            let newWarmups: [SetTarget] = exercise.heavy
+                ? LoadingSchemeBuilder.warmups(for: exercise, firstWorkingLoad: snappedTop, in: range)
+                : scaledWarmups(warmups, topLoad: snappedTop, end: end, in: range)
+            return newWarmups + newWork
+        }
+
+        if exercise.heavy {
+            let standard = LoadingSchemeBuilder.workingSets(
+                for: exercise, topLoad: snappedTop, in: range,
+                scheme: scheme ?? .rampPyramid, light: false, history: [], unit: gym.unit
+            )
+            let rampWarmups = LoadingSchemeBuilder.warmups(
+                for: exercise, firstWorkingLoad: standard.first?.load ?? snappedTop, in: range
+            )
+            if working.isEmpty || working.map(\.reps) == [5, 4, 3] {
+                return rampWarmups + standard
+            }
             let customWork = working.map { SetTarget(load: snappedTop, reps: $0.reps, isWarmup: false) }
             return rampWarmups + customWork
         }
 
+        let newWarmups = scaledWarmups(warmups, topLoad: snappedTop, end: end, in: range)
+        let newWork = working.map { SetTarget(load: snappedTop, reps: $0.reps, isWarmup: false) }
+        return newWarmups + newWork
+    }
+
+    private static func scaledWarmups(_ warmups: [SetTarget], topLoad: Double, end: Int, in range: LoadRange) -> [SetTarget] {
+        guard !warmups.isEmpty else { return [] }
+        let ratios = [0.0, 0.40, 0.60, 0.80]
+        var previous = -1
+        let cap = max(0, end - 1)
         var result: [SetTarget] = []
-        if !warmups.isEmpty {
-            let ratios = [0.0, 0.40, 0.60, 0.80]
-            var previous = -1
-            let cap = max(0, end - 1)
-            for (idx, set) in warmups.enumerated() {
-                let ratio = idx < ratios.count ? ratios[idx] : 0.80
-                let proposed = range.index(atOrBelow: snappedTop * ratio)
-                let bounded = min(max(proposed, previous + 1), cap)
-                let clamped = min(bounded, end)
-                result.append(SetTarget(load: range.load(at: clamped), reps: set.reps, isWarmup: true))
-                previous = clamped
-            }
-        }
-        for set in working {
-            result.append(SetTarget(load: snappedTop, reps: set.reps, isWarmup: false))
+        for (idx, set) in warmups.enumerated() {
+            let ratio = idx < ratios.count ? ratios[idx] : 0.80
+            let proposed = range.index(atOrBelow: topLoad * ratio)
+            let bounded = min(max(proposed, previous + 1), cap)
+            let clamped = min(bounded, end)
+            result.append(SetTarget(load: range.load(at: clamped), reps: set.reps, isWarmup: true))
+            previous = clamped
         }
         return result
     }
@@ -162,8 +251,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
     ) throws {
         guard position == next else { throw TrainingError.staleSet }
         let current = plan.lifts[position.lift]
-        let range = plan.gym.range(for: current.exercise)
-        guard range?.contains(load) ?? (load == 0) else { throw TrainingError.invalidLoad }
+        guard plan.gym.allowsLoad(load, for: current.exercise) else { throw TrainingError.invalidLoad }
         guard (1...999).contains(reps) else { throw TrainingError.invalidReps }
         if let effort, !(0...4).contains(effort) { throw TrainingError.invalidEffort }
         let warmup = current.sets[position.set].isWarmup

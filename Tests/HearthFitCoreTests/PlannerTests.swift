@@ -103,6 +103,10 @@ private let full = Gym(name: "Test rack", equipment: Set(Equipment.allCases))
         try PlannedLift.build(.benchPress, in: noGear, topLoad: 185, light: false)
     }
     #expect(throws: TrainingError.invalidLoad) {
-        try PlannedLift.build(.pushUp, in: noGear, topLoad: 10, light: false)
+        try PlannedLift.build(.pushUp, in: noGear, topLoad: 3, light: false)
+    }
+    let bandOnly = Gym(name: "Band", equipment: [.resistanceBand])
+    #expect(throws: TrainingError.invalidLoad) {
+        try PlannedLift.build(.bandCurl, in: bandOnly, topLoad: 10, light: false)
     }
 }

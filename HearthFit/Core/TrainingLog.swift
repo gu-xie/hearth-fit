@@ -16,6 +16,8 @@ struct TrainingLog: Codable, Equatable {
     var preferences: [Exercise: Preference] = [:]
     // Optional so earlier v1 snapshots without notes still open.
     private(set) var preferenceNotes: [Exercise: String]?
+    // Optional per-exercise loading scheme overrides; nil entries fall back to tier default.
+    private(set) var loadingSchemes: [Exercise: LoadingScheme]?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -38,6 +40,16 @@ struct TrainingLog: Codable, Equatable {
         paused[selection] = nil
         pausedDays = paused.isEmpty ? nil : paused
         defaultSplit = day
+    }
+
+    func loadingScheme(for exercise: Exercise) -> LoadingScheme {
+        loadingSchemes?[exercise] ?? exercise.defaultScheme
+    }
+
+    mutating func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) {
+        var map = loadingSchemes ?? [:]
+        map[exercise] = scheme == exercise.defaultScheme ? nil : scheme
+        loadingSchemes = map.isEmpty ? nil : map
     }
 
     mutating func setPreference(_ preference: Preference, for exercise: Exercise, note: String?) throws {
@@ -202,9 +214,8 @@ extension TrainingSession {
         var index = 0
         for lift in plan.lifts {
             guard !lift.sets.isEmpty, plan.gym.supports(lift.exercise) else { return false }
-            let range = plan.gym.range(for: lift.exercise)
             func valid(_ set: SetTarget) -> Bool {
-                (1...999).contains(set.reps) && (range?.contains(set.load) ?? (set.load == 0))
+                (1...999).contains(set.reps) && plan.gym.allowsLoad(set.load, for: lift.exercise)
             }
             for target in lift.sets {
                 guard valid(target) else { return false }

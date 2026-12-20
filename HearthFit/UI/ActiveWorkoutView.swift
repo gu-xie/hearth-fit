@@ -73,7 +73,9 @@ struct ActiveWorkoutView: View {
                         }
                         Rule()
                         SetDiagram(sets: actuals(lift, position), unit: session.plan.gym.unit,
-                                   completed: position.set, active: true, tint: Brand.color(for: lift.exercise.muscle.group))
+                                   completed: position.set, active: true,
+                                   tint: Brand.color(for: lift.exercise.muscle.group),
+                                   exercise: lift.exercise)
                         Rule()
                         if position.lift + 1 < session.plan.lifts.count {
                             Label("Next lift · \(session.plan.lifts[position.lift + 1].exercise.title)", systemImage: "arrow.turn.down.right")
@@ -122,14 +124,17 @@ struct ActiveWorkoutView: View {
                 if let until = session.restUntil {
                     RestTimer(until: until) { store.save { $0.skipRest() } }
                 } else if let position = session.next {
+                    let lift = session.plan.lifts[position.lift]
                     let next = target(position)
-                    Text(next.description(unit: session.plan.gym.unit))
+                    Text(next.description(for: lift.exercise, unit: session.plan.gym.unit))
                         .monospacedDigit()
+                        .accessibilityIdentifier("currentTarget")
                 } else {
                     Text(session.plan.gym.name).font(.footnote)
                 }
             } action: {
                 if let position = session.next {
+                    let lift = session.plan.lifts[position.lift]
                     let set = target(position)
                     Button {
                         store.save { try $0.record(position, load: set.load, reps: set.reps) }
@@ -137,7 +142,7 @@ struct ActiveWorkoutView: View {
                         Label("Log set", systemImage: "checkmark")
                             .frame(minWidth: 100)
                     }
-                    .accessibilityValue(set.description(unit: session.plan.gym.unit))
+                    .accessibilityValue(set.description(for: lift.exercise, unit: session.plan.gym.unit))
                     .accessibilityIdentifier("logSet")
                 } else {
                     Button("Finish workout") { store.end() }
@@ -234,7 +239,8 @@ struct ActiveWorkoutView: View {
 
     private func previous(_ last: PriorSet, _ set: SetTarget, _ position: SetPosition) -> some View {
         let date = last.date.formatted(.dateTime.month(.abbreviated).day())
-        let value = last.target.description(unit: last.unit)
+        let exercise = session.plan.lifts[position.lift].exercise
+        let value = last.target.description(for: exercise, unit: last.unit)
         return HStack(spacing: 12) {
             Label("Last time · \(date) · \(value)", systemImage: "clock.arrow.circlepath")
                 .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
@@ -295,6 +301,20 @@ struct ActiveWorkoutView: View {
                 updated.load = range.load(at: index + delta)
                 adjustment = Adjustment(position: position, set: updated)
             }
+        } else if lift.exercise.allowsAddedWeight {
+            let step = gym.addedWeightStep
+            let display = lift.exercise.loadDisplay(set.load, unit: gym.unit)
+            QuickAdjustment(label: "weight",
+                            amount: set.load == 0 ? "BW" : "+\(set.load.loadLabel)",
+                            unit: set.load == 0 ? "bodyweight" : "\(gym.unit.rawValue) added",
+                            canLower: set.load > 1e-7,
+                            canRaise: set.load + step <= gym.addedWeightMaximum + 1e-7,
+                            accessibilityValue: display) { delta in
+                var updated = set
+                let next = ((set.load / step).rounded() + Double(delta)) * step
+                updated.load = min(gym.addedWeightMaximum, max(0, next))
+                adjustment = Adjustment(position: position, set: updated)
+            }
         }
         QuickAdjustment(label: "reps", amount: String(set.reps), unit: set.reps == 1 ? "rep" : "reps",
                         canLower: set.reps > 1, canRaise: set.reps < 999) { delta in
@@ -312,6 +332,7 @@ private struct QuickAdjustment: View {
     let unit: String
     let canLower: Bool
     let canRaise: Bool
+    var accessibilityValue: String? = nil
     let change: (Int) -> Void
 
     var body: some View {
@@ -325,6 +346,7 @@ private struct QuickAdjustment: View {
             }.fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity, minHeight: 58)
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(accessibilityValue ?? "\(amount) \(unit)")
             control(1).disabled(!canRaise)
         }
         .background(Brand.surface, in: Plate(cut: 8))
@@ -466,5 +488,12 @@ private struct EditSetView: View {
 extension SetTarget {
     func description(unit: WeightUnit) -> String {
         load > 0 ? "\(load.loadLabel) \(unit.rawValue) × \(reps)" : "\(reps) \(reps == 1 ? "rep" : "reps")"
+    }
+
+    func description(for exercise: Exercise, unit: WeightUnit) -> String {
+        if exercise.allowsAddedWeight {
+            return "\(exercise.loadDisplay(load, unit: unit)) × \(reps)"
+        }
+        return description(unit: unit)
     }
 }

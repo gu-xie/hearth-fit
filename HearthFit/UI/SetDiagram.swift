@@ -8,6 +8,7 @@ struct SetDiagram: View {
     var completed = 0
     var active = false
     var tint = Brand.accent
+    var exercise: Exercise? = nil
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var cursorTrack
@@ -25,11 +26,11 @@ struct SetDiagram: View {
                         HStack {
                             Text(label(i)).fixedSize()
                             Spacer()
-                            Text(sets[i].description(unit: unit)).monospacedDigit().fixedSize()
+                            Text(setDescription(sets[i])).monospacedDigit().fixedSize()
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(label(i))
-                            Text(sets[i].description(unit: unit)).monospacedDigit()
+                            Text(setDescription(sets[i])).monospacedDigit()
                         }
                     }
                     .font(.footnote)
@@ -41,7 +42,7 @@ struct SetDiagram: View {
                     if let index = inspected, sets.indices.contains(index) {
                         Text(label(index)).font(.footnote.weight(.semibold)).foregroundStyle(tint)
                         Spacer(minLength: 4)
-                        Text(sets[index].description(unit: unit)).font(.footnote.monospacedDigit())
+                        Text(setDescription(sets[index])).font(.footnote.monospacedDigit())
                     } else {
                         if warmups > 0 {
                             key("\(warmups) warm-up\(warmups == 1 ? "" : "s")", warmup: true)
@@ -60,7 +61,7 @@ struct SetDiagram: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(label(index))
-                        .accessibilityValue(sets[index].description(unit: unit))
+                        .accessibilityValue(setDescription(sets[index]))
                         .accessibilityHint("Inspect this set")
                         .accessibilityAddTraits(cursor == index ? .isSelected : [])
                         .accessibilityIdentifier("plate.\(index)")
@@ -99,6 +100,17 @@ struct SetDiagram: View {
         }
     }
 
+    private func setDescription(_ set: SetTarget) -> String {
+        exercise.map { set.description(for: $0, unit: unit) } ?? set.description(unit: unit)
+    }
+
+    private func loadText(_ load: Double) -> String {
+        if exercise?.allowsAddedWeight == true {
+            return load == 0 ? "BW" : "+\(load.loadLabel)"
+        }
+        return load.loadLabel
+    }
+
     private func column(_ i: Int) -> some View {
         let set = sets[i]
         let focus = cursor == i
@@ -120,7 +132,7 @@ struct SetDiagram: View {
                         }
                     }
                     .frame(height: 49, alignment: .bottom)
-                Text(set.load.loadLabel)
+                Text(loadText(set.load))
                     .font(.footnote.weight(.semibold).monospacedDigit())
                     .foregroundStyle(focus ? Brand.accent : Brand.text)
             } else {
@@ -132,7 +144,7 @@ struct SetDiagram: View {
                          tint: done ? Brand.success : (focus ? Brand.accent : tint), filled: done || focus || !active)
                     .padding(.horizontal, 6).padding(.vertical, 3)
             }
-            Text(peak > 0 ? "×\(set.reps)" : set.description(unit: unit))
+            Text(peak > 0 ? "×\(set.reps)" : setDescription(set))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(focus ? Brand.accent : Brand.secondary)
         }
