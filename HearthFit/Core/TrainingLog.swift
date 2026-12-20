@@ -10,6 +10,8 @@ struct TrainingLog: Codable, Equatable {
     private(set) var pausedDays: [TrainingMethod: Split]?
     var strengthProfile: StrengthProfile?
     var health: HealthSettings?
+    // Optional so earlier v1 snapshots without saved routines still open.
+    var routines: [SavedRoutine]?
     var minutes = 30
     var preferences: [Exercise: Preference] = [:]
     // Optional so earlier v1 snapshots without notes still open.
@@ -20,6 +22,7 @@ struct TrainingLog: Codable, Equatable {
     private(set) var history: [TrainingSession] = []
 
     var gym: Gym? { gyms.first { $0.id == selectedGymID } }
+    var savedRoutines: [SavedRoutine] { routines ?? [] }
     var method: TrainingMethod { defaultSplit.method ?? .fullBody }
     var nextDay: Split { defaultSplit.method == nil ? .full : defaultSplit }
 
@@ -58,18 +61,49 @@ struct TrainingLog: Codable, Equatable {
         selectedGymID = gym.id
     }
 
+    mutating func saveRoutine(_ routine: SavedRoutine) throws {
+        var cleaned = routine
+        cleaned.name = routine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.isValid else { throw TrainingError.invalidRoutine }
+        var list = routines ?? []
+        if let index = list.firstIndex(where: { $0.id == cleaned.id }) {
+            list[index] = cleaned
+        } else {
+            list.insert(cleaned, at: 0)
+        }
+        routines = list
+    }
+
+    mutating func deleteRoutine(id: UUID) {
+        guard var list = routines else { return }
+        list.removeAll { $0.id == id }
+        routines = list.isEmpty ? nil : list
+    }
+
     mutating func begin(_ plan: WorkoutPlan, at date: Date = .now) throws {
         guard active == nil else { throw TrainingError.active }
         guard plan.gym == gym else { throw TrainingError.invalidGym }
-        let planner = Planner(
-            gym: plan.gym, split: plan.split, minutes: plan.minutes,
-            preferences: preferences, recovery: [:]
-        )
-        let allowed = Set(planner.candidates)
-        guard plan.lifts.allSatisfy({ allowed.contains($0.exercise) }) else {
-            throw TrainingError.unsupported
+        if plan.isReplay == true {
+            guard plan.lifts.allSatisfy({
+                plan.gym.supports($0.exercise)
+                    && preferences[$0.exercise] != .excluded
+                    && (plan.split != .light || !$0.exercise.heavy)
+            }) else {
+                throw TrainingError.unsupported
+            }
+        } else {
+            let planner = Planner(
+                gym: plan.gym, split: plan.split, minutes: plan.minutes,
+                preferences: preferences, recovery: [:]
+            )
+            let allowed = Set(planner.candidates)
+            guard plan.lifts.allSatisfy({ allowed.contains($0.exercise) }) else {
+                throw TrainingError.unsupported
+            }
         }
-        active = try TrainingSession(plan: plan, startedAt: date)
+        let session = try TrainingSession(plan: plan, startedAt: date)
+        guard session.isValid else { throw TrainingError.invalidLoad }
+        active = session
     }
 
     mutating func record(
@@ -130,6 +164,8 @@ struct TrainingLog: Codable, Equatable {
         version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
             && (strengthProfile?.isValid ?? true)
             && (health?.isValid(for: history) ?? true)
+            && (routines?.allSatisfy(\.isValid) ?? true)
+            && Set((routines ?? []).map(\.id)).count == (routines ?? []).count
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)

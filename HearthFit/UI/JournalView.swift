@@ -303,9 +303,17 @@ private struct JournalEntry: View {
 private struct SessionDetail: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @State private var preview: MovementRoutine?
+    @State private var savingRoutine = false
     let session: TrainingSession
     let onReplay: () -> Void
+
+    private var performedExercises: [Exercise] {
+        session.plan.lifts
+            .filter { lift in session.workingSets.contains { $0.exercise == lift.exercise } }
+            .map(\.exercise)
+    }
 
     var body: some View {
         NavigationStack {
@@ -364,19 +372,49 @@ private struct SessionDetail: View {
                             Text("\(draft.exercises.count) \(draft.exercises.count == 1 ? "lift" : "lifts") for \(gym.name)")
                         }
                     } action: {
-                        Button("Use again") {
-                            if store.replay(session) {
-                                dismiss()
-                                onReplay()
+                        let buttons = type.isAccessibilitySize
+                            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
+                            : AnyLayout(HStackLayout(spacing: 8))
+                        buttons {
+                            Button {
+                                savingRoutine = true
+                            } label: {
+                                Text("Save routine")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Brand.accent)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 44)
+                                    .background(Brand.surface, in: Plate(cut: 6))
+                                    .overlay(Plate(cut: 6).stroke(Brand.separator, lineWidth: 1))
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(performedExercises.isEmpty)
+                            .opacity(performedExercises.isEmpty ? 0.5 : 1)
+                            .accessibilityIdentifier("saveJournalRoutine")
+                            Button("Use again") {
+                                if store.replay(session) {
+                                    dismiss()
+                                    onReplay()
+                                }
+                            }
+                            .disabled(store.log.active != nil || draft.exercises.isEmpty)
+                            .accessibilityIdentifier("useAgain")
                         }
-                        .disabled(store.log.active != nil || draft.exercises.isEmpty)
-                        .accessibilityIdentifier("useAgain")
                     }
                 }
             }
             .navigationTitle(session.plan.split.rawValue)
             .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+            .sheet(isPresented: $savingRoutine) {
+                SaveRoutineSheet(
+                    initialName: "\(session.plan.split.rawValue) routine",
+                    lifts: performedExercises,
+                    initialPinned: []
+                ) { name, pinned, mode in
+                    store.saveSessionAsRoutine(session, name: name, pinned: pinned, defaultMode: mode)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }

@@ -53,6 +53,57 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         }
         return sets
     }
+
+    /// Canonical set-retargeting used by RoutineAdapter, WorkoutStore, and ExerciseView.
+    /// Rebuilds ascending heavy barbell ramps whenever a heavy lift's top load changes,
+    /// while preserving custom varied working rep counts (e.g. 12, 10, 8).
+    static func retarget(_ sets: [SetTarget], for exercise: Exercise, to topLoad: Double, in gym: Gym) -> [SetTarget] {
+        guard let range = gym.range(for: exercise) else {
+            return sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
+        }
+        let end = range.index(atOrBelow: topLoad)
+        let snappedTop = range.load(at: end)
+        let working = sets.filter { !$0.isWarmup }
+        let warmups = sets.filter(\.isWarmup)
+
+        let existingTop = working.map(\.load).max() ?? 0
+        if !working.isEmpty
+            && abs(existingTop - snappedTop) < 1e-6
+            && sets.allSatisfy({ range.contains($0.load) })
+            && warmups.allSatisfy({ $0.load <= snappedTop }) {
+            return sets
+        }
+
+        if exercise.heavy {
+            let standard = ramp(to: snappedTop, in: range)
+            if working.isEmpty || working.map(\.reps) == [5, 4, 3] {
+                return standard
+            }
+            // Preserve custom varied working reps with valid ascending warm-ups below topLoad.
+            let rampWarmups = standard.filter(\.isWarmup)
+            let customWork = working.map { SetTarget(load: snappedTop, reps: $0.reps, isWarmup: false) }
+            return rampWarmups + customWork
+        }
+
+        var result: [SetTarget] = []
+        if !warmups.isEmpty {
+            let ratios = [0.0, 0.40, 0.60, 0.80]
+            var previous = -1
+            let cap = max(0, end - 1)
+            for (idx, set) in warmups.enumerated() {
+                let ratio = idx < ratios.count ? ratios[idx] : 0.80
+                let proposed = range.index(atOrBelow: snappedTop * ratio)
+                let bounded = min(max(proposed, previous + 1), cap)
+                let clamped = min(bounded, end)
+                result.append(SetTarget(load: range.load(at: clamped), reps: set.reps, isWarmup: true))
+                previous = clamped
+            }
+        }
+        for set in working {
+            result.append(SetTarget(load: snappedTop, reps: set.reps, isWarmup: false))
+        }
+        return result
+    }
 }
 
 struct WorkoutPlan: Codable, Equatable {
@@ -138,7 +189,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 }
 
 enum TrainingError: LocalizedError, Equatable {
-    case unsupported, invalidLoad, invalidReps, invalidEffort, invalidGym, emptyPlan, active, staleSet
+    case unsupported, invalidLoad, invalidReps, invalidEffort, invalidGym, invalidRoutine, emptyPlan, active, staleSet
     case nothingLogged, incompatibleFile, noteTooLong
 
     var errorDescription: String? {
@@ -148,6 +199,7 @@ enum TrainingError: LocalizedError, Equatable {
         case .invalidReps: "Enter between 1 and 999 reps."
         case .invalidEffort: "Choose between 0 and 4+ reps in reserve."
         case .invalidGym: "Check your gym name, weight range and increments."
+        case .invalidRoutine: "Check the routine name and exercises."
         case .noteTooLong: "Keep the note to \(TrainingLog.noteLimit) characters or fewer."
         case .emptyPlan: "No exercises fit these settings. Change your split or review your preferences."
         case .active: "Finish the workout in progress first."

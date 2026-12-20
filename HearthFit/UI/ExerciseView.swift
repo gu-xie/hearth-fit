@@ -314,12 +314,13 @@ struct ExercisePreferenceSection: View {
 }
 
 private struct RampPreview: View {
+    @Environment(WorkoutStore.self) private var store
     let exercise: Exercise
     let gym: Gym
     let top: Double
 
     var body: some View {
-        if let lift = try? PlannedLift.build(exercise, in: gym, topLoad: top, light: false) {
+        if let lift = store.preview(exercise, topLoad: top) {
             VStack(alignment: .leading, spacing: 7) {
                 SetDiagram(sets: lift.sets, unit: gym.unit, tint: Brand.color(for: exercise.muscle.group))
                 if lift.warmups < 3 || Set(lift.sets.suffix(3).map(\.load)).count < 3 {

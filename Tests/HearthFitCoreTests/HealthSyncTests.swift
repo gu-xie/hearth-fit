@@ -281,6 +281,15 @@ private struct HealthContext {
     for workout in store.health.workouts {
         #expect(!json.contains(workout.id.uuidString))
     }
+
+    // Saving a routine persists it in training.json while imported Health workouts stay absent.
+    #expect(store.saveCurrentDraftAsRoutine(name: "Privacy Check Routine", defaultMode: .adapt))
+    let jsonWithRoutine = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
+    #expect(jsonWithRoutine.contains("Privacy Check Routine"))
+    #expect(!jsonWithRoutine.contains("Synthetic Runner"))
+    for workout in store.health.workouts {
+        #expect(!jsonWithRoutine.contains(workout.id.uuidString))
+    }
 }
 
 @MainActor @Test func visibleFiltersMalformedSamplesAndSettingsValidationGuardsPendingQueue() throws {

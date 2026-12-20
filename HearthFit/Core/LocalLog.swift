@@ -25,7 +25,9 @@ struct LocalLog {
 
     func save(_ log: TrainingLog) throws {
         guard log.isValid else { throw TrainingError.incompatibleFile }
-        let data = try JSONEncoder().encode(log)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(log)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }

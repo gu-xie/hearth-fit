@@ -13,7 +13,9 @@ final class WorkoutStore {
     private(set) var loadFailed = false
     private(set) var split: Split = .full
     private(set) var isReplay = false
+    private(set) var activeRoutineName: String?
     private var replaySourceID: UUID?
+    private var routineSets: [Exercise: [SetTarget]] = [:]
     private(set) var minutes = 30
     private(set) var held: Set<Exercise> = []
     private(set) var exercises: [Exercise] = []
@@ -118,9 +120,32 @@ final class WorkoutStore {
         return exercises.contains { gym.range(for: $0) != nil && loads[$0] == nil }
     }
 
+    var savedRoutines: [SavedRoutine] { log.savedRoutines }
+
+    var canSaveCurrentDraftAsRoutine: Bool {
+        log.gym != nil && !exercises.isEmpty
+    }
+
     func preview(_ exercise: Exercise) -> PlannedLift? {
         guard let gym = log.gym else { return nil }
+        if let custom = routineSets[exercise] {
+            guard gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
+            if let range = gym.range(for: exercise) {
+                guard let top = loads[exercise], range.contains(top) else { return nil }
+                return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(custom, for: exercise, to: top, in: gym))
+            }
+            return PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+        }
         return try? PlannedLift.build(exercise, in: gym, topLoad: loads[exercise], light: split == .light)
+    }
+
+    func preview(_ exercise: Exercise, topLoad: Double) -> PlannedLift? {
+        guard let gym = log.gym, gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
+        if let custom = routineSets[exercise] {
+            if let range = gym.range(for: exercise), !range.contains(topLoad) { return nil }
+            return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(custom, for: exercise, to: topLoad, in: gym))
+        }
+        return try? PlannedLift.build(exercise, in: gym, topLoad: topLoad, light: split == .light)
     }
 
     private var draftLifts: [PlannedLift] {
@@ -131,6 +156,9 @@ final class WorkoutStore {
             // Reserve a full ramp while the weight is unknown. This value is
             // used for time only and is never a suggested or confirmed load.
             let estimate = suggestions[lift]?.load ?? range.load(at: range.lastIndex)
+            if let custom = routineSets[lift] {
+                return PlannedLift(exercise: lift, sets: PlannedLift.retarget(custom, for: lift, to: estimate, in: gym))
+            }
             return try? PlannedLift.build(lift, in: gym, topLoad: estimate, light: split == .light)
         }
     }
@@ -205,7 +233,9 @@ final class WorkoutStore {
         if isReplay { minutes = log.minutes }
         if isReplay || (value == .light) != (split == .light) { loads = [:] }
         isReplay = false
+        activeRoutineName = nil
         replaySourceID = nil
+        routineSets = [:]
         draftCustomized = false
         split = value
         held = []
@@ -214,11 +244,13 @@ final class WorkoutStore {
 
     func setDuration(_ minutes: Int) {
         if save({ $0.minutes = minutes }) {
-            isReplay = false
-            replaySourceID = nil
-            draftCustomized = false
-            self.minutes = minutes
-            refresh()
+            if isReplay {
+                resetDraft()
+            } else {
+                draftCustomized = false
+                self.minutes = minutes
+                refresh()
+            }
         }
     }
 
@@ -228,7 +260,13 @@ final class WorkoutStore {
     ) -> Bool {
         let previous = log.preferences[exercise] ?? .neutral
         guard save({ try $0.setPreference(preference, for: exercise, note: note) }) else { return false }
-        if previous != preference, !keepOrder || preference == .excluded || previous == .excluded { refresh() }
+        if previous != preference, !keepOrder || preference == .excluded || previous == .excluded {
+            if isReplay {
+                resetDraft()
+            } else {
+                refresh()
+            }
+        }
         return true
     }
 
@@ -237,6 +275,7 @@ final class WorkoutStore {
               planner?.replacements(for: old, in: exercises).contains(alternative) == true
         else { return }
         exercises[index] = alternative
+        routineSets[old] = nil
         draftCustomized = true
         if held.remove(old) != nil { held.insert(alternative) }
         updateSuggestions()
@@ -279,6 +318,10 @@ final class WorkoutStore {
 
     private func refresh() {
         variation = 0
+        isReplay = false
+        activeRoutineName = nil
+        replaySourceID = nil
+        routineSets = [:]
         pendingHealthReplan = false
         exercises = planner?.exercises(keeping: keptSlots) ?? []
         held.formIntersection(exercises)
@@ -287,7 +330,9 @@ final class WorkoutStore {
 
     private func resetDraft() {
         isReplay = false
+        activeRoutineName = nil
         replaySourceID = nil
+        routineSets = [:]
         draftCustomized = false
         pendingHealthReplan = false
         loads = [:]
@@ -323,7 +368,9 @@ final class WorkoutStore {
         exercises = draft.exercises
         loads = draft.loads
         isReplay = true
+        activeRoutineName = nil
         replaySourceID = session.id
+        routineSets = [:]
         draftCustomized = true
         split = session.plan.split
         minutes = session.plan.minutes
@@ -333,10 +380,155 @@ final class WorkoutStore {
         return true
     }
 
+    @discardableResult
+    func saveCurrentDraftAsRoutine(
+        name: String,
+        pinned: Set<Exercise>? = nil,
+        defaultMode: RoutineReloadMode = .adapt
+    ) -> Bool {
+        guard let gym = log.gym, !exercises.isEmpty else { return false }
+        var unconfirmed: Set<Exercise> = []
+        let lifts: [PlannedLift] = exercises.compactMap { exercise in
+            if let exact = preview(exercise) { return exact }
+            if let range = gym.range(for: exercise) {
+                unconfirmed.insert(exercise)
+                if let custom = routineSets[exercise] {
+                    return PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+                }
+                let fallback = try? PlannedLift.build(exercise, in: gym, topLoad: range.minimum, light: split == .light)
+                let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
+                return PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+            }
+            return try? PlannedLift.build(exercise, in: gym, topLoad: nil, light: split == .light)
+        }
+        guard !lifts.isEmpty else { return false }
+        let routine = SavedRoutine.from(
+            name: name,
+            lifts: lifts,
+            gym: gym,
+            split: split,
+            minutes: minutes,
+            pinned: pinned ?? held,
+            unconfirmedWeights: unconfirmed,
+            defaultMode: defaultMode,
+            updatedAt: now()
+        )
+        return save { try $0.saveRoutine(routine) }
+    }
+
+    @discardableResult
+    func saveSessionAsRoutine(
+        _ session: TrainingSession,
+        name: String,
+        pinned: Set<Exercise> = [],
+        defaultMode: RoutineReloadMode = .adapt
+    ) -> Bool {
+        guard log.history.contains(where: { $0.id == session.id }) else { return false }
+        let routine = SavedRoutine.from(
+            name: name,
+            session: session,
+            pinned: pinned,
+            defaultMode: defaultMode,
+            updatedAt: now()
+        )
+        return save { try $0.saveRoutine(routine) }
+    }
+
+    @discardableResult
+    func updateRoutine(_ routine: SavedRoutine) -> Bool {
+        var updated = routine
+        updated.updatedAt = now()
+        return save { try $0.saveRoutine(updated) }
+    }
+
+    @discardableResult
+    func deleteRoutine(id: UUID) -> Bool {
+        save { $0.deleteRoutine(id: id) }
+    }
+
+    func recoverySnapshot() -> [Muscle: Int] {
+        log.recovery(at: now(), including: recoveryActivities)
+    }
+
+    func adaptRoutine(
+        _ routine: SavedRoutine,
+        mode: RoutineReloadMode,
+        overrides: [UUID: Exercise] = [:],
+        recovery: [Muscle: Int]? = nil
+    ) -> RoutineAdaptation? {
+        guard let gym = log.gym else { return nil }
+        return RoutineAdapter.adapt(
+            routine,
+            to: gym,
+            log: log,
+            mode: mode,
+            overrides: overrides,
+            recovery: recovery ?? recoverySnapshot()
+        )
+    }
+
+    /// Stage an approved routine adaptation onto Today without modifying the saved routine,
+    /// active workout, training split rotation, or workout history.
+    @discardableResult
+    func applyRoutine(_ adaptation: RoutineAdaptation) -> Bool {
+        guard log.active == nil, let gym = log.gym,
+              adaptation.targetGym == gym else { return false }
+        var seen: Set<Exercise> = []
+        var planned: [PlannedLift] = []
+        var confirmedLoads: [Exercise: Double] = [:]
+        for lift in adaptation.lifts {
+            guard let exercise = lift.exercise else {
+                guard lift.sets.isEmpty && lift.topLoad == nil else { return false }
+                continue
+            }
+            guard !lift.sets.isEmpty,
+                  seen.insert(exercise).inserted,
+                  gym.supports(exercise),
+                  log.preferences[exercise] != .excluded,
+                  adaptation.routine.split != .light || !exercise.heavy
+            else { return false }
+            let range = gym.range(for: exercise)
+            for set in lift.sets {
+                guard (1...999).contains(set.reps),
+                      range?.contains(set.load) ?? (set.load == 0)
+                else { return false }
+            }
+            if let load = lift.topLoad {
+                guard range?.contains(load) == true else { return false }
+                confirmedLoads[exercise] = load
+            }
+            planned.append(PlannedLift(exercise: exercise, sets: lift.sets))
+        }
+        guard !planned.isEmpty else { return false }
+        exercises = planned.map(\.exercise)
+        loads = confirmedLoads
+        routineSets = Dictionary(uniqueKeysWithValues: planned.map { ($0.exercise, $0.sets) })
+        held = adaptation.keptPinned
+        isReplay = true
+        activeRoutineName = adaptation.routine.name
+        replaySourceID = nil
+        draftCustomized = true
+        split = adaptation.routine.split
+        minutes = adaptation.routine.minutes
+        variation = 0
+        updateSuggestions()
+        return true
+    }
+
     func start() {
-        guard let planner else { return }
+        guard let planner, let gym = log.gym else { return }
         do {
-            var plan = try planner.makePlan(exercises: exercises, loads: loads)
+            var plan: WorkoutPlan
+            if routineSets.isEmpty {
+                plan = try planner.makePlan(exercises: exercises, loads: loads)
+            } else {
+                let lifts: [PlannedLift] = try exercises.map { exercise in
+                    if let exact = preview(exercise) { return exact }
+                    return try PlannedLift.build(exercise, in: gym, topLoad: loads[exercise], light: split == .light)
+                }
+                guard !lifts.isEmpty else { throw TrainingError.emptyPlan }
+                plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
+            }
             if isReplay { plan.isReplay = true }
             save { try $0.begin(plan) }
         } catch {

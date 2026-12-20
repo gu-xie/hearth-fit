@@ -33,8 +33,14 @@ struct WorkoutView: View {
                     }
                     if oneOff {
                         HStack(spacing: 10) {
-                            Text(store.isReplay ? "\(store.split.rawValue) · From journal" : store.split.rawValue)
-                                .font(.subheadline.weight(.semibold))
+                            if let routineName = store.activeRoutineName {
+                                Text("Routine · \(routineName)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .accessibilityIdentifier("routineProvenance")
+                            } else {
+                                Text(store.isReplay ? "\(store.split.rawValue) · From journal" : store.split.rawValue)
+                                    .font(.subheadline.weight(.semibold))
+                            }
                             Spacer()
                             Button("Back to \(store.log.nextDay.shortTitle)") {
                                 store.switchTo(store.log.nextDay)
@@ -113,6 +119,15 @@ struct WorkoutView: View {
             case .method: MethodPickerView()
             case .weights: WeightSetupView(gym: gym)
             case .timing: if let timing = store.timing { TimingView(timing: timing) }
+            case .routines: RoutinesView()
+            case .saveRoutine:
+                SaveRoutineSheet(
+                    initialName: "\(store.split.shortTitle) routine",
+                    lifts: store.exercises,
+                    initialPinned: store.held
+                ) { name, pinned, mode in
+                    store.saveCurrentDraftAsRoutine(name: name, pinned: pinned, defaultMode: mode)
+                }
             case .exercise(let lift): ExerciseView(gym: gym, exercise: lift)
             }
         }
@@ -125,7 +140,7 @@ struct WorkoutView: View {
 
     private var isDraftSheet: Bool {
         switch sheet {
-        case .weights, .exercise: true
+        case .weights, .exercise, .routines, .saveRoutine: true
         default: false
         }
     }
@@ -137,12 +152,21 @@ struct WorkoutView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             HearthSignature(scale: 0.77)
             Spacer()
             if !type.isAccessibilitySize {
                 IndexLabel(Date.now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+                    .padding(.trailing, 4)
             }
+            Button { sheet = .routines } label: {
+                Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Brand.accent)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Saved routines")
+            .accessibilityIdentifier("openRoutines")
             Button { sheet = .settings } label: {
                 Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -275,6 +299,15 @@ struct WorkoutView: View {
                     .font(.caption).foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 13)
+                Button { sheet = .saveRoutine } label: {
+                    Label("Save routine", systemImage: "bookmark.badge.plus")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Brand.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!store.canSaveCurrentDraftAsRoutine)
+                .accessibilityIdentifier("saveRoutine")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -360,18 +393,53 @@ struct WorkoutView: View {
     }
 
     private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {
-        let weight = plan?.sets.last?.load ?? store.suggestions[lift]?.load
-        let sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
-        guard let weight else { return "\(sets) · Choose weight" }
-        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
         let unit = gym.unit.rawValue + (lift.perHand ? " each" : "")
-        let prefix = plan == nil ? "Try " : (lift.heavy ? "Up to " : "")
-        return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)"
+        if let plan {
+            let working = plan.sets.filter { !$0.isWarmup }
+            let workReps = working.map(\.reps)
+            let workLoads = working.map(\.load)
+            let isStandardHeavy: Bool = {
+                guard lift.heavy, workReps == [5, 4, 3], let top = workLoads.last,
+                      let standard = try? PlannedLift.build(lift, in: gym, topLoad: top, light: false) else {
+                    return false
+                }
+                return standard.sets.filter { !$0.isWarmup } == working
+            }()
+            let sets: String
+            if isStandardHeavy {
+                sets = "3 sets"
+            } else if let first = workReps.first, workReps.allSatisfy({ $0 == first }) {
+                sets = "\(workReps.count) × \(first)"
+            } else if !workReps.isEmpty {
+                sets = "\(workReps.map(String.init).joined(separator: ", ")) reps"
+            } else {
+                sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
+            }
+            if let maxLoad = workLoads.max(), maxLoad == 0 {
+                return "\(lift.muscle.rawValue) · \(sets)"
+            }
+            if !isStandardHeavy,
+               let firstLoad = workLoads.first,
+               workLoads.count > 1,
+               !workLoads.allSatisfy({ abs($0 - firstLoad) < 1e-6 }) {
+                let loadSequence = workLoads.map(\.loadLabel).joined(separator: ", ")
+                return "\(sets) · \(loadSequence) \(unit)"
+            }
+            let weight = workLoads.last ?? plan.sets.last?.load
+            guard let weight else { return "\(sets) · Choose weight" }
+            if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
+            let prefix = lift.heavy ? "Up to " : ""
+            return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)"
+        }
+        let sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
+        guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight" }
+        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
+        return "\(sets) · Try \(weight.loadLabel) \(unit)"
     }
 }
 
 private enum WorkoutSheet: Identifiable {
-    case settings, method, timing, weights, equipment, newGym, exercise(Exercise)
+    case settings, method, timing, weights, equipment, newGym, routines, saveRoutine, exercise(Exercise)
     var id: String {
         switch self {
         case .settings: "settings"
@@ -380,6 +448,8 @@ private enum WorkoutSheet: Identifiable {
         case .method: "method"
         case .timing: "timing"
         case .weights: "weights"
+        case .routines: "routines"
+        case .saveRoutine: "saveRoutine"
         case .exercise(let lift): lift.rawValue
         }
     }
