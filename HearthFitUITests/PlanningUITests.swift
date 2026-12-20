@@ -1,0 +1,237 @@
+import XCTest
+
+@MainActor
+final class PlanningUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        return app
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 6), "Missing \(element)", file: file, line: line)
+        element.tap()
+    }
+
+    private func capture(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func switchMethod(_ id: String, in app: XCUIApplication) {
+        tap(app.buttons["trainingMethod"])
+        tap(app.buttons["method.\(id)"])
+    }
+
+    private func rows(_ app: XCUIApplication) -> [String] {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'"))
+            .allElementsBoundByIndex.map(\.identifier)
+    }
+
+    func testPickMethodSwitchDaysAndInspectTiming() {
+        let app = launch()
+        tap(app.buttons["trainingMethod"])
+        XCTAssertTrue(app.buttons["method.fullBody"].waitForExistence(timeout: 5))
+        capture("Methods")
+        tap(app.buttons["method.pushPullLegs"])
+        tap(app.buttons["setup.Full gym"])
+        XCTAssertTrue(app.buttons["split.Push"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        XCTAssertFalse(app.buttons["split.Upper body"].exists)
+        XCTAssertEqual(rows(app).count, 5)
+        capture("Push30")
+        tap(app.buttons["split.Pull"])
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        XCTAssertTrue(app.buttons["exercise.barbellRow"].exists)
+        capture("Pull30")
+        tap(app.buttons["split.Legs"])
+        XCTAssertTrue(app.buttons["exercise.backSquat"].exists)
+        tap(app.buttons["duration"])
+        tap(app.buttons["45 min"])
+        XCTAssertEqual(rows(app).count, 8)
+        capture("Legs45")
+        tap(app.buttons["timeSummary"])
+        XCTAssertTrue(app.staticTexts["Time estimate"].waitForExistence(timeout: 5))
+        capture("TimeBudget")
+        tap(app.buttons["Done"])
+        switchMethod("upperLower", in: app)
+        XCTAssertTrue(app.buttons["split.Upper body"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["split.Push"].exists)
+        tap(app.buttons["split.Lower body"])
+        XCTAssertTrue(app.buttons["split.Lower body"].isSelected)
+        capture("Lower45")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["split.Upper body"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["split.Upper body"].isSelected)
+        XCTAssertEqual(rows(app).count, 8)
+        switchMethod("fullBody", in: app)
+        XCTAssertFalse(app.buttons["split.Lower body"].exists)
+        XCTAssertEqual(app.buttons["trainingMethod"].value as? String, "Full body")
+        capture("Full45")
+    }
+
+    func testRateWithoutMovingRowsAndClearFromSettings() {
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        tap(app.buttons["rateLifts"])
+        let original = rows(app)
+        let up = app.buttons["rate.benchPress.Preferred"]
+        let down = app.buttons["rate.dumbbellRow.Less often"]
+        tap(up)
+        tap(down)
+        XCTAssertTrue(up.isSelected && down.isSelected)
+        XCTAssertEqual(rows(app), original)
+        capture("Reactions")
+        tap(down)
+        XCTAssertFalse(down.isSelected)
+        tap(app.buttons["rateLifts"])
+        tap(app.buttons["exercise.benchPress"])
+        XCTAssertTrue(app.buttons["preference.Preferred"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["preference.Preferred"].isSelected)
+        capture("LiftRating")
+        tap(app.buttons["Close"])
+        app.terminate()
+        app.launch()
+        tap(app.buttons["settings"])
+        tap(app.buttons["Exercise preferences"])
+        XCTAssertTrue(up.waitForExistence(timeout: 5))
+        XCTAssertTrue(up.isSelected)
+        capture("Preferences")
+        tap(up)
+        XCTAssertFalse(up.isSelected)
+        tap(app.buttons["Done"])
+        tap(app.buttons["rateLifts"])
+        XCTAssertFalse(up.isSelected)
+    }
+
+    func testFamiliarSetChangesEstimateAndManualEditStillWins() {
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        tap(app.buttons["start"])
+        let bench = app.textFields["weight.benchPress"]
+        XCTAssertTrue(bench.waitForExistence(timeout: 6))
+        XCTAssertEqual(bench.value as? String, "45")
+        tap(app.buttons["strengthProfile"])
+        tap(app.buttons["profile.experience"])
+        tap(app.buttons["Training regularly"])
+        tap(app.buttons["profile.age"])
+        tap(app.buttons["40–59"])
+        tap(app.buttons["profile.sex"])
+        tap(app.buttons["Male"])
+        tap(app.buttons["addReference"])
+        let input = app.textFields["referenceWeight"]
+        tap(input)
+        input.typeText("185")
+        tap(app.buttons["saveReference"])
+        XCTAssertTrue(app.buttons["reference.benchPress"].waitForExistence(timeout: 5))
+        capture("StrengthProfile")
+        tap(app.buttons["saveProfile"])
+        XCTAssertTrue(bench.waitForExistence(timeout: 6))
+        XCTAssertEqual(bench.value as? String, "185")
+        capture("FamiliarWeight")
+        tap(app.buttons["clearWeight.benchPress"])
+        bench.typeText("175")
+        tap(app.buttons["reviewWeights"])
+        XCTAssertTrue(app.buttons["exercise.benchPress"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["exercise.benchPress"].label.contains("175"))
+        tap(app.buttons["start"])
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "45 lb × 10")
+        tap(app.buttons["end"])
+        tap(app.buttons["Discard empty workout"])
+        app.terminate()
+        app.launch()
+        tap(app.buttons["start"])
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        XCTAssertEqual(bench.value as? String, "185")
+    }
+
+    func testOwnLoggedWeightBecomesNextSuggestion() {
+        let app = launch()
+        tap(app.buttons["setup.Home gym"])
+        tap(app.buttons["exercise.floorPress"])
+        tap(app.buttons["preference.Preferred"])
+        tap(app.buttons["start"])
+        let field = app.textFields["weight.floorPress"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "10")
+        tap(app.buttons["reviewWeights"])
+        tap(app.buttons["start"])
+        tap(app.buttons["increase.weight"])
+        tap(app.buttons["logSet"])
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        tap(app.buttons["start"])
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "15")
+        XCTAssertTrue(app.staticTexts["source.floorPress"].label.contains("15 lb each × 10"))
+        capture("PriorWeight")
+    }
+
+    func testChangeSplitOnWeekAndResumeItsOwnRotation() {
+        let app = launch()
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["Week"])
+        tap(app.buttons["weekMethod"])
+        tap(app.buttons["method.upperLower"])
+        let order = app.descendants(matching: .any)["trainingOrder"].firstMatch
+        XCTAssertTrue(order.waitForExistence(timeout: 5))
+        XCTAssertTrue(order.label.contains("Upper body, then Lower body"))
+        tap(app.buttons["Today"])
+        XCTAssertTrue(app.buttons["split.Upper body"].isSelected)
+        tap(app.buttons["start"])
+        tap(app.buttons["logSet"])
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        XCTAssertTrue(app.buttons["split.Lower body"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Lower body"].isSelected)
+        tap(app.buttons["settings"])
+        tap(app.buttons["settingsMethod"])
+        tap(app.buttons["method.pushPullLegs"])
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        tap(app.buttons["Week"])
+        XCTAssertTrue(order.label.contains("Push, then Pull, then Legs"))
+        capture("RotationWeek")
+        tap(app.buttons["weekMethod"])
+        tap(app.buttons["method.upperLower"])
+        XCTAssertTrue(order.label.contains("Lower body, then Upper body"))
+        tap(app.buttons["Today"])
+        XCTAssertTrue(app.buttons["split.Lower body"].isSelected)
+    }
+
+    func testBelowMinimumOffersASwapAndNeverRoundsUp() {
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        tap(app.buttons["start"])
+        tap(app.buttons["strengthProfile"])
+        tap(app.buttons["addReference"])
+        let input = app.textFields["referenceWeight"]
+        tap(input)
+        input.typeText("35")
+        tap(app.buttons["saveReference"])
+        tap(app.buttons["saveProfile"])
+        let swap = app.buttons["weightSwap.benchPress"]
+        XCTAssertTrue(swap.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["reviewWeights"].isEnabled)
+        capture("BelowMinimum")
+        tap(swap)
+        XCTAssertTrue(app.buttons["reviewWeights"].isEnabled)
+        tap(app.buttons["undoWeightSwap.benchPress"])
+        XCTAssertTrue(swap.exists)
+        tap(swap)
+        tap(app.buttons["Cancel"])
+        XCTAssertTrue(app.buttons["exercise.benchPress"].exists)
+        tap(app.buttons["start"])
+        tap(swap)
+        tap(app.buttons["reviewWeights"])
+        XCTAssertFalse(app.buttons["exercise.benchPress"].exists)
+        XCTAssertTrue(app.buttons["exercise.pushUp"].exists)
+    }
+}

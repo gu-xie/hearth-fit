@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="612" height="112" viewBox="-3 -5 612 112" role="img" aria-labelledby="title">
+  <title id="title">Hearth Fit · Blue Steel one-word study</title>
+  <g fill="currentColor" fill-rule="evenodd">
+    <g id="hearth">
+        <path transform="translate(0 0)" d="M0 7 7 0H21V39H61V0H82V93L75 100H61V58H21V100H0Z"/>
+        <path transform="translate(92 0)" d="M73 69H20C21 81 28 87 39 87 47 87 52 84 55 78H73C70 93 56 102 38 102 15 102 0 87 0 63 0 40 15 24 37 24 60 24 73 40 73 63ZM20 56H54C53 45 47 39 37 39 28 39 22 45 20 56Z"/>
+        <path transform="translate(172 0)" d="M4 49C5 33 18 24 38 24 58 24 70 33 70 51V100H51V90C46 98 37 102 26 102 10 102 0 93 0 79 0 65 10 57 29 55L50 53V50C50 43 45 39 37 39 29 39 24 42 23 49ZM50 66 34 68C24 69 20 72 20 78 20 84 25 87 33 87 43 87 50 81 50 72Z"/>
+        <path transform="translate(254 0)" d="M0 26H19V39C22 29 30 24 40 24H46V43H39C27 43 20 50 20 63V100H0Z"/>
+        <path transform="translate(305 0)" d="M11 10 31 4V26H49V42H31V75C31 82 34 85 41 85H50V100C46 101 41 102 36 102 19 102 11 95 11 78V42H0V26H11Z"/>
+        <path transform="translate(365 0)" d="M0 0H20V37C25 29 33 24 44 24 61 24 71 35 71 54V100H51V57C51 46 46 41 37 41 26 41 20 48 20 59V100H0Z"/>
+    </g>
+    <g id="fit" transform="translate(-26 0)">
+        <path transform="translate(474 0)" d="M0 7 7 0H68V18H21V43H61V61H21V100H0Z"/>
+        <path transform="translate(552 0)" d="M0 26H20V100H0ZM-.5 3A4 4 0 0 1 3.5-1H20.5V13A4 4 0 0 1 16.5 17H-.5Z"/>
+        <path transform="translate(581 0)" d="M11 10 31 4V26H49V42H31V75C31 82 34 85 41 85H50V100C46 101 41 102 36 102 19 102 11 95 11 78V42H0V26H11Z"/>
+    </g>
+  </g>
+</svg>

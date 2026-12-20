@@ -1,0 +1,494 @@
+import AVFoundation
+import Combine
+import SwiftUI
+
+extension MovementGuide {
+    static let library: [Exercise: MovementGuide] = {
+        guard let url = Bundle.main.url(forResource: "ExerciseGuides", withExtension: "json"),
+            let data = try? Data(contentsOf: url)
+        else { return [:] }
+        return (try? catalog(from: data)) ?? [:]
+    }()
+}
+
+extension MovementRoutine.Item {
+    var tint: Color { Brand.color(for: id.muscle.group) }
+
+    var prescription: String {
+        guard let first = workReps.first else { return id.equipmentLabel }
+        if workReps.allSatisfy({ $0 == first }) { return "\(workReps.count) × \(first) reps" }
+        return "\(workReps.count) sets · \(workReps.map(String.init).joined(separator: ", ")) reps"
+    }
+}
+
+struct RoutinePreview: View {
+    let routine: MovementRoutine
+    @State private var player = MovementPlayer()
+    @State private var index: Int
+    @State private var alternate = false
+    @State private var path = true
+    @State private var replay: Bool
+    @State private var status: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var type
+
+    init(routine: MovementRoutine) {
+        self.routine = routine
+        _index = State(initialValue: routine.startIndex)
+        _replay = State(initialValue: routine.focusOne)
+    }
+
+    private var items: [MovementRoutine.Item] { routine.items }
+    private var item: MovementRoutine.Item { items[index] }
+    private var guide: MovementGuide? { MovementGuide.library[item.id] }
+    private var angle: Int { alternate ? 1 : 0 }
+    private var multiple: Bool { items.count > 1 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.padding(.horizontal, 18).frame(maxWidth: 960)
+            GeometryReader { size in
+                let wide = size.size.width >= 720 || (size.size.width > 600 && size.size.height < 440)
+                let compact = size.size.height < 645 && !type.isAccessibilitySize
+                if wide, !type.isAccessibilitySize {
+                    let width = min(size.size.width, 960)
+                    HStack(spacing: 20) {
+                        film.frame(width: min(width * 0.48, max(190, (size.size.height - 48) * 1.2)))
+                        ScrollView {
+                            notes(compact: compact).padding(.vertical, 6)
+                                .frame(minHeight: size.size.height)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(maxWidth: 960)
+                    .frame(maxWidth: .infinity)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            film
+                            notes(compact: compact)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, compact ? 4 : 8)
+                        .frame(maxWidth: 540)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .pageSurface()
+        .onAppear {
+            player.setActive(phase == .active)
+            player.setPlaying(!reduced)
+            player.load(guide, angle: angle)
+        }
+        .onChange(of: phase) { player.setActive(phase == .active) }
+        .onChange(of: reduced) { if reduced { player.setPlaying(false) } }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            guard let ended = note.object as? AVPlayerItem, ended === player.video.currentItem,
+                player.acceptsCompletion
+            else { return }
+            if replay { player.seek(0) } else { select(index + 1) }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            if let failed = note.object as? AVPlayerItem, failed === player.video.currentItem { player.fail() }
+        }
+        .onDisappear { player.clear() }
+        .task(id: status) {
+            guard status != nil else { return }
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { status = nil }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            if type.isAccessibilitySize {
+                HearthSignature(scale: 0.8)
+            } else {
+                Image("HearthMark").resizable().scaledToFit().frame(width: 24, height: 24)
+                    .foregroundStyle(Brand.accent).accessibilityHidden(true)
+                routineSummary
+            }
+            Spacer()
+            Button {
+                dismiss()
+            } label: {
+                Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Brand.accent).accessibilityIdentifier("closePreview")
+            .layoutPriority(1)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var routineSummary: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(routine.split?.rawValue ?? "Exercise preview").font(.headline)
+            if let minutes = routine.minutes {
+                Text("\(minutes) min · \(items.count) \(multiple ? "lifts" : "lift") · \(routine.workSets) work sets")
+                    .font(.caption).foregroundStyle(Brand.secondary)
+            }
+        }
+    }
+
+    private var film: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / Double(MovementGuide.fps), paused: !player.advancing)) { _ in
+            let time = player.seconds
+            VStack(spacing: 0) {
+                stage(at: time)
+                scrubber(at: time)
+            }
+        }
+    }
+
+    private func stage(at time: Double) -> some View {
+        ZStack {
+            Color(red: 0.025, green: 0.052, blue: 0.10)
+            if !player.ready {
+                MovementThumbnail(exercise: item.id)
+            }
+            ClipDisplay(player: player.video).opacity(player.ready ? 1 : 0)
+                .accessibilityHidden(true)
+            if path, player.ready, let guide {
+                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: item.tint)
+            }
+            if player.failed {
+                Text("This demo is unavailable.").padding(9).background(.black.opacity(0.8))
+            }
+        }
+        .aspectRatio(1.2, contentMode: .fit)
+        .overlay(alignment: .topLeading) {
+            if multiple {
+                HStack(spacing: 6) {
+                    IndexLabel(String(format: "%02d", index + 1), tint: item.tint)
+                    IndexLabel(String(format: "/ %02d", items.count))
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Lift \(index + 1) of \(items.count)")
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityIdentifier("liftCount")
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            }
+        }
+        .overlay {
+            // The labeled Play control already exposes this action to VoiceOver.
+            Button(action: togglePlayback) {
+                Color.clear.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHidden(true)
+        }
+        // The lower corners stay clear of both cameras' moving landmarks.
+        .overlay(alignment: .bottom) {
+            if let guide {
+                HStack(spacing: 0) {
+                    overlayButton("rotate.3d", "Change angle", "viewAngle", on: alternate, value: guide.angles[angle]) {
+                        let position = player.seconds
+                        alternate.toggle()
+                        player.load(guide, angle: angle, at: position)
+                        status = guide.angles[angle] + " view"
+                    }
+                    Spacer()
+                    overlayButton(
+                        "point.bottomleft.forward.to.point.topright.scurvepath",
+                        "Movement path", "pathToggle", on: path
+                    ) {
+                        path.toggle()
+                        status = path ? "Path on" : "Path off"
+                    }
+                }.padding(4)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let status {
+                Text(status).font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.black.opacity(0.7), in: Capsule()).padding(10)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge).allowsHitTesting(false)
+            }
+        }
+        .clipShape(Plate(cut: 11))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func overlayButton(
+        _ symbol: String, _ name: String, _ id: String,
+        on: Bool, value: String? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium))
+                .foregroundStyle(on ? item.tint : Brand.text)
+                .frame(width: 36, height: 36)
+                .background(Brand.surface.opacity(0.85), in: Circle())
+                .overlay(Circle().stroke((on ? item.tint : Brand.control).opacity(0.58)))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier(id)
+        .accessibilityLabel(name)
+        .accessibilityValue(value ?? (on ? "On" : "Off"))
+    }
+
+    private func scrubber(at time: Double) -> some View {
+        let duration = MovementGuide.duration
+        let label = guide?.phase[time >= duration / 2 ? 1 : 0] ?? "Progress"
+        return GeometryReader { geo in
+            HStack(spacing: 4) {
+                ForEach(0..<2, id: \.self) { i in
+                    Plate(cut: 2).fill(Brand.raised)
+                        .overlay(alignment: .leading) {
+                            let portion = max(0, min(1, time * 2 / duration - Double(i)))
+                            Plate(cut: 2).fill(item.tint)
+                                .scaleEffect(x: portion, y: 1, anchor: .leading)
+                        }
+                        .frame(height: 5)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    player.scrub(to: value.location.x / max(geo.size.width, 1) * duration, finished: false)
+                }.onEnded { value in
+                    player.scrub(to: value.location.x / max(geo.size.width, 1) * duration, finished: true)
+                })
+        }
+        .frame(height: 44)
+        .accessibilityElement()
+        .accessibilityLabel("Rep progress")
+        .accessibilityIdentifier("previewSeek")
+        .accessibilityValue("\(label), \(Int(time / duration * 100)) percent")
+        .accessibilityAdjustableAction { direction in
+            player.setPlaying(false)
+            player.seek(time + (direction == .increment ? 0.2 : -0.2))
+        }
+    }
+
+    private func notes(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if type.isAccessibilitySize {
+                // Keep playback controls near the film. Both cues stay available at
+                // large text sizes, so changing phases never moves a reading target.
+                title
+                transport.padding(.vertical, 12)
+                prescription
+                if let guide {
+                    ForEach(guide.phase.indices, id: \.self) { i in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(guide.phase[i]).font(.subheadline.weight(.semibold)).foregroundStyle(item.tint)
+                            Text(guide.cues[i]).font(.subheadline).foregroundStyle(Brand.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .padding(.vertical, 12)
+                    }
+                }
+            } else {
+                prescription
+                title.padding(.vertical, compact ? 4 : 8)
+                if let guide {
+                    TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !player.advancing)) { _ in
+                        let cue = player.seconds >= MovementGuide.duration / 2 ? 1 : 0
+                        HStack(alignment: .firstTextBaseline, spacing: 9) {
+                            Text(guide.phase[cue]).font(.subheadline.weight(.semibold)).foregroundStyle(item.tint)
+                            Text(guide.cues[cue]).font(.subheadline).foregroundStyle(Brand.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(minHeight: 44, alignment: .topLeading)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(guide.phase[0]). \(guide.cues[0]) \(guide.phase[1]). \(guide.cues[1])")
+                        .accessibilityAddTraits(.isStaticText)
+                        .accessibilityIdentifier("previewCue")
+                    }
+                }
+                transport.padding(.vertical, compact ? 4 : 10)
+            }
+            if multiple { thumbnails.padding(.top, 4) }
+            footer.padding(.top, compact ? 8 : 12)
+            if type.isAccessibilitySize {
+                Rule().padding(.vertical, 16)
+                routineSummary
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var title: some View {
+        Text(item.id.title).font(.title2.bold()).tracking(-0.5)
+            .accessibilityIdentifier("previewTitle")
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var prescription: some View {
+        let layout =
+            type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            HStack(spacing: 8) {
+                Plate(cut: 2).fill(item.tint).frame(width: 5, height: 13)
+                IndexLabel(item.id.muscle.rawValue, tint: item.tint)
+            }
+            Text(item.prescription)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Brand.secondary)
+                .accessibilityIdentifier("previewSets")
+        }
+    }
+
+    private var transport: some View {
+        HStack(spacing: 3) {
+            Button {
+                player.changeSpeed()
+                status = player.halfSpeed ? "Half speed" : "Normal speed"
+            } label: {
+                Text(player.halfSpeed ? "0.5×" : "1×").font(.body.bold().monospacedDigit())
+                    .foregroundStyle(player.halfSpeed ? Brand.accent : Brand.secondary)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Playback speed")
+            .accessibilityValue(player.halfSpeed ? "Half speed" : "Normal speed")
+            .accessibilityIdentifier("speedToggle")
+            Spacer(minLength: 0)
+            if multiple {
+                Button {
+                    select(index - 1)
+                } label: {
+                    Image(systemName: "backward.end.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Previous lift").accessibilityIdentifier("previousPreview")
+                Spacer(minLength: 0)
+            }
+            Button(action: togglePlayback) {
+                Image(systemName: player.failed ? "arrow.clockwise" : player.playing ? "pause.fill" : "play.fill")
+                    .font(.title2.bold())
+                    .foregroundStyle(Brand.onAccent)
+                    .frame(width: 58, height: 58).background(Brand.accent, in: Circle())
+            }
+            .accessibilityLabel(player.failed ? "Retry" : player.playing ? "Pause" : "Play")
+            .accessibilityIdentifier("playPreview")
+            Spacer(minLength: 0)
+            if multiple {
+                Button {
+                    select(index + 1)
+                } label: {
+                    Image(systemName: "forward.end.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("Next lift").accessibilityIdentifier("nextPreview")
+                Spacer(minLength: 0)
+                Button {
+                    replay.toggle()
+                    status = replay ? "Repeat this lift" : "Play all lifts"
+                } label: {
+                    Image(systemName: "repeat.1").foregroundStyle(replay ? Brand.accent : Brand.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Repeat this lift")
+                .accessibilityValue(replay ? "On" : "Off")
+                .accessibilityIdentifier("repeatPreview")
+            } else {
+                Button {
+                    player.seek(0)
+                } label: {
+                    Image(systemName: "backward.end.fill").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back to start of rep")
+                .accessibilityIdentifier("restartPreview")
+            }
+        }
+        .font(.title3)
+        .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    }
+
+    private var thumbnails: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: 7) {
+                    ForEach(items.indices, id: \.self) { i in
+                        let clip = items[i]
+                        Button {
+                            select(i)
+                        } label: {
+                            VStack(spacing: 5) {
+                                MovementThumbnail(exercise: clip.id)
+                                    .overlay(Color.black.opacity(i == index ? 0 : 0.33))
+                                    .clipShape(Plate(cut: 6))
+                                    .overlay(
+                                        Plate(cut: 6).stroke(
+                                            i == index ? clip.tint : Brand.separator, lineWidth: i == index ? 2 : 0.7))
+                                Plate(cut: 2).fill(clip.tint.opacity(i == index ? 1 : 0.62)).frame(height: 4)
+                            }
+                            .padding(1)
+                            .contentShape(Rectangle())
+                        }
+                        .containerRelativeFrame(.horizontal, count: 5, span: 1, spacing: 7)
+                        .accessibilityIdentifier("demo.\(clip.id.rawValue)")
+                        .accessibilityLabel(clip.id.title)
+                        .accessibilityAddTraits(i == index ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: index, initial: true) {
+                withAnimation(reduced ? nil : .easeOut(duration: 0.2)) {
+                    scroll.scrollTo(index, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        let layout =
+            type.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout())
+        return layout {
+            if let end = routine.restUntil {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, Int(ceil(end.timeIntervalSince(context.date))))
+                    Text(remaining > 0 ? "Rest · \(clock(remaining)) left" : "Rest complete")
+                        .foregroundStyle(Brand.accent).monospacedDigit()
+                        .accessibilityIdentifier("previewRest")
+                }
+            } else if multiple {
+                Text(replay ? "Repeating this lift" : "Next · \(items[(index + 1) % items.count].id.title)")
+            } else {
+                Text("Drag the progress bar to inspect a rep.")
+            }
+            if !type.isAccessibilitySize { Spacer(minLength: 9) }
+            if routine.restUntil != nil {
+                Text(replay ? "Repeating this lift" : "Playing all lifts")
+            } else if let rest = item.rest {
+                Text("\(clock(rest)) rest").monospacedDigit().accessibilityIdentifier("previewPlanRest")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(Brand.secondary)
+    }
+
+    private func clock(_ duration: Int) -> String {
+        String(format: "%d:%02d", duration / 60, duration % 60)
+    }
+
+    private func togglePlayback() {
+        if player.failed { player.load(guide, angle: angle) }
+        if !player.failed { player.setPlaying(!player.playing) }
+    }
+
+    private func select(_ destination: Int) {
+        status = nil
+        index = (destination + items.count) % items.count
+        player.load(guide, angle: angle)
+    }
+}

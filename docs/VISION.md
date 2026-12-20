@@ -1,12 +1,12 @@
 # Hearth Fit Vision
 
-Status: Product Discovery, draft for review. December 2026.
+December 2026 draft. The [first iPhone build](../README.md#in-the-first-build) implements part of this vision. [Blue Steel](../design/brand/README.md) is the selected visual identity.
 
 ## Thesis
 
 A lifter should get workouts tailored to their equipment, recovery, and effort without renting them. The best adaptive workout generator on iPhone today, Fitbod, is subscription-only: $15.99 per month or $95.99 per year on its US website, with a 7-day trial and no free plan (see [COMPETITIVE_ANALYSIS.md](COMPETITIVE_ANALYSIS.md)). The free and self-hosted alternatives are loggers or web apps, not adaptive native iPhone apps.
 
-Hearth Fit combines Fitbod-style adaptive generation with full data ownership. It runs on the phone, works offline, and costs nothing to keep using.
+Hearth Fit is a training journal that knows what you can lift at each gym. Pin what you want to train, mix the rest and see the weight change at each set. The journal lives on the phone, works offline and costs nothing to keep using.
 
 ## The Hearth philosophy, applied to fitness
 
@@ -38,7 +38,7 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 - Strength-first, with two-way Apple Health sync in v1. Apple Watch live logging is not needed on day one.
 - Fix three Fitbod pain points, each a first-class v1 differentiator:
   1. **Hated exercises keep coming back.** Easy controls to say which exercises you like and which you avoid, with an optional short tag or note (for example injury, incompatibility, or dislike).
-  2. **Hard to switch splits.** One-tap switching between Push/Pull/Legs, Upper/Lower, Full Body, or a light day, because sometimes you are just in the mood for something different.
+  2. **Flexible training splits.** Pick Full body, Push / Pull / Legs or Upper / Lower and switch at any time. Each rotation remembers the next session.
   3. **Heavy lifts get no warm-up and flat loading.** Squats, deadlifts, and bench press need warm-up ramp sets and progressively increasing weights. The owner reports Fitbod giving the first exercise of the day as, for example, 200 lb for four straight sets with no warm-up.
 
 ## Design principles
@@ -51,8 +51,9 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 6. **Never lose a set.** Every set is written to disk when logged. A crash, force-quit, or dead battery mid-workout loses nothing.
 7. **Weights you can actually load.** Targets are rounded to the increments and capped at the maximums in the active equipment profile.
 8. **Respect heavy lifts.** A heavy compound is never prescribed cold. Warm-up ramp sets come first, and working sets follow a loading scheme rather than one flat weight.
-9. **Today's mood is not a settings change.** Switching today's split or intensity never resets the long-term profile, equipment, or recovery history.
-10. **Native Apple craft.** SwiftUI, HealthKit, Live Activities, Dynamic Island, haptics, widgets. Follows the platform rather than imitating it.
+9. **Train the day you choose.** Keep the training split separate from today’s day choice. A one-off light or recovery-based workout preserves the rotation.
+10. **Show the reasoning.** Explain timing and starting weights using real work sets and available equipment. Starting estimates are editable. Motion should help people track changes, with an equally clear still state.
+11. **Native Apple craft.** SwiftUI, HealthKit, Live Activities, Dynamic Island, haptics, widgets. Follows the platform rather than imitating it.
 
 ## Anti-goals
 
@@ -64,7 +65,7 @@ Training focus, confirmed by the owner: **strength training first**. Hearth Fit 
 - **No web app, Android, or desktop app.** Purely iOS by decision; iPhone first, Apple Watch later.
 - **No Hearth server or account.** No external data retention.
 - **No competition with cardio or running apps.** No generated cardio, pace, or route tracking. Cardio enters through Apple Health.
-- **No video production pipeline.** Exercise instructions start as text cues and illustrations; licensed video is a later decision.
+- **Offline exercise guidance.** Original 3D demonstrations and short cues ship with the app. Playback needs no account, camera access or network connection.
 - **No medical or injury-rehab claims.** Recovery values are estimates, labeled as such.
 
 ## Architecture (locked): purely iOS, zero server

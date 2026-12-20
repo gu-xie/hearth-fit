@@ -1,0 +1,348 @@
+import SwiftUI
+
+struct WorkoutView: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var sheet: WorkoutSheet?
+    @State private var expanded: Exercise?
+    @State private var rating = false
+    @State private var preview: MovementRoutine?
+    let gym: Gym
+
+    private var method: TrainingMethod { store.log.method }
+    private var oneOff: Bool { store.isReplay || store.split.method == nil }
+    private var upcoming: Split { store.upcomingDays.dropFirst().first ?? store.log.nextDay }
+
+    var body: some View {
+        TrainingPage(spacing: 6) { columns in
+            header
+            columns {
+                VStack(alignment: .leading, spacing: 3) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            MethodButton { sheet = .method }.fixedSize()
+                            Spacer(minLength: 2)
+                            modeMenu.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            MethodButton { sheet = .method }
+                            modeMenu
+                        }
+                    }
+                    if oneOff {
+                        HStack(spacing: 10) {
+                            Text(store.isReplay ? "\(store.split.rawValue) · From journal" : store.split.rawValue)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button("Back to \(store.log.nextDay.shortTitle)") {
+                                store.switchTo(store.log.nextDay)
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("returnToPlan")
+                        }
+                        .padding(.horizontal, 12)
+                        .background(Brand.surface, in: Plate())
+                    } else if method.days.count > 1 {
+                        DayTrack()
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 14) {
+                            gymMenu.fixedSize()
+                            Spacer(minLength: 4)
+                            durationMenu.fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 0) { gymMenu; durationMenu }
+                    }
+                    if let timing = store.timing {
+                        TimeSummary(timing: timing) { sheet = .timing }
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: method)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if store.exercises.isEmpty {
+                    ContentUnavailableView {
+                        Label("No matching exercises", systemImage: "dumbbell")
+                    } description: {
+                        Text("Try another training day or review your equipment and exclusions.")
+                    } actions: {
+                        Button("Review settings") { sheet = .settings }
+                    }
+                } else {
+                    lineup
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !store.exercises.isEmpty {
+                ActionBar {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.split.rawValue).font(.subheadline.weight(.semibold))
+                        if type < .accessibility3 {
+                            Text(subtotal).font(.caption).foregroundStyle(Brand.secondary)
+                                .accessibilityIdentifier("nextDay")
+                        }
+                    }
+                } action: {
+                    Button {
+                        if store.needsWeights { sheet = .weights } else { store.start() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(store.needsWeights ? "Review weights" : "Start workout")
+                            if !type.isAccessibilitySize { Image(systemName: "arrow.right").font(.footnote.bold()) }
+                        }
+                    }.accessibilityIdentifier("start")
+                }
+            }
+        }
+        .sheet(item: $sheet) { selected in
+            switch selected {
+            case .settings: SettingsView()
+            case .method: MethodPickerView()
+            case .weights: WeightSetupView(gym: gym)
+            case .timing: if let timing = store.timing { TimingView(timing: timing) }
+            case .exercise(let lift): ExerciseView(gym: gym, exercise: lift)
+            }
+        }
+        .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+        .onChange(of: store.exercises) { expanded = nil }
+        .onChange(of: store.split) { rating = false }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            HearthSignature(scale: 0.77)
+            Spacer()
+            if !type.isAccessibilitySize {
+                IndexLabel(Date.now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+            }
+            Button { sheet = .settings } label: {
+                Image(systemName: "slider.horizontal.3").font(.body.weight(.medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Training settings")
+            .accessibilityIdentifier("settings")
+        }
+    }
+
+    private var subtotal: String {
+        if oneOff { return "Then \(upcoming.shortTitle)" }
+        if method.days.count > 1 { return "Next · \(upcoming.shortTitle)" }
+        if let n = store.timing?.warmups, n > 0 {
+            return "\(n) warm-up\(n == 1 ? "" : "s") included"
+        }
+        return "\(store.exercises.count) lifts · \(store.minutes) min"
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            Section("This workout only") {
+                Button("Standard", systemImage: "dumbbell") { store.switchTo(store.log.nextDay) }
+                Button("Fresh muscles", systemImage: "sparkle") { store.switchTo(.fresh) }
+                Button("Light day", systemImage: "leaf") { store.switchTo(.light) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(oneOff ? "One-off" : "Standard").font(.subheadline.weight(.medium))
+                Image(systemName: "chevron.down").font(.caption2.bold())
+            }
+            .foregroundStyle(Brand.secondary).frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("sessionMode")
+        .accessibilityLabel("Today's mode")
+    }
+
+    private var durationMenu: some View {
+        Menu {
+            ForEach([20, 30, 45, 60], id: \.self) { minutes in
+                Button("\(minutes) min") { store.setDuration(minutes) }
+            }
+        } label: { control("\(store.minutes) min", symbol: "clock") }
+        .accessibilityIdentifier("duration")
+    }
+
+    private var gymMenu: some View {
+        Menu {
+            ForEach(store.log.gyms) { gym in
+                Button(gym.name) { store.choose(gym) }
+            }
+            Divider()
+            Button("Edit equipment") { sheet = .settings }
+        } label: { control(gym.name, symbol: "location") }
+        .accessibilityIdentifier("gym")
+    }
+
+    private func control(_ title: String, symbol: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(Brand.accent)
+            Text(title).multilineTextAlignment(.leading)
+            Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(Brand.secondary)
+        }
+        .font(.subheadline.weight(.medium)).foregroundStyle(Brand.text)
+        .frame(minHeight: 44).contentShape(Rectangle())
+    }
+
+    private var lineup: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                if rating {
+                    SectionHeading("Today’s lifts")
+                } else {
+                    Button { preview = store.movementRoutine() } label: {
+                        Label("Preview", systemImage: "play.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Brand.accent)
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityLabel("Preview routine")
+                    .accessibilityIdentifier("previewRoutine")
+                }
+                if !type.isAccessibilitySize { Spacer(minLength: 1) }
+                HStack(spacing: 16) {
+                    Button { rating.toggle() } label: {
+                        Label(rating ? "Done" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
+                            .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("rateLifts")
+                    if !rating {
+                        Button { store.shuffle() } label: {
+                            Label(store.held.isEmpty ? "Mix" : "Mix rest", systemImage: "shuffle")
+                                .frame(minWidth: 52, minHeight: 44)
+                        }
+                        .accessibilityIdentifier("shuffle")
+                        .disabled(store.held.count == store.exercises.count)
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.accent)
+            }
+            if rating {
+                Text("More often or less often. Tap again to clear. Changes apply the next time you mix or plan.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 10)
+            }
+            Rule()
+            ForEach(Array(store.exercises.enumerated()), id: \.element) { index, lift in
+                VStack(spacing: 0) {
+                    exerciseRow(lift, number: index + 1)
+                    Rule()
+                }
+                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 7)))
+            }
+            if !rating {
+                Label(reason, systemImage: store.held.isEmpty ? "lightbulb" : "pin.fill")
+                    .font(.caption).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 13)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: store.exercises)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.08), value: rating)
+    }
+
+    private var reason: String {
+        guard let first = store.exercises.first else { return "" }
+        if !store.held.isEmpty { return "Pinned lifts stay in place when you mix. Tap a pin to release it." }
+        if store.split == .light { return "Two shorter sets per lift today. Your rotation stays in place." }
+        if store.log.preferences[first] == .preferred { return "\(first.title) leads because you gave it a thumbs-up." }
+        if let level = store.log.recovery(at: .now)[first.muscle] {
+            return "\(first.title) first. Your \(first.muscle.rawValue.lowercased()) recovery estimate is \(level)%."
+        }
+        if store.split == .fresh { return "Your least recently trained muscles get priority today." }
+        return "Pin a lift to keep it when you mix. Tap a lift to swap it."
+    }
+
+    private func exerciseRow(_ exercise: Exercise, number: Int) -> some View {
+        let plan = store.preview(exercise)
+        let held = store.held.contains(exercise)
+        let preference = store.log.preferences[exercise] ?? .neutral
+        let tint = Brand.color(for: exercise.muscle.group)
+        let showsRamp = exercise.heavy && (expanded ?? store.exercises.first(where: { $0.heavy })) == exercise
+        return VStack(alignment: .leading, spacing: 5) {
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                : AnyLayout(HStackLayout(spacing: 7))
+            layout {
+                Button { sheet = .exercise(exercise) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        IndexLabel(String(format: "%02d", number), tint: tint)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) {
+                                Text(exercise.title).font(.subheadline.weight(.semibold)).tracking(-0.2)
+                                if !rating && preference != .neutral {
+                                    Image(systemName: preference.symbol + ".fill")
+                                        .font(.caption2).foregroundStyle(preference == .less ? Brand.caution : tint)
+                                        .accessibilityLabel(preference.label)
+                                }
+                            }
+                            Text(subtitle(exercise, plan: plan))
+                                .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                        }.multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                        if !rating { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Brand.secondary) }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("exercise.\(exercise.rawValue)")
+                if rating {
+                    RatingControls(exercise: exercise, current: preference) { value in
+                        store.setPreference(value, for: exercise, keepOrder: true)
+                    }
+                } else {
+                    Button { store.toggleHold(exercise) } label: {
+                        Image(systemName: held ? "pin.fill" : "pin")
+                            .rotationEffect(.degrees(held ? 0 : 25))
+                            .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel((held ? "Release " : "Hold ") + exercise.title)
+                    .accessibilityIdentifier("hold.\(exercise.rawValue)")
+                    .sensoryFeedback(.selection, trigger: held)
+                }
+            }
+            if let plan, exercise.heavy && !rating {
+                if showsRamp {
+                    SetDiagram(sets: plan.sets, unit: gym.unit, tint: tint)
+                        .padding(.vertical, 5)
+                } else {
+                    Button { expanded = exercise } label: {
+                        Label("Show ramp", systemImage: "chart.bar.fill")
+                            .font(.footnote.weight(.medium)).frame(minHeight: 44)
+                    }.foregroundStyle(tint).padding(.leading, 26)
+                }
+            }
+        }.padding(.vertical, 7)
+    }
+
+    private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {
+        let weight = plan?.sets.last?.load ?? store.suggestions[lift]?.load
+        let sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
+        guard let weight else { return "\(sets) · Choose weight" }
+        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)" }
+        let unit = gym.unit.rawValue + (lift.perHand ? " each" : "")
+        let prefix = plan == nil ? "Try " : (lift.heavy ? "Up to " : "")
+        return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)"
+    }
+}
+
+private enum WorkoutSheet: Identifiable {
+    case settings, method, timing, weights, exercise(Exercise)
+    var id: String {
+        switch self {
+        case .settings: "settings"
+        case .method: "method"
+        case .timing: "timing"
+        case .weights: "weights"
+        case .exercise(let lift): lift.rawValue
+        }
+    }
+}

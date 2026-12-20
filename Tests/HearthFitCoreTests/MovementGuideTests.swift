@@ -1,0 +1,176 @@
+import Foundation
+import Testing
+#if canImport(AVFoundation)
+    import AVFoundation
+#endif
+@testable import HearthFitCore
+
+private let mediaDirectory = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appending(path: "HearthFit/Motion", directoryHint: .isDirectory)
+
+@Test func everyExerciseHasTwoDistinctOfflineAnglesAndAThumbnail() throws {
+    let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
+    let catalog = try MovementGuide.catalog(from: bytes)
+    #expect(Set(catalog.keys) == Set(Exercise.allCases))
+    let files = try FileManager.default.contentsOfDirectory(at: mediaDirectory, includingPropertiesForKeys: nil)
+    let filenames = Set(files.map(\.lastPathComponent))
+    var expected: Set<String> = ["ExerciseGuides.json"]
+    for exercise in Exercise.allCases {
+        let guide = try #require(catalog[exercise])
+        #expect(Set(guide.angles).count == 2)
+        #expect(Set(guide.cues).count == 2)
+        #expect(Set(guide.phase).count == 2)
+        for tracks in guide.tracks {
+            for path in tracks {
+                let start = try #require(path.first)
+                #expect(path.contains { abs($0.x - start.x) > 0.005 || abs($0.y - start.y) > 0.005 })
+            }
+        }
+        let cover = MovementGuide.cover(exercise) + ".jpg"
+        let front = guide.movie(angle: 0) + ".mp4"
+        let alternate = guide.movie(angle: 1) + ".mp4"
+        expected.formUnion([cover, front, alternate])
+        if filenames.contains(front), filenames.contains(alternate) {
+            let a = try Data(contentsOf: mediaDirectory.appending(path: front), options: .mappedIfSafe)
+            let b = try Data(contentsOf: mediaDirectory.appending(path: alternate), options: .mappedIfSafe)
+            #expect(a.count > 0 && b.count > 0 && a != b)
+        }
+    }
+    #expect(filenames.filter { !$0.hasPrefix(".") } == expected)
+}
+
+#if canImport(AVFoundation)
+    @Test func appleMediaFrameworkCanPlayEveryAngleAtTheExpectedRate() async throws {
+        let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
+        let guides = try MovementGuide.catalog(from: bytes)
+        for guide in guides.values {
+            for angle in guide.angles.indices {
+                let name = guide.movie(angle: angle) + ".mp4"
+                let asset = AVURLAsset(url: mediaDirectory.appending(path: name))
+                let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
+                #expect(playable, "\(name)")
+                #expect(duration.seconds == MovementGuide.duration, "\(name)")
+                #expect(tracks.count == 1, "\(name) should be silent")
+                let video = try #require(tracks.first)
+                #expect(video.mediaType == .video)
+                let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
+                #expect(rate == Float(MovementGuide.fps), "\(name)")
+                #expect(size == CGSize(width: 960, height: 800), "\(name)")
+            }
+        }
+    }
+#endif
+
+@Test func pathsStayClearOfCameraAndTraceButtonsOnSmallScreens() throws {
+    let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
+    let guides = try MovementGuide.catalog(from: bytes)
+    // The two 44-point controls are inset 4 points in the lower corners.
+    // Allow 7 more points for the moving marker on a compact 260-point stage.
+    let width = 260.0
+    for guide in guides.values {
+        for tracks in guide.tracks {
+            for track in tracks {
+                let clear = track.allSatisfy { point in
+                    let x = min(point.x, 1 - point.x) * width
+                    let y = (1 - point.y) * width / 1.2
+                    return hypot(x - 26, y - 26) > 29
+                }
+                #expect(clear, "\(guide.id.title)")
+            }
+        }
+    }
+}
+
+@Test func pathStaysSynchronizedAtRepBoundaries() {
+    let sample = MovementGuide.sample(at:)
+    #expect(sample(-1) == 0)
+    #expect(sample(0) == 0)
+    #expect(sample(5.0 / 30) == 0)
+    #expect(sample(6.0 / 30) == 1)
+    #expect(sample(59.0 / 30) == 54)
+    #expect(sample(2) == 54)
+    #expect(sample(65.0 / 30) == 54)
+    #expect(sample(66.0 / 30) == 53)
+    #expect(sample(4) == 0)
+    // Both holds precede their phase, including the one at the turn.
+    let down = Array(repeating: 0, count: 5) + Array(0...54)
+    let up = Array(repeating: 54, count: 5) + Array((0...54).reversed())
+    for (frame, pose) in (down + up).enumerated() {
+        #expect(sample(Double(frame) / 30) == pose)
+    }
+}
+
+@Test func malformedGuideCannotSupplyPartialOverlays() throws {
+    let missing = Data(#"[{"id":"curl","angles":["Front"],"phase":[],"cues":[],"tracks":[]}]"#.utf8)
+    #expect(throws: DecodingError.self) { try MovementGuide.catalog(from: missing) }
+    for pair in ["[-1,0]", "[0.3]", "[0,0.4,0]", "[0,1.1]"] {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(MovementGuide.Point.self, from: Data(pair.utf8))
+        }
+    }
+}
+
+@Test func exerciseSearchIncludesEquipmentAndIgnoresHyphens() {
+    for lift in Exercise.allCases {
+        #expect(lift.matchesLibrarySearch(lift.title))
+        #expect(lift.matchesLibrarySearch(lift.muscle.rawValue))
+        #expect(lift.matchesLibrarySearch(lift.equipmentLabel))
+        for gear in lift.gear { #expect(lift.matchesLibrarySearch(gear.label)) }
+    }
+    #expect(Exercise.wallPushUp.matchesLibrarySearch(" Wall push up "))
+    #expect(Exercise.pullUp.matchesLibrarySearch("PULLUP BAR"))
+    #expect(Exercise.benchPress.matchesLibrarySearch("squat rack"))
+    #expect(Exercise.benchPress.matchesLibrarySearch("rack"))
+    #expect(!Exercise.benchPress.matchesLibrarySearch("squat"))
+    #expect(!Exercise.pushUp.matchesLibrarySearch("flat bench"))
+}
+
+@MainActor @Test func previewFollowsEditsAndTimingWithoutCommittingAnything() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
+    for gym in store.log.gyms {
+        store.choose(gym)
+        for day in Split.allCases {
+            store.switchTo(day)
+            for minutes in [20, 30, 45, 60] {
+                store.setDuration(minutes)
+                store.shuffle()
+                let before = store.loads
+                let focused = store.exercises.last
+                let routine = store.movementRoutine(focus: focused)
+                guard let routine else {
+                    #expect(store.exercises.isEmpty)
+                    continue
+                }
+                #expect(routine.items.map(\.id) == store.exercises)
+                #expect(routine.items[routine.startIndex].id == focused)
+                #expect(routine.minutes == minutes && routine.split == day)
+                #expect(routine.workSets == store.timing?.workSets)
+                for item in routine.items {
+                    #expect(item.workReps == (day == .light ? [6, 6] : item.id.heavy ? [5, 4, 3] : [10, 10, 10]))
+                    #expect(item.rest == (item.id.heavy ? WorkoutTiming.heavyRest : store.timing?.regularRest))
+                }
+                #expect(before == store.loads)
+                #expect(store.log.active == nil && store.log.history.isEmpty)
+            }
+        }
+    }
+}
+
+@MainActor @Test func previewFollowsReplacementWithDifferentEquipment() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
+    store.choose(store.log.gyms[0])
+    let before = try #require(store.movementRoutine())
+    #expect(before.items.first?.id == .benchPress)
+    store.replace(.benchPress, with: .pushUp)
+    let after = try #require(store.movementRoutine(focus: .pushUp))
+    #expect(after.items.first?.id == .pushUp)
+    #expect(after.items.first?.workReps == [10, 10, 10])
+    #expect(before.items.first?.workReps == [5, 4, 3])
+    #expect(after.focusOne && !before.focusOne)
+    #expect(MovementRoutine(exercise: .pullUp).items.first?.rest == nil)
+}

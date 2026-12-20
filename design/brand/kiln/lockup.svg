@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="795" height="148" viewBox="0 0 795 148" role="img" aria-labelledby="title">
+  <title id="title">Hearth Fit · Kiln logo on light</title>
+  <g id="symbol" fill="#BA321D" transform="translate(-17 -11) scale(0.167)">
+    <path transform="translate(98 0) skewX(-11)" d="M177 274 244 207H395V424C504 416 422 287 590 183 529 268 633 336 582 424H631V207H845V750L778 817H631V600C522 608 604 737 436 841 497 756 393 688 444 600H395V817H177Z"/>
+  </g>
+  <g id="lettering" fill="#251715" transform="translate(149 24)">
+    <g fill-rule="evenodd" transform="translate(19.5 0) skewX(-11)">
+      <g id="hearth">
+          <path transform="translate(0 0)" d="M0 8 8 0H24V39H44V0H68V92L60 100H44V60H24V100H0Z"/>
+          <path transform="translate(76 0)" d="M0 0H58V20H24V39H53V58H24V80H58V100H0Z"/>
+          <path transform="translate(137 0)" d="M0 100 19 0H55L73 100H48L46 82H26L23 100ZM28 63H44L37 17H35Z"/>
+          <path transform="translate(216 0)" d="M0 0H46Q68 0 68 22V40C68 51 63 57 55 59L70 100H44L32 63H24V100H0ZM24 20V44H37C42 44 44 41 44 36V27C44 22 42 20 37 20Z"/>
+          <path transform="translate(287 0)" d="M0 0H65V21H45V100H20V21H0Z"/>
+          <path transform="translate(358 0)" d="M0 8 8 0H24V39H44V0H68V92L60 100H44V60H24V100H0Z"/>
+      </g>
+      <g id="fit">
+          <path transform="translate(457 0)" d="M0 8 8 0H59V21H25V41H54V61H25V100H0Z"/>
+          <path transform="translate(523 0)" d="M0 0H24V100H0Z"/>
+          <path transform="translate(553 0)" d="M0 0H65V21H45V100H20V21H0Z"/>
+      </g>
+    </g>
+  </g>
+</svg>

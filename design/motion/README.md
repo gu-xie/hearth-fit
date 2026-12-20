@@ -1,0 +1,68 @@
+# Exercise previews
+
+The HearthFit app includes a four-second demonstration of each of the 46 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
+
+- Tap **Today → Preview** for one rep of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
+- Use the camera button to switch angles at the same point in the rep. Drag the progress bar to inspect a pose. The path button hides or shows the trace. Choose **0.5×** to slow down.
+- Tap a play button beside a swap candidate, in weight review, in the muscle list or during a workout. The live rest countdown continues while you watch. Closing the player returns you to the same screen.
+- Tap an image in **Training settings → Exercise preferences** to watch any exercise. Watching leaves ratings, notes and selections intact.
+- Revisit a logged exercise from a day in **Week**, a muscle's history or a **Journal** entry. Use **Use again** separately to bring the session back to Today.
+
+With Reduce Motion turned on, the player waits for Play. VoiceOver can adjust the progress bar in 0.2-second steps. Backgrounding the app pauses the player. Demonstrations of unilateral movements show a representative side. The cues indicate when to switch. These are visual examples without camera tracking or personalized feedback.
+
+## Try it locally
+
+Open `HearthFit.xcodeproj` and run **HearthFit** in an iPhone simulator. The iOS target bundles the resources in [HearthFit/Motion](../../HearthFit/Motion). No asset generation is needed to build the app.
+
+For a standalone review, run either of these commands at the repository root with Python 3 and the Swift toolchain. Open the resulting HTML file directly in a browser. Each file contains its own clips, covers, controls and paths.
+
+```sh
+python3 design/motion/pack.py build/Hearth-Fit-Library.html --library
+python3 design/motion/pack.py build/Hearth-Fit-Routine.html
+```
+
+The library offers search and Push, Pull and Legs filters. The smaller file shows an example 30-minute Full body workout with five lifts. Use `--exercises pullUp backSquat birdDog` to review a subset. The native app builds the actual routine from the current workout.
+
+## How a rep works
+
+1. [studio.py](studio.py) builds the figure, equipment, materials, lighting and cameras. [push.py](push.py), [pull.py](pull.py) and [legs.py](legs.py) extend the original five scenes. [assets.py](assets.py) maps scene names to stable Swift exercise IDs. In particular, the original `squat` scene is the goblet squat, and `bodySquat` is the bodyweight squat.
+2. [track.py](track.py) projects one or two equipment or body landmarks into each camera at the 55 rendered poses. It writes normalized coordinates, view labels and cues to `ExerciseGuides.json`.
+3. [encode.py](encode.py) makes two 960 × 800 H.264 movies at 30 fps and a 360 × 300 JPEG for each exercise. Each direction starts with five held frames followed by the 55 poses. The return half reverses the poses. Each complete loop contains 120 frames.
+4. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
+
+## Regenerate and verify
+
+These steps are only needed when changing the scenes. The production renders used Python 3.11, Blender 4.5 LTS and FFmpeg 7.1 with libx264. Set `FF` to the path to FFmpeg if it is outside the shell path. On machines without Metal, add `--engine CPU` to the render command. The renderer resumes an existing directory. Use a fresh frame directory after editing a rig or camera.
+
+```sh
+cd design/motion
+uv venv --python 3.11 ../../build/motion-venv
+source ../../build/motion-venv/bin/activate
+uv pip install bpy==4.5.18 numpy==1.26.4 scipy==1.17.1
+export PYTHONDONTWRITEBYTECODE=1
+python track.py
+python continuity.py
+python studio.py --out ../../build/motion-frames --lifts all --view 0,1 --width 960 --samples 20 --half 54
+python encode.py ../../build/motion-frames
+python verify.py --frames ../../build/motion-frames
+```
+
+Use `--lifts barbellRow,birdDog` to render only selected scenes. For a quick pose study, omit `--half` and use `--poses 0,.5,1` with a separate output directory. Full regeneration creates 5,060 source frames. Only the encoded resources and manifest belong in the app.
+
+- `continuity.py` checks joint lengths, finite coordinates, vertex continuity, camera framing and alignment with the saved paths.
+- `verify.py` can run without the source frames. It decodes all covers and movies, checks their format, timing, motion, loop seams and distinct views. With `--frames`, it also compares every decoded frame with the expected source pose.
+- Run `swift test` from the repository root for catalog coverage, plan integrity and frame alignment. The **MovementPreviewTests** UI tests exercise the player inside the app.
+
+## Movement references
+
+The geometry, materials and animation are original. The following references informed the poses and short cues.
+
+**Presses and arms.** ACE illustrates the [chest press](https://www.acefitness.org/resources/everyone/exercise-library/5/chest-press/), [shoulder press](https://www.acefitness.org/continuing-education/prosource/research-special-issue-2015/5320/dynamite-delts-ace-research-identifies-top-shoulder-exercises/), [chest fly](https://www.acefitness.org/resources/everyone/exercise-library/21/lying-chest-fly/), [lateral raise](https://www.acefitness.org/resources/everyone/exercise-library/26/lateral-raise/) and [triceps extension](https://www.acefitness.org/resources/everyone/exercise-library/74/triceps-extension/). Other examples include the [overhead press](https://www.strengthlog.com/overhead-press/), [floor press](https://www.muscleandfitness.com/exercise/workouts/chest-exercises/dumbbell-floor-press/) and [kickback](https://www.muscleandstrength.com/exercises/tricep-kickback.html).
+
+**Push-ups.** See the NASM [push-up](https://www.nasm.org/resource-center/exercise-library/push-up) and [pike push-up](https://www.nasm.org/resource-center/exercise-library/pike-push-up), Mayo Clinic [modified push-up](https://www.mayoclinic.org/healthy-lifestyle/fitness/multimedia/modified-pushup/vid-20084674), NHS [wall press-up](https://www.nhs.uk/live-well/exercise/strength-exercises/) and examples of [close-grip](https://www.strengthlog.com/close-grip-push-up/), [scapular](https://ca.physitrack.com/home-exercise-video/scapula-push-up---straight-body) and [wall extension](https://www.physioprint.org/en/exercise/wall-triceps-extension) variations.
+
+**Pulls.** Mayo Clinic demonstrates the [bent-over row](https://www.mayoclinic.org/healthy-lifestyle/fitness/multimedia/bent-over-row/vid-20084680) and [dumbbell curl](https://www.mayoclinic.org/healthy-lifestyle/fitness/multimedia/biceps-curl/vid-20084675). ACE covers the [row](https://www.acefitness.org/resources/everyone/exercise-library/12/bent-over-row/), [pull-up](https://www.acefitness.org/resources/everyone/exercise-library/191/pull-ups/), [reverse fly](https://www.acefitness.org/resources/everyone/exercise-library/353/reverse-fly/), [hammer curl](https://www.acefitness.org/resources/everyone/exercise-library/10/hammer-curl/) and [shrug](https://www.acefitness.org/resources/everyone/exercise-library/75/standing-shrug/). The [dumbbell pullover](https://www.self.com/story/dumbbell-pullover-exercise) and [self-resisted curl](https://www.movejot.com/blogs/bodyweight-biceps-exercises/) have separate movement patterns.
+
+**Floor movements.** See the ACE [prone series](https://www.acefitness.org/resources/everyone/exercise-library/249/prone-scapular-shoulder-stabilization-series-i-y-t-w-o-formation/) and [bird dog](https://www.acefitness.org/resources/everyone/exercise-library/14/bird-dog/), [reverse snow angel](https://theprehabguys.com/vimeo-video/reverse-snow-angel/), [prone pull-down](https://www.bodyofevidence.com.au/blog/Prone%20Lat%20Pulldown), [elbow row](https://tonis.ai/exercises/supine-elbow-push-up) and [NHS Pilates guide](https://www.leicspart.nhs.uk/wp-content/uploads/2024/08/608-Physio-based-pilates.pdf).
+
+**Lower body.** ACE covers [back](https://www.acefitness.org/resources/everyone/exercise-library/11/back-squat/), [goblet](https://www.acefitness.org/resources/everyone/exercise-library/362/goblet-squat/) and [bodyweight squats](https://www.acefitness.org/resources/everyone/exercise-library/135/bodyweight-squat/), [deadlift](https://www.acefitness.org/resources/everyone/exercise-library/6/deadlift/), [Romanian deadlift](https://www.acefitness.org/continuing-education/prosource/january-2016/5767/ace-technique-series-romanian-deadlift/), [single-leg hinge](https://www.acefitness.org/resources/everyone/exercise-library/127/single-arm-single-leg-romanian-dead-lift/), [glute bridge](https://www.acefitness.org/resources/everyone/exercise-library/49/glute-bridge/), [reverse lunge](https://www.acefitness.org/resources/everyone/exercise-library/319/reverse-lunge/), [lateral lunge](https://www.acefitness.org/resources/everyone/exercise-library/364/lateral-lunge/) and [bent-knee hip extension](https://www.acefitness.org/resources/everyone/exercise-library/270/quadruped-bent-knee-hip-extensions/). Mayo Clinic illustrates the [calf raise](https://www.mayoclinic.org/healthy-lifestyle/fitness/multimedia/calf-raise/vid-20084681), and PhysiTrack shows the [hamstring walkout](https://us.physitrack.com/home-exercise-video/hamstring-walkout).

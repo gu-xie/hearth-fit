@@ -1,0 +1,68 @@
+# How Hearth Fit plans a session
+
+A workout stays on this iPhone. The planner reads your equipment, exercise ratings, recent work, available minutes and training split. It never sends a set or a profile to a service.
+
+## Pick a training split
+
+| Split | Order |
+| --- | --- |
+| Full body | Work across push, pull and legs in the same session. |
+| Push / Pull / Legs | Push → Pull → Legs → Push |
+| Upper / Lower | Upper → Lower → Upper |
+
+Choose the split during setup. Tap its name on Today, use Change on Week or open Training settings to switch. Each split keeps its own next day. Week shows the order and still counts weekly goals by muscle group, so changing methods leaves the set totals intact.
+
+Tap any day in your current split to train it now. For example, if Pull is due and you pick Legs, saving at least one working set makes Push next. Closing an unstarted draft leaves Pull due. Logging only warm-ups, undoing every work set or discarding an empty session leaves the rotation where it was.
+
+The Standard menu offers two one-off sessions. Fresh muscles favors less fatigued groups. Light day leaves out barbell work and uses two six-rep sets per lift. Both return to the scheduled day. A workout repeated from the journal also leaves the rotation in place.
+
+## Where the time goes
+
+| Selected time | Standard plan | Working sets |
+| --- | --- | --- |
+| 20 minutes | 2 with a full barbell ramp, up to 4 otherwise | 6–12 |
+| 30 minutes | 5 with a full ramp, 6 otherwise | 15–18 |
+| 45 minutes | 8 | 24 |
+| 60 minutes | Up to 11 | Up to 33 |
+
+The planner first reserves room for the entire ramp. A standard lift has three working sets. A 20-minute Full body day favors shorter lifts to cover all three groups. A Light day has fewer lifts and fewer sets. A short list of eligible movements can leave time unused. The planner keeps exclusions, equipment limits and unique exercises ahead of the count.
+
+Tap the colored strip on Today for the breakdown. The estimate allows three seconds per rep and one minute for setup at each station, including the first. The timer allows a minute after each warm-up and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
+
+A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 11 minutes 42 seconds including setup. Four regular 3 × 10 lifts with one-minute breaks add 18 minutes. That makes **29 minutes 42 seconds**. Shorter ramps and manual replacements update the estimate. If a hand-edited plan runs over, Today flags the extra time. Rest longer whenever you need to.
+
+## Rate, exclude or replace
+
+Tap **Rate** on Today. Thumbs up favors a lift and thumbs down makes it less frequent. Tap the selected reaction again to clear it. The current list stays still so you can finish rating. The next mix or new plan uses those ratings. When there are only enough eligible exercises to fill the plan, a thumbs-down lift may still appear.
+
+Tap an exercise name to choose **Exclude**, add a private note or replace it once. Exclusion removes it from generated plans, replacements and journal replays. To bring it back, filter for **Excluded** in Training settings → Exercise preferences and tap **Restore**. Notes are for your reference. They do not filter related movements.
+
+## Check the top weights
+
+Tap **Review weights** before a new weighted workout. Use the proposed loads, change any weight or choose a different movement. The weight on a bar includes the bar. A pair of dumbbells is labeled per hand. A single dumbbell is the total on that implement. **Apply** returns you to the plan so you can inspect each set before starting. Bodyweight workouts go straight to **Start workout**.
+
+The app uses this order for new estimates.
+
+1. **Your logged work.** Use the heaviest actual working set of the most recent session containing this lift. Warm-ups and unlogged targets never count. Missing the targets or reporting zero reps left can reduce the suggestion. After eight weeks away the default return adjustment is 10% lighter.
+2. **A familiar set.** Under **Strength profile**, add a recent comfortable weight and rep count for the lift. Enter as many familiar lifts as you like. These entries do not create journal workouts.
+3. **A close variation.** For a few pairs such as bench press and dumbbell floor press, the app can scale a known set of the other lift. It labels the source movement and caps this estimate at three times the basic trial weight. See [the explicit pairs](../HearthFit/Core/StrengthProfile.swift).
+4. **A starting estimate.** The app offers low practice weights by exercise. An optional profile can adjust these for lifting experience, age range and sex. Age and sex may both be skipped. These details never change a known working weight. The under-18 option disables first-time and related-lift estimates and automatic increases.
+
+A reviewed weight takes priority for this draft. A replay keeps compatible working weights from the session you chose. Actual history is preserved in the original units. New estimates convert between lb and kg, round down to a load available at this gym and respect its maximum. An estimate below the minimum stays blank. You can choose a weight yourself, edit the gym or swap in an available bodyweight exercise.
+
+### How adjustments work
+
+- If the prior set was short, use the smaller of 90% of that weight and the prior weight multiplied by (30 + completed reps) / (30 + target reps). This adapts the [Epley relationship described by the Royal College of Physicians](https://www.rcplondon.ac.uk/media/j1llw4ul/pr_faqs_v51_aug_2025.pdf#page=18) only in the downward direction. The app never asks for a maximum attempt.
+- Zero reps in reserve reduces the next starting point by 5% when the rep target was met. A light day reduces a standard suggestion by 25% once. Repeating a light day does not apply that reduction again.
+- A proposed increase requires two recent, complete standard sessions at the same top weight. Each working set must meet its target and show at least two extra reps or three reps in reserve. Add just one available increment, up to 10%, and ask for review. If the increment is larger, keep the old weight.
+- The [starter weights and multipliers](../HearthFit/Core/StrengthProfile.swift) and [adjustment rules](../HearthFit/Core/WeightSuggestion.swift) are product heuristics. They have not been validated as a way to predict individual lifting capacity. The [ACSM position stand](https://pubmed.ncbi.nlm.nih.gov/41843416/) supports individualized resistance training. [Research on strength estimation](https://pubmed.ncbi.nlm.nih.gov/35782675/) studied specific exercises and measurements. Neither source supplies these app coefficients. Check that you can control the load and choose a lighter option whenever needed.
+
+## Motion and privacy
+
+The setup plates slide onto the sleeves, the selected training day moves along the row, a thumb reacts to feedback and the bar and set marker follow the current load. iOS **Settings → Accessibility → Motion → Reduce Motion** switches these to immediate state changes. Labels, colors, checkmarks and numeric values carry the same information.
+
+**Today → Preview** shows the current lineup, including replacements, in workout order. Each [exercise example](../design/motion/README.md) takes four seconds and has two views. Reduce Motion starts previews paused. At accessibility text sizes, both cues stay on the screen so you can read them at your own pace. Playback speed never changes planned time or records a rep.
+
+The player uses bundled, silent movies. Watching requires no network, camera, microphone or fitness-data access. During rest the player shows the countdown from the active session. Closing it preserves the next set and any pending edit.
+
+Strength details, familiar sets, private notes and workout history are stored together in the protected local log and included in JSON exports. Clear the optional strength profile in Training settings to remove it without deleting logged sessions. Existing local v1 logs retain their exercises, weights, notes, sessions and active set. A previously saved day selects its matching method. Light and Fresh are now one-off choices.

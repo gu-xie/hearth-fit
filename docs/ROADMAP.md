@@ -1,8 +1,8 @@
 # Hearth Fit Roadmap
 
-Ordered by value over effort. Phases are sequential; items inside a phase can run in parallel when they touch different areas.
+Ordered by value over effort. Work proceeds by phase. The [current build](../README.md#in-the-first-build) covers part of Phase 1.
 
-## Phase 0: Product discovery (current)
+## Phase 0 · Product discovery
 
 - Vision, competitive analysis, capabilities, PRD, roadmap. Done as drafts.
 - Owner answered the first grilling questions: strength-first; two-way Apple Health in v1; Apple Watch deferred; three Fitbod pain points (hated exercises, split switching, heavy-lift warm-ups and loading) are v1 differentiators.
@@ -10,16 +10,18 @@ Ordered by value over effort. Phases are sequential; items inside a phase can ru
 - Remaining open questions in [PRD.md](PRD.md).
 - Turn v1 scope into tracked GitHub issues on this repo.
 
-## Phase 1: v1 iPhone core
+## Phase 1 · v1 iPhone core (in progress)
+
+[Blue Steel](../design/brand/README.md) is the selected identity. The [native iPhone project](../HearthFit.xcodeproj) now covers an offline loop from gym selection to a saved workout. Today supports pinned lifts, Mix, set diagrams and per-side weight changes. Week shows working sets by day. Muscles pairs front and back estimates with training history. Journal can reuse a session at another gym. The app restores logged sets after interruption. The list below describes the full phase, including upcoming work.
 
 Goal: the owner replaces Fitbod for daily lifting. Strength-first.
 
-**First-class differentiators in v1:** exercise preferences with optional tag or note; one-tap session split and mood switch; heavy compound warm-up ramps and loading schemes.
+The first build includes separate training rotations, duration estimates, exercise ratings, a strength profile and [offline exercise previews](../design/motion/README.md). See [how the training rules work](TRAINING.md).
 
 1. On-device data model, exercise library seed, equipment profiles with increments and maximums.
 2. Logging: set entry, set types, rest timer, Live Activity, crash safety, offline.
 3. Recovery model and body map, including imported Apple Health cardio.
-4. Deterministic generation: equipment, recovery, goal, split, duration, variability, explanations, and one-tap session split and mood switch (including Light / Recovery day).
+4. Deterministic generation from equipment, recovery, goals, training method, duration and exercise ratings. Allow day choices, one-off light sessions and clear explanations.
 5. Sticky routines, pins, locks, equipment-aware swaps, and exercise preferences (Preferred, Neutral, Deprioritize, Exclude) with an optional short tag or note.
 6. Exercise tiers, automatic heavy compound warm-up ramps, loading schemes (ramp / pyramid, top set + back-off, double progression), progression targets, plate calculator, PRs, estimated 1RM.
 7. Two-way Apple Health sync: write strength workouts, read cardio and other workouts into the log and recovery.
@@ -28,7 +30,7 @@ Goal: the owner replaces Fitbod for daily lifting. Strength-first.
 10. Private iCloud sync (CloudKit private database) for workouts, equipment profiles, routines, and preferences, with offline queue and conflict merge.
 11. First-class iPhone Duo layouts.
 
-Distribution: TestFlight.
+The first [internal TestFlight build](../Distribution/README.md) is version 0.1.0 (1).
 
 Exit: all v1 acceptance criteria in the PRD pass, and the owner logs 4 consecutive weeks in Hearth Fit.
 
@@ -65,6 +67,5 @@ Goal: optional advisory coaching without a Hearth server.
 | Paid tiers or subscriptions | Contradicts the Hearth no-subscription principle. |
 | Generated cardio, HIIT, mobility | Owner: strength-first; do not compete with cardio apps. Cardio is imported from Apple Health. |
 | Apple Watch live logging in v1 | Owner: not needed on day one. Phase 2 / future. |
-| Video demo library in v1 | Licensing and size cost; text cues first. |
 | Third-party wearable integrations beyond Apple Health | Apple Health already aggregates Apple Watch data. |
 | Language-model-driven generation | Non-deterministic, needs network, can propose impossible loads. Engine stays deterministic; models advise. |

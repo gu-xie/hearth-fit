@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Hearth Fit · Chalk</title>
+  <desc id="desc">A violet weight plate with three handholds and a flame cut through its hub.</desc>
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2=".54" y2="1">
+      <stop stop-color="#FFFEFA"/><stop offset="1" stop-color="#EDEAF7"/>
+    </linearGradient>
+    <linearGradient id="iris" x1=".28" y1="0" x2=".75" y2="1">
+      <stop stop-color="#8774EF"/><stop offset=".38" stop-color="#6852D4"/><stop offset="1" stop-color="#41298D"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#paper)" d="M0 0H1024V1024H0Z"/>
+  <circle fill="url(#iris)" cx="512" cy="512" r="373"/>
+  <g stroke="#FAF8F5" fill="none" stroke-linecap="round" stroke-width="65">
+    <path d="M362 272A283 283 0 0 1 662 272"/>
+    <path d="M362 272A283 283 0 0 1 662 272" transform="rotate(120 512 512)"/>
+    <path d="M362 272A283 283 0 0 1 662 272" transform="rotate(240 512 512)"/>
+  </g>
+  <path fill="#FAF8F5" d="M516 326C522 411 383 456 383 557 383 621 426 669 491 686 441 589 545 548 549 465 576 548 473 600 535 686 603 672 644 621 644 557 644 506 622 472 603 453 607 497 591 518 582 529 602 429 563 360 516 326Z"/>
+</svg>

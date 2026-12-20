@@ -1,0 +1,2 @@
+// A developer can set DEVELOPMENT_TEAM locally without committing their team ID.
+#include? "../Config.local.xcconfig"

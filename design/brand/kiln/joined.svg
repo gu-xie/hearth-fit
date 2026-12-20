@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="618" height="108" viewBox="-2 -4 618 108" role="img" aria-labelledby="title">
+  <title id="title">Hearth Fit · Kiln one-word study</title>
+  <g fill="currentColor" fill-rule="evenodd" transform="translate(19.5 0) skewX(-11)">
+    <g id="hearth">
+        <path transform="translate(0 0)" d="M0 8 8 0H24V39H44V0H68V92L60 100H44V60H24V100H0Z"/>
+        <path transform="translate(76 0)" d="M0 0H58V20H24V39H53V58H24V80H58V100H0Z"/>
+        <path transform="translate(137 0)" d="M0 100 19 0H55L73 100H48L46 82H26L23 100ZM28 63H44L37 17H35Z"/>
+        <path transform="translate(216 0)" d="M0 0H46Q68 0 68 22V40C68 51 63 57 55 59L70 100H44L32 63H24V100H0ZM24 20V44H37C42 44 44 41 44 36V27C44 22 42 20 37 20Z"/>
+        <path transform="translate(287 0)" d="M0 0H65V21H45V100H20V21H0Z"/>
+        <path transform="translate(358 0)" d="M0 8 8 0H24V39H44V0H68V92L60 100H44V60H24V100H0Z"/>
+    </g>
+    <g id="fit" transform="translate(-24 0)">
+        <path transform="translate(457 0)" d="M0 8 8 0H59V21H25V41H54V61H25V100H0Z"/>
+        <path transform="translate(523 0)" d="M0 0H24V100H0Z"/>
+        <path transform="translate(553 0)" d="M0 0H65V21H45V100H20V21H0Z"/>
+    </g>
+  </g>
+</svg>

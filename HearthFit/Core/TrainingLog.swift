@@ -1,0 +1,157 @@
+import Foundation
+
+struct TrainingLog: Codable, Equatable {
+    private(set) var version = 1
+    var gyms = Gym.starters
+    var selectedGymID: UUID?
+    // Keep the original v1 day key. A saved Push or Lower day already
+    // identifies the right method. Remember paused rotations independently.
+    var defaultSplit: Split = .full
+    private(set) var pausedDays: [TrainingMethod: Split]?
+    var strengthProfile: StrengthProfile?
+    var minutes = 30
+    var preferences: [Exercise: Preference] = [:]
+    // Optional so earlier v1 snapshots without notes still open.
+    private(set) var preferenceNotes: [Exercise: String]?
+    static let noteLimit = 160
+    var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
+    private(set) var active: TrainingSession?
+    private(set) var history: [TrainingSession] = []
+
+    var gym: Gym? { gyms.first { $0.id == selectedGymID } }
+    var method: TrainingMethod { defaultSplit.method ?? .fullBody }
+    var nextDay: Split { defaultSplit.method == nil ? .full : defaultSplit }
+
+    func nextDay(for selection: TrainingMethod) -> Split {
+        if selection == method { return nextDay }
+        return pausedDays?[selection] ?? selection.days[0]
+    }
+
+    mutating func chooseMethod(_ selection: TrainingMethod) {
+        let day = nextDay(for: selection)
+        var paused = pausedDays ?? [:]
+        if method.days.count > 1 { paused[method] = nextDay }
+        paused[selection] = nil
+        pausedDays = paused.isEmpty ? nil : paused
+        defaultSplit = day
+    }
+
+    mutating func setPreference(_ preference: Preference, for exercise: Exercise, note: String?) throws {
+        if let note {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.count <= Self.noteLimit else { throw TrainingError.noteTooLong }
+            var notes = preferenceNotes ?? [:]
+            notes[exercise] = trimmed.isEmpty ? nil : trimmed
+            preferenceNotes = notes.isEmpty ? nil : notes
+        }
+        preferences[exercise] = preference
+    }
+
+    mutating func saveGym(_ gym: Gym) throws {
+        guard gym.isValid else { throw TrainingError.invalidGym }
+        if let index = gyms.firstIndex(where: { $0.id == gym.id }) {
+            gyms[index] = gym
+        } else {
+            gyms.append(gym)
+        }
+        selectedGymID = gym.id
+    }
+
+    mutating func begin(_ plan: WorkoutPlan, at date: Date = .now) throws {
+        guard active == nil else { throw TrainingError.active }
+        guard plan.gym == gym else { throw TrainingError.invalidGym }
+        let planner = Planner(
+            gym: plan.gym, split: plan.split, minutes: plan.minutes,
+            preferences: preferences, recovery: [:]
+        )
+        let allowed = Set(planner.candidates)
+        guard plan.lifts.allSatisfy({ allowed.contains($0.exercise) }) else {
+            throw TrainingError.unsupported
+        }
+        active = try TrainingSession(plan: plan, startedAt: date)
+    }
+
+    mutating func record(
+        _ position: SetPosition, load: Double, reps: Int,
+        effort: Int? = nil, at date: Date = .now
+    ) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.record(position, load: load, reps: reps, effort: effort, at: date)
+    }
+
+    mutating func skipRest() { active?.skipRest() }
+
+    mutating func undo() throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.undo()
+    }
+
+    /// Ending early retains every logged set. Only a completely empty plan goes away.
+    mutating func end(at date: Date = .now) throws {
+        guard var session = active else { throw TrainingError.staleSet }
+        if !session.completed.isEmpty {
+            try session.finish(at: date)
+            history.insert(session, at: 0)
+            if session.plan.isReplay != true, session.plan.split.method == method,
+               !session.workingSets.isEmpty {
+                defaultSplit = method.after(session.plan.split)
+            }
+        }
+        active = nil
+    }
+
+    func week(at date: Date, calendar: Calendar = .current) -> [TrainingGroup: Int] {
+        TrainingWeek(log: self, at: date, calendar: calendar).totals
+    }
+
+    /// A first-pass training-volume estimate, not a physiological measurement.
+    /// Never-trained muscles have no estimate. Each working set decays over 48h.
+    func recovery(at date: Date) -> [Muscle: Int] {
+        var fatigue: [Muscle: Double] = [:]
+        for session in history + [active].compactMap({ $0 }) {
+            for set in session.workingSets where set.loggedAt <= date {
+                let age = date.timeIntervalSince(set.loggedAt)
+                let points = Double(10 - (set.repsInReserve ?? 2))
+                fatigue[set.exercise.muscle, default: 0] += points * max(0, 1 - age / (48 * 3600))
+            }
+        }
+        return fatigue.mapValues { Int(max(0, 100 - $0).rounded()) }
+    }
+
+    var isValid: Bool {
+        version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
+            && (strengthProfile?.isValid ?? true)
+            && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
+            && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
+            && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
+            && TrainingGroup.allCases.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
+            && [20, 30, 45, 60].contains(minutes)
+            && history.allSatisfy { $0.finishedAt != nil && $0.isValid }
+            && active?.finishedAt == nil && (active?.isValid ?? true)
+    }
+}
+
+extension TrainingSession {
+    var isValid: Bool {
+        guard plan.gym.isValid, !plan.lifts.isEmpty, completed.count <= plan.totalSets else { return false }
+        var index = 0
+        for lift in plan.lifts {
+            guard !lift.sets.isEmpty, plan.gym.supports(lift.exercise) else { return false }
+            let range = plan.gym.range(for: lift.exercise)
+            func valid(_ set: SetTarget) -> Bool {
+                (1...999).contains(set.reps) && (range?.contains(set.load) ?? (set.load == 0))
+            }
+            for target in lift.sets {
+                guard valid(target) else { return false }
+                if index < completed.count {
+                    let set = completed[index]
+                    guard set.exercise == lift.exercise, set.actual.isWarmup == target.isWarmup,
+                          valid(set.actual), (0...4).contains(set.repsInReserve ?? 0)
+                    else { return false }
+                }
+                index += 1
+            }
+        }
+        return true
+    }
+}

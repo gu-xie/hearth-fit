@@ -1,0 +1,25 @@
+"""Keep the original five Blender scene names separate from Swift's exercise IDs."""
+
+from pathlib import Path
+
+DESTINATION = Path(__file__).resolve().parents[2] / "HearthFit" / "Motion"
+POSE_IDS = {
+    "bench": "benchPress",
+    "row": "dumbbellRow",
+    "squat": "gobletSquat",
+    "press": "shoulderPress",
+    "curl": "curl",
+    "bodySquat": "squat",
+}
+
+
+def exercise_id(pose):
+    return POSE_IDS.get(pose, pose)
+
+
+def basename(pose):
+    return "demo-" + exercise_id(pose)
+
+
+def default_cover(pose):
+    return {"bench": 15, "row": 30, "squat": 36, "press": 25, "curl": 32}.get(pose, 32)

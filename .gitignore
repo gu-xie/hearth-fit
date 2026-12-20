@@ -7,10 +7,15 @@ xcuserdata/
 *.moved-aside
 *.hmap
 *.ipa
+*.xcarchive/
 *.dSYM.zip
 *.dSYM
 .swiftpm/
 .build/
+
+# Brand and motion tool caches
+__pycache__/
+.ruff_cache/
 
 # Local databases & app data
 *.db
@@ -25,6 +30,7 @@ xcuserdata/
 *.pem
 *.key
 *.p12
+*.p8
 *.mobileprovision
 Config.local.xcconfig
 

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Hearth Fit · Blue Steel</title>
+  <desc id="desc">A folded blue flame rises between the steel plates of a loaded barbell.</desc>
+  <defs>
+    <radialGradient id="iron" cx=".48" cy=".31" r=".79">
+      <stop stop-color="#263247"/><stop offset=".52" stop-color="#151D2B"/><stop offset="1" stop-color="#080D16"/>
+    </radialGradient>
+    <radialGradient id="light">
+      <stop stop-color="#1BABFF" stop-opacity=".55"/><stop offset=".54" stop-color="#0C6FFE" stop-opacity=".19"/><stop offset="1" stop-color="#1743D9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shade">
+      <stop stop-color="#030713"/><stop offset=".55" stop-color="#030713" stop-opacity=".62"/><stop offset="1" stop-color="#030713" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bar" x2="0" y2="1">
+      <stop stop-color="#9EB2CA"/><stop offset=".09" stop-color="#5F718C"/><stop offset=".31" stop-color="#384559"/><stop offset=".72" stop-color="#222C3D"/><stop offset=".96" stop-color="#36465F"/><stop offset="1" stop-color="#44546B"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2=".84" y2="1">
+      <stop stop-color="#A8BBD1"/><stop offset=".24" stop-color="#616F88"/><stop offset=".57" stop-color="#455570"/><stop offset=".98" stop-color="#202C44"/>
+    </linearGradient>
+    <linearGradient id="outer" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#7E8DA8"/><stop offset=".43" stop-color="#44536A"/><stop offset="1" stop-color="#202D43"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".22" y1="0" x2=".95" y2=".93">
+      <stop stop-color="#D0E5FF"/><stop offset=".32" stop-color="#69809E"/><stop offset="1" stop-color="#32415D"/>
+    </linearGradient>
+    <linearGradient id="side" x2="0" y2="1">
+      <stop stop-color="#405573"/><stop offset=".38" stop-color="#23334D"/><stop offset="1" stop-color="#0C1423"/>
+    </linearGradient>
+    <linearGradient id="reflection" x1=".94" y1=".35" x2=".16" y2=".5">
+      <stop stop-color="#43BDFF" stop-opacity=".59"/><stop offset="1" stop-color="#3584FF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="back" x1="0" y1=".34" x2=".92" y2=".9">
+      <stop stop-color="#032270"/><stop offset=".32" stop-color="#1041CB"/><stop offset=".53" stop-color="#0972F9"/><stop offset=".85" stop-color="#0644D8"/><stop offset="1" stop-color="#042580"/>
+    </linearGradient>
+    <linearGradient id="tip" x1=".27" y1=".8" x2=".78" y2=".12">
+      <stop stop-color="#0C62FA"/><stop offset=".28" stop-color="#08B5FF"/><stop offset=".53" stop-color="#9AF8FF"/><stop offset=".74" stop-color="#4CDEFF"/><stop offset="1" stop-color="#1180FF"/>
+    </linearGradient>
+    <linearGradient id="tail" x1=".71" y1=".12" x2=".19" y2=".98">
+      <stop stop-color="#087AFF"/><stop offset=".22" stop-color="#2ED1FF"/><stop offset=".35" stop-color="#92F6FF"/><stop offset=".51" stop-color="#1AB8FF"/><stop offset=".75" stop-color="#0662FE"/><stop offset="1" stop-color="#12379D"/>
+    </linearGradient>
+    <linearGradient id="seam" x1=".85" y1=".08" x2=".24" y2=".93">
+      <stop stop-color="#A2F7FF"/><stop offset=".38" stop-color="#E3FFFF"/><stop offset=".76" stop-color="#53C9FF"/><stop offset="1" stop-color="#385EFF"/>
+    </linearGradient>
+    <g id="plates">
+      <!-- Outer change plate and chamfered inner plate. -->
+      <path fill="#080F1D" d="M151 434 179 403H222V738H178L151 709Z"/>
+      <path fill="url(#outer)" d="M151 434 179 403H207V730H178L151 704Z"/>
+      <path fill="url(#edge)" d="M151 434 179 403H207V432Z"/>
+      <path fill="#202B3F" d="M151 704 207 695V730H178Z"/>
+      <path fill="url(#side)" d="M207 403 233 421V711L207 730Z"/>
+      <path fill="url(#face)" d="M225 366 270 314H318V804H270L225 754Z"/>
+      <path fill="url(#edge)" d="M225 366 270 314H318V359Z"/>
+      <path fill="url(#side)" d="M318 314 360 353V764L318 804Z"/>
+      <path fill="url(#reflection)" d="M318 314 360 353V764L318 804Z"/>
+      <path fill="#1E2B43" d="M225 754 318 725V804H270Z"/>
+      <path fill="#92ACD2" fill-opacity=".38" d="M225 366 231 366 227 753 225 754Z"/>
+      <path fill="#D6EDFF" fill-opacity=".5" d="M315 314H318V804L314 731Z"/>
+      <path fill="#92BEFF" fill-opacity=".37" d="M358 352 360 353V764L357 765Z"/>
+      <path fill="#C6E3FF" fill-opacity=".54" d="M225 366 318 357V361Z"/>
+    </g>
+  </defs>
+  <g id="background">
+    <path fill="url(#iron)" d="M0 0H1024V1024H0Z"/>
+    <ellipse cx="512" cy="419" rx="349" ry="441" fill="url(#light)"/>
+    <ellipse cx="512" cy="663" rx="483" ry="325" fill="url(#shade)"/>
+  </g>
+  <g id="barbell">
+    <rect x="92" y="513" width="840" height="107" rx="18" fill="url(#bar)"/>
+    <path fill="#0A0F1A" fill-opacity=".26" d="M124 513H167V620H124ZM857 513H900V620H857Z"/>
+    <use xlink:href="#plates"/><use xlink:href="#plates" transform="translate(1024 0) scale(-1 1)"/>
+  </g>
+  <g id="flame">
+    <ellipse cx="511" cy="517" rx="226" ry="400" fill="url(#light)" opacity=".88"/>
+    <path fill="url(#back)" d="M532 261C519 339 603 354 618 430 640 541 521 606 498 672 463 771 504 850 525 905 469 834 385 754 414 639 426 590 477 558 489 525 499 488 408 464 404 379 401 324 462 286 532 261Z"/>
+    <path fill="url(#tip)" d="M511 96C598 176 582 254 508 321 446 378 430 429 477 482 368 410 385 315 452 256 503 211 543 169 511 96Z"/>
+    <path fill="url(#seam)" d="M511 96C551 172 512 209 456 261 395 317 379 408 477 482 368 410 385 315 452 256 503 211 543 169 511 96Z"/>
+    <path fill="url(#seam)" d="M548 153C591 229 548 276 502 319 444 374 429 430 477 482 430 429 446 378 508 321 556 277 598 224 548 153Z"/>
+    <path fill="url(#tail)" d="M559 354C662 445 655 532 553 630 462 718 478 802 525 905 390 744 366 624 468 530 549 456 605 417 559 354Z"/>
+    <path fill="url(#seam)" d="M559 354C616 418 553 463 474 536 374 627 395 745 525 905 390 744 366 624 468 530 549 456 605 417 559 354Z"/>
+    <path fill="url(#seam)" d="M608 409C665 500 607 573 549 626 458 715 476 801 525 905 478 802 462 718 553 630 608 578 669 502 608 409Z"/>
+  </g>
+</svg>

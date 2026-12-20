@@ -39,16 +39,16 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | --- | --- | --- |
 | On-demand generation | Build today's workout from active equipment profile, recovery, goal, split, duration, and history. | v1 |
 | Goals | Strength, hypertrophy, general fitness. Rep ranges, rest, and exercise choice follow the goal. | v1 |
-| Splits | Full Body, Upper/Lower, Push/Pull/Legs, Fresh Muscle Groups. Default split lives in the long-term plan. | v1 |
-| **One-tap session split and mood switch (Differentiator)** | On the workout generator screen, switch today's session between Push, Pull, Legs (PPL), Upper, Lower, Full Body, Fresh Muscle Groups, or Light / Recovery day. Applies to today only. Does not change the long-term default split, equipment profile, preferences, or recovery history. Next session returns to the plan unless changed again. | v1 |
+| Training split | Choose Full body, Push / Pull / Legs or Upper / Lower. Keep a separate next day for each method and resume it when switching back. | v1 |
+| **Day and one-off choices** | Today shows only days in the selected method. Pick a day directly. Saving working sets advances the rotation from the day performed. Fresh muscles, Light day and journal replays leave the next day alone. | v1 |
 | Light / Recovery day | Lower volume and intensity: fewer working sets, higher target RIR, no heavy top sets, optional mobility. Still respects equipment and exclusions. | v1 |
-| Duration | Target minutes; sets and exercise count scale to fit, including warm-up and rest estimates. | v1 |
+| Duration | Allow for work, warm-ups, rest and changes. About 5–6 lifts in 30 minutes and 8 in 45 minutes, usually 3 work sets each. Explain the estimate on tap. | v1 |
 | Regenerate | New workout with one tap. Per-exercise reroll keeps the rest. | v1 |
 | Variability control | Consistent, Balanced, Variable. Controls how many exercises repeat from recent sessions. | v1 |
 | Sticky routines | Save any generated or completed workout as a named routine. Load it with: as saved; keep sets and reps, update weights; regenerate sets, reps, and weights. Unlike Fitbod, the weight-update mode keeps varied rep schemes. | v1 |
 | Sticky exercises | Pin an exercise so it appears in every generated workout that targets its muscles and fits the equipment. | v1 |
 | Lock in place | Lock an exercise in the current generated workout so regenerate keeps it. | v1 |
-| **Exercise preferences with reasons (Differentiator)** | One tap on any exercise (in a workout, swap list, or library) sets Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend. Preferred appears more often and is favored for sticky slots; Deprioritize appears less often; Exclude never appears. | v1 |
+| **Exercise preferences with reasons** | Rate in place with thumbs up or down. Tap a selected thumb again for neutral. Keep Exclude separate so avoiding a movement completely takes a deliberate choice. | v1 |
 | Preference tag or note | Optional short tag or free-text note on a preference (for example injury, setup, dislike). Informational only in v1. | v1 |
 | Injury-pattern filtering | Warn about or filter exercises that share a movement pattern or joint with an exercise avoided for injury. Deferred by the owner: maybe later, or handled through plain exercise preferences. | P2 (Future) |
 | Preference manager | One screen lists every preference with its level and tag or note; change or clear any of them. Stored on device and in private iCloud. | v1 |
@@ -65,7 +65,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | --- | --- | --- |
 | Set types | Warm-up, working, drop set, failure, AMRAP. | v1 |
 | RIR / RPE | Optional effort per set or per exercise, RIR 0 to 4+ or RPE 6 to 10. Prompt can be turned off. | v1 |
-| Weight and rep targets | Next target from last performance, estimated 1RM, goal rep range, and logged effort. Rounded to the profile's increments and capped at its maximum. | v1 |
+| Weight and rep targets | Prefer actual working sets, reps and effort. Then use a familiar set, a paired variation or an optional profile estimate. Round down to the gym’s increments, flag below-minimum estimates, and require review. See [training logic](TRAINING.md). | v1 |
 | Increment-aware progression | When the next weight jump is too large, add reps first (RP approach). | v1 |
 | Rep ranges | Target range per exercise; double progression within the range. | v1 |
 | Previous values inline | Last session's weight, reps, and effort shown on each set row. | v1 |
@@ -94,7 +94,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Exercise library | Built-in library with muscles, equipment, movement pattern, text cues. Size target in PRD. License of any third-party dataset must be checked before use. | v1 |
 | Custom exercises | User-defined, with muscles and equipment. | v1 |
 | Exercise history | Per-exercise log, charts, PRs. | v1 |
-| Illustrations or video demos | Form media. Depends on licensing. | P2 or later |
+| Exercise demonstrations | Play the complete routine or loop one lift. All 46 built-in movements have two offline angles, timed cues and a motion path. Supports scrubbing and half speed. | v1 |
 | Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
 | iPhone Duo layouts | First-class layouts for iPhone Duo, including open, closed, and fold postures. Owner requirement. | v1 |
@@ -127,55 +127,53 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Workout history and calendar | Past workouts by date. | v1 |
 | Consistency | Workouts per week, streak. | v1 |
 | Muscle balance | Push vs pull, upper vs lower distribution. | P2 |
-| Body metrics | Weight, body fat, BMI from Apple Health or manual entry, shown under Body › Results › Body Composition. Moved into v1 with the Body tab. | v1 |
+| Body metrics | Weight, body fat and BMI from Apple Health or manual entry in Muscles › Body composition. | v1 |
 | HealthKit write | Completed strength workouts with duration and energy to Apple Health. Two-way sync is in v1 per the owner. | v1 |
 | HealthKit read: workouts | Cardio and other workouts from Apple Health, including those recorded by Apple Watch or other apps, imported into the training log and recovery model. Duplicates of Hearth Fit's own workouts are ignored. | v1 |
 | HealthKit read: body and readiness | Body metrics (v1, see Body metrics). Sleep, HRV, resting heart rate for readiness (P2). | v1 / P2 |
 | Imported activity mapping | Map each Apple Health activity type to muscles and a fatigue weight (running: legs high; cycling: legs medium; swimming: upper and full body). Editable. | v1 |
 
-## 8. Information Architecture and Screen Patterns (v1)
+## 8. The training journal
 
-Anonymized product patterns drawn from a review of a leading strength app's current iOS screens. Only the patterns are recorded here; no screenshots, personal data, or user numbers.
+The [Blue Steel guide](../design/brand/README.md) defines typography, color and the shape of a set. One small diagram follows a lift from the plan through logging and into history. A lifter can see the next change in load without opening a new screen. The tables describe v1 scope. The [current build](../README.md) covers the first working subset.
 
-### 8.1 Four-tab structure
+### 8.1 Navigation
 
-Bottom tab bar on standard iPhone; side rail on iPhone Duo. Four tabs:
+Use native tabs and keep their order across iPhone sizes. Use a second column on an open Duo when the controls fit, then return to reading order when it closes or text size increases. Preserve session, edits, selected tab and rest time.
 
-| Tab | Contents | Phase |
+| Tab | Main interaction | Further detail |
 | --- | --- | --- |
-| **Workout** (today's plan) | Split title with a one-tap **Switch** button (the session split and mood switch). Quick-pick pills on the workout card for **Duration** and **Gym / Equipment Profile**. Inline **"Why this workout"** card. Exercise list with superset grouping labeled "Superset · N Rounds". Sticky **Start Workout** button. | v1 |
-| **Body** | Segmented control: **Results** and **Recovery**. | v1 |
-| Body › Recovery | Days since last workout, count of fresh muscle groups, rotatable front and back muscle recovery heatmap, manual recovery edit. | v1 |
-| Body › Results | **Overall Strength** score (0 to 100) on a segmented bar, with per-region scores for Push, Pull, and Legs and trend indicators. **Benchmark Lifts** carousel: estimated 1RM per benchmark lift with a trend line. **Body Composition** read from Apple Health (weight, body fat, BMI where available). | v1 |
-| **Targets** (weekly set targets) | Current week date range. Completion shape showing percent of weekly targets complete, with segments color-coded by Push, Pull, and Legs. Per-group rows: completed vs target sets, remaining sets ("N to go"), completion check. Tap a group for its muscles. | v1 |
-| **Log** (calendar and past workouts) | Lifetime workout count, weekly goal (days done / days planned), current streak. Expandable weekly or monthly calendar showing workout minutes per day. **Past Workouts** timeline. | v1 |
-| Log › Past Workouts timeline | Hearth Fit strength workouts and Apple Health imported cardio or other workouts in one time-ordered list. Each entry shows duration, exercises or activity type, total volume for strength, active calories where available, and a small diagram of targeted muscles. Add a past workout manually. | v1 |
+| **Today** | Pick a method, then a day within it. Choose the gym and minutes. Rate and pin lifts and mix the remaining slots. | Preview warm-ups and work sets in lifting order. Keep Review weights, Start workout or Log set above the tabs. |
+| **Week** | Tap a day to see its lifts. View or change the upcoming rotation. Page back through weeks. | Show weekly targets, group totals, remaining sets, completed goals and muscle detail. |
+| **Muscles** | Compare front and back simultaneously. Select a muscle by name to see its training history or available exercises. | Time since last work, estimated recovery, manual adjustment, number of fresh groups, overall and regional strength trends, benchmark lifts and body composition. |
+| **Journal** | Search by lift, gym or split. Small bars summarize the sets in order, with gaps between lifts. Reopen a workout to inspect its loads, reps and effort. | Lifetime totals, weekly frequency, streak and calendar with daily minutes. Combine strength and imported activities by date with their source, duration, muscles, volume and available energy data. Allow manual entries. |
 
-### 8.2 Rationale cards (deterministic in v1)
+### 8.2 Explanations and reuse
 
 | Capability | Detail | Phase |
 | --- | --- | --- |
-| "Why this workout" | On the Workout tab. Built from templates filled with engine facts: which muscles are freshest, the chosen split, and why key lifts were chosen (preference level, pinned, equipment, recovery). No language model in v1. | v1 |
-| "Why this progression" | On the exercise sheet. Compares today's sets, reps, and load with the prior session and states the rule applied (for example double progression, added reps, ramp scheme). | v1 |
-| Rationale feedback | Thumbs up / thumbs down on each rationale card. Stored on device. Used to review wording quality; does not change generation in v1. | v1 |
+| Why these lifts | Put a short reason near the plan. Use deterministic templates filled with split, recovery, pinned lifts, preferences and available equipment. | v1 |
+| Why this weight | Explain the change in reps, sets or weight from the previous session and the rule that produced it. Collect optional feedback on clarity locally. | v1 |
+| Use again | Build an editable draft from the lifts actually performed. Omit excluded or unsupported lifts and list them. Carry over a working weight only if its unit, range and increment fit the current profile. Keep defaults and history intact. | v1 |
 
-### 8.3 Exercise sheet
+### 8.3 Sets and exercise details
 
 | Capability | Detail | Phase |
 | --- | --- | --- |
-| Quick-action pill bar | Under the exercise title: **Rest Timer** (shows and edits rest), **History**, **Replace** (equipment-aware swap), **More**. | v1 |
-| Preferences in More | **More** holds Preferred / Favorite, Neutral, Deprioritize, Exclude / Never Recommend, with optional tag or note, plus lock and notes. | v1 |
-| How-to | Text cues for the exercise. | v1 |
-| **Added Weight** | Bodyweight movements (for example pull-ups, dips) log added weight separately from bodyweight. 0 means bodyweight only. Estimated 1RM, volume, and progression for these movements account for added weight; how bodyweight is counted is documented in the formula. | v1 |
-| Assisted movements | Assisted pull-up or dip machines log assistance as a negative or separate assistance value. | P2 |
+| Set diagram | One cut-corner bar per weighted set in lifting order. Height follows load. Pair it with numbers, rep counts, selected and logged indicators. Tapping inspects without advancing. Offer a text layout at larger sizes. | v1 |
+| Bar changes | Show half the difference from the last logged bar weight on this exercise or from the empty bar on its first set. Give a direction and unit. The drawing is symbolic until the exact plate inventory is known. | v1 |
+| Quick changes | Increase or decrease by one equipment increment or one rep. Match the same working set from the last session when it fits the current gym and chosen ceiling. Offer direct entry, effort, rest adjustment and undo. Keep the rest timer and the log action together. | v1 |
+| Lift detail | Show guidance, history, a compatible replacement, pin, preference and optional note. Choose Preferred, Neutral, Less often or Exclude directly. | v1 |
+| Added weight | Track weight added to bodyweight separately. Zero means bodyweight only. Document the contribution of bodyweight to estimated 1RM, volume and progression. | v1 |
+| Assisted movements | Track assistance on pull-up or dip machines as a separate value. | P2 |
 
 ### 8.4 Weekly set targets
 
 | Capability | Detail | Phase |
 | --- | --- | --- |
-| Target calculation | Weekly set target per group (Push, Pull, Legs) from workouts per week, duration, goal, and split. Working sets only; warm-up sets excluded. Secondary muscles count partially, consistent with recovery weighting. | v1 |
-| Progress | Completed sets vs target, percent complete, remaining sets. Week start day follows settings. | v1 |
-| Targets adapt to session switch | A session split switch changes today's workout but not the weekly targets. | v1 |
+| Goals | Editable targets for Push, Pull and Legs. Suggest defaults from frequency, duration, goal and split. A temporary split change leaves the goals intact. | v1 |
+| Counts | Credit working sets on the local day they are logged, including during active workouts. Exclude warm-ups. Keep any secondary-muscle weighting consistent with recovery. | v1 |
+| Progress | Follow the local start of week. Cap each group’s contribution to the overall percentage at its own goal. Show full counts for each group and remaining sets. | v1 |
 
 ### 8.5 Later
 

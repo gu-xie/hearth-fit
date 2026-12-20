@@ -1,0 +1,339 @@
+import XCTest
+
+@MainActor
+final class WorkoutUITests: XCTestCase {
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        return app
+    }
+
+    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 6), "Missing \(element)", file: file, line: line)
+        element.tap()
+    }
+
+    private func capture(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    private func method(_ id: String, in app: XCUIApplication) {
+        tap(app.buttons["trainingMethod"])
+        tap(app.buttons["method.\(id)"])
+    }
+
+    private func weight(_ amount: String, for lift: String, in app: XCUIApplication) {
+        let clear = app.buttons["clearWeight.\(lift)"]
+        let field = app.textFields["weight.\(lift)"]
+        if !clear.exists && !field.exists { app.swipeUp() }
+        if clear.exists { tap(clear) } else { tap(field) }
+        field.typeText(amount)
+        if app.keyboards.firstMatch.exists {
+            tap(app.buttons["doneEditingWeights"])
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        }
+    }
+
+    func testLogAndResume() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["setup.Bodyweight"].waitForExistence(timeout: 10))
+        capture("Welcome")
+        tap(app.buttons["setup.Bodyweight"])
+        method("pushPullLegs", in: app)
+        tap(app.buttons["duration"])
+        tap(app.buttons["20 min"])
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        capture("Plan")
+        tap(app.buttons["start"])
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "1 of 12 sets")
+        XCTAssertTrue(app.buttons["skipRest"].exists)
+        capture("Rest")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["sessionProgress"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "1 of 12 sets")
+        tap(app.buttons["skipRest"])
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        XCTAssertTrue(app.buttons["split.Pull"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        tap(app.buttons["Muscles"])
+        XCTAssertTrue(app.staticTexts["Estimated recovery"].waitForExistence(timeout: 5))
+        capture("Muscles")
+        tap(app.buttons["Week"])
+        XCTAssertTrue(app.staticTexts["1 of 36 sets"].waitForExistence(timeout: 5))
+        capture("Week")
+        tap(app.buttons["Journal"])
+        XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 5))
+        capture("Journal")
+        tap(app.buttons["history.0"])
+        tap(app.buttons["useAgain"])
+        XCTAssertTrue(app.buttons["returnToPlan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Push · From journal"].exists)
+        XCTAssertTrue(app.buttons["start"].isHittable)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'")).count, 1)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["split.Pull"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+    }
+
+    func testSearchJournalAndMatchAnEditedSet() {
+        let app = launch()
+        tap(app.buttons["setup.Bodyweight"])
+        method("pushPullLegs", in: app)
+        tap(app.buttons["start"])
+        tap(app.buttons["increase.reps"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "11 reps")
+        tap(app.buttons["logSet"])
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        tap(app.buttons["Journal"])
+        tap(app.buttons["Search journal"])
+        let field = app.textFields["journalSearch"]
+        tap(field)
+        field.typeText("push")
+        XCTAssertTrue(app.buttons["history.0"].exists)
+        field.typeText("zzz")
+        XCTAssertFalse(app.buttons["history.0"].exists)
+        tap(app.buttons["Close search"])
+        tap(app.buttons["history.0"])
+        tap(app.buttons["useAgain"])
+        tap(app.buttons["start"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "10 reps")
+        capture("Match")
+        tap(app.buttons["matchPrevious"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "11 reps")
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 3 sets")
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "10 reps")
+        XCTAssertFalse(app.buttons["matchPrevious"].exists)
+        tap(app.buttons["Journal"])
+        tap(app.buttons["history.0"])
+        XCTAssertFalse(app.buttons["useAgain"].isEnabled)
+    }
+
+    func testHoldMixAndRelease() {
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        let pin = app.buttons["hold.benchPress"]
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'"))
+        let before = rows.allElementsBoundByIndex.map(\.identifier)
+        tap(pin)
+        tap(app.buttons["shuffle"])
+        XCTAssertTrue(pin.label.hasPrefix("Release"))
+        let after = rows.allElementsBoundByIndex.map(\.identifier)
+        XCTAssertEqual(before.first, after.first)
+        XCTAssertNotEqual(before, after)
+        capture("Held")
+        tap(pin)
+        XCTAssertTrue(pin.label.hasPrefix("Hold"))
+    }
+
+    func testChooseWeightsAndLogTheRamp() {
+        #if compiler(>=6.4) && targetEnvironment(simulator)
+        let hinge = XCUIDevice.shared.hinge
+        let original = hinge?.angle
+        defer { if let original { hinge?.angle = original } }
+        hinge?.angle = 0
+        #endif
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        capture("InitialDraft")
+        method("pushPullLegs", in: app)
+        tap(app.buttons["duration"])
+        tap(app.buttons["20 min"])
+        tap(app.buttons["start"])
+        weight("185", for: "benchPress", in: app)
+        weight("25", for: "shoulderPress", in: app)
+        let apply = app.buttons["reviewWeights"]
+        XCTAssertTrue(apply.wait(for: \.isEnabled, toEqual: true, timeout: 6))
+        XCTAssertTrue(apply.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        tap(apply)
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["start"].label, "Start workout")
+        capture("BarbellPlan")
+        tap(app.buttons["start"])
+        XCTAssertTrue(app.buttons["editSet"].waitForExistence(timeout: 5))
+        capture("Warmup")
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Start with the empty bar")
+        tap(app.buttons["increase.weight"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 2.5 lb per side")
+        tap(app.buttons["decrease.weight"])
+        tap(app.buttons["plate.4"])
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 10 sets")
+        let steps = ["70 lb × 6", "105 lb × 4", "140 lb × 2", "175 lb × 5"]
+        for (index, value) in steps.enumerated() {
+            tap(app.buttons["logSet"])
+            tap(app.buttons["skipRest"])
+            XCTAssertEqual(app.buttons["logSet"].value as? String, value)
+            if index < 3 { capture("Warmup\(index + 2)") }
+        }
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "4 of 10 sets")
+        capture("WorkingSet")
+        tap(app.buttons["editSet"])
+        tap(app.buttons["logEditedSet"])
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "5 of 10 sets")
+        capture("WorkingRest")
+        #if compiler(>=6.4) && targetEnvironment(simulator)
+        if let hinge {
+            for (angle, name) in [(CGFloat.pi, "BenchOpen"), (0, "BenchClosed")] {
+                hinge.angle = angle
+                // Wait for the display transition and check the layout itself.
+                // The old controls can still be hittable while the hinge moves.
+                XCTAssertTrue(app.windows.firstMatch.wait(for: \.wideLayout, toEqual: angle == .pi, timeout: 8))
+                let firstPlate = app.buttons["plate.0"]
+                XCTAssertTrue(firstPlate.waitForExistence(timeout: 8))
+                let sideBySide = firstPlate.frame.minX > app.buttons["increase.reps"].frame.maxX
+                XCTAssertEqual(sideBySide, angle == .pi)
+                XCTAssertTrue(app.buttons["logSet"].isHittable)
+                XCTAssertEqual(app.buttons["logSet"].value as? String, "180 lb × 4")
+                XCTAssertEqual(app.staticTexts["sessionProgress"].label, "5 of 10 sets")
+                XCTAssertTrue(app.buttons["skipRest"].exists)
+                capture(name)
+            }
+        }
+        #endif
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 2.5 lb per side")
+        tap(app.buttons["decrease.weight"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Keep the same weight")
+        tap(app.buttons["decrease.weight"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Remove 2.5 lb per side")
+        tap(app.buttons["Undo last set"])
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "4 of 10 sets")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "175 lb × 5")
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "180 lb × 4")
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "185 lb × 3")
+        capture("TopSet")
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "25 lb × 10")
+        XCTAssertFalse(app.staticTexts["barChange"].exists)
+    }
+
+    func testFinishLightDayAndKeepExclusion() {
+        let app = launch()
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["exercise.pushUp"])
+        tap(app.buttons["preference.Exclude"])
+        XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
+        tap(app.buttons["sessionMode"])
+        tap(app.buttons["Light day"])
+        tap(app.buttons["start"])
+        for _ in 0..<8 { tap(app.buttons["logSet"]) }
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "8 of 8 sets")
+        let reaction = app.buttons["rate.pikePushUp.Preferred"]
+        tap(reaction)
+        XCTAssertTrue(reaction.isSelected)
+        capture("FinishRatings")
+        tap(app.buttons["finish"])
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["trainingMethod"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.buttons["trainingMethod"].value as? String, "Full body")
+        XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
+        tap(app.buttons["shuffle"])
+        XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
+        tap(app.buttons["Week"])
+        XCTAssertTrue(app.staticTexts["8 of 36 sets"].waitForExistence(timeout: 5))
+        tap(app.buttons["Journal"])
+        XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 5))
+    }
+
+    func testPreferenceNoteAndRestoringAnExcludedExercise() {
+        let app = launch()
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["exercise.pushUp"])
+        let note = app.descendants(matching: .any)["preferenceNote"].firstMatch
+        tap(note)
+        note.typeText("Use a bench instead")
+        tap(app.buttons["preference.Exclude"])
+        XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
+        app.terminate()
+        app.launch()
+        tap(app.buttons["settings"])
+        tap(app.buttons["Exercise preferences"])
+        tap(app.buttons["filterRatings"])
+        tap(app.buttons["Excluded"])
+        tap(app.buttons["preferenceEditor.pushUp"])
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertEqual(note.value as? String, "Use a bench instead")
+        tap(app.buttons["preference.Preferred"])
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["exercise.pushUp"].waitForExistence(timeout: 5))
+    }
+
+    func testCreateMetricGymAndSwitchToBodyweight() {
+        let app = launch()
+        tap(app.buttons["setup.Full gym"])
+        XCTAssertTrue(app.buttons["exercise.benchPress"].exists)
+        tap(app.buttons["settings"])
+        tap(app.buttons["Add gym"])
+        let name = app.textFields["Gym name"]
+        tap(name)
+        name.typeText("Hotel")
+        tap(app.buttons["kg"])
+        let equipment = app.switches["Dumbbells"]
+        let toggle = equipment.switches.firstMatch
+        tap(toggle.exists ? toggle : equipment)
+        XCTAssertEqual(equipment.value as? String, "1")
+        tap(app.buttons["saveGym"])
+        tap(app.buttons["Done"])
+        XCTAssertTrue(app.buttons["exercise.floorPress"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["exercise.benchPress"].exists)
+        tap(app.buttons["start"])
+        XCTAssertTrue(app.staticTexts["2.5–25 kg in 2.5 kg steps"].firstMatch.waitForExistence(timeout: 5))
+        tap(app.buttons["Cancel"])
+        tap(app.buttons["gym"])
+        tap(app.buttons["Bodyweight"])
+        XCTAssertTrue(app.buttons["exercise.pushUp"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["exercise.floorPress"].exists)
+    }
+
+    #if compiler(>=6.4) && targetEnvironment(simulator)
+    func testDuoKeepsTheActiveSetAcrossDisplays() throws {
+        guard let hinge = XCUIDevice.shared.hinge else { throw XCTSkip("Requires iPhone Duo") }
+        let original = hinge.angle
+        defer { hinge.angle = original }
+        hinge.angle = 0
+        let app = launch()
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["start"])
+        tap(app.buttons["logSet"])
+        tap(app.buttons["increase.reps"])
+        let progress = app.staticTexts["sessionProgress"]
+        XCTAssertEqual(progress.label, "1 of 18 sets")
+        let folded = app.windows.firstMatch.frame.size
+        for (angle, name) in [(CGFloat.pi, "Open"), (.pi / 2, "PartlyOpen"), (0, "Closed")] {
+            hinge.angle = angle
+            if angle == .pi || angle == 0 {
+                XCTAssertTrue(app.windows.firstMatch.wait(for: \.wideLayout, toEqual: angle == .pi, timeout: 8))
+            }
+            XCTAssertTrue(progress.waitForExistence(timeout: 8))
+            XCTAssertEqual(progress.label, "1 of 18 sets")
+            if angle == .pi { XCTAssertNotEqual(app.windows.firstMatch.frame.size, folded) }
+            XCTAssertTrue(app.buttons["logSet"].isHittable)
+            XCTAssertEqual(app.buttons["logSet"].value as? String, "11 reps")
+            capture(name)
+            tap(app.buttons["Week"])
+            XCTAssertTrue(app.staticTexts["1 of 36 sets"].waitForExistence(timeout: 5))
+            tap(app.buttons["Today"])
+        }
+        tap(app.buttons["logSet"])
+        XCTAssertEqual(progress.label, "2 of 18 sets")
+    }
+    #endif
+}
+
+private extension XCUIElement {
+    var wideLayout: Bool { frame.width >= 720 }
+}
