@@ -8,6 +8,8 @@ struct ActiveWorkoutView: View {
     @State private var confirmEnd = false
     @State private var editing = false
     @State private var preview: MovementRoutine?
+    @State private var previewPlayback: MovementPlaybackState?
+    @State private var pendingPlayback: MovementPlaybackState?
     @State private var adjustment: Adjustment?
 
     private struct Adjustment {
@@ -21,8 +23,19 @@ struct ActiveWorkoutView: View {
     }
 
     var body: some View {
-        TrainingPage(spacing: 12) { columns in
-            controls
+        ScrollViewReader { scroll in
+            workout
+                .onChange(of: session.next?.lift) { _, _ in
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                        scroll.scrollTo("activeTop", anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private var workout: some View {
+        TrainingPage(spacing: 10) { columns in
+            controls.id("activeTop")
             progress
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
@@ -38,31 +51,26 @@ struct ActiveWorkoutView: View {
                                     .font(.footnote).foregroundStyle(Brand.secondary)
                             }
                             Spacer(minLength: 0)
-                            Button {
-                                let plan = session.plan
-                                preview = MovementRoutine(lifts: plan.lifts, split: plan.split, minutes: plan.minutes,
-                                                          focus: lift.exercise, restUntil: session.restUntil)
-                            } label: {
-                                Image(systemName: "play.circle.fill").font(.title2)
-                                    .foregroundStyle(Brand.accent)
-                                    .frame(width: 44, height: 44).contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("Preview " + lift.exercise.title)
-                            .accessibilityIdentifier("previewActive")
                         }
+                        ActiveMovement(
+                            exercise: lift.exercise,
+                            covered: preview != nil || editing || confirmEnd,
+                            syncedPlayback: $pendingPlayback
+                        ) { playback in
+                            let plan = session.plan
+                            previewPlayback = playback
+                            preview = MovementRoutine(lifts: plan.lifts, split: plan.split, minutes: plan.minutes,
+                                                      focus: lift.exercise, restUntil: session.restUntil)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 10) {
                         if let difference = session.changePerSide(to: set.load) {
-                            let bar = session.plan.gym.bar
-                            let top = max(lift.sets.last?.load ?? set.load, set.load)
-                            let loading = (set.load - bar.minimum) / max(bar.increment, top - bar.minimum)
-                            LoadChange(delta: difference, unit: session.plan.gym.unit,
-                                       first: position.set == 0, loading: loading)
+                            LoadChange(delta: difference, unit: session.plan.gym.unit, first: position.set == 0)
                         }
                         entry(lift, set, position)
                         if let last = store.log.previousWorkSet(for: session) {
                             previous(last, set, position)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 13) {
                         Rule()
                         SetDiagram(sets: actuals(lift, position), unit: session.plan.gym.unit,
                                    completed: position.set, active: true, tint: Brand.color(for: lift.exercise.muscle.group))
@@ -138,7 +146,14 @@ struct ActiveWorkoutView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
-        .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+        .fullScreenCover(item: $preview) { routine in
+            RoutinePreview(routine: routine, initialPlayback: previewPlayback) { state in
+                previewPlayback = nil
+                if let position = session.next, state.exercise == session.plan.lifts[position.lift].exercise {
+                    pendingPlayback = state
+                }
+            }
+        }
         .onChange(of: session.next) { adjustment = nil }
         .sensoryFeedback(.success, trigger: session.completed.count) { previous, current in current > previous }
         .confirmationDialog("End workout?", isPresented: $confirmEnd, titleVisibility: .visible) {
@@ -173,13 +188,19 @@ struct ActiveWorkoutView: View {
                 Spacer(minLength: 0)
                 if !session.completed.isEmpty {
                     Button { store.save { try $0.undo() } } label: {
-                        Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                        Image(systemName: "arrow.uturn.backward")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }.accessibilityLabel("Undo last set")
                 }
                 if session.next != nil {
-                    Button("End") { confirmEnd = true }
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("end")
+                    Button { confirmEnd = true } label: {
+                        Text("End")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityIdentifier("end")
                 }
             }
         }.frame(minHeight: 44)
@@ -220,12 +241,15 @@ struct ActiveWorkoutView: View {
                 .accessibilityIdentifier("lastTime")
             Spacer(minLength: 0)
             if last.canMatch && set != last.target {
-                Button("Match") {
+                Button {
                     adjustment = Adjustment(position: position, set: last.target)
+                } label: {
+                    Text("Match")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Brand.accent)
-                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityHint("Use the previous weight and reps without logging the set")
                 .accessibilityIdentifier("matchPrevious")
             }
@@ -244,7 +268,9 @@ struct ActiveWorkoutView: View {
                 if !type.isAccessibilitySize { Spacer() }
                 Button { editing = true } label: {
                     Label("Edit or add effort", systemImage: "pencil")
-                        .font(.footnote.weight(.medium)).frame(minHeight: 44)
+                        .font(.footnote.weight(.medium))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("editSet")
                 .sheet(isPresented: $editing) {
@@ -319,25 +345,14 @@ private struct QuickAdjustment: View {
 }
 
 private struct LoadChange: View {
-    @Environment(\.dynamicTypeSize) private var type
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let delta: Double
     let unit: WeightUnit
     let first: Bool
-    let loading: Double
 
     var body: some View {
-        VStack(spacing: 5) {
-            if type < .accessibility3 {
-                SteelBar(loading: loading).frame(maxWidth: 212).frame(height: 68)
-                    .animation(reduceMotion ? nil : .spring(duration: 0.46, bounce: 0.12), value: loading)
-            }
-            Text(cue).font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(Brand.accent)
-                .accessibilityIdentifier("barChange")
-        }
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
+        Text(cue).font(.subheadline.weight(.semibold).monospacedDigit())
+            .foregroundStyle(Brand.accent)
+            .accessibilityIdentifier("barChange")
     }
 
     private var cue: String {
@@ -362,9 +377,13 @@ private struct RestTimer: View {
                             .font(.headline.monospacedDigit()).foregroundStyle(Brand.accent)
                             .accessibilityIdentifier("restTime")
                     }
-                    Button("Skip", action: skip)
-                        .font(.footnote.weight(.medium)).frame(minWidth: 44, minHeight: 44)
-                        .accessibilityIdentifier("skipRest")
+                    Button(action: skip) {
+                        Text("Skip")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.footnote.weight(.medium))
+                    .accessibilityIdentifier("skipRest")
                 }
             } else {
                 Label("Rest complete", systemImage: "checkmark").font(.footnote)

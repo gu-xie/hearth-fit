@@ -17,6 +17,10 @@ xcuserdata/
 __pycache__/
 .ruff_cache/
 
+# Website / Cloudflare tooling
+.wrangler/
+site/node_modules/
+
 # Local databases & app data
 *.db
 *.db-wal

@@ -22,7 +22,7 @@ struct StrengthProfile: Codable, Equatable {
 
     var isValid: Bool {
         references.allSatisfy { exercise, value in
-            (exercise.heavy || exercise.gear.contains(.dumbbells)) && value.isValid
+            exercise.gear.contains(where: \.isWeighted) && value.isValid
         }
     }
 
@@ -78,6 +78,10 @@ extension Exercise {
         case .benchPress, .barbellRow, .backSquat: return metric ? 20 : 45
         case .overheadPress: return metric ? 10 : 25
         case .deadlift: return metric ? 25 : 55
+        case .kettlebellSquat, .kettlebellDeadlift: return metric ? 8 : 15
+        case .cableCurl, .cablePushdown: return metric ? 5 : 10
+        case .latPulldown, .machineChestPress, .seatedRow, .legExtension, .legCurl: return metric ? 10 : 20
+        case .legPress: return metric ? 20 : 45
         case .lateralRaise, .chestFly, .reverseFly, .tricepsKickback: return metric ? 2.5 : 5
         case .floorPress, .shoulderPress, .curl, .hammerCurl, .tricepsExtension,
              .pullover, .weightedCalfRaise: return metric ? 5 : 10

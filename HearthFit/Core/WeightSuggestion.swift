@@ -95,9 +95,8 @@ extension TrainingLog {
             if !light, strengthProfile?.age != .under18, records.count == 2, records.allSatisfy({
                 $0.roomToAdd && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
                     && date.timeIntervalSince($0.date) <= returnInterval
-            }), range.contains(weight), range.increment <= weight * 0.10 + 1e-7,
-               range.contains(weight + range.increment) {
-                return propose(weight + range.increment, from: basis, change: .progress)
+            }), let next = range.next(after: weight), next <= weight * 1.10 + 1e-7 {
+                return propose(next, from: basis, change: .progress)
             }
             return propose(weight, from: basis)
         }

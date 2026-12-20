@@ -6,21 +6,33 @@ import Observation
 @MainActor @Observable
 final class WorkoutStore {
     private let file: LocalLog
+    private let now: () -> Date
+    let health: HealthSync
     var logURL: URL { file.url }
     private(set) var log = TrainingLog()
     private(set) var loadFailed = false
     private(set) var split: Split = .full
     private(set) var isReplay = false
+    private var replaySourceID: UUID?
     private(set) var minutes = 30
     private(set) var held: Set<Exercise> = []
     private(set) var exercises: [Exercise] = []
     private(set) var loads: [Exercise: Double] = [:]
     private(set) var suggestions: [Exercise: WeightSuggestion] = [:]
     private var variation = 0
+    private var draftCustomized = false
+    private var draftSheetCount = 0
+    private var pendingHealthReplan = false
     var message: String?
 
-    init(file: LocalLog = .application) {
+    init(
+        file: LocalLog = .application,
+        healthClient: (any WorkoutHealthClient)? = nil,
+        now: @escaping () -> Date = { .now }
+    ) {
         self.file = file
+        self.now = now
+        health = HealthSync(client: healthClient)
         reload()
     }
 
@@ -47,9 +59,44 @@ final class WorkoutStore {
         }
     }
 
+    var recoveryActivities: [HealthWorkout] {
+        guard let settings = log.health, settings.importWorkouts, settings.useForRecovery else { return [] }
+        return health.workouts
+    }
+
+    /// A late query must never rewrite a replay, manual swap, confirmed
+    /// weight, mixed plan, an in-progress session, or an open editing sheet.
+    var canReplanForHealth: Bool {
+        log.active == nil && !isReplay && !draftCustomized && draftSheetCount == 0
+            && loads.isEmpty && variation == 0
+    }
+
+    func beginDraftSheet() {
+        draftSheetCount += 1
+    }
+
+    func endDraftSheet() {
+        draftSheetCount = max(0, draftSheetCount - 1)
+        if draftSheetCount == 0 && pendingHealthReplan {
+            pendingHealthReplan = false
+            replanForHealth()
+        }
+    }
+
+    func replanForHealth() {
+        guard log.active == nil && !isReplay && !draftCustomized && loads.isEmpty && variation == 0 else { return }
+        if draftSheetCount > 0 {
+            pendingHealthReplan = true
+            return
+        }
+        let target = planner?.exercises(keeping: keptSlots) ?? []
+        if target != exercises { refresh() }
+    }
+
     var planner: Planner? {
         guard let gym = log.gym else { return nil }
-        return Planner(gym: gym, split: split, minutes: minutes, preferences: log.preferences, recovery: log.recovery(at: .now))
+        return Planner(gym: gym, split: split, minutes: minutes, preferences: log.preferences,
+                       recovery: log.recovery(at: now(), including: recoveryActivities))
     }
 
     /// Show this session and the days that will follow it if it's saved.
@@ -104,10 +151,45 @@ final class WorkoutStore {
         return true
     }
 
+    private static func hasSameCapabilities(_ lhs: Gym, _ rhs: Gym) -> Bool {
+        var normalized = lhs
+        normalized.id = rhs.id
+        normalized.name = rhs.name
+        return normalized == rhs
+    }
+
     @discardableResult
     func choose(_ gym: Gym) -> Bool {
-        guard save({ try $0.saveGym(gym) }) else { return false }
-        loads = [:]
+        let previous = log.gym
+        let sameGym = previous?.id == gym.id && previous?.unit == gym.unit
+        guard log.active == nil, save({ try $0.saveGym(gym) }) else { return false }
+        if let previous, previous.id == gym.id, Self.hasSameCapabilities(previous, gym) {
+            return true
+        }
+        let compatibleReviewed = sameGym
+            ? loads.filter { gym.supports($0.key) && gym.range(for: $0.key)?.contains($0.value) == true }
+            : [:]
+        if isReplay {
+            if let sourceID = replaySourceID,
+               let source = log.history.first(where: { $0.id == sourceID }) {
+                let rebuilt = SessionReplay(session: source, gym: gym, preferences: log.preferences)
+                if !rebuilt.exercises.isEmpty {
+                    exercises = rebuilt.exercises
+                    loads = rebuilt.loads
+                    for (exercise, value) in compatibleReviewed where rebuilt.exercises.contains(exercise) {
+                        loads[exercise] = value
+                    }
+                    held.formIntersection(exercises)
+                    variation = 0
+                    updateSuggestions()
+                    return true
+                }
+            }
+            resetDraft()
+            return true
+        }
+        loads = compatibleReviewed
+        draftCustomized = !loads.isEmpty
         refresh()
         return true
     }
@@ -123,6 +205,8 @@ final class WorkoutStore {
         if isReplay { minutes = log.minutes }
         if isReplay || (value == .light) != (split == .light) { loads = [:] }
         isReplay = false
+        replaySourceID = nil
+        draftCustomized = false
         split = value
         held = []
         refresh()
@@ -130,6 +214,9 @@ final class WorkoutStore {
 
     func setDuration(_ minutes: Int) {
         if save({ $0.minutes = minutes }) {
+            isReplay = false
+            replaySourceID = nil
+            draftCustomized = false
             self.minutes = minutes
             refresh()
         }
@@ -150,6 +237,7 @@ final class WorkoutStore {
               planner?.replacements(for: old, in: exercises).contains(alternative) == true
         else { return }
         exercises[index] = alternative
+        draftCustomized = true
         if held.remove(old) != nil { held.insert(alternative) }
         updateSuggestions()
     }
@@ -173,6 +261,7 @@ final class WorkoutStore {
             let candidates = planner.exercises(variation: variation, keeping: fixed)
             if candidates != exercises {
                 exercises = candidates
+                draftCustomized = true
                 updateSuggestions()
                 return
             }
@@ -190,6 +279,7 @@ final class WorkoutStore {
 
     private func refresh() {
         variation = 0
+        pendingHealthReplan = false
         exercises = planner?.exercises(keeping: keptSlots) ?? []
         held.formIntersection(exercises)
         updateSuggestions()
@@ -197,6 +287,9 @@ final class WorkoutStore {
 
     private func resetDraft() {
         isReplay = false
+        replaySourceID = nil
+        draftCustomized = false
+        pendingHealthReplan = false
         loads = [:]
         held = []
         minutes = log.minutes
@@ -216,6 +309,7 @@ final class WorkoutStore {
         guard let gym = log.gym else { return }
         for (exercise, value) in values where gym.range(for: exercise)?.contains(value) == true {
             loads[exercise] = value
+            draftCustomized = true
         }
     }
 
@@ -229,6 +323,8 @@ final class WorkoutStore {
         exercises = draft.exercises
         loads = draft.loads
         isReplay = true
+        replaySourceID = session.id
+        draftCustomized = true
         split = session.plan.split
         minutes = session.plan.minutes
         held = []

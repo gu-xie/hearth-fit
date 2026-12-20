@@ -192,7 +192,9 @@ final class WorkoutUITests: XCTestCase {
                 XCTAssertTrue(app.windows.firstMatch.wait(for: \.wideLayout, toEqual: angle == .pi, timeout: 8))
                 let firstPlate = app.buttons["plate.0"]
                 XCTAssertTrue(firstPlate.waitForExistence(timeout: 8))
-                let sideBySide = firstPlate.frame.minX > app.buttons["increase.reps"].frame.maxX
+                // The demonstration is the leading column. The adjustment
+                // controls and the diagram share the trailing column.
+                let sideBySide = firstPlate.frame.minX > app.buttons["previewActive"].frame.maxX
                 XCTAssertEqual(sideBySide, angle == .pi)
                 XCTAssertTrue(app.buttons["logSet"].isHittable)
                 XCTAssertEqual(app.buttons["logSet"].value as? String, "180 lb × 4")

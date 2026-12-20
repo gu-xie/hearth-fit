@@ -58,7 +58,12 @@ final class MovementPlayer {
     }
 
     func changeSpeed() {
-        halfSpeed.toggle()
+        setHalfSpeed(!halfSpeed)
+    }
+
+    func setHalfSpeed(_ value: Bool) {
+        guard halfSpeed != value else { return }
+        halfSpeed = value
         updateRate()
     }
 

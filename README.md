@@ -4,7 +4,7 @@
 
 Hearth Fit is a native, local-first iPhone strength log. Pick how you train across days, build a workout around your equipment and time, and log each set in one tap. It is the third app in the Hearth family, after [Hearth Mail](https://github.com/gu-xie/hearth-mail) and [Hearth Money](https://github.com/gu-xie/hearth-money).
 
-**Phase 1 is underway.** Version 0.1.0 (1) was uploaded to [internal TestFlight](Distribution/README.md). The app runs offline on iPhone and in the simulator, with no account or sample data on first launch. The [v1 requirements](docs/PRD.md) describe the intended release.
+**Phase 1 is underway.** [Internal TestFlight builds](Distribution/README.md) use a manual Xcode Cloud workflow. The app runs offline on iPhone and in the simulator, with no account or sample data on first launch. The [v1 requirements](docs/PRD.md) describe the intended release.
 
 [Blue Steel brand guide](design/brand/README.md) · [PDF reference](output/pdf/Hearth-Fit-Blue-Steel.pdf) · [Artwork](design/brand/blue-steel) · [Open the offline guide locally](design/brand/index.html)
 
@@ -16,17 +16,20 @@ Hearth Fit is a native, local-first iPhone strength log. Pick how you train acro
 
 *Simulator captures show example sessions from isolated test logs.*
 
-## In the first build
+## In the app
 
 - **Training split** offers Full body, Push / Pull / Legs or Upper / Lower. Pick one at setup and switch from Today, Week or Training settings. Each rotation remembers its place. Save a work set to advance from the day you trained. Light day, Fresh muscles and journal replays leave the cycle alone.
+- **Equipment** lets you save a different inventory for each gym. Choose individual machines, high and low cables, a long band, dumbbells, kettlebells and barbell equipment. Tap a weight range to record even steps or the exact weights available. Choose a single dumbbell to omit lifts that need a pair.
 - **Today** plans five or six lifts for 30 minutes and about eight for 45, usually three work sets each. Tap the estimate to inspect warm-ups, sets, rest and changeovers. Pin a lift, then tap **Mix rest**. Tap any step in the diagram to inspect the planned weight and reps.
-- **Preview** plays one rep of each lift in today's order. All 46 exercises have two offline camera angles, a movement path and timed cues. Switch angles while paused, drag through a rep, or repeat it at half speed. The play button beside the current lift opens a loop while the rest timer continues. Reduce Motion starts playback paused.
-- **Rate** shows thumbs up and down beside each exercise. Tap again for neutral. Tap a name to add a note, exclude the exercise or swap it just for today. Search or filter all 46 exercises in **Training settings → Exercise preferences**.
+- **Preview** plays one rep of each lift in today's order. All 58 exercises have two offline camera angles, a movement path and timed cues. Switch angles while paused, drag through a rep, or repeat it at half speed. Starting a workout puts the current demonstration directly above the set controls. Expand it during rest without losing the countdown or your adjustments. Reduce Motion starts playback paused.
+- **Rate** shows thumbs up and down beside each exercise. Tap again for neutral. Tap a name to add a note, exclude the exercise or swap it just for today. Search or filter all 58 exercises in **Training settings → Exercise preferences**.
 - **Review weights** shows your previous working set or a first estimate. An optional strength profile lets you enter familiar sets, lifting experience, age range and sex. Confirm or adjust the proposed weights before training. See [how plans and suggestions work](docs/TRAINING.md).
 - **While lifting**, see exactly how much weight to add or remove on each side of the bar. Adjust by a gym increment or one rep. **Match** copies the previous workout’s corresponding set when it fits today’s equipment and weight limit. Log a set, enter optional reps in reserve, undo or skip rest. Finish early and keep your work, or return to the same set after a relaunch.
 - **Week** shows the current rotation and counts working sets by day toward editable Push, Pull and Legs goals. Tap a day to see which exercises contributed.
 - **Muscles** shows front and back together. Select a muscle to inspect the sets behind its recovery estimate or see which exercises at this gym train it.
-- **Journal** records completed sessions as a short sequence of bars. Search for a gym, lift or split. **Use again** puts the performed lifts back on Today, checks your current equipment and exclusions, and leaves your defaults alone.
+- **Journal** shows active days, training time and workout counts. Filter by 30 days, 12 months or all time. Search for a gym, lift, activity, source or split. **Use again** puts the performed lifts back on Today, checks your current equipment and exclusions, and leaves your defaults alone.
+
+- **[Apple Health](docs/APPLE_HEALTH.md)** is opt-in from Journal or Training settings. Read workout history, save new strength sessions, or choose both. Imported activity can inform the recovery estimate.
 
 Three starter gyms and custom equipment ranges support lb and kg. Plans run from 20 to 60 minutes. The setup bar, day selector, feedback buttons, weights and set tracker move in response to your actions and respect iOS Reduce Motion. JSON exports include your optional strength profile and preference notes.
 
@@ -53,7 +56,7 @@ Use `name=iPhone Duo` for the additional hinge test. [Core tests](Tests/HearthFi
 
 The app saves a protected JSON snapshot atomically under Application Support. An active workout includes the exact original gym, load targets, completed sets and rest deadline. An unstarted draft stays in memory. The local schema is early and has no migration or import UI yet. Export before deleting the app or resetting a simulator.
 
-Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets and effort and cannot measure physiological readiness. Private iCloud, Apple Health, saved routines, advanced progression, Live Activities, import and CSV export remain on the [roadmap](docs/ROADMAP.md).
+Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets, effort and eligible imported activity. It cannot measure physiological readiness. Private iCloud, saved routines, advanced progression, Live Activities, file import and CSV export remain on the [roadmap](docs/ROADMAP.md).
 
 ## The Hearth philosophy
 

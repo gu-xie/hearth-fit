@@ -9,6 +9,7 @@ struct TrainingLog: Codable, Equatable {
     var defaultSplit: Split = .full
     private(set) var pausedDays: [TrainingMethod: Split]?
     var strengthProfile: StrengthProfile?
+    var health: HealthSettings?
     var minutes = 30
     var preferences: [Exercise: Preference] = [:]
     // Optional so earlier v1 snapshots without notes still open.
@@ -92,6 +93,8 @@ struct TrainingLog: Codable, Equatable {
         if !session.completed.isEmpty {
             try session.finish(at: date)
             history.insert(session, at: 0)
+            // The session and its pending write are one atomic local commit.
+            if health?.saveWorkouts == true { health?.pending.append(session.id) }
             if session.plan.isReplay != true, session.plan.split.method == method,
                !session.workingSets.isEmpty {
                 defaultSplit = method.after(session.plan.split)
@@ -106,7 +109,7 @@ struct TrainingLog: Codable, Equatable {
 
     /// A first-pass training-volume estimate, not a physiological measurement.
     /// Never-trained muscles have no estimate. Each working set decays over 48h.
-    func recovery(at date: Date) -> [Muscle: Int] {
+    func recovery(at date: Date, including workouts: [HealthWorkout] = []) -> [Muscle: Int] {
         var fatigue: [Muscle: Double] = [:]
         for session in history + [active].compactMap({ $0 }) {
             for set in session.workingSets where set.loggedAt <= date {
@@ -115,12 +118,18 @@ struct TrainingLog: Codable, Equatable {
                 fatigue[set.exercise.muscle, default: 0] += points * max(0, 1 - age / (48 * 3600))
             }
         }
+        for workout in workouts {
+            let impact = workout.impact(at: date)
+            guard impact > 0 else { continue }
+            for muscle in workout.activity.muscles { fatigue[muscle, default: 0] += impact }
+        }
         return fatigue.mapValues { Int(max(0, 100 - $0).rounded()) }
     }
 
     var isValid: Bool {
         version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
             && (strengthProfile?.isValid ?? true)
+            && (health?.isValid(for: history) ?? true)
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)

@@ -1,0 +1,10 @@
+Set up your gym
+Open Equipment on Today. Choose the exact machines, bands, cables or free weights you have. Tap a weight range to enter your own sizes. Try a single dumbbell and switch gyms. Check that suggested lifts and loads still fit.
+
+Follow a set
+Start a workout and watch the current lift. Pause it, change the camera, slow it down or expand it during rest. Log a set, move to the next exercise and try Undo. Check your weights, timer and position after reopening the app.
+
+Try Apple Health if you want to
+Open Journal → Apple Health. Import your workout history, save new workouts, or enable both. Compare the timeline to the dates you chose to share. Finish a session with logged sets and check for one strength workout in Health. Sync twice to check for duplicates. Turning import off should hide Health workouts while preserving your own journal.
+
+This is an internal beta. Check all weights before lifting. Export your local log before deleting the app. Please keep personal workouts and health details out of feedback screenshots.

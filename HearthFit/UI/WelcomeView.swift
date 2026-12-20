@@ -5,6 +5,7 @@ struct WelcomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var assembled = false
     @State private var methodPicker = false
+    @State private var customGym = false
 
     var body: some View {
         TrainingPage(spacing: 16) { columns in
@@ -17,7 +18,7 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     SteelBar(draftingLines: true, assembly: assembled || reduceMotion ? 1 : 0)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 130)
+                        .frame(height: 114)
                         .clipped()
                         .animation(reduceMotion ? nil : .spring(duration: 0.78, bounce: 0.11).delay(0.10), value: assembled)
                         .onAppear { assembled = true }
@@ -44,8 +45,7 @@ struct WelcomeView: View {
                                 IndexLabel(String(format: "%02d", index + 1), tint: Brand.accent)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(gym.name).font(.body.weight(.semibold))
-                                    Text(gym.equipment.isEmpty ? "No equipment" :
-                                            gym.equipment.contains(.rack) ? "Barbell, rack, bench and more" : "Dumbbells only")
+                                    Text(gym.equipmentSummary)
                                         .font(.footnote).foregroundStyle(Brand.secondary)
                                 }
                                 Spacer(minLength: 3)
@@ -58,13 +58,23 @@ struct WelcomeView: View {
                         .accessibilityIdentifier("setup.\(gym.name)")
                         Rule()
                     }
+                    Button { customGym = true } label: {
+                        Label("Choose my equipment", systemImage: "plus.circle")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("setup.custom")
                     Label("Saved on this iPhone. No account required.", systemImage: "lock")
                         .font(.footnote)
                         .foregroundStyle(Brand.secondary)
-                        .padding(.top, 19)
+                        .padding(.top, 8)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .sheet(isPresented: $customGym) {
+            GymEditorSheet(gym: Gym(name: "My gym", equipment: []))
         }
         .sheet(isPresented: $methodPicker) { MethodPickerView() }
     }

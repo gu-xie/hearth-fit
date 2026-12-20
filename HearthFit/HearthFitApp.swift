@@ -1,8 +1,26 @@
+import HealthKit
 import SwiftUI
+import UIKit
 
 @main
 struct HearthFitApp: App {
-    @State private var store = WorkoutStore(file: Self.logFile)
+    @State private var store = WorkoutStore(file: Self.logFile, healthClient: Self.healthClient)
+
+    private static var healthClient: (any WorkoutHealthClient)? {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil {
+            if environment["HEARTH_TEST_HEALTH"] == "fixture" { return FixtureHealthClient() }
+            #if targetEnvironment(simulator)
+            if environment["HEARTH_TEST_HEALTH"] != "simulator" { return nil }
+            #else
+            return nil
+            #endif
+        }
+        #endif
+        guard HKHealthStore.isHealthDataAvailable() else { return nil }
+        return AppleHealthClient()
+    }
 
     private static var logFile: LocalLog {
         #if DEBUG
@@ -23,10 +41,72 @@ struct HearthFitApp: App {
     }
 }
 
+/// Covers the entire scene—including presented sheets—when backgrounded so
+/// memory-only imported Apple Health details are not captured in app-switcher snapshots.
+@MainActor
+private final class PrivacyShield {
+    private var window: UIWindow?
+
+    func setVisible(_ visible: Bool) {
+        if visible {
+            guard window == nil else {
+                UIView.performWithoutAnimation { window?.isHidden = false }
+                return
+            }
+            guard let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
+                ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+            else { return }
+            let cover = UIWindow(windowScene: scene)
+            cover.windowLevel = .alert + 1
+            cover.isUserInteractionEnabled = false
+            let host = UIHostingController(rootView: PrivacyShieldView())
+            host.view.backgroundColor = UIColor(Brand.canvas)
+            cover.rootViewController = host
+            UIView.performWithoutAnimation {
+                cover.isHidden = false
+                cover.layoutIfNeeded()
+            }
+            window = cover
+        } else if let cover = window {
+            UIView.performWithoutAnimation {
+                cover.isHidden = true
+            }
+            window = nil
+        }
+    }
+}
+
+private struct PrivacyShieldView: View {
+    var body: some View {
+        ZStack {
+            Brand.canvas.ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(systemName: "dumbbell.fill")
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(Brand.accent)
+                Text("Hearth Fit")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Brand.text)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Hearth Fit privacy cover")
+        .accessibilityIdentifier("privacyShield")
+    }
+}
+
 struct RootView: View {
     private enum Tab { case today, week, muscles, journal }
     @State private var tab: Tab = .today
+    @State private var privacyShield = PrivacyShield()
     @Environment(WorkoutStore.self) private var store
+    @Environment(\.scenePhase) private var scene
+
+    private var shouldConcealHealth: Bool {
+        scene != .active && (store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
+    }
 
     var body: some View {
         Group {
@@ -59,11 +139,29 @@ struct RootView: View {
                 WelcomeView()
             }
         }
+        .onChange(of: scene, initial: true) {
+            privacyShield.setVisible(shouldConcealHealth)
+            if scene == .active {
+                store.replanForHealth()
+                refreshHealth()
+            }
+        }
+        .onChange(of: shouldConcealHealth) {
+            privacyShield.setVisible(shouldConcealHealth)
+        }
+        .onChange(of: store.log.history.first?.id) { refreshHealth() }
+        .onChange(of: tab) { if tab == .journal { refreshHealth() } }
         .alert("Hearth Fit", isPresented: Binding(
             get: { store.message != nil },
             set: { if !$0 { store.message = nil } }
         )) { Button("OK") { store.message = nil } } message: {
             Text(store.message ?? "")
         }
+    }
+
+    private func refreshHealth() {
+        guard !store.loadFailed, let settings = store.log.health,
+              settings.importWorkouts || settings.saveWorkouts else { return }
+        Task { await store.health.refresh(in: store) }
     }
 }

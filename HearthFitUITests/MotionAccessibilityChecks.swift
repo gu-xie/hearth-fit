@@ -58,6 +58,32 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.buttons["playPreview"].tap()
         XCTAssertTrue(app.buttons["playPreview"].wait(for: \.label, toEqual: "Play", timeout: 4))
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped])
+        app.buttons["nextPreview"].tap()
+        XCTAssertTrue(app.staticTexts["previewTitle"].wait(for: \.label, toEqual: "Dumbbell row", timeout: 4))
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped])
         app.buttons["closePreview"].tap()
+    }
+
+    func testInlineActiveWorkoutAccessibility() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["setup.Bodyweight"].waitForExistence(timeout: 5))
+        app.buttons["setup.Bodyweight"].tap()
+        let start = app.buttons["start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        start.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["inlineGuide.pushUp"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["inlinePlay"].tap()
+        app.buttons["inlineSpeed"].tap()
+        XCTAssertEqual(app.buttons["inlineSpeed"].value as? String, "Half speed")
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped])
+        for _ in 0..<3 { app.buttons["logSet"].tap() }
+        XCTAssertTrue(app.descendants(matching: .any)["inlineGuide.pronePull"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped])
     }
 }

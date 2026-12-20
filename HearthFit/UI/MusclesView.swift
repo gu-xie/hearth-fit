@@ -8,8 +8,9 @@ struct MusclesView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { clock in
-            let levels = store.log.recovery(at: clock.date)
-            let latest = latestSets
+            let levels = store.log.recovery(at: clock.date, including: store.recoveryActivities)
+            let imports = store.recoveryActivities.filter { $0.impact(at: clock.date) > 0 }.count
+            let latest = latestSets(at: clock.date)
             TrainingPage(spacing: 9) { columns in
                 PageHeader("Muscles") {
                     Button { showMethod = true } label: {
@@ -34,6 +35,11 @@ struct MusclesView: View {
                         }
                         .padding(.vertical, 6)
                         .background(Brand.surface, in: Plate(cut: 12))
+                        if imports > 0 {
+                            Label("Includes \(imports) recent \(imports == 1 ? "workout" : "workouts") from Health", systemImage: "heart.fill")
+                                .font(.footnote.weight(.medium)).foregroundStyle(Brand.accent)
+                                .accessibilityIdentifier("healthRecoveryNote")
+                        }
                         if levels.isEmpty {
                             Text("Log a work set to start a muscle’s estimate.")
                                 .font(.footnote).foregroundStyle(Brand.secondary)
@@ -51,7 +57,7 @@ struct MusclesView: View {
                             HStack {
                                 IndexLabel("Muscle")
                                 Spacer()
-                                IndexLabel("Last set")
+                                IndexLabel(imports == 0 ? "Last set" : "Last activity")
                                 IndexLabel("Est.").frame(width: 61, alignment: .trailing)
                                 Color.clear.frame(width: 10)
                             }.padding(.vertical, 8)
@@ -98,6 +104,10 @@ struct MusclesView: View {
                 List {
                     Text("The diagrams show the front and back together. Brighter blue means a higher estimate. Gray areas have no estimate.")
                     Text("Each work set subtracts 10 points minus your reps in reserve from its primary muscle. We use 2 if you skip effort. The effect fades evenly over 48 hours.")
+                    if store.log.health?.importWorkouts == true {
+                        Text("If you include Apple Health, recent activity also counts. The estimate uses duration and activity type. A one-hour run contributes 30 points to legs, a ride contributes 20 and a walk contributes 8. Each workout is capped at 40 points per affected muscle and fades over 48 hours.")
+                        Text("Open an activity in Journal to see which muscles it affects. Turn off Use for recovery in Apple Health settings to keep imports in Journal only.")
+                    }
                     Text("Warm-ups don’t count. This is a rough training estimate. It cannot measure readiness or diagnose an injury.")
                 }
                 .navigationTitle("Recovery estimates")
@@ -107,12 +117,17 @@ struct MusclesView: View {
         }
     }
 
-    private var latestSets: [Muscle: Date] {
+    private func latestSets(at date: Date) -> [Muscle: Date] {
         var result: [Muscle: Date] = [:]
         for session in store.log.history + [store.log.active].compactMap({ $0 }) {
             for set in session.workingSets {
                 let muscle = set.exercise.muscle
                 result[muscle] = max(result[muscle] ?? .distantPast, set.loggedAt)
+            }
+        }
+        for workout in store.recoveryActivities where workout.impact(at: date) > 0 {
+            for muscle in workout.activity.muscles {
+                result[muscle] = max(result[muscle] ?? .distantPast, workout.endedAt)
             }
         }
         return result
@@ -142,6 +157,20 @@ private struct MuscleHistory: View {
         }
         NavigationStack {
             List {
+                let recent = store.recoveryActivities.filter {
+                    $0.activity.muscles.contains(muscle) && $0.impact(at: .now) > 0
+                }
+                if !recent.isEmpty {
+                    Section("Recent activity from Apple Health") {
+                        ForEach(recent) { workout in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(workout.title, systemImage: workout.activity.symbol)
+                                Text("\(workout.endedAt.formatted(date: .abbreviated, time: .shortened)) · \(duration(workout.duration))")
+                                    .font(.footnote).foregroundStyle(Brand.secondary)
+                            }
+                        }
+                    }
+                }
                 if sessions.isEmpty {
                     Section {
                         if let gym = store.log.gym {

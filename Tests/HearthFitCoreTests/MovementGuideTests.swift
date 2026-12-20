@@ -174,3 +174,14 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
     #expect(after.focusOne && !before.focusOne)
     #expect(MovementRoutine(exercise: .pullUp).items.first?.rest == nil)
 }
+
+@Test func focusedRoutineReturnsNilWhenExerciseIsAbsent() throws {
+    let gym = Gym.starters[0]
+    let bench = try PlannedLift.build(.benchPress, in: gym, topLoad: 135, light: false)
+    let row = try PlannedLift.build(.dumbbellRow, in: gym, topLoad: 35, light: false)
+    let present = try #require(MovementRoutine(lifts: [bench, row], split: .full, minutes: 30, focus: .dumbbellRow))
+    #expect(present.startIndex == 1)
+    #expect(present.items[present.startIndex].id == .dumbbellRow)
+    #expect(MovementRoutine(lifts: [bench, row], split: .full, minutes: 30, focus: .pullUp) == nil)
+    #expect(MovementRoutine(lifts: [], split: .full, minutes: 30, focus: nil) == nil)
+}

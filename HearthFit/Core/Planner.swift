@@ -23,7 +23,10 @@ struct Planner {
     private func rank(_ lift: Exercise, replacing other: Exercise? = nil) -> Int {
         let preference = (preferences[lift] ?? .neutral).rank
         let pattern = other.map { $0.muscle == lift.muscle ? 0 : 1 } ?? 0
-        return preference * 1000 + pattern * 200 + (100 - (recovery[lift.muscle] ?? 100))
+        // With otherwise equal choices, put the equipment the lifter
+        // selected to use. Bodyweight movements still fill missing patterns.
+        let noEquipment = lift.gear.isEmpty ? 1 : 0
+        return preference * 1000 + pattern * 200 + (100 - (recovery[lift.muscle] ?? 100)) + noEquipment
     }
 
     func exercises(variation: Int = 0, keeping requested: [Int: Exercise] = [:]) -> [Exercise] {

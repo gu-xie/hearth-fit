@@ -63,6 +63,15 @@ struct MovementGuide: Decodable, Identifiable {
     func movie(angle: Int) -> String { Self.cover(id) + "-\(angle)" }
 }
 
+/// Snapshot of playback state handed between the inline workout player and full-screen preview.
+struct MovementPlaybackState: Equatable {
+    let exercise: Exercise
+    var seconds: Double = 0
+    var angle: Int = 0
+    var halfSpeed = false
+    var playing: Bool? = nil
+}
+
 /// A read-only snapshot of a draft, a live plan, or one exercise from the library.
 /// A preview has no way to change a weight, start a session or log a set.
 struct MovementRoutine: Identifiable {
@@ -93,6 +102,12 @@ struct MovementRoutine: Identifiable {
 
     init?(lifts: [PlannedLift], split: Split, minutes: Int, focus: Exercise? = nil, restUntil: Date? = nil) {
         guard !lifts.isEmpty else { return nil }
+        if let focus {
+            guard let index = lifts.firstIndex(where: { $0.exercise == focus }) else { return nil }
+            startIndex = index
+        } else {
+            startIndex = 0
+        }
         let timing = WorkoutTiming(lifts: lifts, minutes: minutes)
         items = lifts.map { lift in
             Item(
@@ -101,7 +116,6 @@ struct MovementRoutine: Identifiable {
         }
         self.split = split
         self.minutes = minutes
-        startIndex = lifts.firstIndex { $0.exercise == focus } ?? 0
         focusOne = focus != nil || items.count == 1
         self.restUntil = restUntil
     }

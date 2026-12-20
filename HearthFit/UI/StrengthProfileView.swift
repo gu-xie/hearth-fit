@@ -153,8 +153,7 @@ private struct ReferenceEditor: View {
                     Stepper("\(reps) reps", value: $reps, in: 1...50)
                         .accessibilityIdentifier("referenceReps")
                 } footer: {
-                    Text(lift.heavy ? "Include the bar in the total." :
-                            lift.perHand ? "Enter the weight of one dumbbell." : "Enter the single dumbbell’s weight.")
+                    Text(lift.weightInstructions)
                 }
                 if updating {
                     Button("Remove lift", role: .destructive) {

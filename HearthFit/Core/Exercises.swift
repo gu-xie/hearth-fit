@@ -100,6 +100,9 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     case backSquat, deadlift, gobletSquat, dumbbellHinge, dumbbellBridge, weightedCalfRaise
     case squat, lunge, gluteBridge, calfRaise, lateralLunge, hamstringWalkout, singleLegHinge, donkeyKick
 
+    case kettlebellSquat, kettlebellDeadlift, bandPullApart, bandCurl, cableCurl, cablePushdown
+    case machineChestPress, latPulldown, seatedRow, legExtension, legCurl, legPress
+
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -149,19 +152,31 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .hamstringWalkout: "Hamstring walkout"
         case .singleLegHinge: "Single-leg hinge"
         case .donkeyKick: "Donkey kick"
+        case .kettlebellSquat: "Kettlebell goblet squat"
+        case .kettlebellDeadlift: "Kettlebell deadlift"
+        case .bandPullApart: "Band pull-apart"
+        case .bandCurl: "Resistance band curl"
+        case .cableCurl: "Cable curl"
+        case .cablePushdown: "Cable triceps pushdown"
+        case .machineChestPress: "Machine chest press"
+        case .latPulldown: "Lat pulldown"
+        case .seatedRow: "Seated cable row"
+        case .legExtension: "Leg extension"
+        case .legCurl: "Seated leg curl"
+        case .legPress: "Seated leg press"
         }
     }
 
     var muscle: Muscle {
         switch self {
-        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp: .chest
+        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .machineChestPress: .chest
         case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .plankUpDown, .scapularPushUp: .shoulders
-        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension: .triceps
+        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .cablePushdown: .triceps
         case .barbellRow, .pullUp, .dumbbellRow, .reverseFly, .pronePull, .reverseSnowAngel, .proneT,
-             .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY: .back
-        case .curl, .hammerCurl, .selfResistedCurl: .biceps
-        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge: .quads
-        case .deadlift, .dumbbellHinge, .hamstringWalkout, .singleLegHinge: .hamstrings
+             .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY, .latPulldown, .seatedRow, .bandPullApart: .back
+        case .curl, .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl: .biceps
+        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge, .kettlebellSquat, .legPress, .legExtension: .quads
+        case .deadlift, .dumbbellHinge, .hamstringWalkout, .singleLegHinge, .kettlebellDeadlift, .legCurl: .hamstrings
         case .gluteBridge, .dumbbellBridge, .donkeyKick: .glutes
         case .calfRaise, .weightedCalfRaise: .calves
         }
@@ -173,6 +188,16 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .backSquat, .overheadPress: [.barbell, .rack]
         case .deadlift, .barbellRow: [.barbell]
         case .pullUp: [.pullUpBar]
+        case .kettlebellSquat, .kettlebellDeadlift: [.kettlebell]
+        case .bandCurl, .bandPullApart: [.resistanceBand]
+        case .cableCurl: [.lowCable]
+        case .cablePushdown: [.highCable]
+        case .machineChestPress: [.chestPressMachine]
+        case .latPulldown: [.latPulldownMachine]
+        case .seatedRow: [.rowMachine]
+        case .legPress: [.legPressMachine]
+        case .legCurl: [.legCurlMachine]
+        case .legExtension: [.legExtensionMachine]
         case .chestFly, .pullover: [.dumbbells, .bench]
         case .floorPress, .shoulderPress, .lateralRaise, .tricepsExtension, .tricepsKickback,
              .dumbbellRow, .reverseFly, .curl, .hammerCurl, .shrug, .gobletSquat,
@@ -187,12 +212,15 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     /// another movement when there's room for only a handful of exercises.
     var movement: Exercise {
         switch self {
-        case .floorPress, .pushUp, .kneePushUp, .wallPushUp: .benchPress
+        case .floorPress, .pushUp, .kneePushUp, .wallPushUp, .machineChestPress: .benchPress
         case .shoulderPress, .pikePushUp: .overheadPress
-        case .dumbbellRow, .floorRow: .barbellRow
-        case .hammerCurl, .selfResistedCurl: .curl
-        case .gobletSquat, .squat: .backSquat
-        case .dumbbellHinge, .singleLegHinge: .deadlift
+        case .dumbbellRow, .floorRow, .seatedRow: .barbellRow
+        case .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl: .curl
+        case .gobletSquat, .squat, .kettlebellSquat, .legPress: .backSquat
+        case .dumbbellHinge, .singleLegHinge, .kettlebellDeadlift: .deadlift
+        case .bandPullApart: .reverseFly
+        case .latPulldown: .pullUp
+        case .cablePushdown: .tricepsExtension
         case .dumbbellBridge: .gluteBridge
         case .weightedCalfRaise: .calfRaise
         default: self
@@ -205,7 +233,23 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     var equipmentLabel: String {
         if heavy { return "Barbell" }
         if gear.contains(.dumbbells) { return perHand ? "Dumbbells · each" : "One dumbbell" }
-        return self == .pullUp ? "Pull-up bar" : "Bodyweight"
+        switch gear.first {
+        case .kettlebell: return "Kettlebell"
+        case .resistanceBand: return "Resistance band"
+        case .highCable: return "High cable"
+        case .lowCable: return "Low cable"
+        case .pullUpBar: return "Pull-up bar"
+        case nil: return "Bodyweight"
+        default: return "Machine"
+        }
+    }
+
+    var weightInstructions: String {
+        if heavy { return "Include the bar in the total." }
+        if perHand { return "Enter the weight of one dumbbell." }
+        if gear.contains(.dumbbells) { return "Enter the single dumbbell’s weight." }
+        if gear.contains(.kettlebell) { return "Enter the weight of the kettlebell." }
+        return "Use the weight shown on this machine’s stack."
     }
 
     func matchesLibrarySearch(_ query: String) -> Bool {

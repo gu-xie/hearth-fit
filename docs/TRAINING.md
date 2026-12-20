@@ -1,6 +1,6 @@
 # How Hearth Fit plans a session
 
-A workout stays on this iPhone. The planner reads your equipment, exercise ratings, recent work, available minutes and training split. It never sends a set or a profile to a service.
+Your set log stays on this iPhone. [Apple Health](APPLE_HEALTH.md) can receive the timing of finished strength workouts if you choose. The planner reads your equipment, exercise ratings, recent work, available minutes and training split. It never sends a set or a profile to a service.
 
 ## Pick a training split
 
@@ -15,6 +15,14 @@ Choose the split during setup. Tap its name on Today, use Change on Week or open
 Tap any day in your current split to train it now. For example, if Pull is due and you pick Legs, saving at least one working set makes Push next. Closing an unstarted draft leaves Pull due. Logging only warm-ups, undoing every work set or discarding an empty session leaves the rotation where it was.
 
 The Standard menu offers two one-off sessions. Fresh muscles favors less fatigued groups. Light day leaves out barbell work and uses two six-rep sets per lift. Both return to the scheduled day. A workout repeated from the journal also leaves the rotation in place.
+
+## Match the gym
+
+Choose **Equipment** on Today or **Choose my equipment** at setup. Save a separate profile per location. Previously saved profiles keep their original equipment. The Full gym preset for a new installation selects all 15 items. Bodyweight movements are always eligible unless excluded. A barbell bench press requires a bench, barbell and rack. A bar alone is sufficient for deadlifts and barbell rows. Choosing **Just one** dumbbell removes exercises requiring a pair.
+
+Tap any highlighted weight range. Use **Even steps** for a regular stack or **Exact weights** for an uneven selection. For a bar, enter all available totals including the empty bar. For a pair of dumbbells, enter the weight of one. Bands use repetitions only. Switching units shows defaults in the new unit. Switching back before saving restores the previous values. Active and completed workouts preserve their original profile.
+
+Availability applies to the initial lineup, mixed and pinned lifts, swaps, replays, warm-ups, suggested weights and set adjustments. The planner rounds suggestions down and skips a proposed increase if the next available weight exceeds the progression cap.
 
 ## Where the time goes
 

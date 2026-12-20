@@ -23,20 +23,35 @@ extension MovementRoutine.Item {
 
 struct RoutinePreview: View {
     let routine: MovementRoutine
+    private let initialTime: Double
+    private let initialHalfSpeed: Bool
+    private let initialPlaying: Bool?
+    private let onClose: ((MovementPlaybackState) -> Void)?
     @State private var player = MovementPlayer()
     @State private var index: Int
-    @State private var alternate = false
+    @State private var alternate: Bool
     @State private var path = true
     @State private var replay: Bool
     @State private var status: String?
+    @State private var reportedClose = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var type
 
-    init(routine: MovementRoutine) {
+    init(
+        routine: MovementRoutine,
+        initialPlayback: MovementPlaybackState? = nil,
+        onClose: ((MovementPlaybackState) -> Void)? = nil
+    ) {
         self.routine = routine
+        self.onClose = onClose
+        let matching = initialPlayback?.exercise == routine.items[routine.startIndex].id ? initialPlayback : nil
+        initialTime = matching?.seconds ?? 0
+        initialHalfSpeed = matching?.halfSpeed ?? false
+        initialPlaying = matching?.playing
         _index = State(initialValue: routine.startIndex)
+        _alternate = State(initialValue: matching?.angle == 1)
         _replay = State(initialValue: routine.focusOne)
     }
 
@@ -82,27 +97,19 @@ struct RoutinePreview: View {
         .pageSurface()
         .onAppear {
             player.setActive(phase == .active)
-            player.setPlaying(!reduced)
-            player.load(guide, angle: angle)
+            player.setHalfSpeed(initialHalfSpeed)
+            player.setPlaying(initialPlaying ?? !reduced)
+            player.load(guide, angle: angle, at: initialTime)
         }
         .onChange(of: phase) { player.setActive(phase == .active) }
         .onChange(of: reduced) { if reduced { player.setPlaying(false) } }
-        .onReceive(
-            NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
-                .receive(on: RunLoop.main)
-        ) { note in
-            guard let ended = note.object as? AVPlayerItem, ended === player.video.currentItem,
-                player.acceptsCompletion
-            else { return }
+        .onMovementEnd(player) {
             if replay { player.seek(0) } else { select(index + 1) }
         }
-        .onReceive(
-            NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
-                .receive(on: RunLoop.main)
-        ) { note in
-            if let failed = note.object as? AVPlayerItem, failed === player.video.currentItem { player.fail() }
+        .onDisappear {
+            reportClose()
+            player.clear()
         }
-        .onDisappear { player.clear() }
         .task(id: status) {
             guard status != nil else { return }
             try? await Task.sleep(for: .seconds(1))
@@ -121,6 +128,7 @@ struct RoutinePreview: View {
             }
             Spacer()
             Button {
+                reportClose()
                 dismiss()
             } label: {
                 Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -153,35 +161,22 @@ struct RoutinePreview: View {
     }
 
     private func stage(at time: Double) -> some View {
-        ZStack {
-            Color(red: 0.025, green: 0.052, blue: 0.10)
-            if !player.ready {
-                MovementThumbnail(exercise: item.id)
-            }
-            ClipDisplay(player: player.video).opacity(player.ready ? 1 : 0)
-                .accessibilityHidden(true)
-            if path, player.ready, let guide {
-                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: item.tint)
-            }
-            if player.failed {
-                Text("This demo is unavailable.").padding(9).background(.black.opacity(0.8))
-            }
-        }
-        .aspectRatio(1.2, contentMode: .fit)
+        MovementFilm(exercise: item.id, player: player, angle: angle, path: path, time: time)
         .overlay(alignment: .topLeading) {
             if multiple {
-                HStack(spacing: 6) {
-                    IndexLabel(String(format: "%02d", index + 1), tint: item.tint)
-                    IndexLabel(String(format: "/ %02d", items.count))
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Lift \(index + 1) of \(items.count)")
-                .accessibilityAddTraits(.isStaticText)
-                .accessibilityIdentifier("liftCount")
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                Text("Lift \(index + 1) of \(items.count)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black, in: Plate(cut: 4))
+                    .padding(10)
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Lift \(index + 1) of \(items.count)")
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityIdentifier("liftCount")
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
         }
         .overlay {
@@ -215,8 +210,10 @@ struct RoutinePreview: View {
         }
         .overlay(alignment: .topTrailing) {
             if let status {
-                Text(status).font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.black.opacity(0.7), in: Capsule()).padding(10)
+                Text(status).font(.caption.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(.black.opacity(0.84), in: Capsule()).padding(10)
                     .dynamicTypeSize(...DynamicTypeSize.xLarge).allowsHitTesting(false)
             }
         }
@@ -233,7 +230,7 @@ struct RoutinePreview: View {
                 .foregroundStyle(on ? item.tint : Brand.text)
                 .frame(width: 36, height: 36)
                 .background(Brand.surface.opacity(0.85), in: Circle())
-                .overlay(Circle().stroke((on ? item.tint : Brand.control).opacity(0.58)))
+                .overlay(Circle().stroke((on ? item.tint : Brand.control).opacity(0.85)))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityIdentifier(id)
@@ -479,6 +476,19 @@ struct RoutinePreview: View {
 
     private func clock(_ duration: Int) -> String {
         String(format: "%d:%02d", duration / 60, duration % 60)
+    }
+
+    private func reportClose() {
+        guard !reportedClose else { return }
+        reportedClose = true
+        let state = MovementPlaybackState(
+            exercise: item.id,
+            seconds: player.seconds,
+            angle: angle,
+            halfSpeed: player.halfSpeed,
+            playing: player.failed ? nil : player.playing
+        )
+        onClose?(state)
     }
 
     private func togglePlayback() {

@@ -5,6 +5,7 @@ struct WorkoutView: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheet: WorkoutSheet?
+    @State private var draftSheetOpen = false
     @State private var expanded: Exercise?
     @State private var rating = false
     @State private var preview: MovementRoutine?
@@ -48,12 +49,20 @@ struct WorkoutView: View {
                         DayTrack()
                     }
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: 10) {
                             gymMenu.fixedSize()
-                            Spacer(minLength: 4)
+                            Spacer(minLength: 0)
+                            equipmentButton.fixedSize()
+                            Spacer(minLength: 0)
                             durationMenu.fixedSize()
                         }
-                        VStack(alignment: .leading, spacing: 0) { gymMenu; durationMenu }
+                        VStack(alignment: .leading, spacing: 0) {
+                            gymMenu
+                            ViewThatFits(in: .horizontal) {
+                                HStack { equipmentButton.fixedSize(); Spacer(); durationMenu.fixedSize() }
+                                VStack(alignment: .leading) { equipmentButton; durationMenu }
+                            }
+                        }
                     }
                     if let timing = store.timing {
                         TimeSummary(timing: timing) { sheet = .timing }
@@ -99,6 +108,8 @@ struct WorkoutView: View {
         .sheet(item: $sheet) { selected in
             switch selected {
             case .settings: SettingsView()
+            case .equipment: GymEditorSheet(gym: gym)
+            case .newGym: GymEditorSheet(gym: Gym(name: "", equipment: [], unit: gym.unit))
             case .method: MethodPickerView()
             case .weights: WeightSetupView(gym: gym)
             case .timing: if let timing = store.timing { TimingView(timing: timing) }
@@ -106,8 +117,23 @@ struct WorkoutView: View {
             }
         }
         .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+        .onChange(of: isDraftSheet) { _, open in updateDraftSheet(open) }
         .onChange(of: store.exercises) { expanded = nil }
         .onChange(of: store.split) { rating = false }
+        .onDisappear { updateDraftSheet(false) }
+    }
+
+    private var isDraftSheet: Bool {
+        switch sheet {
+        case .weights, .exercise: true
+        default: false
+        }
+    }
+
+    private func updateDraftSheet(_ open: Bool) {
+        guard open != draftSheetOpen else { return }
+        draftSheetOpen = open
+        if open { store.beginDraftSheet() } else { store.endDraftSheet() }
     }
 
     private var header: some View {
@@ -168,9 +194,19 @@ struct WorkoutView: View {
                 Button(gym.name) { store.choose(gym) }
             }
             Divider()
-            Button("Edit equipment") { sheet = .settings }
+            Button("Edit equipment", systemImage: "slider.horizontal.3") { sheet = .equipment }
+            Button("Add gym", systemImage: "plus") { sheet = .newGym }
         } label: { control(gym.name, symbol: "location") }
         .accessibilityIdentifier("gym")
+    }
+
+    private var equipmentButton: some View {
+        Button { sheet = .equipment } label: {
+            Label("Equipment", systemImage: "dumbbell")
+                .font(.footnote.weight(.semibold))
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("editEquipment")
     }
 
     private func control(_ title: String, symbol: String) -> some View {
@@ -251,7 +287,7 @@ struct WorkoutView: View {
         if !store.held.isEmpty { return "Pinned lifts stay in place when you mix. Tap a pin to release it." }
         if store.split == .light { return "Two shorter sets per lift today. Your rotation stays in place." }
         if store.log.preferences[first] == .preferred { return "\(first.title) leads because you gave it a thumbs-up." }
-        if let level = store.log.recovery(at: .now)[first.muscle] {
+        if let level = store.log.recovery(at: .now, including: store.recoveryActivities)[first.muscle] {
             return "\(first.title) first. Your \(first.muscle.rawValue.lowercased()) recovery estimate is \(level)%."
         }
         if store.split == .fresh { return "Your least recently trained muscles get priority today." }
@@ -335,10 +371,12 @@ struct WorkoutView: View {
 }
 
 private enum WorkoutSheet: Identifiable {
-    case settings, method, timing, weights, exercise(Exercise)
+    case settings, method, timing, weights, equipment, newGym, exercise(Exercise)
     var id: String {
         switch self {
         case .settings: "settings"
+        case .equipment: "equipment"
+        case .newGym: "newGym"
         case .method: "method"
         case .timing: "timing"
         case .weights: "weights"

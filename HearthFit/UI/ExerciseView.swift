@@ -376,15 +376,20 @@ struct WeightInput: View {
                     .labelsHidden()
                     .accessibilityIdentifier("weightStepper.\(exercise.rawValue)")
             }
-            Text("\(range.minimum.loadLabel)–\(range.load(at: range.lastIndex).loadLabel) \(unit.rawValue) in \(range.increment.loadLabel) \(unit.rawValue) steps")
+            Text(range.summary(in: unit))
                 .font(.footnote)
                 .foregroundStyle(!input.isEmpty && !range.contains(input.number ?? -1) ? Brand.danger : Brand.secondary)
         }
     }
 
     private func shift(_ offset: Int) {
-        let index = input.number.map { range.index(atOrBelow: $0) + offset } ?? 0
-        input = range.load(at: index).loadLabel
+        guard let value = input.number else {
+            input = range.minimum.loadLabel
+            return
+        }
+        let index = range.index(atOrBelow: value)
+        let delta = value < range.minimum || (offset < 0 && !range.contains(value)) ? 0 : offset
+        input = range.load(at: index + delta).loadLabel
     }
 }
 

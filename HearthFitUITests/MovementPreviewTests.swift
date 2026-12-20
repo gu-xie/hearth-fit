@@ -364,6 +364,99 @@ final class MovementPreviewTests: XCTestCase {
         XCTAssertEqual(app.buttons["playPreview"].label, "Play")
         tap(app, "closePreview")
     }
+
+    func testInlinePlaybackControlsAndUndoAcrossLifts() {
+        let app = launch(gym: "Bodyweight")
+        tap(app, "start")
+        let pushUp = app.descendants(matching: .any)["inlineGuide.pushUp"].firstMatch
+        let pronePull = app.descendants(matching: .any)["inlineGuide.pronePull"].firstMatch
+        XCTAssertTrue(pushUp.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        let play = app.buttons["inlinePlay"]
+        let speed = app.buttons["inlineSpeed"]
+        let angle = app.buttons["inlineAngle"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.label, "Pause demo")
+        play.tap()
+        XCTAssertEqual(play.label, "Play demo")
+        speed.tap()
+        XCTAssertEqual(speed.value as? String, "Half speed")
+        XCTAssertEqual(angle.value as? String, "Side")
+        angle.tap()
+        XCTAssertEqual(angle.value as? String, "Front")
+        photo("InlinePaused")
+        for _ in 0..<3 {
+            XCTAssertTrue(app.buttons["logSet"].isHittable)
+            app.buttons["logSet"].tap()
+        }
+        XCTAssertTrue(pronePull.waitForExistence(timeout: 5))
+        XCTAssertFalse(pushUp.exists)
+        XCTAssertEqual(play.label, "Play demo")
+        XCTAssertEqual(speed.value as? String, "Half speed")
+        XCTAssertEqual(angle.value as? String, "Overhead")
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        photo("InlineNextLift")
+        tap(app, "Undo last set")
+        XCTAssertTrue(pushUp.waitForExistence(timeout: 5))
+        XCTAssertFalse(pronePull.exists)
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "2 of 18 sets")
+        XCTAssertEqual(play.label, "Play demo")
+        XCTAssertEqual(speed.value as? String, "Half speed")
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+    }
+
+    func testInlineExpandPreservesPlaybackStateAndSyncsBack() {
+        let app = launch(gym: "Bodyweight")
+        tap(app, "start")
+        let play = app.buttons["inlinePlay"]
+        let speed = app.buttons["inlineSpeed"]
+        let angle = app.buttons["inlineAngle"]
+        XCTAssertTrue(play.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.9)
+        play.tap()
+        XCTAssertEqual(play.label, "Play demo")
+        speed.tap()
+        XCTAssertEqual(speed.value as? String, "Half speed")
+        XCTAssertEqual(angle.value as? String, "Side")
+        angle.tap()
+        XCTAssertEqual(angle.value as? String, "Front")
+        tap(app, "previewActive")
+        XCTAssertTrue(app.staticTexts["previewTitle"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Push-up")
+        XCTAssertEqual(app.buttons["playPreview"].label, "Play")
+        XCTAssertEqual(app.buttons["speedToggle"].value as? String, "Half speed")
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Front")
+        let seek = app.otherElements["previewSeek"]
+        XCTAssertTrue(seek.waitForExistence(timeout: 5))
+        func percent() -> Int {
+            (seek.value as? String)?.split(separator: " ").compactMap { Int($0) }.first ?? -1
+        }
+        let initialPercent = percent()
+        XCTAssertGreaterThan(initialPercent, 0, "Expected nonzero inline position after playback: \(seek.value ?? "nil")")
+        seek.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        Thread.sleep(forTimeInterval: 0.35)
+        let scrubbedPercent = percent()
+        XCTAssertTrue((58...72).contains(scrubbedPercent), "Unexpected scrubbed percent: \(scrubbedPercent)")
+        app.buttons["speedToggle"].tap()
+        XCTAssertEqual(app.buttons["speedToggle"].value as? String, "Normal speed")
+        app.buttons["viewAngle"].tap()
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Side")
+        tap(app, "closePreview")
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        XCTAssertEqual(play.label, "Play demo")
+        XCTAssertEqual(speed.value as? String, "Normal speed")
+        XCTAssertEqual(angle.value as? String, "Side")
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        tap(app, "previewActive")
+        XCTAssertTrue(seek.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["playPreview"].label, "Play")
+        XCTAssertEqual(app.buttons["speedToggle"].value as? String, "Normal speed")
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Side")
+        let roundTripPercent = percent()
+        XCTAssertLessThanOrEqual(abs(roundTripPercent - scrubbedPercent), 3,
+                                 "Expected scrubbed \(scrubbedPercent)% to round-trip, got \(roundTripPercent)%")
+        tap(app, "closePreview")
+    }
 }
 
 private extension XCUIElement {

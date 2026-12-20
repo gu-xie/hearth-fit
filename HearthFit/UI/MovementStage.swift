@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 
 struct MovementThumbnail: View {
@@ -105,5 +106,57 @@ struct MotionPath: View {
                 dot(points[sample], 2.1, .white)
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Fit the video and its projected path to exactly the same bounds at every size.
+struct MovementFilm: View {
+    let exercise: Exercise
+    let player: MovementPlayer
+    let angle: Int
+    let path: Bool
+    let time: Double
+
+    var body: some View {
+        let guide = MovementGuide.library[exercise]
+        ZStack {
+            Color(red: 0.025, green: 0.052, blue: 0.10)
+            if !player.ready {
+                MovementThumbnail(exercise: exercise)
+            }
+            ClipDisplay(player: player.video).opacity(player.ready ? 1 : 0)
+                .accessibilityHidden(true)
+            if path, player.ready, let guide {
+                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: Brand.color(for: exercise.muscle.group))
+            }
+            if player.failed {
+                Text("This demo is unavailable.")
+                    .foregroundStyle(.white)
+                    .padding(9)
+                    .background(.black.opacity(0.84), in: Plate(cut: 4))
+            }
+        }
+        .aspectRatio(1.2, contentMode: .fit)
+    }
+}
+
+extension View {
+    func onMovementEnd(_ player: MovementPlayer, finished: @escaping () -> Void) -> some View {
+        self
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            guard let ended = note.object as? AVPlayerItem, ended === player.video.currentItem,
+                player.acceptsCompletion
+            else { return }
+            finished()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            if let failed = note.object as? AVPlayerItem, failed === player.video.currentItem { player.fail() }
+        }
     }
 }

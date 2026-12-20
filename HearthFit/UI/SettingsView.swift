@@ -46,6 +46,7 @@ struct SettingsView: View {
                     NavigationLink("Add gym") { EditGymView(gym: Gym(name: "", equipment: [])) }
                 }
                 Section("Your data") {
+                    HealthButton(compact: true)
                     Label("Saved on this iPhone", systemImage: "lock.fill")
                     if FileManager.default.fileExists(atPath: store.logURL.path) {
                         ShareLink(item: store.logURL) {
@@ -165,77 +166,5 @@ private struct PreferenceEditor: View {
                 .toolbar { Button("Close") { dismiss() } }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-private struct EditGymView: View {
-    @Environment(WorkoutStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State var gym: Gym
-
-    var body: some View {
-        Form {
-            Section {
-                TextField("Gym name", text: $gym.name)
-                Picker("Units", selection: $gym.unit) {
-                    ForEach(WeightUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-            } footer: {
-                Text("Saving selects this gym. Changing units resets the ranges below. Past sessions keep their original units.")
-            }
-            Section("Available equipment") {
-                ForEach(Equipment.allCases, id: \.self) { item in
-                    Toggle(item.label, isOn: Binding(
-                        get: { gym.equipment.contains(item) },
-                        set: { selected in
-                            if selected { gym.equipment.insert(item) } else { gym.equipment.remove(item) }
-                        }
-                    ))
-                }
-            }
-            if gym.equipment.contains(.barbell) {
-                rangeEditor("Barbell · \(gym.unit.rawValue)", range: $gym.bar, minimum: "Empty bar")
-            }
-            if gym.equipment.contains(.dumbbells) {
-                rangeEditor("Dumbbells · \(gym.unit.rawValue) each", range: $gym.dumbbell, minimum: "Lightest")
-            }
-        }
-        .formSurface()
-        .navigationTitle("Equipment")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Save") {
-                    if store.choose(gym) { dismiss() }
-                }
-                .disabled(!gym.isValid)
-                .accessibilityIdentifier("saveGym")
-            }
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .onChange(of: gym.unit) { _, unit in
-            gym.bar = Gym.defaultBar(unit)
-            gym.dumbbell = Gym.defaultDumbbell(unit)
-        }
-    }
-
-    private func rangeEditor(_ title: String, range: Binding<LoadRange>, minimum: String) -> some View {
-        Section(title) {
-            numberField(minimum, value: range.minimum)
-            numberField("Increment", value: range.increment)
-            numberField("Maximum", value: range.maximum)
-            if !range.wrappedValue.isValid {
-                Text("Use 0.25 to 2,000 with up to two decimal places. The maximum must cover the lightest weight.")
-                    .font(.footnote).foregroundStyle(Brand.danger)
-            }
-        }
-    }
-
-    private func numberField(_ title: String, value: Binding<Double>) -> some View {
-        LabeledContent(title) {
-            TextField(title, value: value, format: .number.grouping(.never).precision(.fractionLength(0...2)))
-                .multilineTextAlignment(.trailing)
-                .numberInput()
-        }
     }
 }

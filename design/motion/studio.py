@@ -33,7 +33,7 @@ TINTS = {"push": "23A8F9", "pull": "965AFA", "legs": "FF882D"}
 @cache
 def extensions():
     registry = {}
-    for family in TINTS:
+    for family in (*TINTS, "stations"):
         module = import_module(family)
         for key in module.MOVES:
             if key in BASE_MUSCLES or key in registry:
@@ -345,7 +345,8 @@ def pallet(lift):
     if lift in BASE_MUSCLES:
         group = {"bench": "push", "press": "push", "row": "pull", "curl": "pull", "squat": "legs"}[lift]
     else:
-        group = extensions()[lift].__name__
+        module = extensions()[lift]
+        group = module.MOVES[lift].get("group", module.__name__)
     tone = TINTS[group]
     SKIN = mat("Porcelain", "AFBDC9", 0.46, 0.09, coat=0.035)
     HAIR = mat("Slate", "263044", 0.56, 0.05)
