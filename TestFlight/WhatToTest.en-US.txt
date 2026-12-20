@@ -7,4 +7,7 @@ Start a workout and watch the current lift. Pause it, change the camera, slow it
 Try Apple Health if you want to
 Open Journal → Apple Health. Import your workout history, save new workouts, or enable both. Compare the timeline to the dates you chose to share. Finish a session with logged sets and check for one strength workout in Health. Sync twice to check for duplicates. Turning import off should hide Health workouts while preserving your own journal.
 
+Save and adapt a routine
+Pin a lift on Today, confirm weights and tap Save routine (or save a finished workout from Journal). Switch to a gym with different equipment or one dumbbell, then tap Routines and open your saved routine. Review the substitution reasons, compare Adapt to gym, Update weights and Keep saved, or pick another swap before tapping Load into Today. Confirm your training split and original saved routine stay unchanged.
+
 This is an internal beta. Check all weights before lifting. Export your local log before deleting the app. Please keep personal workouts and health details out of feedback screenshots.
