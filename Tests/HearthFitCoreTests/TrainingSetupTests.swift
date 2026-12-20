@@ -322,3 +322,34 @@ private let familiarSets: [Exercise: StrengthReference] = [
         #expect(row.lift?.sets.map(\.load).max() == expected)
     }
 }
+
+@Test func repeatingAnEmptyBarWarmupDoesNotRaiseTheWorkingRepTarget() throws {
+    let gym = Gym.starters[0]
+    var log = TrainingLog()
+    try log.saveGym(gym)
+    let start = Date.now.addingTimeInterval(-3600)
+    let bench = try PlannedLift.build(.benchPress, in: gym, topLoad: 45, light: false)
+    #expect(bench.sets.first == SetTarget(load: 45, reps: 6, isWarmup: true))
+    try log.begin(WorkoutPlan(gym: gym, split: .push, minutes: 30, lifts: [bench]), at: start)
+    for (index, set) in bench.sets.prefix(2).enumerated() {
+        let position = try #require(log.active?.next)
+        try log.record(position, load: set.load, reps: set.reps, at: start.addingTimeInterval(Double(index + 1) * 30))
+    }
+    try log.end(at: start.addingTimeInterval(90))
+    let session = try #require(log.history.first)
+    let routine = SavedRoutine.from(name: "Empty bar", session: session)
+    let kept = RoutineAdapter.adapt(routine, to: gym, log: log, mode: .adapt)
+    #expect(kept.lifts.first?.needsWeightReview == false)
+    #expect(kept.lifts.first?.topLoad == 45)
+    #expect(kept.lifts.first?.sets == Array(bench.sets.prefix(2)))
+    #expect(log.suggestion(for: .benchPress, in: gym)?.load == 45)
+
+    // A six-rep warm-up never proves six working reps or a longer warm-up.
+    for index in [0, 1] {
+        var more = routine
+        more.lifts[0].sets[index].reps += 1
+        let adjusted = RoutineAdapter.adapt(more, to: gym, log: log, mode: .adapt)
+        #expect(adjusted.lifts.first?.needsWeightReview == true)
+        #expect(adjusted.lifts.first?.topLoad == nil)
+    }
+}
