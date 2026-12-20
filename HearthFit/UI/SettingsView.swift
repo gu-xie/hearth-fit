@@ -34,8 +34,21 @@ struct SettingsView: View {
                     } label: {
                         Label("Exercise preferences", systemImage: "hand.thumbsup")
                     }
+                    Picker("Workout variety", selection: Binding(
+                        get: { store.log.variability ?? .balanced },
+                        set: { store.setVariability($0) }
+                    )) {
+                        ForEach(GenerationVariability.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .accessibilityIdentifier("variabilityPicker")
                 } header: {
                     Text("Training").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text((store.log.variability ?? .balanced).summary)
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Section {
                     ForEach(store.log.gyms) { gym in

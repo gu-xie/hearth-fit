@@ -84,10 +84,15 @@ struct LogImportPreview: Equatable {
         } catch {
             throw TrainingError.incompatibleFile
         }
+        let maxAllowed = now.addingTimeInterval(300)
         if let active = log.active {
-            let maxAllowed = now.addingTimeInterval(300)
             guard active.startedAt <= maxAllowed,
                   active.completed.allSatisfy({ $0.loggedAt <= maxAllowed }) else {
+                throw TrainingError.incompatibleFile
+            }
+        }
+        if let overrides = log.recoveryOverrides {
+            guard overrides.values.allSatisfy({ $0.setAt <= maxAllowed }) else {
                 throw TrainingError.incompatibleFile
             }
         }

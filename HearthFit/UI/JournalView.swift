@@ -9,6 +9,8 @@ struct JournalView: View {
     @State private var period = TrainingJourney.Period.all
     @State private var searching = false
     @State private var query = ""
+    @State private var displayedMonth = Date.now
+    @State private var selectedDay: Date?
     @FocusState private var focused: Bool
     let onReplay: () -> Void
 
@@ -16,6 +18,10 @@ struct JournalView: View {
         let hasHistory = !store.log.history.isEmpty || !store.health.workouts.isEmpty
         let journey = TrainingJourney(sessions: store.log.history, imports: store.health.workouts,
                                       period: period, search: query, calendar: calendar)
+        let filteredEntries: [JournalWorkout] = {
+            guard let selectedDay else { return journey.entries }
+            return journey.entries.filter { calendar.isDate($0.start, inSameDayAs: selectedDay) }
+        }()
         TrainingPage {
             HStack {
                 PageTitle("Journal")
@@ -54,7 +60,44 @@ struct JournalView: View {
                         .font(.subheadline).foregroundStyle(Brand.secondary)
                 } else {
                     if !searching { JourneySummary(journey: journey) }
-                    rows(journey.entries)
+                    if let selectedDay {
+                        HStack {
+                            Text(selectedDay.formatted(date: .abbreviated, time: .omitted))
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Brand.accent)
+                            Spacer()
+                            Button("Clear day") {
+                                self.selectedDay = nil
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            .accessibilityIdentifier("clearCalendarDay")
+                        }
+                    }
+                    if filteredEntries.isEmpty {
+                        Text("No workouts logged on this day.")
+                            .font(.subheadline).foregroundStyle(Brand.secondary)
+                    } else {
+                        rows(filteredEntries)
+                    }
+                    if !searching {
+                        let periodSessions = journey.entries.compactMap { entry -> TrainingSession? in
+                            if case .local(let session) = entry { return session }
+                            return nil
+                        }
+                        let periodImports = journey.entries.compactMap { entry -> HealthWorkout? in
+                            if case .imported(let workout) = entry { return workout }
+                            return nil
+                        }
+                        HistoryCalendarCard(
+                            month: $displayedMonth,
+                            selectedDay: $selectedDay,
+                            sessions: periodSessions,
+                            imported: periodImports,
+                            calendar: calendar
+                        )
+                    }
                 }
             } else {
                 SteelBar(draftingLines: true).frame(height: 86)
@@ -78,7 +121,11 @@ struct JournalView: View {
             if !present {
                 searching = false
                 query = ""
+                selectedDay = nil
             }
+        }
+        .onChange(of: period) {
+            selectedDay = nil
         }
     }
 
@@ -104,6 +151,131 @@ struct JournalView: View {
                 Rule()
             }
         }
+    }
+}
+
+private struct HistoryCalendarCard: View {
+    @Binding var month: Date
+    @Binding var selectedDay: Date?
+    let sessions: [TrainingSession]
+    let imported: [HealthWorkout]
+    let calendar: Calendar
+
+    private var weekdaySymbols: [String] {
+        let symbols = calendar.veryShortStandaloneWeekdaySymbols
+        let first = max(0, min(symbols.count - 1, calendar.firstWeekday - 1))
+        return Array(symbols[first...] + symbols[..<first])
+    }
+
+    var body: some View {
+        let grid = TrainingCalendar.monthGrid(for: month, sessions: sessions, imported: imported, calendar: calendar)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button {
+                    if let prev = calendar.date(byAdding: .month, value: -1, to: month) {
+                        month = prev
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.footnote.bold())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Brand.accent)
+                .accessibilityLabel("Previous month")
+                .accessibilityIdentifier("calendarPrevMonth")
+
+                Spacer()
+                Text(TrainingCalendar.monthTitle(for: month, calendar: calendar))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.text)
+                    .accessibilityIdentifier("calendarMonthTitle")
+                Spacer()
+
+                Button {
+                    if let next = calendar.date(byAdding: .month, value: 1, to: month) {
+                        month = next
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.bold())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Brand.accent)
+                .accessibilityLabel("Next month")
+                .accessibilityIdentifier("calendarNextMonth")
+            }
+            LazyVGrid(columns: columns, spacing: 4) {
+                ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, symbol in
+                    Text(symbol)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Brand.secondary)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
+                }
+                ForEach(grid) { day in
+                    let isSelected = selectedDay.map { calendar.isDate($0, inSameDayAs: day.id) } ?? false
+                    Button {
+                        if isSelected {
+                            selectedDay = nil
+                        } else {
+                            selectedDay = day.id
+                        }
+                    } label: {
+                        VStack(spacing: 3) {
+                            Text("\(day.dayNumber)")
+                                .font(.caption.monospacedDigit().weight(isSelected ? .bold : .regular))
+                                .foregroundStyle(
+                                    isSelected ? Brand.onAccent
+                                        : (day.inMonth ? Brand.text : Brand.secondary.opacity(0.6))
+                                )
+                            HStack(spacing: 3) {
+                                if day.localSessions > 0 {
+                                    Circle()
+                                        .fill(isSelected ? Brand.onAccent : Brand.accent)
+                                        .frame(width: 5, height: 5)
+                                }
+                                if day.importedWorkouts > 0 {
+                                    Circle()
+                                        .fill(isSelected ? Brand.onAccent : Brand.success)
+                                        .frame(width: 5, height: 5)
+                                }
+                            }
+                            .frame(height: 5)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(
+                            isSelected ? Brand.accent : (day.inMonth ? Brand.raised.opacity(0.45) : Color.clear),
+                            in: Plate(cut: 4)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(day.id.formatted(date: .abbreviated, time: .omitted))
+                    .accessibilityValue("\(day.localSessions) Hearth Fit, \(day.importedWorkouts) Health")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            HStack(spacing: 14) {
+                HStack(spacing: 5) {
+                    Circle().fill(Brand.accent).frame(width: 6, height: 6)
+                    Text("Hearth Fit")
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(Brand.success).frame(width: 6, height: 6)
+                    Text("Apple Health")
+                }
+                Spacer()
+            }
+            .font(.caption)
+            .foregroundStyle(Brand.secondary)
+        }
+        .padding(12)
+        .background(Brand.surface, in: Plate(cut: 10))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("journalCalendar")
     }
 }
 

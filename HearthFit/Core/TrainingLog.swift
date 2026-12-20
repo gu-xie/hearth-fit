@@ -18,6 +18,9 @@ struct TrainingLog: Codable, Equatable {
     private(set) var preferenceNotes: [Exercise: String]?
     // Optional per-exercise loading scheme overrides; nil entries fall back to tier default.
     private(set) var loadingSchemes: [Exercise: LoadingScheme]?
+    // Optional per-muscle manual recovery overrides and workout variety preference.
+    private(set) var recoveryOverrides: [Muscle: ManualRecoveryOverride]?
+    var variability: GenerationVariability?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -153,6 +156,28 @@ struct TrainingLog: Codable, Equatable {
         TrainingWeek(log: self, at: date, calendar: calendar).totals
     }
 
+    func activeRecoveryOverride(for muscle: Muscle, at date: Date) -> ManualRecoveryOverride? {
+        guard let override = recoveryOverrides?[muscle], override.isActive(at: date) else { return nil }
+        for session in history + [active].compactMap({ $0 }) {
+            if session.workingSets.contains(where: {
+                $0.exercise.muscle == muscle && $0.loggedAt > override.setAt && $0.loggedAt <= date
+            }) {
+                return nil
+            }
+        }
+        return override
+    }
+
+    mutating func setRecoveryOverride(_ value: Int?, for muscle: Muscle, at date: Date = .now) {
+        var map = recoveryOverrides ?? [:]
+        if let value {
+            map[muscle] = ManualRecoveryOverride(value: min(100, max(0, value)), setAt: date)
+        } else {
+            map[muscle] = nil
+        }
+        recoveryOverrides = map.isEmpty ? nil : map
+    }
+
     /// A first-pass training-volume estimate, not a physiological measurement.
     /// Never-trained muscles have no estimate. Each working set decays over 48h.
     func recovery(at date: Date, including workouts: [HealthWorkout] = []) -> [Muscle: Int] {
@@ -169,13 +194,20 @@ struct TrainingLog: Codable, Equatable {
             guard impact > 0 else { continue }
             for muscle in workout.activity.muscles { fatigue[muscle, default: 0] += impact }
         }
-        return fatigue.mapValues { Int(max(0, 100 - $0).rounded()) }
+        var result = fatigue.mapValues { Int(max(0, 100 - $0).rounded()) }
+        for muscle in Muscle.allCases {
+            if let manual = activeRecoveryOverride(for: muscle, at: date) {
+                result[muscle] = manual.value
+            }
+        }
+        return result
     }
 
     var isValid: Bool {
         version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
             && (strengthProfile?.isValid ?? true)
             && (health?.isValid(for: history) ?? true)
+            && (recoveryOverrides?.values.allSatisfy(\.isValid) ?? true)
             && (routines?.allSatisfy(\.isValid) ?? true)
             && Set((routines ?? []).map(\.id)).count == (routines ?? []).count
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)

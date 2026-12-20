@@ -97,8 +97,38 @@ final class WorkoutStore {
 
     var planner: Planner? {
         guard let gym = log.gym else { return nil }
-        return Planner(gym: gym, split: split, minutes: minutes, preferences: log.preferences,
-                       recovery: log.recovery(at: now(), including: recoveryActivities))
+        var recent: [Exercise: Int] = [:]
+        for session in log.history.prefix(3) {
+            for lift in Set(session.workingSets.map(\.exercise)) {
+                recent[lift, default: 0] += 1
+            }
+        }
+        return Planner(
+            gym: gym, split: split, minutes: minutes, preferences: log.preferences,
+            recovery: log.recovery(at: now(), including: recoveryActivities),
+            variability: log.variability ?? .balanced,
+            recentCounts: recent
+        )
+    }
+
+    var strengthScores: StrengthScores {
+        StrengthAnalytics.scores(from: log.history, unit: log.gym?.unit ?? .lb)
+    }
+
+    @discardableResult
+    func setRecoveryOverride(_ value: Int?, for muscle: Muscle) -> Bool {
+        guard save({ $0.setRecoveryOverride(value, for: muscle, at: now()) }) else { return false }
+        replanForHealth()
+        return true
+    }
+
+    @discardableResult
+    func setVariability(_ value: GenerationVariability) -> Bool {
+        guard save({ $0.variability = value == .balanced ? nil : value }) else { return false }
+        if log.active == nil && !isReplay && !draftCustomized {
+            refresh()
+        }
+        return true
     }
 
     /// Show this session and the days that will follow it if it's saved.

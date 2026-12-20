@@ -6,6 +6,8 @@ struct Planner {
     let minutes: Int
     let preferences: [Exercise: Preference]
     let recovery: [Muscle: Int]
+    var variability: GenerationVariability = .balanced
+    var recentCounts: [Exercise: Int] = [:]
 
     var candidates: [Exercise] {
         Exercise.allCases.filter { lift in
@@ -26,7 +28,16 @@ struct Planner {
         // With otherwise equal choices, put the equipment the lifter
         // selected to use. Bodyweight movements still fill missing patterns.
         let noEquipment = lift.gear.isEmpty ? 1 : 0
-        return preference * 1000 + pattern * 200 + (100 - (recovery[lift.muscle] ?? 100)) + noEquipment
+        let recencyAdjustment: Int
+        switch variability {
+        case .balanced:
+            recencyAdjustment = 0
+        case .low:
+            recencyAdjustment = recentCounts[lift, default: 0] > 0 ? -150 : 0
+        case .high:
+            recencyAdjustment = min(3, recentCounts[lift, default: 0]) * 150
+        }
+        return preference * 1000 + pattern * 200 + recencyAdjustment + (100 - (recovery[lift.muscle] ?? 100)) + noEquipment
     }
 
     func exercises(variation: Int = 0, keeping requested: [Int: Exercise] = [:]) -> [Exercise] {
