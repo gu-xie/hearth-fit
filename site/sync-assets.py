@@ -44,6 +44,24 @@ SHOWCASE_EXERCISES = [
         "note": "Clean rep notches and controlled tempo tracking.",
     },
     {
+        "id": "chestDip",
+        "title": "Chest dip",
+        "group": "push",
+        "muscle": "Chest",
+        "equipmentLabel": "Dip bar",
+        "tag": "Bodyweight",
+        "note": "Choose a dip bar in your gym to include this chest-focused variation.",
+    },
+    {
+        "id": "tricepsDip",
+        "title": "Triceps dip",
+        "group": "push",
+        "muscle": "Triceps",
+        "equipmentLabel": "Dip bar",
+        "tag": "Optional weight",
+        "note": "Log reps at bodyweight or enter just the extra weight you carry.",
+    },
+    {
         "id": "kettlebellDeadlift",
         "title": "Kettlebell deadlift",
         "group": "legs",
@@ -91,6 +109,8 @@ SCREEN_FILES = [
     "dark-muscles.png",
     "dark-journal.png",
     "dark-setup.png",
+    "light-profile.png",
+    "light-next-day.png",
     "dark-sets.png",
     "light-plan.png",
     "duo-open.png",
@@ -144,6 +164,7 @@ def parse_equipment() -> list[dict]:
         "rack": "Free weights",
         "dumbbells": "Free weights",
         "pullUpBar": "Free weights",
+        "dipBar": "Free weights",
         "kettlebell": "Free weights",
         "resistanceBand": "Bands & cables",
         "lowCable": "Bands & cables",
@@ -249,6 +270,8 @@ def parse_exercises() -> list[dict]:
             eq_label = "Low cable"
         elif "pullUpBar" in g_list:
             eq_label = "Pull-up bar"
+        elif "dipBar" in g_list:
+            eq_label = "Dip bar"
         elif not g_list:
             eq_label = "Bodyweight"
         else:
@@ -319,11 +342,11 @@ def main() -> None:
         json.dumps(showcase_out, separators=(",", ":")), encoding="utf-8"
     )
 
-    # 4. Generate exact 15-equipment / 58-exercise catalog straight from Swift sources
+    # 4. Generate exact 16-equipment / 60-exercise catalog straight from Swift sources
     equipment = parse_equipment()
     exercises = parse_exercises()
-    assert len(equipment) == 15, f"Expected 15 equipment items, got {len(equipment)}"
-    assert len(exercises) == 58, f"Expected 58 exercises, got {len(exercises)}"
+    assert len(equipment) == 16, f"Expected 16 equipment items, got {len(equipment)}"
+    assert len(exercises) == 60, f"Expected 60 exercises, got {len(exercises)}"
 
     catalog = {
         "equipment": equipment,

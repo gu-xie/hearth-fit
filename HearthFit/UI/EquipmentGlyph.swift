@@ -56,6 +56,12 @@ struct EquipmentGlyph: Shape {
                 stroke((x, 8), (x, 22))
                 stroke((x - 3, 22), (x + 3, 22))
             }
+        case .dipBar:
+            for x: CGFloat in [4, 19] {
+                stroke((x, 27), (x, 11), (x + 9, 5), (x + 9, 21))
+                stroke((x - 1, 28), (x + 10, 20))
+            }
+            stroke((4, 27), (19, 27))
         case .kettlebell:
             box(7, 12, 18, 16, 7)
             stroke((11, 12), (9, 7), (12, 4), (20, 4), (23, 7), (21, 12))

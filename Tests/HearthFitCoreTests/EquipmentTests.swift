@@ -4,6 +4,7 @@ import Testing
 
 @Test func individualStationsAndToolsUnlockExactlyTheirExercises() throws {
     let mappings: [(Equipment, Set<Exercise>)] = [
+        (.dipBar, [.chestDip, .tricepsDip]),
         (.kettlebell, [.kettlebellSquat, .kettlebellDeadlift]),
         (.resistanceBand, [.bandPullApart, .bandCurl]),
         (.lowCable, [.cableCurl]), (.highCable, [.cablePushdown]),
@@ -27,6 +28,82 @@ import Testing
     }
     #expect(Set(Exercise.allCases.flatMap(\.gear)) == Set(Equipment.allCases))
     #expect(Exercise.allCases.allSatisfy { $0.gear.filter(\.isWeighted).count <= 1 })
+}
+
+@Test func dipBarUnlocksDistinctPushOptionsWithoutChangingOldGyms() throws {
+    let bars = Gym(name: "Parallel bars", equipment: [.dipBar])
+    let old = Gym(name: "Full gym", equipment: Set(Equipment.allCases).subtracting([.dipBar]))
+    let planner = Planner(gym: bars, split: .push, minutes: 30, preferences: [:], recovery: [:])
+    #expect(bars.equipmentSummary == "Dip bar")
+    #expect(bars.inventory(for: .dipBar) == nil)
+    #expect(planner.exercises().first == .chestDip)
+    #expect(planner.exercises().filter { $0.gear.contains(.dipBar) }.count == 1)
+    #expect(planner.replacements(for: .chestDip, in: planner.exercises()).contains(.tricepsDip))
+    #expect(Exercise.chestDip.muscle == .chest && Exercise.tricepsDip.muscle == .triceps)
+    var log = TrainingLog()
+    try log.saveGym(old)
+    let restored = try LocalLog.decode(JSONEncoder().encode(log))
+    #expect(restored.gym == old)
+    for lift in [Exercise.chestDip, .tricepsDip] {
+        #expect(!old.supports(lift) && Gym.starters[0].supports(lift))
+        #expect(lift.matchesLibrarySearch("dips") && lift.matchesLibrarySearch("parallel bars"))
+        #expect(lift.tier == .secondaryCompound && lift.muscle.group == .push)
+        #expect(lift.allowsAddedWeight && lift.equipmentLabel == "Dip bar")
+        #expect(lift.trialWeight(in: .lb) == nil)
+        #expect(try PlannedLift.build(lift, in: bars, topLoad: nil, light: false).sets.allSatisfy {
+            $0.load == 0 && !$0.isWarmup
+        })
+        #expect(throws: TrainingError.unsupported) {
+            try PlannedLift.build(lift, in: old, topLoad: 0, light: false)
+        }
+        #expect(throws: TrainingError.invalidLoad) {
+            try PlannedLift.build(lift, in: bars, topLoad: 3, light: false)
+        }
+        let metric = Gym(name: "Dips", equipment: [.dipBar], unit: .kg)
+        #expect(metric.allowsLoad(1.25, for: lift) && !metric.allowsLoad(2, for: lift))
+        #expect(!Planner(gym: bars, split: .pull, minutes: 30, preferences: [:], recovery: [:]).candidates.contains(lift))
+    }
+}
+
+@Test func weightReviewAvoidsFullBodySuspensionWithoutHidingManualSwaps() {
+    let gym = Gym.starters[0]
+    let planner = Planner(gym: gym, split: .full, minutes: 30, preferences: [:], recovery: [:])
+    let draft: [Exercise] = [.benchPress, .barbellRow]
+    #expect(planner.replacements(for: .benchPress, in: draft).contains(.chestDip))
+    #expect(planner.replacements(for: .barbellRow, in: draft).contains(.pullUp))
+    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft) == .pushUp)
+    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft + [.pushUp]) == .kneePushUp)
+    #expect(planner.weightReviewReplacement(for: .curl, in: [.curl]) == .bandCurl)
+    let excluded = Dictionary(uniqueKeysWithValues: Exercise.allCases.filter {
+        $0.gear.isEmpty || $0.gear == [.resistanceBand]
+    }.map { ($0, Preference.excluded) })
+    let filtered = Planner(gym: gym, split: .full, minutes: 30, preferences: excluded, recovery: [:])
+    #expect(filtered.weightReviewReplacement(for: .benchPress, in: draft) == nil)
+    #expect(filtered.weightReviewReplacement(for: .barbellRow, in: draft) == nil)
+    #expect(filtered.replacements(for: .benchPress, in: draft).contains(.tricepsDip))
+}
+
+@Test func dipProgressionUsesOnlyAddedLoadForThatVariationAndRespectsBodyweightReset() throws {
+    let gym = Gym(name: "Parallel bars", equipment: [.dipBar])
+    var log = TrainingLog()
+    try log.saveGym(gym)
+    for (index, weight) in [25.0, 25, 0].enumerated() {
+        let date = Date.now.addingTimeInterval(Double(index - 3) * 86400)
+        let lift = try PlannedLift.build(.chestDip, in: gym, topLoad: weight, light: false)
+        try log.begin(WorkoutPlan(gym: gym, split: .full, minutes: 30, lifts: [lift]), at: date)
+        while let position = log.active?.next {
+            try log.record(position, load: weight, reps: lift.sets[position.set].reps, effort: 3,
+                           at: date.addingTimeInterval(Double(position.set + 1) * 60))
+        }
+        try log.end(at: date.addingTimeInterval(300))
+        log = try LocalLog.decode(JSONEncoder().encode(log))
+        let suggestion = log.suggestion(for: .chestDip, in: gym)
+        if index == 0 { #expect(suggestion?.load == 25) }
+        if index == 1 { #expect(suggestion?.load == 27.5 && suggestion?.change == .progress) }
+        if index == 2 { #expect(suggestion == nil) }
+        #expect(log.suggestion(for: .tricepsDip, in: gym) == nil)
+        #expect(log.suggestion(for: .chestDip, in: Gym.starters[2]) == nil)
+    }
 }
 
 @Test func exactWeightsSurviveRelaunchAndCannotCreateUnavailableWarmupsOrSteps() throws {
@@ -99,8 +176,8 @@ import Testing
 }
 
 @Test func catalogCountsUnitRestoreAndEquipmentSummariesMatchShippedInventory() throws {
-    #expect(Equipment.allCases.count == 15)
-    #expect(Exercise.allCases.count == 58)
+    #expect(Equipment.allCases.count == 16)
+    #expect(Exercise.allCases.count == 60)
     for exercise in Exercise.allCases {
         let weighted = exercise.gear.contains(where: \.isWeighted)
         #expect((exercise.trialWeight(in: .lb) != nil) == weighted)

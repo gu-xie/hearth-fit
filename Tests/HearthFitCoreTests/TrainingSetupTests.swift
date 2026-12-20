@@ -353,3 +353,41 @@ private let familiarSets: [Exercise: StrengthReference] = [
         #expect(adjusted.lifts.first?.topLoad == nil)
     }
 }
+
+@Test func optionalProfileSeedsOnlyUnknownLiftsAndSurvivesReplayAndBackup() throws {
+    var log = TrainingLog()
+    var setup = TrainingSetup(log: log)
+    setup.days = 3
+    setup.details.preferredName = "  Ana Lee  "
+    setup.details.experience = .experienced
+    setup.details.age = .young
+    let preview = try #require(SetupPlan(setup: setup, log: log, date: .now, activities: []))
+    #expect(preview.rows.first { $0.id == .benchPress }?.suggestion?.load == 90)
+    #expect(log.strengthProfile == nil && log.gym == nil)
+    setup.details.references = familiarSets
+    let personalized = try #require(SetupPlan(setup: setup, log: log, date: .now, activities: []))
+    #expect(personalized.rows.first { $0.id == .benchPress }?.suggestion?.load == 165)
+    try setup.apply(to: &log)
+    let snapshot = try JSONEncoder().encode(log)
+    var restored = try LogImportPreview.inspect(snapshot).log
+    #expect(restored.strengthProfile?.preferredName == "Ana Lee")
+    #expect(restored.strengthProfile?.experience == .experienced)
+    #expect(restored.strengthProfile?.references == familiarSets)
+    try restored.beginSetup()
+    var revisited = TrainingSetup(log: restored)
+    #expect(revisited.details == setup.details.normalized)
+    revisited.details.preferredName = "   "
+    revisited.details.age = .under18
+    revisited.details.sex = .female
+    try revisited.apply(to: &restored)
+    #expect(restored.strengthProfile?.preferredName == nil)
+    #expect(restored.strengthProfile?.sex == .female)
+    #expect(restored.suggestion(for: .benchPress, in: setup.gym)?.load == 165)
+    #expect(restored.suggestion(for: .floorPress, in: setup.gym) == nil)
+    #expect(!StrengthProfile(preferredName: String(repeating: "a", count: StrengthProfile.nameLimit + 1)).isValid)
+    #expect(!StrengthProfile(preferredName: "A\nB").isValid)
+    let legacy = StrengthProfile(references: familiarSets)
+    let data = try JSONEncoder().encode(legacy)
+    #expect(!String(decoding: data, as: UTF8.self).contains("preferredName"))
+    #expect(try JSONDecoder().decode(StrengthProfile.self, from: data) == legacy)
+}

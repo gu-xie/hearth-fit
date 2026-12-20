@@ -4,10 +4,11 @@ Your set log stays on this iPhone unless you export it. The planner uses your eq
 
 ## Set up your first workout
 
-1. Choose **Balanced**, **Build strength** or **Build muscle**, the number of days you can train each week and 20, 30, 45 or 60 minutes per workout.
-2. Pick **Full gym**, **Home gym** or **Bodyweight**. Tap **Customize equipment** to edit a preset, or **Choose my equipment** for a new gym. Check the exercise count after you update the inventory. Only the selected gym’s changes are saved at the end of setup.
-3. Optionally enter one recent, comfortable set for bench press, back squat and deadlift. Include the bar in the weight and choose lb or kg for each entry. Provide both weight and reps or leave that lift blank. No maximum attempt is required.
-4. Tap **See my plan**. Check the first day, lifts, suggested loads and sources. Tap a lift for a demonstration. You can also open [Apple Health](APPLE_HEALTH.md) to choose what to import. **Finish setup** saves the training choices and opens Today.
+1. Add a preferred name if you want a greeting on Today. Choose your lifting experience. Age range and sex are optional. You can edit these answers later in **Training settings → Strength profile**.
+2. Choose **Balanced**, **Build strength** or **Build muscle**, the number of days you can train each week and 20, 30, 45 or 60 minutes per workout.
+3. Pick **Full gym**, **Home gym** or **Bodyweight**. Tap **Customize equipment** to edit a preset, or **Choose my equipment** for a new gym. Check the exercise count after you update the inventory. Only the selected gym’s changes are saved at the end of setup.
+4. Optionally enter one recent, comfortable set for bench press, back squat and deadlift. Include the bar in the weight and choose lb or kg for each entry. Provide both weight and reps or leave that lift blank. No maximum attempt is required.
+5. Tap **See my plan**. Check the first day, lifts, suggested loads and sources. Tap a lift for a demonstration. The [Apple Health](APPLE_HEALTH.md) card checks whether iOS would ask to read workouts. **Connect** enables import and **Check again** refreshes visible history. If you have a separate imported strength session and use it for recovery, open **Latest strength workout → What did you train?** to label it and see the suggested day update. You can skip Health entirely. **Finish setup** saves the training choices and opens Today.
 
 **Training settings → Replay setup** returns to these steps without deleting workouts, gyms or routines. Finish or end an active session first. **Reset app & clear local data** erases the local log and imported reviews after confirmation.
 
@@ -27,9 +28,13 @@ Tap any day in your current split to train it now. For example, if Pull is due a
 
 The Standard menu offers two one-off sessions. Fresh muscles favors less fatigued groups. Light day leaves out barbell work and uses two six-rep sets per lift. Both return to the scheduled day. Saved routines and sessions repeated from Journal also preserve the rotation.
 
+With Health import and **Use for recovery** enabled, the latest workout you label in Journal can guide the next day. Mark an imported workout **Pull** to get **Legs** next on a three-day plan. A newer local work session takes priority over backfilled imports. Today, the plan preview, Routines and the split picker use the same recommendation. A manual day choice, pinned or edited draft, replay, saved routine or active workout stays in place.
+
 ## Match the gym
 
-Choose **Equipment** on Today or **Customize equipment** during setup. Save a separate profile per location. Previously saved profiles keep their original equipment. The Full gym preset for a new installation selects all 15 items. Bodyweight movements are always eligible unless excluded. A barbell bench press requires a bench, barbell and rack. A bar alone is sufficient for deadlifts and barbell rows. Choosing **Just one** dumbbell removes exercises requiring a pair.
+Choose **Equipment** on Today or **Customize equipment** during setup. Save a separate profile per location. Previously saved profiles keep their original equipment. The Full gym preset for a new installation selects all 16 items. Bodyweight movements are always eligible unless excluded. A barbell bench press requires a bench, barbell and rack. A bar alone is sufficient for deadlifts and barbell rows. Choosing **Just one** dumbbell removes exercises requiring a pair.
+
+Select **Dip bar** for **Chest dip** and **Triceps dip**. They appear on Push, Upper body and Full body days, with two camera angles apiece. Tap the lift to add weight if needed. Enter only the extra load, in 2.5 lb or 1.25 kg steps. Each variation has separate progression history. A new plan defaults to bodyweight until you confirm any addition.
 
 Tap any highlighted weight range. Use **Even steps** for a regular stack or **Exact weights** for an uneven selection. For a bar, enter all available totals including the empty bar. For a pair of dumbbells, enter the weight of one. Bands use repetitions only. Switching units shows defaults in the new unit. Switching back before saving restores the previous values. Active and completed workouts preserve their original profile.
 
@@ -60,7 +65,7 @@ Tap an exercise name to choose **Exclude**, add a private note or replace it onc
 
 **Start with shown weights** defaults on during new setup. When all required weights are available, **Start workout** accepts the displayed plan. Tap **Weights** first to edit it. Turn the setting off for a separate **Review weights** step on generated weighted plans. Existing logs without this choice still use the review step.
 
-If a required weight is missing, choose a load or swap the movement before starting. **Apply** returns to Today. Barbell loads include the bar. Paired dumbbells show the weight per hand. A single dumbbell shows the weight of that implement. Bodyweight starts without an added load unless you choose one or reuse a recorded load.
+If a required weight is missing, choose a load or swap the movement before starting. Weight review offers an equipment-free or band exercise when available. Select dips or pull-ups manually from the full swap list. **Apply** returns to Today. Barbell loads include the bar. Paired dumbbells show the weight per hand. A single dumbbell shows the weight of that implement. Bodyweight starts without an added load unless you choose one or reuse a recorded load.
 
 The planner checks these sources in order.
 
@@ -119,7 +124,7 @@ Each [exercise example](../design/motion/README.md) takes four seconds and has t
 
 The player uses bundled, silent movies. Watching requires no network, camera, microphone or fitness-data access. During rest the player shows the countdown from the active session. Closing it preserves the next set and any pending edit.
 
-**JSON export** includes your strength profile, familiar sets, saved routines, private exercise notes, local sessions and local workout reviews. **CSV export** writes one chronological row per logged local set (`date,exercise,set_type,weight,unit,reps,effort`), preserving each session’s original unit.
+**JSON export** includes your strength profile (including any preferred name), familiar sets, saved routines, private exercise notes, local sessions and local workout reviews. **CSV export** writes one chronological row per logged local set (`date,exercise,set_type,weight,unit,reps,effort`), preserving each session’s original unit.
 
 **JSON import** validates the file and previews what it will replace. Finish an active workout first. Import switches Health access off in the app and clears private reviews of imported workouts. Health workouts, metrics and those reviews stay out of both exports. See [Apple Health and recovery](APPLE_HEALTH.md) for matching and privacy details.
 

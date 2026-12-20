@@ -21,6 +21,15 @@ final class AppleHealthClient: WorkoutHealthClient {
         return types
     }
 
+    func workoutReadPrompt() async -> WorkoutReadPrompt {
+        // Optional metrics have independent permissions. Only check Workouts.
+        switch try? await store.statusForAuthorizationRequest(toShare: [], read: [type]) {
+        case .shouldRequest: .needed
+        case .unnecessary: .unnecessary
+        default: .unknown
+        }
+    }
+
     func authorize(includeMetrics: Bool) async throws {
         try await store.requestAuthorization(toShare: [], read: readTypes(includeMetrics: includeMetrics))
     }
@@ -202,6 +211,7 @@ final class FixtureHealthClient: WorkoutHealthClient {
     private let own = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
     private let now = Date.now
 
+    func workoutReadPrompt() async -> WorkoutReadPrompt { .unnecessary }
     func authorize(includeMetrics: Bool) async throws {}
 
     func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {

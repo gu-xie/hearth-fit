@@ -24,6 +24,7 @@ final class WorkoutStore {
     private(set) var suggestions: [Exercise: WeightSuggestion] = [:]
     private var variation = 0
     private var draftCustomized = false
+    private var followsRotation = true
     private var draftSheetCount = 0
     private var pendingHealthReplan = false
     var message: String?
@@ -66,6 +67,14 @@ final class WorkoutStore {
         HealthMatches(sessions: log.history, imports: health.workouts)
     }
 
+    /// Setup can offer the newest independent strength session. A linked
+    /// record already has a local log and is reviewed from Journal instead.
+    var setupStrengthWorkout: HealthWorkout? {
+        guard health.reviewIssue == nil, !recoveryActivities.isEmpty else { return nil }
+        return healthMatches.standalone.lazy.filter { $0.activity == .strength }
+            .max { $0.endedAt < $1.endedAt }
+    }
+
     @discardableResult
     func reviewSession(_ id: UUID, review: WorkoutReview?) -> Bool {
         guard save({ try $0.setReview(review, for: id) }) else { return false }
@@ -77,9 +86,20 @@ final class WorkoutStore {
     var fitnessReminder: Bool { health.available && log.health?.remindToTrack != false }
 
     var recoveryActivities: [HealthWorkout] {
-        guard let settings = log.health, settings.importWorkouts, settings.useForRecovery else { return [] }
+        guard let settings = log.health, settings.importWorkouts, settings.useForRecovery,
+              health.readingIssue == nil else { return [] }
         return health.workouts
     }
+
+    func rotation(for method: TrainingMethod) -> TrainingRotation? {
+        log.reviewedRotation(for: method, at: now(), including: recoveryActivities)
+    }
+
+    func nextDay(for method: TrainingMethod) -> Split {
+        rotation(for: method)?.next ?? log.nextDay(for: method)
+    }
+
+    var nextDay: Split { nextDay(for: log.method) }
 
     var hasCustomizedDraft: Bool {
         draftCustomized || isReplay || !held.isEmpty || !loads.isEmpty || variation != 0
@@ -88,8 +108,7 @@ final class WorkoutStore {
     /// A late query must never rewrite a replay, manual swap, confirmed
     /// weight, mixed plan, an in-progress session, or an open editing sheet.
     var canReplanForHealth: Bool {
-        log.active == nil && !isReplay && !draftCustomized && draftSheetCount == 0
-            && loads.isEmpty && variation == 0
+        log.active == nil && !hasCustomizedDraft && draftSheetCount == 0
     }
 
     func beginDraftSheet() {
@@ -105,10 +124,18 @@ final class WorkoutStore {
     }
 
     func replanForHealth() {
-        guard log.active == nil && !isReplay && !draftCustomized && loads.isEmpty && variation == 0 else { return }
+        guard log.active == nil && !hasCustomizedDraft else { return }
         if draftSheetCount > 0 {
             pendingHealthReplan = true
             return
+        }
+        if followsRotation {
+            let day = nextDay
+            if day != split {
+                split = day
+                refresh()
+                return
+            }
         }
         let target = planner?.exercises(keeping: keptSlots) ?? []
         if target != exercises { refresh() }
@@ -134,7 +161,7 @@ final class WorkoutStore {
     func setTrainingDays(_ days: Int) -> Bool {
         let previous = log.method
         guard save({ try $0.setTrainingDays(days) }) else { return false }
-        if log.method != previous { switchTo(log.nextDay) }
+        if log.method != previous { resumeRotation() }
         return true
     }
 
@@ -163,7 +190,7 @@ final class WorkoutStore {
     var upcomingDays: [Split] {
         let current = log.active?.plan.split ?? split
         let extra = (log.active?.plan.isReplay ?? isReplay) || current.method != log.method
-        var day = extra ? log.nextDay : current
+        var day = extra ? nextDay : current
         var days: [Split] = extra ? [current] : []
         for _ in log.method.days {
             days.append(day)
@@ -262,7 +289,7 @@ final class WorkoutStore {
 
     @discardableResult
     func setStrengthProfile(_ profile: StrengthProfile?) -> Bool {
-        guard save({ $0.strengthProfile = profile }) else { return false }
+        guard save({ $0.strengthProfile = profile?.normalized }) else { return false }
         updateSuggestions()
         return true
     }
@@ -314,11 +341,17 @@ final class WorkoutStore {
     @discardableResult
     func chooseMethod(_ value: TrainingMethod) -> Bool {
         guard log.active == nil, save({ $0.chooseMethod(value) }) else { return false }
-        switchTo(log.nextDay)
+        resumeRotation()
         return true
     }
 
+    func resumeRotation() {
+        switchTo(nextDay)
+        followsRotation = true
+    }
+
     func switchTo(_ value: Split) {
+        followsRotation = false
         if isReplay { minutes = log.minutes }
         if isReplay || (value == .light) != (split == .light) { loads = [:] }
         isReplay = false
@@ -449,7 +482,8 @@ final class WorkoutStore {
         loads = [:]
         held = []
         minutes = log.minutes
-        split = log.nextDay
+        followsRotation = true
+        split = nextDay
         refresh()
     }
 

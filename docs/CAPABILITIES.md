@@ -7,6 +7,8 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Capability | Detail | Phase |
 | --- | --- | --- |
 | Multiple profiles | Named locations such as Home Gym, Commercial Gym, Hotel, Bodyweight. One tap to switch. Switching regenerates or re-checks the current unstarted workout. | v1 |
+| Training profile | Set a preferred name, lifting experience and optional age range and sex in setup or Settings. Familiar sets and local history take priority. | v1 |
+| Dip bar | Select parallel bars for chest or triceps dips. Track added resistance independently per exercise. | v1 |
 | Starter templates | Full gym, Home gym and Bodyweight, plus custom named profiles. Customize the selected inventory during setup. | v1 |
 | Granular inventory | Checklist by category: free weights, bars, benches and racks, cable stations, machines, bands, pull-up bar, cardio machines, accessories. | v1 |
 | Weight increments | Per equipment type (dumbbells, kettlebells, plates): list of available weights or min, max, and step. | v1 |
@@ -95,7 +97,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Exercise library | Built-in library with muscles, equipment, movement pattern, text cues. Size target in PRD. License of any third-party dataset must be checked before use. | v1 |
 | Custom exercises | User-defined, with muscles and equipment. | v1 |
 | Exercise history | Per-exercise log, charts, PRs. | v1 |
-| Exercise demonstrations | Guide the entire plan or loop one lift. All 58 movements have two offline angles, timed cues and a motion path. Support scrubbing, half speed and starting a ready workout directly from its guide. | v1 |
+| Exercise demonstrations | Guide the entire plan or loop one lift. All 60 movements have two offline angles, timed cues and a motion path. Support scrubbing, half speed and starting a ready workout directly from its guide. | v1 |
 | Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
 | iPhone Duo layouts | First-class layouts for iPhone Duo, including open, closed, and fold postures. Owner requirement. | v1 |
@@ -132,6 +134,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Apple Fitness tracking | Optional in-app tracking reminder. The user records in Fitness or Workout. Hearth Fit requests no HealthKit write access. | v1 |
 | HealthKit workout history | Read shared workouts and optionally active energy, heart rate and effort. Link unambiguous matched strength sessions and count them once. | v1 |
 | HealthKit body and readiness | Body metrics are proposed for v1. Sleep, HRV and resting heart rate remain later readiness inputs. | v1 / P2 |
+| Workout access and next day | Setup checks read access and visible history. The latest labeled workout can guide the next training day. Import and use for planning are optional. | v1 |
 | Imported activity mapping | Default muscles by activity. Let the lifter choose a split or specific muscles, mark soreness and add notes. See [Apple Health](APPLE_HEALTH.md). | v1 |
 
 ## 8. The training journal

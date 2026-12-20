@@ -696,7 +696,7 @@ ul { padding: 0; list-style: none; }
 }
 .stage-picker {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin-bottom: 22px;
 }
@@ -1495,7 +1495,6 @@ ul { padding: 0; list-style: none; }
   .duo-showcase {
     grid-template-columns: 1fr;
   }
-  .stage-picker { grid-template-columns: repeat(3, 1fr); }
   .trust-grid { grid-template-columns: repeat(2, 1fr); }
   .device-stage--featured { transform: none; }
 }

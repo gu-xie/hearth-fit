@@ -7,12 +7,24 @@ private final class HealthFixture: WorkoutHealthClient {
     enum Failure: Error { case unavailable }
     var available = true
     var earliestReadDate: Date?
+    var prompt: WorkoutReadPrompt = .unnecessary
+    var probes = 0
+    var whileProbing: (() async -> Void)?
     var requested: [Bool] = []
     var queryCount = 0
     var failRead = false
     var failAuth = false
     var samples: [HealthWorkout] = []
     var whileReading: (() async -> Void)?
+
+    func workoutReadPrompt() async -> WorkoutReadPrompt {
+        probes += 1
+        if let action = whileProbing {
+            whileProbing = nil
+            await action()
+        }
+        return prompt
+    }
 
     func authorize(includeMetrics: Bool) async throws {
         requested.append(includeMetrics)
@@ -60,6 +72,60 @@ private struct HealthContext {
             try log.end(at: start.addingTimeInterval(20))
         })
     }
+}
+
+@MainActor @Test func setupChecksOnlyPromptStatusUntilOptInAndRechecksVisibleHistory() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store, client = ctx.client
+    client.samples = [historySample()]
+    for prompt in [WorkoutReadPrompt.needed, .unnecessary, .unknown] {
+        client.prompt = prompt
+        await store.health.checkSetupAccess(in: store)
+        #expect(store.health.readPrompt == prompt)
+        #expect(client.requested.isEmpty && client.queryCount == 0 && store.log.health == nil)
+        #expect(store.health.lastRead == nil && store.health.workouts.isEmpty)
+    }
+    client.prompt = .unnecessary
+    client.samples = []
+    await store.health.set(.read, enabled: true, in: store)
+    #expect(client.requested == [false] && store.health.lastRead != nil)
+    #expect(store.health.workouts.isEmpty && store.health.readingIssue == nil)
+    client.samples = [historySample()]
+    client.earliestReadDate = Date.now.addingTimeInterval(-30 * 86400)
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.workouts == client.samples && store.health.earliestReadDate == client.earliestReadDate)
+    client.prompt = .needed
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.workouts.isEmpty && store.health.lastRead == nil && store.health.earliestReadDate == nil)
+    #expect(client.requested == [false] && client.queryCount == 2)
+    client.prompt = .unknown
+    client.failRead = true
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.readingIssue != nil)
+    client.failRead = false
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.readingIssue == nil && store.health.workouts == client.samples)
+    #expect(client.requested == [false])
+}
+
+@MainActor @Test func permissionCheckCannotRepublishAnOldLogOrOverrideImportOptOut() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store, client = ctx.client
+    client.available = false
+    await store.health.checkSetupAccess(in: store)
+    #expect(client.probes == 0 && !store.health.busy)
+    client.available = true
+    client.whileProbing = { store.health.invalidateForLogReplacement() }
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.readPrompt == nil && !store.health.busy)
+    client.samples = [historySample()]
+    await store.health.set(.read, enabled: true, in: store)
+    client.whileProbing = { await store.health.set(.read, enabled: false, in: store) }
+    await store.health.checkSetupAccess(in: store)
+    #expect(store.health.readPrompt == nil && store.health.workouts.isEmpty && !store.health.busy)
+    #expect(client.queryCount == 1 && store.log.health?.importWorkouts == false)
 }
 
 @MainActor @Test func healthIsOptInAndHistoryStaysOutOfTheLocalFile() async throws {
@@ -181,9 +247,12 @@ private struct HealthContext {
     ctx.client.failAuth = true
     await store.health.set(.metrics, enabled: true, in: store)
     #expect(store.health.workouts == [basic] && store.log.health?.includeMetrics != true)
+    #expect(store.health.metricsIssue != nil && store.health.readingIssue == nil)
+    #expect(store.recoveryActivities == [basic])
     ctx.client.failAuth = false
     await store.health.set(.metrics, enabled: true, in: store)
     #expect(store.health.workouts == [sample] && store.log.health?.includeMetrics == true)
+    #expect(store.health.metricsIssue == nil)
     #expect(ctx.client.requested == [false, true, true])
     ctx.client.whileReading = { await store.health.set(.metrics, enabled: false, in: store) }
     await store.health.refresh(in: store)
@@ -553,4 +622,164 @@ private struct HealthContext {
     #expect(store.reviewSession(session.id, review: nil))
     #expect(store.log.history.first == session)
     #expect(store.recoverySnapshot() == baseline)
+}
+
+@Test func reviewedFocusMapsOnlyIdentifiableTrainingDaysAcrossSchedules() {
+    let method = TrainingMethod.pushPullLegs
+    for (focus, next) in [(Split.push, Split.pull), (.pull, .legs), (.legs, .push),
+                          (.lower, .push), (.upper, .legs)] {
+        #expect(method.followingReview(focus) == next)
+        #expect(TrainingMethod.fullBody.followingReview(focus) == nil)
+    }
+    for (focus, next) in [(Split.push, Split.lower), (.pull, .lower), (.upper, .lower),
+                          (.lower, .upper), (.legs, .upper)] {
+        #expect(TrainingMethod.upperLower.followingReview(focus) == next)
+    }
+    #expect(method.followingReview(.full) == nil)
+    #expect(TrainingMethod.upperLower.followingReview(.full) == nil)
+    #expect(WorkoutReview(customMuscles: [.chest, .triceps]).trainingFocus == .push)
+    #expect(WorkoutReview(customMuscles: [.back, .biceps]).trainingFocus == .pull)
+    #expect(WorkoutReview(customMuscles: [.glutes, .calves]).trainingFocus == .legs)
+    #expect(WorkoutReview(customMuscles: [.chest, .biceps]).trainingFocus == .upper)
+    #expect(WorkoutReview(customMuscles: [.chest, .glutes]).trainingFocus == nil)
+    #expect(WorkoutReview(effort: 10, feelings: [.chest: .sore], notes: "Pull").trainingFocus == nil)
+}
+
+@MainActor @Test func importedFocusGuidesSetupTodayAndRelaunchWithoutMovingTheSavedRotation() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store, client = ctx.client
+    #expect(store.setTrainingDays(4))
+    let older = historySample(activity: .strength, date: Date.now.addingTimeInterval(-5 * 86400))
+    let latest = historySample(activity: .strength, date: Date.now.addingTimeInterval(-3 * 86400))
+    let run = historySample()
+    client.samples = [older, run, latest, latest]
+    await store.health.set(.read, enabled: true, in: store)
+    #expect(store.split == .push && store.nextDay == .push)
+    #expect(store.setupStrengthWorkout?.id == latest.id)
+    #expect(store.health.reviewWorkout(latest.id, review: WorkoutReview(split: .push), in: store))
+    #expect(store.split == .pull && store.upcomingDays == [.pull, .legs, .push])
+    #expect(store.exercises.allSatisfy { $0.muscle.group == .pull })
+    #expect(store.log.nextDay == .push && store.log.history.isEmpty)
+    #expect(store.health.reviewWorkout(older.id, review: WorkoutReview(split: .pull), in: store))
+    #expect(store.health.reviewWorkout(run.id, review: WorkoutReview(feelings: [.chest: .sore]), in: store))
+    #expect(store.split == .pull && store.nextDay(for: .upperLower) == .lower)
+    #expect(store.rotation(for: .pushPullLegs)?.source == .imported(latest.id))
+    #expect(store.replayOnboarding())
+    let draft = TrainingSetup(log: store.log)
+    let preview = try #require(store.setupPlan(for: draft))
+    #expect(preview.day == .pull && store.finishSetup(draft))
+    #expect(store.split == .pull && store.exercises == preview.rows.map(\.id))
+    let saved = try ctx.file.load()
+    #expect(saved.nextDay == .push && saved.history.isEmpty && saved.trainingDaysPerWeek == 4)
+    let json = String(decoding: try Data(contentsOf: ctx.file.url), as: UTF8.self)
+    #expect(!json.contains(latest.id.uuidString) && !json.contains(latest.source))
+    let second = WorkoutStore(file: ctx.file, healthClient: client)
+    #expect(second.split == .push)
+    await second.health.refresh(in: second)
+    #expect(second.split == .pull)
+    #expect(second.health.reviewWorkout(latest.id, review: WorkoutReview(customMuscles: [.back]), in: second))
+    #expect(second.split == .legs)
+    #expect(second.health.reviewWorkout(latest.id, review: WorkoutReview(split: .legs), in: second))
+    #expect(second.split == .push)
+    #expect(second.health.reviewWorkout(latest.id, review: nil, in: second))
+    #expect(second.split == .legs)
+    second.health.setRecovery(false, in: second)
+    #expect(second.split == .push && second.rotation(for: .pushPullLegs) == nil)
+    #expect(second.setupStrengthWorkout == nil)
+    second.health.setRecovery(true, in: second)
+    #expect(second.split == .legs)
+    client.failRead = true
+    await second.health.refresh(in: second)
+    #expect(second.split == .push)
+    client.failRead = false
+    await second.health.refresh(in: second)
+    #expect(second.split == .legs)
+    client.samples = [run]
+    await second.health.refresh(in: second)
+    #expect(second.split == .push && second.upcomingDays == [.push, .pull, .legs])
+    client.samples = [older]
+    await second.health.refresh(in: second)
+    #expect(second.split == .legs)
+    await second.health.set(.read, enabled: false, in: second)
+    #expect(second.split == .push)
+}
+
+@MainActor @Test func manualDayHeldLiftEditedPlanAndActiveWorkoutSurviveImportedFocusChanges() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store
+    #expect(store.setTrainingDays(3))
+    let workout = historySample(activity: .strength, date: .now.addingTimeInterval(-7200))
+    ctx.client.samples = [workout]
+    await store.health.set(.read, enabled: true, in: store)
+    func label(_ focus: Split) {
+        #expect(store.health.reviewWorkout(workout.id, review: WorkoutReview(split: focus), in: store))
+    }
+    store.beginDraftSheet()
+    label(.push)
+    #expect(store.split == .push && store.nextDay == .pull)
+    store.endDraftSheet()
+    #expect(store.split == .pull)
+    store.switchTo(.legs)
+    label(.legs)
+    #expect(store.split == .legs && store.nextDay == .push)
+    store.resumeRotation()
+    let first = try #require(store.exercises.first)
+    store.toggleHold(first)
+    label(.push)
+    #expect(store.split == .push && store.held.contains(first))
+    store.resumeRotation()
+    #expect(store.split == .pull)
+    store.shuffle()
+    let edited = store.exercises
+    label(.pull)
+    #expect(store.split == .pull && store.exercises == edited)
+    store.resumeRotation()
+    #expect(store.split == .legs)
+    store.start()
+    let active = try #require(store.log.active)
+    label(.push)
+    #expect(store.log.active == active && store.split == .legs)
+    store.end()
+    #expect(store.log.history.isEmpty && store.split == .pull)
+}
+
+@MainActor @Test func newerLocalLiftingWinsAndLinkedHealthReviewCountsOnlyOnce() async throws {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let store = ctx.store
+    #expect(store.setTrainingDays(3))
+    let earlier = historySample(activity: .strength, date: Date.now.addingTimeInterval(-86400))
+    let paired = historySample(activity: .strength, date: Date.now.addingTimeInterval(-3600))
+    ctx.client.samples = [earlier, paired]
+    await store.health.set(.read, enabled: true, in: store)
+    #expect(store.health.reviewWorkout(earlier.id, review: WorkoutReview(split: .push), in: store))
+    #expect(store.split == .pull)
+    let plan = try #require(store.planner).makePlan(exercises: store.exercises, loads: [:])
+    #expect(store.save { log in
+        try log.begin(plan, at: paired.startedAt)
+        try log.record(try #require(log.active?.next), load: 0, reps: 10, at: paired.endedAt.addingTimeInterval(-150))
+        try log.end(at: paired.endedAt.addingTimeInterval(-30))
+    })
+    store.reload()
+    let local = try #require(store.log.history.first)
+    #expect(store.split == .legs && store.healthMatches.linked[local.id]?.id == paired.id)
+    #expect(store.setupStrengthWorkout?.id == earlier.id)
+    #expect(store.health.reviewWorkout(earlier.id, review: WorkoutReview(split: .legs), in: store))
+    #expect(store.split == .legs && store.rotation(for: .pushPullLegs) == nil)
+    #expect(store.health.reviewWorkout(paired.id, review: WorkoutReview(split: .pull), in: store))
+    #expect(store.split == .legs && store.log.nextDay == .legs)
+    #expect(store.reviewSession(local.id, review: WorkoutReview(split: .push)))
+    #expect(store.split == .pull && store.rotation(for: .pushPullLegs)?.source == .local(local.id))
+    #expect(store.log.history.first?.completed == local.completed && store.log.history.count == 1)
+    #expect(store.reviewSession(local.id, review: nil))
+    #expect(store.split == .legs)
+    #expect(store.replay(local))
+    #expect(store.health.reviewWorkout(paired.id, review: WorkoutReview(split: .legs), in: store))
+    #expect(store.split == .pull && store.isReplay && store.upcomingDays == [.pull, .push, .pull, .legs])
+    store.resumeRotation()
+    #expect(store.split == .push)
+    await store.health.set(.read, enabled: false, in: store)
+    #expect(store.split == .legs && store.log.nextDay == .legs)
 }

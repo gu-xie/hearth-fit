@@ -32,15 +32,21 @@ struct TrainingSetup {
 
     var method: TrainingMethod { Self.method(for: days) }
 
+    var details: StrengthProfile {
+        get { profile ?? StrengthProfile() }
+        set { profile = newValue }
+    }
+
     func apply(to log: inout TrainingLog) throws {
         guard log.active == nil else { throw TrainingError.active }
+        let profile = details.normalized
         guard Self.dayOptions.contains(days), [20, 30, 45, 60].contains(minutes),
-              profile?.isValid != false else { throw TrainingError.incompatibleFile }
+              profile.isValid else { throw TrainingError.incompatibleFile }
         try log.saveGym(gym)
         log.setGoal(goal)
         try log.setTrainingDays(days)
         log.minutes = minutes
-        log.strengthProfile = profile
+        log.strengthProfile = profile == StrengthProfile() ? nil : profile
         log.startWithSuggestions = startWithSuggestions
     }
 }
@@ -88,7 +94,8 @@ struct SetupPlan {
     init?(setup: TrainingSetup, log: TrainingLog, date: Date, activities: [HealthWorkout]) {
         var candidate = log
         guard (try? setup.apply(to: &candidate)) != nil else { return nil }
-        let day = candidate.nextDay
+        let day = candidate.reviewedRotation(for: candidate.method, at: date, including: activities)?.next
+            ?? candidate.nextDay
         let gym = setup.gym
         self.day = day
         self.gym = gym

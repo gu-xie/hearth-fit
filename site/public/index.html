@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>Hearth Fit — Strength that fits.</title>
-  <meta name="description" content="Plan strength workouts around your week and gym. Get starting weights, 58 offline demos and a private iPhone journal with optional read-only Apple Health access.">
+  <meta name="description" content="Plan strength workouts around your week and gym. Get starting weights, 60 offline demos and a private iPhone journal with optional read-only Apple Health access.">
   <meta property="og:title" content="Hearth Fit — Strength that fits.">
-  <meta property="og:description" content="Private, local-first iPhone strength training log. Built around your equipment, with 58 offline demos and automatic warm-up ramps. Open source under AGPL-3.0.">
+  <meta property="og:description" content="Private, local-first iPhone strength training log. Built around your equipment, with 60 offline demos and automatic warm-up ramps. Open source under AGPL-3.0.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://hearthfit.app">
   <link rel="canonical" href="https://hearthfit.app/">
@@ -15,8 +15,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="assets/brand/icon.png">
-  <link rel="stylesheet" href="styles.css">
-  <script defer src="app.js?v=5"></script>
+  <link rel="stylesheet" href="styles.css?v=6">
+  <script defer src="app.js?v=6"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -77,7 +77,7 @@
           </h1>
 
           <p class="hero-lead reveal-item">
-            Choose your goal, training days and equipment. Get a workout with starting
+            Share your experience, goal, schedule and equipment. Get a workout with starting
             weights, warm-ups and offline demos. Log each set in one tap on your iPhone.
           </p>
 
@@ -117,7 +117,7 @@
         <div class="hero-visual reveal-item">
           <div class="film-frame plate-surface">
             <div class="film-meta-bar">
-              <span class="mono film-index">01 <span class="muted">/ 58</span></span>
+              <span class="mono film-index">01 <span class="muted">/ 60</span></span>
               <span class="film-title">Bench press · Angled</span>
               <span class="phase-pill push" id="heroPhasePill">Lower</span>
             </div>
@@ -139,11 +139,11 @@
       <div class="container">
         <div class="stats-strip reveal-item">
           <div class="stat-item">
-            <strong class="mono">58</strong>
+            <strong class="mono">60</strong>
             <span>Exercises with 2 camera angles</span>
           </div>
           <div class="stat-item">
-            <strong class="mono">15</strong>
+            <strong class="mono">16</strong>
             <span>Individual equipment items</span>
           </div>
           <div class="stat-item">
@@ -164,11 +164,11 @@
         <div class="section-header reveal-scroll">
           <div>
             <p class="section-kicker mono">01 · OFFLINE DEMONSTRATIONS</p>
-            <h2>58 offline demos. Zero cloud.</h2>
+            <h2>60 offline demos. Zero cloud.</h2>
           </div>
           <p class="section-desc">
-            Every movement in Hearth Fit ships on-device with two synchronized camera angles,
-            projected landmark paths, and timed coaching cues. Switch angles mid-rep without losing your place.
+            Compare chest and triceps dips below. Every exercise comes with two camera angles,
+            a movement path and timed cues. Switch angles mid-rep without losing your place.
           </p>
         </div>
 
@@ -356,7 +356,7 @@
           </div>
           <p class="section-desc">
             Save separate profiles for your home rack, commercial gym, or hotel room.
-            Toggle any of the 15 equipment items — or switch to a single dumbbell — and watch all 58 lifts filter live.
+            Try the dip bar to add chest and triceps dips. Switch any of the 16 equipment options to see which lifts fit.
           </p>
         </div>
 
@@ -378,21 +378,21 @@
 
           <div class="equip-grid-wrap">
             <div class="equip-chips-panel" id="equipChipsPanel">
-              <!-- Generated dynamically from catalog.json (15 exact items from Equipment.swift) -->
+              <!-- Generated dynamically from catalog.json (16 exact items from Equipment.swift) -->
             </div>
 
             <div class="catalog-results-panel">
               <div class="results-summary">
                 <div class="results-count">
-                  <strong class="mono" id="eligibleCount">58</strong>
-                  <span>of <span class="mono">58</span> exercises available</span>
+                  <strong class="mono" id="eligibleCount">60</strong>
+                  <span>of <span class="mono">60</span> exercises available</span>
                 </div>
                 <div class="single-db-callout" id="singleDbNote" hidden></div>
                 <div class="group-bars" aria-label="Eligible exercises by training group">
                   <div class="group-bar-row">
                     <span class="mono g-label push">Push</span>
                     <div class="g-track"><div class="g-fill push" id="barPush"></div></div>
-                    <span class="mono g-num" id="countPush">18</span>
+                    <span class="mono g-num" id="countPush">20</span>
                   </div>
                   <div class="group-bar-row">
                     <span class="mono g-label pull">Pull</span>
@@ -485,7 +485,8 @@
               <button class="chip-btn is-active" type="button" data-duo="duo">Duo open / closed</button>
               <button class="chip-btn" type="button" data-duo="muscles">Muscles map</button>
               <button class="chip-btn" type="button" data-duo="journal">Journal</button>
-              <button class="chip-btn" type="button" data-duo="setup">Training setup</button>
+              <button class="chip-btn" type="button" data-duo="profile">Training profile</button>
+              <button class="chip-btn" type="button" data-duo="next">Next workout</button>
             </div>
           </div>
           <div class="duo-visual" id="duoVisual">
@@ -521,17 +522,17 @@
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">02</span>
             <h3>Your starting weights</h3>
-            <p>Enter familiar weights and reps for bench, squat and deadlift. Review the estimates, edit any weight and see when your logged sets suggest an increase.</p>
+            <p>Choose your experience and weekly training days. Share familiar bench, squat or deadlift sets for a first estimate. Your logged sets guide future increases.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">03</span>
             <h3>Track with Apple Fitness</h3>
-            <p>Record in Fitness or on your Apple Watch. With read-only access, Hearth Fit shows available heart rate and effort. Mark sore muscles in Journal.</p>
+            <p>Record with Fitness or Apple Watch. Setup checks read-only access. Label your last workout Push in setup or Journal and a Push/Pull/Legs plan suggests Pull next.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">04</span>
             <h3>Portable log</h3>
-            <p>Export your local training log as JSON or your sets as CSV. Imported workouts and their private reviews stay out of both files.</p>
+            <p>A JSON backup includes your training profile. Export just your sets as CSV. Imported workouts and their reviews stay out of both files.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">05</span>

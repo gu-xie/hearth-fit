@@ -1,21 +1,18 @@
-Hearth Fit 0.1.0 (5) · Internal testing
+Hearth Fit 0.1.0 (6) · Internal testing
 
-Set up your week
-On an existing install, finish any active session and open Today → Training settings → Replay setup. Your history, routines and gyms should remain. Choose a goal and minutes. Check that 1 day gives Full body, 2 gives Upper / Lower and 3–7 gives Push / Pull / Legs.
+Set up your profile
+On an existing install, finish any active workout, then open Today → Training settings → Replay setup. Your history, gyms and routines should remain. Add a preferred name if you like, choose your lifting experience and try the optional age range and sex controls. Finish setup, reopen the app and check Training settings → Strength profile.
 
-Choose your equipment and starting weights
-Pick a gym and tap Customize equipment. Try one dumbbell and a few exact weights. Pair-only lifts should disappear. For a familiar bench press, back squat or deadlift, enter the weight including the bar, unit and reps. Leave unfamiliar lifts blank. Tap See my plan, watch a lift, check the suggested weights and finish setup. Estimates are editable. No maximum attempt is needed.
+Plan your week
+Choose a goal and session length. Check that 1 day gives Full body, 2 days alternate Upper and Lower, and 3–7 days rotate through Push, Pull and Legs. Pick your gym, check the equipment and enter familiar bench press, back squat or deadlift sets if you know them. You can leave any lift blank. Compare the preview with Today and check every weight before starting.
 
-Start from Today
-Pick a day in Routines or use the current plan. Open Guide, switch camera angles, try half speed and tap Start workout. Compare the first set with the preview. If a weight is missing, review it first. Log a set, undo it and log it again. Reopen the app during rest. Check the lift, weight and remaining time. Try a saved routine at another gym and check the proposed swaps before starting. Confirm the original stays intact.
+Try both dips
+Existing gyms keep their equipment. In Customize equipment or Today → Equipment, select Dip bar. New Full gym presets already include it. Try a Push day with only the dip bar selected. Preview Chest dip, switch angles, then swap to Triceps dip. Start at bodyweight or enter only the extra weight you carry. Try half speed, log a set, reopen during rest and use Undo. Deselect the bar and verify that new workouts omit the dips.
 
-Check a returning lift
-After two complete, comfortable sessions at the same weight, check whether a higher suggestion fits your gym. A difficult local review of 9 or 10 or a Sore mark for the lift’s primary muscle should hold the increase. Higher rep targets can lower the starting weight.
+Check read-only Apple Health access
+At the end of setup, tap Connect or continue without sharing. Check the visible workout count and any history limit. If nothing appears, check Health → profile → Apps and Services → Hearth Fit, then tap Check again. If Latest strength workout appears, tap What did you train? and pick a day. Check the updated plan before finishing setup. Metrics are optional in Options. Record a workout yourself in Fitness or on Apple Watch. Hearth Fit should never create a duplicate workout.
 
-Track with Apple Fitness if you choose
-Open Journal → Apple Health. Import workout history, then optionally turn on Workout metrics. Start and end tracking yourself in Fitness or Workout on Apple Watch. The reminder in Hearth Fit only appears in the app. Log your sets here over the same period. Reopen Journal and refresh. A clear match should appear once, alongside any shared heart rate, active energy and effort. Hearth Fit should create no new Apple Health entry.
+Check your next training day
+On a Push / Pull / Legs schedule, open Journal → an imported strength workout → Classify & rate. Mark the latest session Push and add an effort rating or soreness. Today should suggest Pull. Change the label to Pull and expect Legs. Label an older workout and confirm the latest one still wins. Try a manual day selection, a saved routine and an active session. Refreshing history should leave each intact. Turn off Use for recovery to keep imports in Journal without using them to plan.
 
-Review a recent strength day
-Open a workout in Journal → Classify & rate. Try Push or choose specific muscles, rate effort and mark chest Sore and shoulders Fine. Save, reopen and edit the review. Check Muscles within 48 hours of that workout. Turn off Use for recovery to exclude imported activity while keeping it in Journal. Turning import off hides the Health entries. Local logging should still work.
-
-Check all weights before lifting. Export your local log before deleting the app. Health workouts and their private reviews are excluded from exports. Please keep personal workouts and Health data out of feedback screenshots.
+Your JSON backup includes your training profile. Health workouts and their private reviews stay out of exports. Please keep personal information and Health data out of feedback screenshots.

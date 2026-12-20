@@ -3,7 +3,7 @@ import Testing
 @testable import HearthFitCore
 
 @Test func everyExerciseHasTierAndDefaultScheme() {
-    #expect(Exercise.allCases.count == 58)
+    #expect(Exercise.allCases.count == 60)
     for exercise in Exercise.allCases {
         let tier = exercise.tier
         #expect((tier == .heavyCompound) == exercise.heavy)

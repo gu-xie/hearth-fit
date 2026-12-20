@@ -19,9 +19,22 @@ struct StrengthProfile: Codable, Equatable {
     var age: AgeBand?
     var sex: Sex?
     var references: [Exercise: StrengthReference] = [:]
+    var preferredName: String?
+    static let nameLimit = 32
+
+    var normalized: StrengthProfile {
+        var profile = self
+        let name = preferredName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        profile.preferredName = name.isEmpty ? nil : name
+        return profile
+    }
 
     var isValid: Bool {
-        references.allSatisfy { exercise, value in
+        if let name = preferredName {
+            guard name.count <= Self.nameLimit, normalized.preferredName == name,
+                  !name.contains(where: { $0.isNewline || $0 == "\t" }) else { return false }
+        }
+        return references.allSatisfy { exercise, value in
             exercise.gear.contains(where: \.isWeighted) && value.isValid
         }
     }

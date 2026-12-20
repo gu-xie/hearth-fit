@@ -113,16 +113,22 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
 
 enum HealthScope { case read, metrics }
 
+/// HealthKit reports whether a request would show a sheet. It deliberately
+/// doesn't reveal whether someone granted or declined a read permission.
+enum WorkoutReadPrompt { case needed, unnecessary, unknown }
+
 @MainActor
 protocol WorkoutHealthClient: AnyObject {
     var available: Bool { get }
     var earliestReadDate: Date? { get }
+    func workoutReadPrompt() async -> WorkoutReadPrompt
     func authorize(includeMetrics: Bool) async throws
     func workouts(includeMetrics: Bool) async throws -> [HealthWorkout]
 }
 
 extension WorkoutHealthClient {
     var earliestReadDate: Date? { nil }
+    func workoutReadPrompt() async -> WorkoutReadPrompt { .unknown }
 }
 
 @MainActor @Observable
@@ -131,7 +137,9 @@ final class HealthSync {
     private(set) var workouts: [HealthWorkout] = []
     private(set) var lastRead: Date?
     private(set) var earliestReadDate: Date?
+    private(set) var readPrompt: WorkoutReadPrompt?
     private(set) var readingIssue: String?
+    private(set) var metricsIssue: String?
     private(set) var reviewIssue: String?
     private(set) var busy = false
     private var refreshRequested = false
@@ -139,6 +147,23 @@ final class HealthSync {
 
     init(client: (any WorkoutHealthClient)?) { self.client = client }
     var available: Bool { client?.available == true }
+
+    /// Before opt-in, only check whether iOS would need to ask. Returning
+    /// lifters who already enabled import get a fresh read of the visible data.
+    func checkSetupAccess(in store: WorkoutStore) async {
+        guard !store.loadFailed, let client, client.available else { return }
+        if store.log.health?.importWorkouts == true {
+            if !busy { await refresh(in: store) }
+            return
+        }
+        guard !busy else { return }
+        let run = generation
+        busy = true
+        let prompt = await client.workoutReadPrompt()
+        busy = false
+        guard run == generation, store.log.health?.importWorkouts != true else { return }
+        readPrompt = prompt
+    }
 
     func set(_ scope: HealthScope, enabled: Bool, in store: WorkoutStore) async {
         guard !store.loadFailed, !busy || !enabled else { return }
@@ -152,7 +177,11 @@ final class HealthSync {
             } catch {
                 busy = false
                 guard run == generation else { return }
-                readingIssue = "Couldn’t request access. Try again on your iPhone."
+                if scope == .metrics {
+                    metricsIssue = "Couldn’t request workout metrics. You can still read workouts."
+                } else {
+                    readingIssue = "Couldn’t request access. Try again on your iPhone."
+                }
                 return
             }
             busy = false
@@ -169,7 +198,8 @@ final class HealthSync {
             }
             log.health = settings
         }) else { return }
-        readingIssue = nil
+        if scope == .read { readingIssue = nil }
+        metricsIssue = nil
         if enabled {
             await refresh(in: store)
         } else if scope == .read {
@@ -198,10 +228,16 @@ final class HealthSync {
     func invalidateForLogReplacement() {
         generation += 1
         refreshRequested = false
+        readPrompt = nil
+        clearSnapshot()
+    }
+
+    private func clearSnapshot() {
         workouts = []
         lastRead = nil
         earliestReadDate = nil
         readingIssue = nil
+        metricsIssue = nil
         reviewIssue = nil
     }
 
@@ -263,6 +299,15 @@ final class HealthSync {
             refreshRequested = false
             guard let settings = store.log.health, settings.importWorkouts else { return }
             let metrics = settings.includeMetrics == true
+            let prompt = await client.workoutReadPrompt()
+            guard run == generation, store.log.health?.importWorkouts == true else { continue }
+            readPrompt = prompt
+            if prompt == .needed {
+                // A restored preference or reset permission isn't consent.
+                clearSnapshot()
+                store.replanForHealth()
+                continue
+            }
             do {
                 let snapshot = try await client.workouts(includeMetrics: metrics)
                 guard run == generation, store.log.health?.importWorkouts == true else { continue }
@@ -275,6 +320,7 @@ final class HealthSync {
             } catch {
                 guard run == generation, store.log.health?.importWorkouts == true else { continue }
                 readingIssue = "Couldn’t refresh your workout history. Unlock your iPhone and try again."
+                store.replanForHealth()
             }
         } while refreshRequested
     }

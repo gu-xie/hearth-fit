@@ -21,6 +21,14 @@ struct Planner {
             .sorted { rank($0, replacing: exercise) < rank($1, replacing: exercise) }
     }
 
+    /// A missing load calls for a weight-free alternative. A dip or pull-up
+    /// still requires lifting the whole body, so leave those to the manual picker.
+    func weightReviewReplacement(for exercise: Exercise, in draft: [Exercise]) -> Exercise? {
+        replacements(for: exercise, in: draft).first { lift in
+            lift.gear.isEmpty || lift.gear == [.resistanceBand]
+        }
+    }
+
     /// A stable sort preserves catalog order for equally suitable movements.
     private func rank(_ lift: Exercise, replacing other: Exercise? = nil) -> Int {
         let preference = (preferences[lift] ?? .neutral).rank

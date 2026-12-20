@@ -2,10 +2,11 @@ import SwiftUI
 
 struct WelcomeView: View {
     private enum Step: Int, CaseIterable {
-        case training, gym, strength, plan
+        case profile, training, gym, strength, plan
 
         var title: String {
             switch self {
+            case .profile: "Your training profile"
             case .training: "How do you want to train?"
             case .gym: "Where are you lifting?"
             case .strength: "What have you lifted?"
@@ -15,7 +16,7 @@ struct WelcomeView: View {
 
         var action: String {
             switch self {
-            case .training, .gym: "Continue"
+            case .profile, .training, .gym: "Continue"
             case .strength: "See my plan"
             case .plan: "Finish setup"
             }
@@ -26,7 +27,7 @@ struct WelcomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var height
-    @State private var step: Step = .training
+    @State private var step: Step = .profile
     @State private var setup: TrainingSetup
     @State private var gyms: [Gym]
     @State private var sets: [BenchmarkInput]
@@ -35,6 +36,7 @@ struct WelcomeView: View {
     @State private var assembled = false
     @AccessibilityFocusState private var headingFocused: Bool
     @FocusState private var input: BenchmarkFields.Field?
+    @FocusState private var naming: Bool
 
     init(log: TrainingLog) {
         let draft = TrainingSetup(log: log)
@@ -47,28 +49,27 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if input == nil || height != .compact { progress }
+            if (input == nil && !naming) || height != .compact { progress }
             TrainingPage(spacing: 18) { columns in
-                Text(step == .plan && !store.log.history.isEmpty ? "Your next workout" : step.title)
+                Text(heading)
                     .font(.title.bold()).tracking(-0.7)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($headingFocused)
                 switch step {
+                case .profile:
+                    columns {
+                        identity
+                        experience
+                    }
                 case .training:
                     columns {
                         VStack(alignment: .leading, spacing: 10) {
-                            if type <= .xxLarge {
-                                SteelBar(draftingLines: true, assembly: assembled || reduced ? 1 : 0)
-                                    .frame(height: 78).clipped()
-                                    .animation(reduced ? nil : .spring(duration: 0.65), value: assembled)
-                                    .onAppear { assembled = true }
-                            }
                             SectionHeading("Training goal")
                             TrainingGoals(goal: $setup.goal)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        ScheduleChoices(setup: $setup, next: store.log.nextDay(for: setup.method))
+                        ScheduleChoices(setup: $setup, next: store.nextDay(for: setup.method))
                     }
                 case .gym:
                     columns {
@@ -80,7 +81,11 @@ struct WelcomeView: View {
                 case .plan:
                     if let plan = store.setupPlan(for: setup) {
                         columns {
-                            planSummary(plan)
+                            VStack(alignment: .leading, spacing: 12) {
+                                planSummary(plan)
+                                SetupHealthCheck(method: setup.method)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             planLifts(plan)
                         }
                     }
@@ -100,6 +105,66 @@ struct WelcomeView: View {
         }
         .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
         .onChange(of: step) { headingFocused = true }
+    }
+
+    private var heading: String {
+        guard step == .plan else { return step.title }
+        if let name = setup.details.normalized.preferredName { return "Your plan, \(name)" }
+        return store.log.history.isEmpty && store.rotation(for: setup.method) == nil
+            ? step.title : "Your next workout"
+    }
+
+    private var identity: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if type <= .xxLarge && !naming {
+                SteelBar(draftingLines: true, assembly: assembled || reduced ? 1 : 0)
+                    .frame(height: 70).clipped()
+                    .animation(reduced ? nil : .spring(duration: 0.65), value: assembled)
+                    .onAppear { assembled = true }
+            }
+            SectionHeading("Preferred name (optional)")
+            PreferredNameField(name: $setup.details.preferredName)
+                .focused($naming)
+                .onSubmit { naming = false }
+                .padding(.horizontal, 14).frame(minHeight: 50)
+                .background(Brand.surface, in: Plate(cut: 10))
+                .overlay(Plate(cut: 10).stroke(naming ? Brand.accent : Brand.separator))
+            Text("Your name appears on Today. Your profile is saved here and in any JSON backup you export.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var experience: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            SectionHeading("How familiar are you with lifting?")
+            level(.new, "I’m learning the movements.", "figure.walk")
+            level(.regular, "I lift consistently and know the basics.", "calendar")
+            level(.experienced, "I’m comfortable planning my own lifts.", "dumbbell")
+            VStack(alignment: .leading, spacing: 6) {
+                IndexLabel("Optional details")
+                ProfileContextChoices(profile: $setup.details)
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                Text(setup.details.age == .under18
+                     ? "Use weights you already know or choose your own. First-time estimates are for adults."
+                     : "These details and your experience help estimate starting weights. Your familiar lifts and logged sets take priority.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("setup.profileGuidance")
+            }.panel(padding: 14)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func level(_ item: StrengthProfile.Experience, _ detail: String, _ symbol: String) -> some View {
+        SetupChoice(title: item.rawValue, detail: detail, symbol: symbol,
+                    selected: setup.details.experience == item) {
+            naming = false
+            setup.details.experience = item
+        }
+        .accessibilityIdentifier("setup.experience.\(item.rawValue)")
     }
 
     private func keyboardBar(_ field: BenchmarkFields.Field) -> some View {
@@ -157,7 +222,7 @@ struct WelcomeView: View {
         VStack(spacing: 8) {
             Rule()
             HStack(spacing: 12) {
-                if step != .training {
+                if step != .profile {
                     Button {
                         if let previous = Step(rawValue: step.rawValue - 1) { step = previous }
                     } label: {
@@ -185,6 +250,10 @@ struct WelcomeView: View {
     }
 
     private func advance() {
+        if step == .profile {
+            naming = false
+            setup.details = setup.details.normalized
+        }
         if step == .strength {
             guard !sets.contains(where: \.invalid) else { return }
             var profile = setup.profile ?? StrengthProfile()
@@ -272,8 +341,16 @@ struct WelcomeView: View {
                 SplitMark(method: setup.method)
                 Text(setup.method.rawValue).font(.headline)
             }
-            Text("\(setup.goal.label) · \(setup.days) \(setup.days == 1 ? "day" : "days") a week")
+            if let rotation = store.rotation(for: setup.method) {
+                Label(rotation.reason, systemImage: "book.closed")
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("setup.rotation")
+            }
+            Text("\(setup.goal.label) · \(setup.days) \(setup.days == 1 ? "day" : "days") a week · \(setup.details.experience.rawValue)")
                 .foregroundStyle(Brand.secondary).font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("setup.experienceSummary")
             Text("\(plan.gym.name) · \(plan.minutes) min · \(plan.rows.count) \(plan.rows.count == 1 ? "lift" : "lifts")")
                 .font(.subheadline.weight(.semibold))
             if plan.rows.contains(where: { plan.gym.range(for: $0.id) != nil }) {
@@ -289,7 +366,6 @@ struct WelcomeView: View {
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if store.health.available { HealthButton(compact: true) }
             Label("Saved on this iPhone. No account required.", systemImage: "lock")
                 .font(.footnote).foregroundStyle(Brand.secondary)
         }.panel(padding: 14)

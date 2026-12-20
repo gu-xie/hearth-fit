@@ -523,7 +523,7 @@ private struct HealthWorkoutDetail: View {
                  : "More than 48 hours have passed. This workout’s effect on recovery has ended.")
                 .font(.footnote).foregroundStyle(Brand.secondary)
         } else if workout.muscles.isEmpty && workout.activity == .strength {
-            Text("Choose a split or muscles in your review to include this workout in your recovery estimate.")
+            Text("Choose a training day or muscles in your review to guide recovery and your next workout.")
                 .font(.footnote).foregroundStyle(Brand.secondary)
         } else if !workout.muscles.isEmpty {
             Text("You marked every muscle fine. This workout adds no fatigue to your recovery estimate.")

@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension TrainingRotation {
+    var reason: String {
+        "You marked \(completed.shortTitle) in Journal. Your plan suggests \(next.shortTitle) next."
+    }
+}
+
 /// Capture the original destination when opening the editor. A refresh can
 /// remove a matched Health workout while a local session is still on screen.
 enum JournalSelection: Hashable, Identifiable {
@@ -14,6 +20,7 @@ enum JournalSelection: Hashable, Identifiable {
 }
 
 struct WorkoutReviewView: View {
+    @Environment(WorkoutStore.self) private var store
     let target: JournalSelection
     let review: WorkoutReview?
     let defaultMuscles: [Muscle]
@@ -40,6 +47,13 @@ struct WorkoutReviewView: View {
                 ReviewSummary(review: review)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("review.summary")
+                if let rotation = store.rotation(for: store.log.method), matches(rotation.source) {
+                    Label("Up next in your plan · \(rotation.next.rawValue)", systemImage: "arrow.right.circle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Brand.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("review.nextDay")
+                }
             } else {
                 Text("Add what you trained, how hard it felt and where you’re sore.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
@@ -50,6 +64,13 @@ struct WorkoutReviewView: View {
             WorkoutReviewEditor(target: selected, review: review, defaultMuscles: defaultMuscles)
         }
         .onChange(of: target) { editing = nil }
+    }
+
+    private func matches(_ source: TrainingRotation.Source) -> Bool {
+        switch (target, source) {
+        case (.session(let id), .local(let linked)), (.imported(let id), .imported(let linked)): id == linked
+        default: false
+        }
     }
 }
 
@@ -89,6 +110,38 @@ struct ReviewSummary: View {
     }
 }
 
+struct SetupStrengthReview: View {
+    let workout: HealthWorkout
+    let method: TrainingMethod
+    @State private var editing = false
+
+    var body: some View {
+        Button { editing = true } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Latest strength workout").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Brand.text)
+                    Text("\(workout.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(workout.source)")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                    Text(workout.review?.focusTitle.map { "\($0) · Edit review" } ?? "What did you train?")
+                        .font(.subheadline.weight(.semibold))
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "square.and.pencil").accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(minHeight: 44)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("setup.classifyStrength")
+        .sheet(isPresented: $editing) {
+            WorkoutReviewEditor(target: .imported(workout.id), review: workout.review,
+                                defaultMuscles: [], setupMethod: method)
+        }
+    }
+}
+
 private struct WorkoutReviewEditor: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -96,13 +149,15 @@ private struct WorkoutReviewEditor: View {
     let target: JournalSelection
     let defaultMuscles: [Muscle]
     let original: WorkoutReview?
+    let setupMethod: TrainingMethod?
     @State private var draft: WorkoutReview
     @State private var custom: Bool
     @State private var showAll = false
     @State private var saveIssue: String?
 
-    init(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle]) {
+    init(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle], setupMethod: TrainingMethod? = nil) {
         self.target = target
+        self.setupMethod = setupMethod
         self.defaultMuscles = defaultMuscles
         original = review
         _draft = State(initialValue: review ?? WorkoutReview())
@@ -203,6 +258,11 @@ private struct WorkoutReviewEditor: View {
     private var focus: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeading("What did you train?")
+            if target.isImported && store.log.health?.useForRecovery == true && (setupMethod ?? store.log.method) != .fullBody {
+                Text("Your latest training day guides the next workout on Today. You can always pick another day.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             LazyVGrid(columns: focusColumns, spacing: 6) {
                 ForEach([Split.push, .pull, .legs, .upper, .lower, .full], id: \.self) { split in
                     choice(split.rawValue, selected: draft.split == split) {

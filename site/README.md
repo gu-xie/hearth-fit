@@ -29,7 +29,7 @@ npm run deploy
 npm run check:live
 ```
 
-Stop the local development server before deploying. Each deploy rebuilds the curated brand files, simulator captures, six dual-angle demos, movement paths, and gym catalog from the app. Only the contents of `public/` are served. The local dry run checks packaging. Cloudflare also validates the asset configuration on upload.
+Stop the local development server before deploying. Each deploy rebuilds the curated brand files, simulator captures, eight dual-angle demos, movement paths, and gym catalog from the app. Only the contents of `public/` are served. The local dry run checks packaging. Cloudflare also validates the asset configuration on upload.
 
 Both [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) are declared in `wrangler.jsonc`. Keep the zone active in the deployment account. Use a Cloudflare Redirect Rule for any future host redirect. A host-specific Pages redirect in `public/_redirects` prevents this Worker from deploying.
 
@@ -37,7 +37,7 @@ Both [custom domains](https://developers.cloudflare.com/workers/configuration/ro
 
 The site uses static assets. Only the MP4 routes run the small media Worker first. Cloudflare [normally sends the entire asset for a byte range](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/#range-requests). Safari can request just the first two bytes and seek when changing camera angles. The Worker answers single ranges with 206 and invalid positions with 416. The deployment checks that every packaged clip is under 2 MiB before buffering it for a range response. The script has no storage, request logging or analytics.
 
-Run `npm run check:live` to compare the deployed files and all 12 video probes on both domains. For a spot check, the last command below should report HTTP 206 and a two-byte body.
+Run `npm run check:live` to compare the deployed files and all 16 video probes on both domains. For a spot check, the last command below should report HTTP 206 and a two-byte body.
 
 ```sh
 curl -I https://hearthfit.app/

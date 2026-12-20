@@ -1,6 +1,6 @@
 # Exercise previews
 
-The HearthFit app includes a four-second demonstration of each of the 58 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
+The HearthFit app includes a four-second demonstration of each of the 60 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
 
 - Tap **Today → Preview** for one rep of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
 - Use the camera button to switch angles at the same point in the rep. Drag the progress bar to inspect a pose. The path button hides or shows the trace. Choose **0.5×** to slow down.
@@ -9,6 +9,8 @@ The HearthFit app includes a four-second demonstration of each of the 58 exercis
 - Revisit a logged exercise from a day in **Week**, a muscle's history or a **Journal** entry. Use **Use again** separately to bring the session back to Today.
 
 With Reduce Motion turned on, the player waits for Play. VoiceOver can adjust the progress bar in 0.2-second steps. Backgrounding the app pauses the player. Demonstrations of unilateral movements show a representative side. The cues indicate when to switch. These are visual examples without camera tracking or personalized feedback.
+
+The parallel bars and both dip movements are original 3D scenes. Both hands stay fixed on the rails through the whole rep. Compare the forward lean in the [chest dip](https://www.muscleandstrength.com/exercises/chest-dip.html) with the more upright [triceps dip](https://www.muscleandstrength.com/exercises/tricep-dip.html). Both tracks follow a shoulder.
 
 ## Try it locally
 

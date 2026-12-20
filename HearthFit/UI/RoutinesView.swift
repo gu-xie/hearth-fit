@@ -238,13 +238,13 @@ struct RoutinesView: View {
     /// selection. Opening the list never generates or replaces a draft.
     private var planDays: [Split] {
         let days = store.log.method.days
-        guard let next = days.firstIndex(of: store.log.nextDay) else { return days }
+        guard let next = days.firstIndex(of: store.nextDay) else { return days }
         return Array(days[next...] + days[..<next])
     }
 
     private func dayRow(_ day: Split) -> some View {
         let current = store.split == day && !store.isReplay
-        let title = day == store.log.nextDay ? "\(day.rawValue) · Up next" : day.rawValue
+        let title = day == store.nextDay ? "\(day.rawValue) · Up next" : day.rawValue
         let detail: String = switch day {
         case .full: "Push · Pull · Legs"
         case .upper: "Chest · Shoulders · Back · Arms"

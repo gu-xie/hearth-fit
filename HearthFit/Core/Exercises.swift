@@ -94,7 +94,7 @@ enum Preference: String, CaseIterable, Codable {
 enum Exercise: String, CaseIterable, Codable, Identifiable {
     case benchPress, overheadPress, floorPress, shoulderPress, tricepsExtension, lateralRaise
     case pushUp, chestFly, tricepsKickback, pikePushUp, closeGripPushUp, plankUpDown
-    case scapularPushUp, wallTricepsExtension, kneePushUp, wallPushUp
+    case scapularPushUp, wallTricepsExtension, kneePushUp, wallPushUp, chestDip, tricepsDip
     case barbellRow, dumbbellRow, curl, pullUp, reverseFly, hammerCurl, shrug, pullover
     case pronePull, reverseSnowAngel, proneT, selfResistedCurl, floorRow, swimmer, birdDog, proneY
     case backSquat, deadlift, gobletSquat, dumbbellHinge, dumbbellBridge, weightedCalfRaise
@@ -122,6 +122,8 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .wallTricepsExtension: "Wall triceps extension"
         case .kneePushUp: "Knee push-up"
         case .wallPushUp: "Wall push-up"
+        case .chestDip: "Chest dip"
+        case .tricepsDip: "Triceps dip"
         case .barbellRow: "Barbell row"
         case .pullUp: "Pull-up"
         case .dumbbellRow: "Dumbbell row"
@@ -169,9 +171,9 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
 
     var muscle: Muscle {
         switch self {
-        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .machineChestPress: .chest
+        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .chestDip, .machineChestPress: .chest
         case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .plankUpDown, .scapularPushUp: .shoulders
-        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .cablePushdown: .triceps
+        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .tricepsDip, .cablePushdown: .triceps
         case .barbellRow, .pullUp, .dumbbellRow, .reverseFly, .pronePull, .reverseSnowAngel, .proneT,
              .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY, .latPulldown, .seatedRow, .bandPullApart: .back
         case .curl, .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl: .biceps
@@ -188,6 +190,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .backSquat, .overheadPress: [.barbell, .rack]
         case .deadlift, .barbellRow: [.barbell]
         case .pullUp: [.pullUpBar]
+        case .chestDip, .tricepsDip: [.dipBar]
         case .kettlebellSquat, .kettlebellDeadlift: [.kettlebell]
         case .bandCurl, .bandPullApart: [.resistanceBand]
         case .cableCurl: [.lowCable]
@@ -208,7 +211,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
 
     var heavy: Bool { gear.contains(.barbell) }
 
-    var allowsAddedWeight: Bool { gear.isEmpty || gear == [.pullUpBar] }
+    var allowsAddedWeight: Bool { gear.isEmpty || gear == [.pullUpBar] || gear == [.dipBar] }
 
     func loadDisplay(_ load: Double, unit: WeightUnit) -> String {
         if gear.contains(where: \.isWeighted) {
@@ -230,6 +233,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .bandPullApart: .reverseFly
         case .latPulldown: .pullUp
         case .cablePushdown: .tricepsExtension
+        case .tricepsDip: .chestDip
         case .dumbbellBridge: .gluteBridge
         case .weightedCalfRaise: .calfRaise
         default: self
@@ -248,12 +252,14 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .highCable: return "High cable"
         case .lowCable: return "Low cable"
         case .pullUpBar: return "Pull-up bar"
+        case .dipBar: return "Dip bar"
         case nil: return "Bodyweight"
         default: return "Machine"
         }
     }
 
     var weightInstructions: String {
+        if allowsAddedWeight { return "Enter only the weight you add to your bodyweight." }
         if heavy { return "Include the bar in the total." }
         if perHand { return "Enter the weight of one dumbbell." }
         if gear.contains(.dumbbells) { return "Enter the single dumbbell’s weight." }
@@ -269,7 +275,11 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         if term.isEmpty { return true }
         // "Rack" and "squat rack" find the rack. "Squat" alone should find
         // the movement without pulling in bench and overhead presses.
-        let fields = [title, muscle.rawValue, equipmentLabel]
+        var fields = [title, muscle.rawValue, equipmentLabel]
+        if gear.contains(.dipBar) {
+            fields += [title + "s", "Dip bars", "Parallel bars", "Weighted dips"]
+            if self == .tricepsDip { fields.append("Tricep dips") }
+        }
         return fields.contains { normalized($0).contains(term) }
             || gear.contains { normalized($0.label).hasSuffix(term) }
     }

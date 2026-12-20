@@ -31,6 +31,121 @@ final class EquipmentAndHealthTests: XCTestCase {
         add(attachment)
     }
 
+    func testDipBarFiltersThePlanAndShowsBothOfflineVariations() {
+        let app = launch()
+        app.openGymChoices(days: 3)
+        tap(app.buttons["setup.custom"])
+        let bar = app.switches["Dip bar"]
+        if !bar.isHittable { app.swipeUp() }
+        toggle(app, "Dip bar")
+        XCTAssertFalse(app.buttons["inventory.dipBar"].exists)
+        tap(app.buttons["saveGym"])
+        XCTAssertTrue(app.staticTexts["setup.available"].label.contains("exercises"))
+        app.finishSetupFromGym(requireReview: false)
+        let chest = app.buttons["exercise.chestDip"]
+        XCTAssertTrue(chest.waitForExistence(timeout: 5))
+        tap(app.buttons["previewRoutine"])
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Chest dip")
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Angled")
+        tap(app.buttons["viewAngle"])
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Front")
+        capture("ChestDip")
+        tap(app.buttons["closePreview"])
+        tap(chest)
+        let replacement = app.buttons["replace.tricepsDip"]
+        for _ in 0..<4 where !replacement.isHittable { app.swipeUp() }
+        tap(replacement)
+        let triceps = app.buttons["exercise.tricepsDip"]
+        tap(triceps)
+        tap(app.buttons["increaseAddedWeight"])
+        XCTAssertEqual(app.staticTexts["exerciseAddedWeight"].label, "+2.5 lb")
+        tap(app.buttons["Close"])
+        tap(app.buttons["start"])
+        let demo = app.descendants(matching: .any)["inlineGuide.tricepsDip"].firstMatch
+        XCTAssertTrue(demo.waitForExistence(timeout: 8))
+        tap(app.buttons["inlinePlay"])
+        tap(app.buttons["inlineSpeed"])
+        tap(app.buttons["inlineAngle"])
+        XCTAssertEqual(app.buttons["inlineAngle"].value as? String, "Angled")
+        XCTAssertEqual(app.buttons["inlineSpeed"].value as? String, "Half speed")
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        XCTAssertTrue((app.buttons["logSet"].value as? String)?.contains("2.5 lb") == true)
+        capture("TricepsDip")
+        tap(app.buttons["logSet"])
+        XCTAssertTrue(app.buttons["skipRest"].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(demo.waitForExistence(timeout: 10))
+        tap(app.buttons["Undo last set"])
+        XCTAssertTrue(app.buttons["logSet"].isHittable)
+        XCTAssertTrue((app.buttons["logSet"].value as? String)?.contains("2.5 lb") == true)
+    }
+
+    func testSetupHealthCheckAndJournalFocusDriveNextDayWithoutOverridingManualChoice() {
+        let app = launch()
+        app.openGymChoices(days: 4)
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["setup.next"])
+        tap(app.buttons["setup.next"])
+        let action = app.buttons["setup.healthAction"]
+        XCTAssertTrue(action.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["setup.healthStatus"].label.contains("Import is off"))
+        tap(action)
+        let status = app.staticTexts["setup.healthStatus"]
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "3 workouts visible · Read only", timeout: 6))
+        tap(action)
+        XCTAssertEqual(status.label, "3 workouts visible · Read only")
+        capture("WorkoutAccess")
+        tap(app.buttons["setup.classifyStrength"])
+        tap(app.buttons["review.focus.Pull"])
+        tap(app.buttons["review.save"])
+        let rotation = app.descendants(matching: .any)["setup.rotation"].firstMatch
+        XCTAssertTrue(rotation.waitForExistence(timeout: 6))
+        XCTAssertTrue(rotation.label.contains("Legs"), rotation.label)
+        XCTAssertTrue(app.buttons["setup.lift.squat"].exists)
+        capture("SetupAfterPull")
+        tap(app.buttons["setup.next"])
+        XCTAssertTrue(app.buttons["split.Legs"].isSelected)
+        func classify(_ focus: String, next: String) {
+            tap(app.buttons["Journal"])
+            tap(app.buttons["healthHistory.0"])
+            tap(app.buttons["review.open"])
+            tap(app.buttons["review.focus." + focus])
+            tap(app.buttons["review.save"])
+            let reason = app.descendants(matching: .any)["review.nextDay"].firstMatch
+            XCTAssertTrue(reason.waitForExistence(timeout: 6))
+            XCTAssertTrue(reason.label.contains(next), reason.label)
+            tap(app.buttons["Done"])
+            tap(app.buttons["Today"])
+        }
+        classify("Push", next: "Pull")
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        let explanation = app.descendants(matching: .any)["today.rotation"].firstMatch
+        XCTAssertTrue(explanation.label.contains("Push") && explanation.label.contains("Pull"))
+        capture("NextAfterPush")
+        tap(app.buttons["openRoutines"])
+        XCTAssertTrue(app.buttons["routineDay.Pull"].label.contains("Up next"))
+        tap(app.buttons["routineDay.Pull"])
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(explanation.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        tap(app.buttons["split.Push"])
+        classify("Pull", next: "Legs")
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        XCTAssertTrue(explanation.label.contains("Legs"))
+        tap(app.buttons["sessionMode"])
+        tap(app.buttons["Standard"])
+        XCTAssertTrue(app.buttons["split.Legs"].isSelected)
+        tap(app.buttons["Journal"])
+        tap(app.buttons["appleHealth"])
+        toggle(app, "healthRecovery")
+        tap(app.buttons["closeHealth"])
+        tap(app.buttons["Today"])
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        XCTAssertFalse(explanation.exists)
+    }
+
     func testPickExactDumbbellsAndChangeProfiles() {
         let app = launch()
         app.openGymChoices()

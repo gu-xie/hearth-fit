@@ -122,6 +122,20 @@ MOVES = {
         WALL_SIDE,
         WALL_REAR,
     ),
+    "chestDip": movement(
+        "Chest",
+        ("Lower", "Press"),
+        ("Lean slightly forward as you bend your elbows.", "Press into both bars to rise without swinging."),
+        shot("Angled", 56, 10, 2.97, -0.03, 1.095),
+        shot("Front", -21, 13, 2.99, -0.02, 1.10),
+    ),
+    "tricepsDip": movement(
+        "Triceps",
+        ("Lower", "Press"),
+        ("Stay tall and bend your elbows back.", "Push down on the bars and straighten your arms."),
+        shot("Side", -106, 9, 2.99, -0.04, 1.12),
+        shot("Angled", 32, 11, 3.02, -0.02, 1.10),
+    ),
 }
 
 UPPER = 0.325
@@ -129,6 +143,8 @@ FOREARM = 0.321
 SIDES = (-1, 1)
 HAND = 0.027
 WALL = 0.68
+DIP_HEIGHT = 1.26
+DIP_WIDTH = 0.27  # Centre to grip, in metres.
 
 
 def _ease(t):
@@ -303,6 +319,51 @@ def _wall(lift, t):
     return r
 
 
+def _dip(chest, t):
+    # Solve up from the two fixed rails. The chest variation tilts farther
+    # forward and lets the elbows travel slightly wider than the handles.
+    tilt = rad(10 + 18 * t if chest else 2 + 7 * t)
+    upper = rad(11 + 63 * t if chest else 6 + 55 * t)
+    fore = rad(-7 + 17 * t if chest else -2 + 31 * t)
+    flare = (0.04 if chest else 0.006) * t
+    fore_length = sqrt(FOREARM**2 - flare**2)
+    upper_length = sqrt(UPPER**2 - (DIP_WIDTH + flare - 0.195) ** 2)
+    elbow = DIP_HEIGHT * Z + fore_length * (cos(fore) * Z - sin(fore) * Y)
+    shoulder = elbow + upper_length * (cos(upper) * Z + sin(upper) * Y)
+    w = sin(tilt) * Y + cos(tilt) * Z
+    f = cos(tilt) * Y - sin(tilt) * Z
+    r = _pose(shoulder - 0.528 * w - 0.012 * f, w, f, head=-5 * t if chest else 0)
+    # Keep the knees softly bent with both feet suspended behind the grips.
+    thigh = rad(4 if chest else 2 - 6 * t)
+    shin = rad(47 if chest else 28)
+    for s in SIDES:
+        grip = V(s * DIP_WIDTH, 0, DIP_HEIGHT)
+        r["arms"].append((s, _shoulder(r, s), elbow + (DIP_WIDTH + flare) * s * X, grip, -s * Y))
+        h = r["hip"] + 0.1 * s * X
+        k = h + 0.451 * (sin(thigh) * Y - cos(thigh) * Z)
+        a = k - 0.453 * (sin(shin) * Y + cos(shin) * Z)
+        toe, r["soles"][s] = rotate_pair(Y, Z, -65 if chest else -40)
+        r["legs"].append((s, h, k, a, toe))
+    return r
+
+
+def _parallel_bars(st):
+    for s in SIDES:
+        x = s * DIP_WIDTH
+        st.rect(V(x, 0, 0.034), Y, 0.068, 0.056, 0.91, st.IRON, be=0.008)
+        for end in SIDES:
+            y = end * 0.335
+            st.rect(V(x, end * 0.421, 0.035), Y, 0.081, 0.07, 0.082, st.GRIP)
+            st.rect(V(x, y, DIP_HEIGHT / 2), Z, 0.046, 0.051, DIP_HEIGHT, st.FRAME)
+            st.rect(V(x, y, 0.138), Z, 0.048, 0.053, 0.018, st.ACTIVE)
+            st.band(V(x, y, DIP_HEIGHT), Y, 0.03, 0.064, st.STEEL)
+            st.band(V(x, end * 0.166, DIP_HEIGHT), Y, 0.022, 0.012, st.ACTIVE)
+        st.band(V(x, 0, DIP_HEIGHT), Y, 0.018, 0.75, st.CHROME)
+        st.band(V(x, 0, DIP_HEIGHT), Y, 0.021, 0.32, st.GRIP)
+    for end in SIDES:
+        st.rect(V(0, end * 0.335, 0.034), X, 0.048, 0.048, 2 * DIP_WIDTH, st.FRAME, side=Y)
+
+
 def pose(st, lift, t):
     if lift in ("floorPress", "chestFly"):
         r = _supine(st, lift, t)
@@ -310,6 +371,8 @@ def pose(st, lift, t):
         r = _weights(st, lift, t)
     elif lift in ("wallPushUp", "wallTricepsExtension"):
         r = _wall(lift, t)
+    elif lift in ("chestDip", "tricepsDip"):
+        r = _dip(lift == "chestDip", t)
     else:
         r = _plank(lift, t)
     r.update(lift=lift, t=t)
@@ -327,6 +390,8 @@ def equipment(st, r):
     elif lift in ("floorPress", "chestFly", "tricepsKickback", "lateralRaise"):
         for s, S, E, G, axis in r["arms"]:
             st.dumbbell(G, axis, 0.078, side=X if lift == "tricepsKickback" else None)
+    elif lift in ("chestDip", "tricepsDip"):
+        _parallel_bars(st)
     elif lift in ("wallPushUp", "wallTricepsExtension"):
         st.rect(V(0, WALL + 0.027, 1.30), Z, 1.28, 0.054, 2.604, st.FELT)
         for s in SIDES:

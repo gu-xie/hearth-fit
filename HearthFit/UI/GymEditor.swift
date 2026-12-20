@@ -56,7 +56,7 @@ struct EditGymView: View {
                     }
                     .accessibilityIdentifier("gymPresets")
                 }
-                group("Free weights", items: [.dumbbells, .barbell, .kettlebell, .bench, .rack, .pullUpBar])
+                group("Free weights", items: [.dumbbells, .barbell, .kettlebell, .bench, .rack, .pullUpBar, .dipBar])
                 group("Bands & cables", items: [.resistanceBand, .lowCable, .highCable],
                       note: "Choose both cables for an adjustable pulley with a straight bar.")
                 group("Upper body machines", items: [.chestPressMachine, .latPulldownMachine, .rowMachine])

@@ -509,7 +509,7 @@
   renderRamp();
 
   /* -------------------------------------------------------------------------
-   * Load Showcase Videos + Exact Motion Paths + 58-Exercise Catalog
+   * Load Showcase Videos + Exact Motion Paths + 60-Exercise Catalog
    * ----------------------------------------------------------------------- */
   function syncHeroPlaybackFallback() {
     const video = document.getElementById("heroVideo");
@@ -525,8 +525,8 @@
     syncHeroPlaybackFallback();
     try {
       const [showcaseRes, catalogRes] = await Promise.all([
-        fetch("assets/data/showcase.json"),
-        fetch("assets/data/catalog.json"),
+        fetch("assets/data/showcase.json?v=6"),
+        fetch("assets/data/catalog.json?v=6"),
       ]);
       const showcase = await showcaseRes.json();
       const catalog = await catalogRes.json();
@@ -777,7 +777,7 @@
   }
 
   /* -------------------------------------------------------------------------
-   * Interactive 15-Equipment & Single-Dumbbell Filter Preview (exact 58 lifts)
+   * Interactive 16-Equipment & Single-Dumbbell Filter Preview (exact 60 lifts)
    * ----------------------------------------------------------------------- */
   function initEquipmentFilter(catalog) {
     const panel = document.getElementById("equipChipsPanel");
@@ -972,14 +972,20 @@
     </div>`,
     muscles: `<img class="duo-single-frame" src="assets/screens/dark-muscles.png?v=5" alt="Front and back muscle map showing soreness and estimated recovery">`,
     journal: `<img class="duo-single-frame" src="assets/screens/dark-journal.png?v=5" alt="Journal review of a push workout with effort, soreness, heart rate and energy">`,
-    setup: `<img class="duo-single-frame" src="assets/screens/dark-setup.png?v=5" alt="Hearth Fit goal, weekly training days and session length">`,
+    profile: `<img class="duo-single-frame" src="assets/screens/light-profile.png?v=6" alt="Training profile with a preferred name, lifting experience and optional age range and sex">`,
+    next: `<img class="duo-single-frame" src="assets/screens/light-next-day.png?v=6" alt="Setup suggests Legs after an imported Apple Health strength session was marked Pull">`,
   };
-  document.querySelectorAll("[data-duo]").forEach((btn) => {
+  const screenButtons = document.querySelectorAll("[data-duo]");
+  screenButtons.forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.classList.contains("is-active")));
     btn.addEventListener("click", () => {
       const key = btn.dataset.duo;
       if (!duoVisual || !duoViews[key]) return;
       duoVisual.innerHTML = duoViews[key];
-      document.querySelectorAll("[data-duo]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      screenButtons.forEach((button) => {
+        button.classList.toggle("is-active", button === btn);
+        button.setAttribute("aria-pressed", String(button === btn));
+      });
     });
   });
 

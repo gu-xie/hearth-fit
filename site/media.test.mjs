@@ -26,7 +26,7 @@ function get(range, { name = names[0], method = "GET", validator } = {}) {
 }
 
 test("the shipped videos are bounded before deployment", async () => {
-  assert.equal(names.length, 12);
+  assert.equal(names.length, 16);
   for (const name of names) {
     const data = await readFile(new URL(name, folder));
     assert.ok(data.length > 0 && data.length <= 2 * 1024 * 1024, name);
@@ -68,4 +68,43 @@ test("invalid positions, missing media, stale validators and regular requests", 
   assert.equal((await get("bytes=0-1", { validator: '"old"' })).status, 200);
   assert.equal((await get("bytes=0-1", { name: "missing.mp4" })).status, 404);
   assert.equal((await get(null, { method: "HEAD" })).status, 200);
+});
+
+test("dip bar unlocks the two Push dips and each preview matches the offline guide", async () => {
+  const root = new URL("./public/", import.meta.url);
+  const catalog = JSON.parse(await readFile(new URL("assets/data/catalog.json", root), "utf8"));
+  const previews = JSON.parse(await readFile(new URL("assets/data/showcase.json", root), "utf8"));
+  assert.equal(new Set(catalog.equipment.map(e => e.id)).size, 16);
+  assert.equal(new Set(catalog.exercises.map(e => e.id)).size, 60);
+  const bar = catalog.equipment.find(e => e.id === "dipBar");
+  assert.equal(bar.label, "Dip bar");
+  assert.equal(bar.weighted, false);
+  const dips = catalog.exercises.filter(e => e.gear.includes(bar.id));
+  assert.deepEqual(dips.map(e => e.id).sort(), ["chestDip", "tricepsDip"]);
+  for (const lift of dips) {
+    assert.deepEqual(lift.gear, [bar.id]);
+    assert.equal(lift.group, "push");
+    const preview = previews.find(p => p.id === lift.id);
+    for (const key of ["title", "group", "muscle", "equipmentLabel"]) {
+      assert.equal(preview[key], lift[key]);
+    }
+  }
+
+  const offline = new URL("../HearthFit/Motion/", import.meta.url);
+  const guides = JSON.parse(await readFile(new URL("ExerciseGuides.json", offline), "utf8"));
+  assert.equal(new Set(previews.map(p => p.id)).size, 8);
+  for (const preview of previews) {
+    const guide = guides.find(g => g.id === preview.id);
+    for (const key of ["angles", "tracks", "phase", "cues"]) {
+      assert.deepEqual(preview[key], guide[key], preview.id + " " + key);
+    }
+    assert.equal(new Set(preview.angles).size, 2);
+    const prefix = "assets/motion/demo-" + preview.id;
+    assert.equal(preview.cover, prefix + ".jpg");
+    assert.deepEqual(preview.videos, [prefix + "-0.mp4", prefix + "-1.mp4"]);
+    for (const path of [preview.cover, ...preview.videos]) {
+      const appFile = await readFile(new URL(path.split("/").at(-1), offline));
+      assert.ok(appFile.equals(await readFile(new URL(path, root))), path);
+    }
+  }
 });

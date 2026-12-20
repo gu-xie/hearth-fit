@@ -4,7 +4,11 @@ Record strength training in **Fitness** on iPhone or **Workout** on Apple Watch.
 
 ## Choose what to share
 
-Open **Apple Health** at the end of setup, in **Journal** or under **Training settings → Your data**.
+During plan review in setup, Hearth Fit checks [whether a workout read request would show a permission sheet](https://developer.apple.com/documentation/healthkit/hkhealthstore/getrequeststatusforauthorization(toshare:read:completion:)). This check requests no access. With import off, it reads no history. Tap **Connect** to enable import, or finish setup without it. When import is on, setup checks the visible history again. Tap **Check again** after changing access in Health.
+
+When **Use for recovery** is on, the setup card can show your latest imported strength workout that has no matching local session. Tap **What did you train?** to label it and see the plan update before you finish setup. You can edit or clear that review later in Journal. Matched workouts have one review in Journal.
+
+Open **Options** on the setup card or **Apple Health** in **Journal** or **Training settings → Your data** for individual controls.
 
 - **Remind me to track** shows a prompt before the first logged set and a reminder to end tracking when you finish. It defaults on when Health is available. This is an in-app reminder, with no notification or permission request.
 - **Import workout history** starts off. Turn it on and allow Workouts to see the recording source, times, active duration and distance where available. Return to Hearth Fit, open Journal, pull to refresh or tap the refresh icon in Apple Health settings to update the snapshot.
@@ -18,6 +22,14 @@ On iOS 27 or later, a recent-history grant shows the earliest shared workout dat
 In **Journal**, open a workout and tap **Classify & rate**. Choose **Push**, **Pull**, **Legs**, **Upper body**, **Lower body**, **Full body** or **Choose specific muscles**. Optionally rate effort from 1 to 10, select **Auto**, **Fine** or **Sore** for individual muscles and add up to 500 characters of notes. **Show all muscles** lets you mark soreness outside the workout’s focus. Tap **Save**. To revise it, use **Edit workout review**. **Clear review → Save** removes just the review.
 
 For example, mark a recent imported workout **Push**, chest **Sore** and shoulders **Fine**. With recovery enabled, Muscles shows the latest explicit response for each muscle from the past 48 hours. The chest estimate reflects soreness. The shoulders keep any fatigue from other workouts. Search Journal for the split, muscle or a note to find older reviews.
+
+### Which training day comes next
+
+With **Use for recovery** on, Today follows your newest compatible training day by workout time. A Push review leads to Pull, Pull leads to Legs, and Legs leads back to Push. On Upper / Lower, either Push or Pull counts as upper body and Legs counts as lower body. With a three-day split, Upper body leads to Legs and Lower body leads to Push. One day a week stays Full body.
+
+Choosing muscles from a single group works too. Chest and triceps together mean Push. A mix of push and pull muscles means Upper body. Mixed upper and lower work, a full-body label, soreness or effort alone leave the rotation alone. A newer local work session in that split takes priority. Revising a label recalculates the recommendation without changing the logged sets. A day chosen manually, customized draft, replay or active workout stays in place.
+
+The recommendation is derived on this device. The saved rotation and its JSON backup never store an imported event or its label. Turning off import or **Use for recovery** removes this influence. Reviews that are still visible can guide the rotation beyond the 48-hour recovery window.
 
 ### When both apps recorded the same workout
 

@@ -19,7 +19,7 @@ struct SettingsView: View {
                             SplitMark(method: store.log.method)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(store.log.method.rawValue).foregroundStyle(Brand.text)
-                                Text("Training split · Next up is \(store.log.nextDay.shortTitle.lowercased())")
+                                Text("Training split · Next up is \(store.nextDay.shortTitle.lowercased())")
                                     .font(.footnote).foregroundStyle(Brand.secondary)
                             }
                             Spacer()

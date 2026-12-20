@@ -4,11 +4,17 @@ import XCTest
 /// explicitly opt into it. New installations can start with the displayed weights.
 @MainActor
 extension XCUIApplication {
-    func openGymChoices(days: Int = 1) {
+    func openTrainingChoices() {
         let next = buttons["setup.next"]
         XCTAssertTrue(next.exists || next.waitForExistence(timeout: 8))
+        if textFields["profile.name"].exists { next.tap() }
+        XCTAssertTrue(buttons["setup.goal.balanced"].waitForExistence(timeout: 5))
+    }
+
+    func openGymChoices(days: Int = 1) {
+        openTrainingChoices()
         if days != 1 { buttons["setup.days.\(days)"].tap() }
-        next.tap()
+        buttons["setup.next"].tap()
         let custom = buttons["setup.custom"]
         XCTAssertTrue(custom.exists || custom.waitForExistence(timeout: 6))
     }

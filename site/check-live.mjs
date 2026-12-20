@@ -40,6 +40,6 @@ for (const host of ["https://hearthfit.app/", "https://www.hearthfit.app/"]) {
       }
     }));
   }
-  assert.equal(probes, 12);
+  assert.equal(probes, 16);
   console.log(host, paths.length, "matching files including the 404 page and", probes, "working video probes");
 }

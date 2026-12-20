@@ -37,6 +37,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Non-flat loading | Heavy Compound working sets use the assigned loading scheme; for ramp / pyramid and top set + back-off, working-set weights are not all identical | Unit and property tests per scheme |
 | Apple recording | Zero HealthKit write requests, saved workouts or retried writes, including on upgrades | Verify the native permission prompt and compare Health before and after a local workout |
 | Apple Health history | Show permitted entries once per Health ID. A clear strength match counts once in Journal and recovery. | Isolated full, limited and denied access checks plus synthetic overlapping workouts |
+| Next training day | On Push / Pull / Legs, a recent Push review suggests Pull. Relabeling it Pull suggests Legs. Older edits cannot override newer work. | Setup, Journal, relaunch, local completion and recovery opt-out tests |
 | Tab reach | Each of the 4 tabs reachable in 1 tap from any other tab, on standard iPhone and iPhone Duo | UI test |
 | Weekly target accuracy | Displayed completed, target, and remaining sets match fixture logs exactly | Unit tests on fixtures |
 | Cardio affects recovery | A seeded run in Apple Health lowers leg recovery versus the same history without the run | Fixture test |
@@ -48,8 +49,9 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 
 ## 4. v1 scope
 
-1. **Equipment profiles:** multiple named profiles, starter templates, granular inventory, per-equipment increments and maximums, bar and plate setup, lb/kg.
+1. **Equipment profiles.** Support multiple named gyms, starter templates, a precise inventory, per-equipment increments and maximums, bar and plate setup and lb/kg. A dip bar enables chest and triceps dips. Track only the weight added to bodyweight. Preserve existing inventories on upgrade.
 2. **Workout generation:** on-demand workout from profile, recovery, goal, split, duration, and history; regenerate and per-exercise reroll; variability control; "why this" explanation.
+   - **Training profile.** Offer a preferred name, lifting experience and optional age range and sex. Allow edits later. Familiar sets and actual training history take precedence over starter estimates. Include the profile in local JSON backups and explain this at entry.
    - **Training methods.** Ask for the goal, days per week and duration. Assign Full body for 1 day, Upper / Lower for 2 and Push / Pull / Legs for 3–7. Keep a next day for each method across weeks. Allow manual changes and one-off Light day or Fresh muscles sessions.
    - **Duration.** Target five to six exercises at 30 minutes and about eight at 45 minutes, centered on three working sets per exercise. Reserve time for a barbell ramp. Show how work, warm-ups, rest and setup add up.
    - **Starting weights.** Ask for optional comfortable bench press, back squat and deadlift sets with weight, unit and reps. Prefer logged work, then familiar sets, related lifts and starter estimates. Show the source. Let the lifter start with displayed weights or review them separately. Missing weights always require a choice. See [training rules](TRAINING.md).
@@ -63,7 +65,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 8. **Library.** Built-in exercises include primary muscles, equipment, movement patterns, timed text cues and offline animated demonstrations. Custom exercises can supply their own details.
 9. **Analytics:** history calendar, weekly sets per muscle, per-exercise strength trend, consistency.
 10. **Data ownership:** on-device database, no account, full JSON export and import, CSV export.
-11. **Read-only Apple Health.** Show an optional reminder to track with Apple Fitness. Import permitted history and separately request optional heart rate, active energy and effort. Match overlapping strength workouts to local sessions. Keep imports and private imported reviews out of exports. See [Apple Health](APPLE_HEALTH.md).
+11. **Read-only Apple Health.** Check read access during plan review. Wait for the lifter to connect before requesting workouts. Describe visible history and sharing limits without claiming a denial when no samples are visible. Show an optional reminder to track with Apple Fitness. Import permitted history and separately request optional heart rate, active energy and effort. Match overlapping strength workouts to local sessions. Keep imports and private imported reviews out of exports. See [Apple Health](APPLE_HEALTH.md).
 12. **Private iCloud sync (v1):** CloudKit private database syncs workouts, logged sets, equipment profiles, routines, and exercise preferences across the user's own Apple devices. Local-first: every change is written on device first and synced later. Works fully offline, signed out of iCloud, or in airplane mode.
 13. **Training journal.** Four native tabs keep the same names and order on iPhone and iPhone Duo. Use the extra width for the plan or set diagram beside the controls. See [CAPABILITIES.md](CAPABILITIES.md) section 8.
    - **Today** puts gym, time and split above a numbered list. Pin lifts, mix the rest, and inspect the weight and reps of any set. Keep the next action within reach. Group supersets by round.
@@ -146,7 +148,7 @@ v1 ships through **TestFlight**.
 
 v1 is accepted when all are true:
 
-1. First launch works offline without an account. Choose a goal, days per week and minutes. Edit a gym, enter or skip familiar sets and see the first plan. Replay setup without losing history or saved routines.
+1. First launch works offline without an account. Create or skip a personal profile. Choose a goal, days per week and minutes. Edit a gym, enter or skip familiar sets and see the first plan. Replay setup without losing history or saved routines.
 2. User can create at least 3 profiles and switch between them; the generated workout changes to fit the new profile.
 3. Across 1,000 generated workouts on starter and custom profiles, zero exercises require missing equipment, and zero targets are off-increment or above maximum.
 4. Generation finishes in under 1 second on device for 50 consecutive generations.
@@ -161,7 +163,7 @@ v1 is accepted when all are true:
 13. No analytics or tracking SDK is present; the app makes no network requests in v1 other than Apple Health and system services.
 14. README and docs describe only shipped behavior.
 15. **Exercise preferences:** any exercise can be set to Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend in one tap, with an optional short tag or note. Preferred exercises appear more often than Neutral and Deprioritize less often, measured over 1,000 seeded generations. The preference manager lists every preference with its level and tag or note. v1 does not warn about or filter related movements.
-16. **Split and day selection.** Switch among three methods without losing the next day in any rotation. Saving working sets advances the selected method from the day performed. An abandoned draft, warm-up-only workout, journal replay, Light day or Fresh muscles session preserves the rotation. A Light day uses fewer work sets without heavy barbell lifts.
+16. **Split and day selection.** Switch among three methods without losing the next day in any rotation. Saving working sets advances the selected method from the day performed. An abandoned draft, warm-up-only workout, journal replay, Light day or Fresh muscles session preserves the rotation. A Light day uses fewer work sets without heavy barbell lifts. When recovery is enabled, labeling the latest eligible imported workout in setup or Journal should also guide the next day. Editing a label updates the recommendation while preserving an active workout, manual selection or customized draft.
 17. **Heavy compound warm-ups:** every library exercise has a tier (Heavy Compound, Secondary Compound, Isolation / Accessory). Squat, deadlift, bench press, overhead press, and barbell row are Heavy Compound. When a Heavy Compound is first of the day or first for a cold muscle group, it has at least 3 warm-up ramp sets in ascending weight below the first working set (for example empty bar, about 40%, about 60%, about 80%), rounded to profile increments. A generated 200 lb heavy compound is never prescribed as straight working sets with no ramp.
 18. **Loading schemes:** each exercise's working sets follow its scheme. Ramp / pyramid sets ascend in weight; top set + back-off has one heaviest set followed by lighter sets; double progression adds reps within the range before adding weight. The user can change the scheme per exercise.
 19. **Apple Health.** Request read access only. Optional metric access is independent of basic workout history. Respect the shared window, show cleared or revoked history after refresh and keep logging usable without permission. The tracking reminder starts no recording and sends no notification.

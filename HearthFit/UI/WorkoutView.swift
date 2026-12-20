@@ -13,7 +13,7 @@ struct WorkoutView: View {
 
     private var method: TrainingMethod { store.log.method }
     private var oneOff: Bool { store.isReplay || store.split.method == nil }
-    private var upcoming: Split { store.upcomingDays.dropFirst().first ?? store.log.nextDay }
+    private var upcoming: Split { store.upcomingDays.dropFirst().first ?? store.nextDay }
 
     var body: some View {
         TrainingPage(spacing: 6) { columns in
@@ -42,8 +42,8 @@ struct WorkoutView: View {
                                     .font(.subheadline.weight(.semibold))
                             }
                             Spacer()
-                            Button("Back to \(store.log.nextDay.shortTitle)") {
-                                store.switchTo(store.log.nextDay)
+                            Button("Back to \(store.nextDay.shortTitle)") {
+                                store.resumeRotation()
                             }
                             .font(.footnote.weight(.semibold))
                             .frame(minHeight: 44)
@@ -53,6 +53,13 @@ struct WorkoutView: View {
                         .background(Brand.surface, in: Plate())
                     } else if method.days.count > 1 {
                         DayTrack()
+                        if let rotation = store.rotation(for: method) {
+                            Label(rotation.reason, systemImage: "book.closed")
+                                .font(.footnote).foregroundStyle(Brand.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.vertical, 4)
+                                .accessibilityIdentifier("today.rotation")
+                        }
                     }
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) {
@@ -172,8 +179,16 @@ struct WorkoutView: View {
 
     private var header: some View {
         HStack(spacing: 4) {
-            HearthSignature(scale: 0.77)
-            Spacer()
+            VStack(alignment: .leading, spacing: 4) {
+                HearthSignature(scale: 0.77)
+                if let name = store.log.strengthProfile?.preferredName {
+                    Text("Hi, \(name)").font(.subheadline.weight(.medium))
+                        .foregroundStyle(Brand.secondary)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("today.greeting")
+                }
+            }
+            Spacer(minLength: 0)
             Button { sheet = .routines } label: {
                 HStack(spacing: 6) {
                     Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
@@ -207,7 +222,7 @@ struct WorkoutView: View {
     private var modeMenu: some View {
         Menu {
             Section("This workout only") {
-                Button("Standard", systemImage: "dumbbell") { store.switchTo(store.log.nextDay) }
+                Button("Standard", systemImage: "dumbbell") { store.resumeRotation() }
                 Button("Fresh muscles", systemImage: "sparkle") { store.switchTo(.fresh) }
                 Button("Light day", systemImage: "leaf") { store.switchTo(.light) }
             }

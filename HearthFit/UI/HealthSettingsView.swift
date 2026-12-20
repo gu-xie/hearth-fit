@@ -75,6 +75,13 @@ struct HealthSettingsView: View {
             .disabled(connection.busy && !settings.importWorkouts)
             .accessibilityIdentifier("healthImport")
             if settings.importWorkouts {
+                if connection.readPrompt == .needed {
+                    Button("Review workout access") {
+                        Task { await connection.set(.read, enabled: true, in: store) }
+                    }
+                    .disabled(connection.busy)
+                    .accessibilityIdentifier("healthRequestAgain")
+                }
                 Toggle(isOn: Binding(
                     get: { settings.includeMetrics == true },
                     set: { enabled in Task { await connection.set(.metrics, enabled: enabled, in: store) } }
@@ -93,7 +100,7 @@ struct HealthSettingsView: View {
                 )) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Use for recovery")
-                        Text("Include recent activity and your reviews in muscle estimates and upcoming plans.")
+                        Text("Use activity for muscle estimates. Training days you label in Journal also guide which workout comes next.")
                             .font(.footnote).foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -101,6 +108,7 @@ struct HealthSettingsView: View {
                 .accessibilityIdentifier("healthRecovery")
             }
             if let issue = connection.readingIssue { issueLabel(issue) }
+            if let issue = connection.metricsIssue { issueLabel(issue) }
             if let issue = connection.reviewIssue { issueLabel(issue) }
         } header: {
             Text("From Apple Health")
@@ -143,15 +151,118 @@ struct HealthSettingsView: View {
     }
 }
 
+/// Keep access optional. A successful request, or iOS having no further
+/// questions, doesn't tell us whether there are any workouts we can read.
+struct SetupHealthCheck: View {
+    let method: TrainingMethod
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var type
+    private var connection: HealthSync { store.health }
+    private var enabled: Bool { store.log.health?.importWorkouts == true }
+    private var needsAction: Bool { !enabled || connection.readPrompt == .needed }
+
+    var body: some View {
+        if connection.available {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Image(systemName: "heart.fill").foregroundStyle(Brand.accent).accessibilityHidden(true)
+                    Text("Apple Health").font(.headline)
+                    Spacer(minLength: 0)
+                    if connection.busy { ProgressView().controlSize(.small) }
+                }
+                Text(status)
+                    .font(.subheadline.weight(.medium))
+                    .accessibilityIdentifier("setup.healthStatus")
+                if enabled, let first = connection.earliestReadDate, connection.readingIssue == nil {
+                    Text("History starts \(first.formatted(date: .abbreviated, time: .omitted)).")
+                        .accessibilityIdentifier("setup.healthLimit")
+                }
+                Text(detail).foregroundStyle(Brand.secondary)
+                    .accessibilityIdentifier("setup.healthDetail")
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    : AnyLayout(HStackLayout(spacing: 16))
+                layout {
+                    Button {
+                        Task {
+                            if needsAction {
+                                await connection.set(.read, enabled: true, in: store)
+                            } else {
+                                await connection.checkSetupAccess(in: store)
+                            }
+                        }
+                    } label: {
+                        Label(needsAction ? (enabled ? "Review access" : "Connect") : "Check again",
+                              systemImage: needsAction ? "plus.circle" : "arrow.clockwise")
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(connection.busy)
+                    .accessibilityHint(needsAction ? "Allow read-only workout import" : "Refresh visible workouts")
+                    .accessibilityIdentifier("setup.healthAction")
+                    HealthButton(compact: true, showOptions: true)
+                }
+                .font(.subheadline.weight(.semibold))
+                if let workout = store.setupStrengthWorkout {
+                    Rule()
+                    SetupStrengthReview(workout: workout, method: method)
+                        .id(workout.id)
+                }
+            }
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+            .panel(padding: 14)
+            .task(id: scene) {
+                if scene == .active { await connection.checkSetupAccess(in: store) }
+            }
+        } else {
+            Label("Apple Health is unavailable. You can still log every set.", systemImage: "info.circle")
+                .font(.footnote).foregroundStyle(Brand.secondary)
+                .accessibilityIdentifier("setup.healthUnavailable")
+        }
+    }
+
+    private var status: String {
+        if connection.busy { return "Checking workout access…" }
+        if let issue = connection.readingIssue { return issue }
+        if !enabled {
+            switch connection.readPrompt {
+            case .needed: return "Optional · iPhone will ask to read workouts"
+            case .unnecessary: return "Import is off · No new prompt expected"
+            default: return "Optional · Read workouts from Apple Fitness"
+            }
+        }
+        if connection.readPrompt == .needed { return "Review workout access to resume import" }
+        if connection.lastRead == nil { return "Workout access hasn’t been checked yet" }
+        let count = connection.workouts.count
+        if count == 0 { return "No workouts visible" }
+        return "\(count) \(count == 1 ? "workout" : "workouts") visible · Read only"
+    }
+
+    private var detail: String {
+        if enabled, !needsAction, !connection.busy, (connection.workouts.isEmpty || connection.readingIssue != nil) {
+            return "Your history may be empty or access may be off. Check Health → profile → Apps and Services → Hearth Fit. You can finish setup either way."
+        }
+        if enabled, let issue = connection.reviewIssue { return issue }
+        if enabled, !connection.workouts.isEmpty {
+            return store.log.health?.useForRecovery == false
+                ? "Review workouts in Journal. Using them for planning is off in Options."
+                : "Use your training days to guide the plan. You can edit reviews in Journal."
+        }
+        return "Record in Fitness or on Apple Watch. Hearth Fit only reads workouts. You can connect later."
+    }
+}
+
 struct HealthButton: View {
     @Environment(WorkoutStore.self) private var store
     @State private var showing = false
     var compact = false
+    var showOptions = false
 
     var body: some View {
         Button { showing = true } label: {
             if compact {
-                Label("Apple Health", systemImage: "heart.fill")
+                Label(showOptions ? "Options" : "Apple Health", systemImage: showOptions ? "slider.horizontal.3" : "heart.fill")
                     .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
             } else {
                 HStack(spacing: 12) {

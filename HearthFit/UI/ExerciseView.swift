@@ -144,7 +144,7 @@ struct WeightSetupView: View {
     }
 
     private func swap(for lift: Exercise) -> Exercise? {
-        store.planner?.replacements(for: lift, in: draft).first { gym.range(for: $0) == nil }
+        store.planner?.weightReviewReplacement(for: lift, in: draft)
     }
 }
 

@@ -1,5 +1,52 @@
 import SwiftUI
 
+struct PreferredNameField: View {
+    @Binding var name: String?
+
+    var body: some View {
+        TextField("Name", text: Binding(
+            get: { name ?? "" },
+            set: { value in
+                let singleLine = value.filter { !$0.isNewline && $0 != "\t" }
+                name = singleLine.isEmpty ? nil : String(singleLine.prefix(StrengthProfile.nameLimit))
+            }
+        ), prompt: Text("Name").foregroundStyle(Brand.secondary))
+        .textContentType(.nickname)
+        .textInputAutocapitalization(.words)
+        .autocorrectionDisabled()
+        .submitLabel(.done)
+        .accessibilityLabel("Preferred name, optional")
+        .accessibilityIdentifier("profile.name")
+    }
+}
+
+struct ProfileContextChoices: View {
+    @Binding var profile: StrengthProfile
+
+    var body: some View {
+        LabeledContent("Age range") {
+            Picker("Age range", selection: $profile.age) {
+                Text("Skip").tag(nil as StrengthProfile.AgeBand?)
+                ForEach(StrengthProfile.AgeBand.allCases, id: \.self) { age in
+                    Text(age.rawValue).tag(Optional(age))
+                }
+            }
+            .labelsHidden()
+            .accessibilityIdentifier("profile.age")
+        }
+        LabeledContent("Sex") {
+            Picker("Sex", selection: $profile.sex) {
+                Text("Skip").tag(nil as StrengthProfile.Sex?)
+                ForEach(StrengthProfile.Sex.allCases, id: \.self) { sex in
+                    Text(sex.rawValue).tag(Optional(sex))
+                }
+            }
+            .labelsHidden()
+            .accessibilityIdentifier("profile.sex")
+        }
+    }
+}
+
 struct StrengthProfileView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -16,24 +63,16 @@ struct StrengthProfileView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Preferred name (optional)") {
+                    PreferredNameField(name: $profile.preferredName)
+                }
                 Section {
                     Picker("Experience", selection: $profile.experience) {
                         ForEach(StrengthProfile.Experience.allCases, id: \.self) { level in
                             Text(level.rawValue).tag(level)
                         }
                     }.accessibilityIdentifier("profile.experience")
-                    Picker("Age range", selection: $profile.age) {
-                        Text("Skip").tag(nil as StrengthProfile.AgeBand?)
-                        ForEach(StrengthProfile.AgeBand.allCases, id: \.self) { age in
-                            Text(age.rawValue).tag(Optional(age))
-                        }
-                    }.accessibilityIdentifier("profile.age")
-                    Picker("Sex", selection: $profile.sex) {
-                        Text("Skip").tag(nil as StrengthProfile.Sex?)
-                        ForEach(StrengthProfile.Sex.allCases, id: \.self) { sex in
-                            Text(sex.rawValue).tag(Optional(sex))
-                        }
-                    }.accessibilityIdentifier("profile.sex")
+                    ProfileContextChoices(profile: $profile)
                 } header: {
                     Text("Starting weights")
                 } footer: {

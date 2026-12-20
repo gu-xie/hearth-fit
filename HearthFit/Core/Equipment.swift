@@ -5,7 +5,7 @@ enum WeightUnit: String, Codable, CaseIterable {
 }
 
 enum Equipment: String, Codable, CaseIterable, Identifiable {
-    case barbell, bench, rack, dumbbells, pullUpBar
+    case barbell, bench, rack, dumbbells, pullUpBar, dipBar
     case kettlebell, resistanceBand, lowCable, highCable
     case chestPressMachine, latPulldownMachine, rowMachine
     case legPressMachine, legExtensionMachine, legCurlMachine
@@ -19,6 +19,7 @@ enum Equipment: String, Codable, CaseIterable, Identifiable {
         case .rack: "Squat rack"
         case .dumbbells: "Dumbbells"
         case .pullUpBar: "Pull-up bar"
+        case .dipBar: "Dip bar"
         case .kettlebell: "Kettlebells"
         case .resistanceBand: "Long resistance band"
         case .lowCable: "Low cable"
@@ -34,7 +35,7 @@ enum Equipment: String, Codable, CaseIterable, Identifiable {
 
     var isWeighted: Bool {
         switch self {
-        case .bench, .rack, .pullUpBar, .resistanceBand: false
+        case .bench, .rack, .pullUpBar, .dipBar, .resistanceBand: false
         default: true
         }
     }
@@ -44,7 +45,7 @@ enum Equipment: String, Codable, CaseIterable, Identifiable {
         case .barbell: Gym.defaultBar(unit)
         case .dumbbells: Gym.defaultDumbbell(unit)
         case .kettlebell: .exact(unit == .lb ? [5, 10, 15, 20, 25, 30, 35, 45, 55] : [4, 6, 8, 12, 16, 20, 24, 28, 32])
-        case .bench, .rack, .pullUpBar, .resistanceBand: nil
+        case .bench, .rack, .pullUpBar, .dipBar, .resistanceBand: nil
         default: unit == .lb
             ? LoadRange(minimum: 5, increment: 5, maximum: 200)
             : LoadRange(minimum: 2.5, increment: 2.5, maximum: 100)
@@ -190,7 +191,8 @@ struct Gym: Codable, Equatable, Identifiable {
         if equipment == Set(Equipment.allCases) { return "Free weights, cables and machines" }
         if equipment == [.dumbbells] { return singleDumbbell == true ? "One dumbbell" : "Dumbbells only" }
         if equipment.count == 1, let only = equipment.first { return only.label }
-        let free: Set<Equipment> = [.barbell, .bench, .rack, .dumbbells, .pullUpBar, .kettlebell]
+        if equipment == [.pullUpBar, .dipBar] { return "Pull-up bar & dip bar" }
+        let free: Set<Equipment> = [.barbell, .bench, .rack, .dumbbells, .pullUpBar, .dipBar, .kettlebell]
         let cables: Set<Equipment> = [.resistanceBand, .lowCable, .highCable]
         let machines: Set<Equipment> = [
             .chestPressMachine, .latPulldownMachine, .rowMachine,

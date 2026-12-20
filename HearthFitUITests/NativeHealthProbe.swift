@@ -28,19 +28,43 @@ final class NativeHealthProbe: XCTestCase {
         app.launchEnvironment["HEARTH_TEST_HEALTH"] = "simulator"
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        app.finishSetup("Bodyweight", requireReview: false)
-        tap(app.buttons["Journal"])
-        tap(app.buttons["appleHealth"])
-        XCTAssertTrue(app.switches["healthImport"].waitForExistence(timeout: 8))
+        app.openGymChoices()
+        tap(app.buttons["setup.Bodyweight"])
+        tap(app.buttons["setup.next"])
+        tap(app.buttons["setup.next"])
+        let status = app.staticTexts["setup.healthStatus"]
+        let permission = app.buttons["setup.healthAction"]
+        XCTAssertTrue(permission.waitForExistence(timeout: 8))
+        XCTAssertTrue(permission.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertTrue(status.label.contains("ask to read workouts"), status.label)
         XCTAssertFalse(app.switches["healthSave"].exists)
         XCTAssertFalse(app.switches["healthMetrics"].exists)
-        toggle("healthImport", in: app)
-        XCTAssertTrue(app.switches["Workouts"].firstMatch.waitForExistence(timeout: 8),
+        XCTAssertFalse(app.switches["Workouts"].firstMatch.exists)
+        tap(permission)
+        XCTAssertTrue(app.switches["Workouts"].firstMatch.waitForExistence(timeout: 20),
                       "Expected a native prompt on a fresh simulator")
+        XCTAssertEqual(app.switches.matching(identifier: "Workouts").count, 1, "Only request permission to read workouts")
+        XCTAssertFalse(app.switches["Heart Rate"].firstMatch.exists)
         return app
         #else
         throw XCTSkip("Native Health probes are simulator only")
         #endif
+    }
+
+    private func verifySetupAndOpenJournal(_ app: XCUIApplication, limited: Bool) {
+        let status = app.staticTexts["setup.healthStatus"]
+        XCTAssertTrue(status.wait(for: \.label, toEqual: "No workouts visible", timeout: 15), status.label)
+        XCTAssertEqual(app.staticTexts["setup.healthLimit"].exists, limited)
+        XCTAssertTrue(app.staticTexts["setup.healthDetail"].label.contains("Apps and Services"))
+        let action = app.buttons["setup.healthAction"]
+        tap(action)
+        XCTAssertTrue(action.wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        XCTAssertEqual(status.label, "No workouts visible")
+        XCTAssertFalse(app.switches["Workouts"].firstMatch.exists)
+        tap(app.buttons["setup.next"])
+        tap(app.buttons["Journal"])
+        tap(app.buttons["appleHealth"])
+        XCTAssertTrue(app.switches["healthImport"].waitForExistence(timeout: 8))
     }
 
     private func allowWorkouts(in app: XCUIApplication, history: String) {
@@ -117,6 +141,7 @@ final class NativeHealthProbe: XCTestCase {
     func testAuthorization() throws {
         let app = try begin(on: "Hearth Fit Read Only QA")
         allowWorkouts(in: app, history: "All Recorded Data")
+        verifySetupAndOpenJournal(app, limited: false)
         XCTAssertTrue(app.switches["healthMetrics"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.switches["healthMetrics"].value as? String, "0")
         verifyEmptyHistory(in: app, limited: false)
@@ -129,6 +154,7 @@ final class NativeHealthProbe: XCTestCase {
         guard #available(iOS 27, *) else { throw XCTSkip("History limits require iOS 27") }
         let app = try begin(on: "Hearth Fit Health 30d QA")
         allowWorkouts(in: app, history: "Past 30 Days")
+        verifySetupAndOpenJournal(app, limited: true)
         verifyEmptyHistory(in: app, limited: true)
     }
 
@@ -138,6 +164,7 @@ final class NativeHealthProbe: XCTestCase {
         let ok = app.alerts["Health Access"].buttons["OK"].firstMatch
         if ok.waitForExistence(timeout: 5) { ok.tap() }
         // HealthKit reports the same empty read result for denial and no data.
+        verifySetupAndOpenJournal(app, limited: false)
         verifyEmptyHistory(in: app, limited: false)
         verifyLocalLogging(in: app)
     }

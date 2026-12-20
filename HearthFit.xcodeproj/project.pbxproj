@@ -244,11 +244,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your workouts in Journal and help estimate muscle recovery. You can also choose to see heart rate, active energy and effort for each workout.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show workouts in Journal, estimate muscle recovery and suggest your next training day. You can also share heart rate, active energy and effort.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit reads workouts for your Journal and recovery estimates. It does not write workouts or changes to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -268,11 +268,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show your workouts in Journal and help estimate muscle recovery. You can also choose to see heart rate, active energy and effort for each workout.";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show workouts in Journal, estimate muscle recovery and suggest your next training day. You can also share heart rate, active energy and effort.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit reads workouts for your Journal and recovery estimates. It does not write workouts or changes to Apple Health.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

@@ -16,6 +16,8 @@ Ordered by value over effort. Work proceeds by phase. The [current build](../REA
 
 Goal: the owner replaces Fitbod for daily lifting. Strength-first.
 
+Version 0.1.0 (6) adds a personal training profile during setup, a read-only Health check, and a next-day recommendation based on the latest workout you label. Dip bars unlock two new exercises with offline guides.
+
 Version 0.1.0 (5) adds goal and days-per-week setup, customizable equipment, optional bench press, back squat and deadlift sets, guided starts and [Journal reviews](APPLE_HEALTH.md). See [training rules](TRAINING.md) and [offline previews](../design/motion/README.md).
 
 1. On-device data model, exercise library seed, equipment profiles with increments and maximums.

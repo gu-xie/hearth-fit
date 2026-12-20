@@ -1,5 +1,5 @@
 // Workers Static Assets normally returns the full file for Range requests.
-// The site ships 12 short, size-checked MP4s. Safari probes them two bytes at
+// The site ships 16 short, size-checked MP4s. Safari probes them two bytes at
 // a time and seeks to arbitrary positions when the demo angle changes.
 export default {
   async fetch(request, env) {

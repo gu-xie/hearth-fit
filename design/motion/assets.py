@@ -22,4 +22,7 @@ def basename(pose):
 
 
 def default_cover(pose):
-    return {"bench": 15, "row": 30, "squat": 36, "press": 25, "curl": 32}.get(pose, 32)
+    return {
+        "bench": 15, "row": 30, "squat": 36, "press": 25, "curl": 32,
+        "chestDip": 42, "tricepsDip": 44,
+    }.get(pose, 32)

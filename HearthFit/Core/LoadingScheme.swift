@@ -41,7 +41,7 @@ extension Exercise {
         case .benchPress, .overheadPress, .barbellRow, .backSquat, .deadlift:
             .heavyCompound
         case .floorPress, .shoulderPress, .pushUp, .pikePushUp, .closeGripPushUp,
-             .plankUpDown, .kneePushUp, .wallPushUp, .machineChestPress,
+             .plankUpDown, .kneePushUp, .wallPushUp, .chestDip, .tricepsDip, .machineChestPress,
              .dumbbellRow, .pullUp, .floorRow, .latPulldown, .seatedRow,
              .gobletSquat, .dumbbellHinge, .dumbbellBridge, .squat, .lunge,
              .gluteBridge, .lateralLunge, .singleLegHinge, .kettlebellSquat,

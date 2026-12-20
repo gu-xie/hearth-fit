@@ -90,7 +90,9 @@ struct MethodPickerView: View {
                         Rule()
                     }
                 }
-                Label("Save at least one work set to advance to the next day.", systemImage: "arrow.triangle.2.circlepath")
+                Label(store.log.health?.importWorkouts == true && store.log.health?.useForRecovery == true
+                      ? "Log a work set or label a workout in Journal to guide the next day."
+                      : "Save at least one work set to advance to the next day.", systemImage: "arrow.triangle.2.circlepath")
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -104,7 +106,7 @@ struct MethodPickerView: View {
     }
 
     private func description(_ method: TrainingMethod) -> String {
-        let next = store.log.nextDay(for: method)
+        let next = store.nextDay(for: method)
         switch method {
         case .fullBody: return "Train your whole body each session."
         case .pushPullLegs:
