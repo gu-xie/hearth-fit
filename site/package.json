@@ -2,14 +2,19 @@
   "name": "hearthfit-site",
   "private": true,
   "version": "1.0.0",
-  "description": "Pure static showcase website for Hearth Fit (hearthfit.app) — zero trackers, zero server.",
+  "description": "Hearth Fit website and demo video delivery on Cloudflare Workers.",
   "scripts": {
     "sync": "python3 sync-assets.py",
     "build": "python3 sync-assets.py",
-    "dev": "npx --yes wrangler dev",
+    "test": "node --test media.test.mjs",
+    "check:live": "node check-live.mjs",
+    "dev": "wrangler dev",
     "preview:local": "python3 -m http.server 8788 --directory public",
-    "deploy:dry-run": "npx --yes wrangler deploy --dry-run",
+    "deploy:dry-run": "bash deploy.sh --dry-run",
     "deploy:preview": "bash deploy.sh --preview",
     "deploy": "bash deploy.sh"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
   }
 }

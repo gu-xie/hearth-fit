@@ -2,14 +2,17 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "hearthfit-app",
   "compatibility_date": "2026-12-01",
+  "main": "./media.mjs",
   "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": ["/assets/motion/*.mp4"],
     "directory": "./public",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page"
   },
-  // Pure static marketing/showcase site for hearthfit.app.
-  // Zero Worker code, zero analytics, zero tracking, zero user data collection.
-  // Uncomment or override once hearthfit.app is active in your Cloudflare account.
+  // Serve pages directly. Only demo videos need byte-range support.
+  // Keep the site free of visitor analytics and application request logs.
+  // Both hostnames serve the same assets. The canonical URL is the apex.
   "routes": [
     { "pattern": "hearthfit.app", "custom_domain": true },
     { "pattern": "www.hearthfit.app", "custom_domain": true }

@@ -58,8 +58,8 @@ The barbell in the logo carries through to the setup drawing, the weight change 
 - **Today** groups the three color plates by training day. Show only the days in the chosen method. The strip above the exercise list shows one mark per lift. Tap it to inspect the timing. Pin or rate exercises in place.
 - **Set entry** draws weighted sets at relative heights in lifting order. Gray marks warm-ups, blue marks the current set and green checks mark completed sets. Load and reps remain visible as text. For bodyweight exercises use one notch per rep through 20 reps, then a continuous bar. The steel sleeve drawing shows relative load. Only the text specifies the mass change per side.
 - **Week** uses the same cut corners for seven columns of working sets. Show the upcoming rotation separately from set totals by movement group. Tapping a day explains its counts.
-- **Muscles** puts both views of the same figure together and lists the most recent work for each muscle. Tap a muscle for the training history behind the estimate.
-- **Journal** gives each session a visual record of the sets actually logged. Intervals between groups of bars indicate a change of exercise. **Use again** prepares a draft for the current equipment.
+- **Muscles** puts both views of the same figure together and lists the most recent work for each muscle. Show recent Sore and Fine responses next to the muscle name. Tap a muscle for the training history behind the estimate.
+- **Journal** gives each session a visual record of the sets actually logged. Intervals between groups of bars indicate a change of exercise. **Use again** prepares a draft for the current equipment. A workout review pairs the training focus, effort and muscle feedback with any available Apple Health readings.
 
 ## Motion
 
@@ -73,7 +73,7 @@ The setup bar assembles once. The selector moves a cut-corner plate between days
 - Put the current lift and set diagram side by side at 720 pt of available width when the type fits. Collapse into reading order on narrow displays. At larger text sizes, show labeled rows for sets and days. Confirm a successful log with one brief haptic.
 
 <p>
-  <img src="screens/duo-open.png" width="60%" alt="Open iPhone Duo showing the current set beside the set list">
+  <img src="screens/duo-open.png" width="60%" alt="Open iPhone Duo showing the push-up demo beside the current set">
   <img src="screens/duo-closed.png" width="29%" alt="The same workout continues in one column after closing the Duo">
 </p>
 

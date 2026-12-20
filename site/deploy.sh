@@ -12,25 +12,25 @@ fi
 
 echo "→ Syncing curated Hearth Fit assets into site/public/assets..."
 python3 sync-assets.py
+node --test media.test.mjs
 
 if [[ "$MODE" == "dry-run" ]]; then
   echo "→ Running Wrangler dry-run validation..."
-  npx --yes wrangler deploy --dry-run
+  npx --no-install wrangler deploy --dry-run
   exit 0
 fi
 
 echo "→ Checking Cloudflare authentication..."
-if ! npx --yes wrangler whoami >/dev/null 2>&1; then
+if ! npx --no-install wrangler whoami --json >/dev/null; then
   echo "✗ Not authenticated with Cloudflare."
-  echo "  Run: npx wrangler login"
-  echo "  Or create a preview without logging in: npx wrangler deploy --temporary"
+  echo "  Run: npx wrangler login --use-keyring --scopes account:read user:read zone:read workers_scripts:write workers_routes:write"
   exit 1
 fi
 
 if [[ "$MODE" == "preview" ]]; then
   echo "→ Uploading preview version (does not modify hearthfit.app production traffic)..."
-  npx --yes wrangler versions upload
+  npx --no-install wrangler versions upload
 else
-  echo "→ Deploying static site to Cloudflare (hearthfit.app)..."
-  npx --yes wrangler deploy
+  echo "→ Deploying site to Cloudflare (hearthfit.app)..."
+  npx --no-install wrangler deploy
 fi

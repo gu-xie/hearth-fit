@@ -36,12 +36,12 @@ const labels = {
   success: 'Complete', caution: 'Caution', danger: 'Error', push: 'Push', pull: 'Pull', legs: 'Legs'
 }
 const screens = {
-  setup: ['Getting started', 'The Hearth Fit welcome screen with a choice of full gym, home gym or bodyweight'],
+  setup: ['Getting started', 'Setup with a training goal, days per week, suggested split and workout length'],
   plan: ['Today', 'Push workout with a bench press ramp and a dumbbell shoulder press'],
-  sets: ['Logging a set', 'Bench press at 180 lb, four warm-ups logged, 2.5 lb to add per side and a running rest timer'],
+  sets: ['Logging a set', 'Bench press demonstration, a 45 lb warm-up for 10 reps and the Log set button'],
   week: ['Week', 'A seven-day grid with 24 of 36 working sets for Push, Pull and Legs'],
-  muscles: ['Muscles', 'Paired front and back muscle diagrams and estimates from recent work sets'],
-  journal: ['Journal', 'Three completed sessions with a miniature chart of the logged sets for each']
+  muscles: ['Muscles', 'Front and back muscle diagrams with recovery estimates, a sore chest and triceps marked fine'],
+  journal: ['Journal', 'Review of a strength workout with a push focus, muscle feedback and Apple Health readings']
 }
 const downloads = [
   ['icon.png', 'App icon', '1024 px PNG'], ['icon.svg', 'Icon source'],

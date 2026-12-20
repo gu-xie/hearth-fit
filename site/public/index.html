@@ -5,17 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>Hearth Fit — Strength that fits.</title>
-  <meta name="description" content="A private, local-first iPhone strength log that plans around the equipment in front of you. 58 offline exercise demos, heavy compound warm-up ramps, two-way Apple Health, zero subscriptions.">
+  <meta name="description" content="Plan strength workouts around your week and gym. Get starting weights, 58 offline demos and a private iPhone journal with optional read-only Apple Health access.">
   <meta property="og:title" content="Hearth Fit — Strength that fits.">
   <meta property="og:description" content="Private, local-first iPhone strength training log. Built around your equipment, with 58 offline demos and automatic warm-up ramps. Open source under AGPL-3.0.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://hearthfit.app">
+  <link rel="canonical" href="https://hearthfit.app/">
   <meta property="og:image" content="https://hearthfit.app/assets/brand/og-strength-that-fits.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="assets/brand/icon.png">
   <link rel="stylesheet" href="styles.css">
-  <script defer src="app.js"></script>
+  <script defer src="app.js?v=5"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -76,9 +77,8 @@
           </h1>
 
           <p class="hero-lead reveal-item">
-            A private strength training log that plans around the equipment in front of you.
-            Every set is warmed up, weighted to the plates you own, and logged in one tap —
-            with zero servers, zero subscriptions, and zero tracking.
+            Choose your goal, training days and equipment. Get a workout with starting
+            weights, warm-ups and offline demos. Log each set in one tap on your iPhone.
           </p>
 
           <div class="hero-cta reveal-item">
@@ -432,42 +432,42 @@
             <h2>Designed for one-handed gym days.</h2>
           </div>
           <p class="section-desc">
-            Opposing chamfered plate corners, tabular numerals, and a clear next action anchored
-            above the tab bar. Real captures from the iPhone 18 Pro and iPhone Duo simulators.
+            One day a week gives you full body. Two days alternate upper and lower.
+            Three or more rotate through push, pull and legs. Preview the next workout or start a saved routine.
           </p>
         </div>
 
         <div class="screens-gallery reveal-scroll">
           <div class="device-stage" data-tilt>
             <figure class="iphone-bezel">
-              <img src="assets/screens/dark-plan.png" data-screen-light="assets/screens/light-plan.png" data-screen-dark="assets/screens/dark-plan.png" alt="Hearth Fit Today workout plan showing Push day with warm-ups and working sets">
+              <img src="assets/screens/dark-plan.png?v=5" data-screen-light="assets/screens/light-plan.png?v=5" data-screen-dark="assets/screens/dark-plan.png?v=5" loading="lazy" alt="Hearth Fit Today workout plan showing Push day with warm-ups and working sets">
             </figure>
             <figcaption>
               <span class="mono cap-idx">01</span>
               <strong>Today plan</strong>
-              <span class="cap-desc">Warm-ups, pins, rating and Mix rest in one glance.</span>
+              <span class="cap-desc">Check working weights and warm-ups, then start the routine.</span>
             </figcaption>
           </div>
 
           <div class="device-stage device-stage--featured" data-tilt>
             <figure class="iphone-bezel">
-              <img src="assets/screens/light-sets.png" data-screen-light="assets/screens/light-sets.png" data-screen-dark="assets/screens/dark-sets.png" alt="Hearth Fit active set entry showing plate cue and live rest timer">
+              <img src="assets/screens/light-sets.png?v=5" data-screen-light="assets/screens/light-sets.png?v=5" data-screen-dark="assets/screens/dark-sets.png?v=5" loading="lazy" alt="Bench press demonstration, empty-bar warm-up and Log set button">
             </figure>
             <figcaption>
               <span class="mono cap-idx">02</span>
-              <strong>Set entry + rest timer</strong>
-              <span class="cap-desc">Exact per-side plate delta, one-tap Log set and live countdown.</span>
+              <strong>Guided sets</strong>
+              <span class="cap-desc">Watch the movement, check what to load and log each set.</span>
             </figcaption>
           </div>
 
           <div class="device-stage" data-tilt>
             <figure class="iphone-bezel">
-              <img src="assets/screens/dark-week.png" alt="Hearth Fit seven-day grid of Push, Pull and Legs working sets">
+              <img src="assets/screens/dark-week.png" loading="lazy" alt="Hearth Fit seven-day grid of Push, Pull and Legs working sets">
             </figure>
             <figcaption>
               <span class="mono cap-idx">03</span>
               <strong>Week grid</strong>
-              <span class="cap-desc">Rotation separate from today’s choice. Editable weekly goals.</span>
+              <span class="cap-desc">See working sets by day and adjust your weekly targets.</span>
             </figcaption>
           </div>
         </div>
@@ -478,20 +478,20 @@
             <span class="mono section-kicker">ADAPTIVE LAYOUTS</span>
             <h3>Built for iPhone Duo too.</h3>
             <p>
-              Opening or closing the display keeps the exact same workout session, plate cue,
-              and rest deadline in place — reflowing seamlessly from two columns to one.
+              Open the display to see the demo beside your sets. Close it and keep the same
+              workout, rep count and running rest timer in one column.
             </p>
             <div class="duo-tabs" role="group" aria-label="View additional screens">
               <button class="chip-btn is-active" type="button" data-duo="duo">Duo open / closed</button>
               <button class="chip-btn" type="button" data-duo="muscles">Muscles map</button>
               <button class="chip-btn" type="button" data-duo="journal">Journal</button>
-              <button class="chip-btn" type="button" data-duo="setup">Gym setup</button>
+              <button class="chip-btn" type="button" data-duo="setup">Training setup</button>
             </div>
           </div>
           <div class="duo-visual" id="duoVisual">
             <div class="duo-pair">
-              <img class="duo-img duo-img--open" src="assets/screens/duo-open.png" alt="Hearth Fit running side-by-side on open iPhone Duo">
-              <img class="duo-img duo-img--closed" src="assets/screens/duo-closed.png" alt="Hearth Fit continuing in a single column on closed iPhone Duo">
+              <img class="duo-img duo-img--open" src="assets/screens/duo-open.png?v=5" loading="lazy" alt="Hearth Fit running side-by-side on open iPhone Duo">
+              <img class="duo-img duo-img--closed" src="assets/screens/duo-closed.png?v=5" loading="lazy" alt="Hearth Fit continuing in a single column on closed iPhone Duo">
             </div>
           </div>
         </div>
@@ -507,8 +507,8 @@
             <h2>Your training data belongs to you.</h2>
           </div>
           <p class="section-desc">
-            The third app in the Hearth family, alongside Hearth Mail and Hearth Money.
-            No backend, no user retention, no rental fees.
+            Your log lives on your iPhone. You decide whether to read workouts from
+            Apple Health and when to share a backup.
           </p>
         </div>
 
@@ -516,27 +516,27 @@
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">01</span>
             <h3>Local-first</h3>
-            <p>Every set is written atomically to your iPhone the instant you log it. Works 100% in airplane mode with no account.</p>
+            <p>Log sets and watch exercise demos offline, even in airplane mode. No sign-in required.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">02</span>
-            <h3>Private iCloud</h3>
-            <p>Planned cross-device sync runs directly in your own private iCloud container — never on a Hearth server.</p>
+            <h3>Your starting weights</h3>
+            <p>Enter familiar weights and reps for bench, squat and deadlift. Review the estimates, edit any weight and see when your logged sets suggest an increase.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">03</span>
-            <h3>Two-way Apple Health</h3>
-            <p>Opt in to read workout history or save finished strength sessions. Imported records stay in memory and never enter exports.</p>
+            <h3>Track with Apple Fitness</h3>
+            <p>Record in Fitness or on your Apple Watch. With read-only access, Hearth Fit shows available heart rate and effort. Mark sore muscles in Journal.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">04</span>
-            <h3>Zero subscriptions</h3>
-            <p>Equipment profiles, warm-up ramps, recovery tracking and open JSON export are included with no paywall or ads.</p>
+            <h3>Portable log</h3>
+            <p>Export your local training log as JSON or your sets as CSV. Imported workouts and their private reviews stay out of both files.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">05</span>
-            <h3>Zero telemetry</h3>
-            <p>No analytics SDKs, no crash trackers, no ad identifiers — in the app or on this static website.</p>
+            <h3>No ad tracking</h3>
+            <p>Hearth Fit has no ads, subscriptions or analytics SDKs. The demos on this page run without sending your training choices anywhere.</p>
           </article>
           <article class="trust-card plate-surface">
             <span class="mono trust-idx">06</span>
@@ -579,7 +579,7 @@
         <a href="https://github.com/gu-xie/hearth-fit/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>
         <a href="https://github.com/gu-xie/hearth-fit/blob/main/docs/VISION.md" target="_blank" rel="noopener noreferrer">Vision</a>
       </div>
-      <p class="footer-note">Zero analytics · Zero cookies · Zero trackers · Pure static site</p>
+      <p class="footer-note">No ad trackers · No analytics scripts · Hosted on Cloudflare</p>
     </div>
   </footer>
 </body>

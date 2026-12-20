@@ -967,12 +967,12 @@
   const duoVisual = document.getElementById("duoVisual");
   const duoViews = {
     duo: `<div class="duo-pair">
-      <img class="duo-img duo-img--open" src="assets/screens/duo-open.png" alt="Hearth Fit running side-by-side on open iPhone Duo">
-      <img class="duo-img duo-img--closed" src="assets/screens/duo-closed.png" alt="Hearth Fit continuing in a single column on closed iPhone Duo">
+      <img class="duo-img duo-img--open" src="assets/screens/duo-open.png?v=5" loading="lazy" alt="Hearth Fit running side-by-side on open iPhone Duo">
+      <img class="duo-img duo-img--closed" src="assets/screens/duo-closed.png?v=5" loading="lazy" alt="Hearth Fit continuing in a single column on closed iPhone Duo">
     </div>`,
-    muscles: `<img class="duo-single-frame" src="assets/screens/dark-muscles.png" alt="Hearth Fit front and back muscle recovery map">`,
-    journal: `<img class="duo-single-frame" src="assets/screens/dark-journal.png" alt="Hearth Fit training journal timeline">`,
-    setup: `<img class="duo-single-frame" src="assets/screens/dark-setup.png" alt="Hearth Fit gym and split setup screen">`,
+    muscles: `<img class="duo-single-frame" src="assets/screens/dark-muscles.png?v=5" alt="Front and back muscle map showing soreness and estimated recovery">`,
+    journal: `<img class="duo-single-frame" src="assets/screens/dark-journal.png?v=5" alt="Journal review of a push workout with effort, soreness, heart rate and energy">`,
+    setup: `<img class="duo-single-frame" src="assets/screens/dark-setup.png?v=5" alt="Hearth Fit goal, weekly training days and session length">`,
   };
   document.querySelectorAll("[data-duo]").forEach((btn) => {
     btn.addEventListener("click", () => {

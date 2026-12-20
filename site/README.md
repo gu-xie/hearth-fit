@@ -1,57 +1,49 @@
-# hearthfit.app — Static Showcase Site
+# Hearth Fit on Cloudflare
 
-A pure static, zero-tracker, zero-server marketing & interactive showcase website for **Hearth Fit**, styled with the **Blue Steel** brand identity (`design/brand/`).
+[hearthfit.app](https://hearthfit.app/) and [www.hearthfit.app](https://www.hearthfit.app/) serve the same Cloudflare Workers Static Assets deployment, `hearthfit-app`. The home page declares the apex URL as canonical. There is no account or training data on the site.
 
-- **Zero analytics, zero cookies, zero external CDNs** (strict CSP `default-src 'self'`).
-- **Lean Cloudflare Workers Static Assets** (~9.5 MB total, largest file ~1.0 MB, well under Cloudflare's 25 MiB per-file limit).
-- **Reproducible asset sync** via `site/sync-assets.py`, copying curated brand artwork, simulator captures, 6 offline 3D exercise demos (both camera angles + exact 55-point landmark paths from `HearthFit/Motion/ExerciseGuides.json`), and parsing all **15 equipment items** and **58 exercises** straight from Swift source files (`Equipment.swift` and `Exercises.swift`).
+## On this Mac
 
-## Local Preview
+Use the locked Wrangler version. From the repository root, run the following.
 
 ```sh
 cd site
-npm run sync            # rebuild site/public/assets/ from repo sources
-npm run preview:local   # serves site/public/ at http://127.0.0.1:8788
+npm ci
+npx wrangler whoami --json
 ```
 
-Or preview with Wrangler's local Cloudflare runtime (honors `_headers` and `404.html`):
+On a new Mac, authorize the deployment scopes once. [Wrangler's keyring setting](https://developers.cloudflare.com/workers/wrangler/commands/general/#login) stores the credential encryption key in macOS Keychain.
 
 ```sh
-cd site
+npx wrangler login --use-keyring --scopes account:read user:read zone:read workers_scripts:write workers_routes:write
+```
+
+## Build and deploy
+
+```sh
+npm run build
+npm test
 npm run dev
+npm run deploy:dry-run
+npm run deploy
+npm run check:live
 ```
 
-## Cloudflare Deployment & `hearthfit.app` DNS Wiring
+Stop the local development server before deploying. Each deploy rebuilds the curated brand files, simulator captures, six dual-angle demos, movement paths, and gym catalog from the app. Only the contents of `public/` are served. The local dry run checks packaging. Cloudflare also validates the asset configuration on upload.
 
-`site/wrangler.jsonc` configures **Cloudflare Workers Static Assets** with custom domain routes for both `hearthfit.app` and `www.hearthfit.app`.
+Both [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) are declared in `wrangler.jsonc`. Keep the zone active in the deployment account. Use a Cloudflare Redirect Rule for any future host redirect. A host-specific Pages redirect in `public/_redirects` prevents this Worker from deploying.
 
-### 1. Authenticate Wrangler (one-time)
+## Video and deployment checks
+
+The site uses static assets. Only the MP4 routes run the small media Worker first. Cloudflare [normally sends the entire asset for a byte range](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/#range-requests). Safari can request just the first two bytes and seek when changing camera angles. The Worker answers single ranges with 206 and invalid positions with 416. The deployment checks that every packaged clip is under 2 MiB before buffering it for a range response. The script has no storage, request logging or analytics.
+
+Run `npm run check:live` to compare the deployed files and all 12 video probes on both domains. For a spot check, the last command below should report HTTP 206 and a two-byte body.
 
 ```sh
-npx wrangler login
-npx wrangler whoami
+curl -I https://hearthfit.app/
+curl -I https://www.hearthfit.app/
+curl -I https://hearthfit.app/missing-page
+curl -sS -D - -r 0-1 -o /dev/null https://hearthfit.app/assets/motion/demo-benchPress-0.mp4
 ```
 
-### 2. Ensure `hearthfit.app` is added as a zone in Cloudflare
-
-In the Cloudflare Dashboard:
-1. Verify `hearthfit.app` appears under your account and its nameservers point to Cloudflare (status: **Active**).
-2. Remove any conflicting placeholder `A`/`AAAA`/`CNAME` records on `@` or `www` if Cloudflare prompts during custom domain binding. (Workers Custom Domains automatically manage the proxied DNS records and Universal SSL certificate.)
-
-### 3. Dry-run & Preview
-
-```sh
-cd site
-npm run deploy:dry-run   # validate config & asset bundle locally (no auth needed)
-npm run deploy:preview   # upload a preview version without touching production traffic
-```
-
-### 4. Production Deploy
-
-```sh
-cd site
-npm run deploy           # syncs assets, verifies auth, deploys to hearthfit.app
-```
-
-> **Note:** If you prefer deploying `www.hearthfit.app` as a 301 redirect to `https://hearthfit.app`, add a Cloudflare **Redirect Rule** (or use Cloudflare Pages with `public/_redirects`).
-> All security headers and immutable media caching rules live in `public/_headers`.
+`npm run deploy:preview` uploads a version without switching production traffic. A preview URL, if enabled on the Worker, may be public.

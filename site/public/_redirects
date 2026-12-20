@@ -1,2 +1,0 @@
-# Canonical apex domain redirect for Pages fallback (Workers Custom Domains serve both routes directly).
-https://www.hearthfit.app/* https://hearthfit.app/:splat 301
