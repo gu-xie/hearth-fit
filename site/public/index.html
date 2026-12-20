@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Hearth Fit — Strength that fits.</title>
+  <meta name="description" content="A private, local-first iPhone strength log that plans around the equipment in front of you. 58 offline exercise demos, heavy compound warm-up ramps, two-way Apple Health, zero subscriptions.">
+  <meta property="og:title" content="Hearth Fit — Strength that fits.">
+  <meta property="og:description" content="Private, local-first iPhone strength training log. Built around your equipment, with 58 offline demos and automatic warm-up ramps. Open source under AGPL-3.0.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://hearthfit.app">
+  <meta property="og:image" content="https://hearthfit.app/assets/brand/og-strength-that-fits.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="apple-touch-icon" href="assets/brand/icon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Top Machined Header -->
+  <header class="topbar" id="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="#top" aria-label="Hearth Fit home">
+        <img class="brand-logo logo-dark" src="assets/brand/reverse.svg" alt="Hearth Fit" width="154" height="30">
+        <img class="brand-logo logo-light" src="assets/brand/lockup.svg" alt="Hearth Fit" width="154" height="30">
+      </a>
+
+      <nav class="main-nav" aria-label="Primary">
+        <a href="#demos">Demos</a>
+        <a href="#ramp">Ramp</a>
+        <a href="#equipment">Equipment</a>
+        <a href="#screens">App</a>
+        <a href="#privacy">Privacy</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to light mode" title="Toggle Blue Steel light / dark">
+          <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m7.07-.07-1.41 1.41M22 12h-2m-.93 7.07-1.41-1.41M12 22v-2m-7.07-.07 1.41-1.41M2 12h2m.93-7.07 1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path d="M20.7 14.3A9.1 9.1 0 0 1 9.5 3a9.15 9.15 0 1 0 11.2 11.3Z"/>
+          </svg>
+        </button>
+        <a class="plate-btn plate-btn--sm plate-btn--ghost" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">
+          GitHub
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="hero-backdrop" aria-hidden="true">
+        <img class="hero-photo" src="assets/brand/before-the-set.jpg" alt="" loading="eager">
+        <div class="hero-vignette"></div>
+        <canvas id="steelCanvas" class="steel-canvas"></canvas>
+      </div>
+
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow reveal-item">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span class="mono">iOS 17+ · LOCAL-FIRST · AGPL-3.0</span>
+          </div>
+
+          <h1 class="hero-title" aria-label="Strength that fits.">
+            <span class="word-mask"><span class="word-inner">Strength</span></span>
+            <span class="word-mask"><span class="word-inner accent-text">that fits.</span></span>
+          </h1>
+
+          <p class="hero-lead reveal-item">
+            A private strength training log that plans around the equipment in front of you.
+            Every set is warmed up, weighted to the plates you own, and logged in one tap —
+            with zero servers, zero subscriptions, and zero tracking.
+          </p>
+
+          <div class="hero-cta reveal-item">
+            <a class="plate-btn plate-btn--primary" href="#demos">
+              <span>Explore live demos</span>
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+            </a>
+            <a class="plate-btn plate-btn--ghost" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">
+              <span>Open source on GitHub</span>
+            </a>
+          </div>
+
+          <!-- Signature Barbell Sleeve Loading Choreography -->
+          <div class="hero-barbell-card plate-surface reveal-item" aria-label="Interactive barbell sleeve preview">
+            <div class="hero-barbell-head">
+              <span class="mono card-label">SLEEVE LOAD PREVIEW</span>
+              <span class="mono load-readout" id="heroBarLabel">185 lb · 45 + 25 per side</span>
+            </div>
+            <div class="barbell-rig" id="heroBarbellRig" aria-hidden="true">
+              <div class="barbell-shaft"></div>
+              <div class="sleeve-side sleeve-left" id="heroSleeveLeft"></div>
+              <div class="sleeve-collar collar-left"></div>
+              <div class="sleeve-collar collar-right"></div>
+              <div class="sleeve-side sleeve-right" id="heroSleeveRight"></div>
+            </div>
+            <div class="quick-load-row" role="group" aria-label="Preview barbell weights">
+              <button class="chip-btn" type="button" data-hero-weight="135">135 lb</button>
+              <button class="chip-btn is-active" type="button" data-hero-weight="185">185 lb</button>
+              <button class="chip-btn" type="button" data-hero-weight="225">225 lb</button>
+              <button class="chip-btn" type="button" data-hero-weight="315">315 lb</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hero Live Looping Exercise Video + Synchronized SVG Path Overlay -->
+        <div class="hero-visual reveal-item">
+          <div class="film-frame plate-surface">
+            <div class="film-meta-bar">
+              <span class="mono film-index">01 <span class="muted">/ 58</span></span>
+              <span class="film-title">Bench press · Angled</span>
+              <span class="phase-pill push" id="heroPhasePill">Lower</span>
+            </div>
+            <div class="film-viewport">
+              <img class="film-poster" src="assets/motion/demo-benchPress.jpg" alt="Bench press demonstration frame">
+              <video id="heroVideo" class="film-video" src="assets/motion/demo-benchPress-0.mp4" poster="assets/motion/demo-benchPress.jpg" loop muted playsinline preload="metadata" aria-label="Looping 3D demonstration of barbell bench press"></video>
+              <svg id="heroPathSvg" class="film-overlay" viewBox="0 0 1000 833" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+            </div>
+            <div class="film-foot-bar">
+              <span class="cue-dot push" aria-hidden="true"></span>
+              <span class="film-cue" id="heroCueText">Lower the bar toward your chest.</span>
+              <span class="mono film-badge">OFFLINE</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Stats Strip -->
+      <div class="container">
+        <div class="stats-strip reveal-item">
+          <div class="stat-item">
+            <strong class="mono">58</strong>
+            <span>Exercises with 2 camera angles</span>
+          </div>
+          <div class="stat-item">
+            <strong class="mono">15</strong>
+            <span>Individual equipment items</span>
+          </div>
+          <div class="stat-item">
+            <strong class="mono">0</strong>
+            <span>Servers, accounts or trackers</span>
+          </div>
+          <div class="stat-item">
+            <strong class="mono">$0</strong>
+            <span>AGPL-3.0 open source</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE MOTION STAGE -->
+    <section class="section" id="demos">
+      <div class="container">
+        <div class="section-header reveal-scroll">
+          <div>
+            <p class="section-kicker mono">01 · OFFLINE DEMONSTRATIONS</p>
+            <h2>58 offline demos. Zero cloud.</h2>
+          </div>
+          <p class="section-desc">
+            Every movement in Hearth Fit ships on-device with two synchronized camera angles,
+            projected landmark paths, and timed coaching cues. Switch angles mid-rep without losing your place.
+          </p>
+        </div>
+
+        <div class="motion-stage plate-surface reveal-scroll">
+          <div class="stage-picker" id="stagePicker" role="tablist" aria-label="Choose a demonstration exercise">
+            <!-- Populated dynamically by app.js from showcase.json -->
+          </div>
+
+          <div class="stage-grid">
+            <div class="stage-viewer">
+              <div class="film-viewport film-viewport--stage">
+                <img id="stagePoster" class="film-poster" src="assets/motion/demo-benchPress.jpg" alt="">
+                <video id="stageVideo" class="film-video" src="assets/motion/demo-benchPress-0.mp4" poster="assets/motion/demo-benchPress.jpg" loop muted playsinline preload="metadata"></video>
+                <svg id="stagePathSvg" class="film-overlay" viewBox="0 0 1000 833" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg>
+                <div class="stage-hud-top">
+                  <span class="mono hud-chip" id="stageAngleBadge">Angled</span>
+                  <span class="mono hud-chip hud-chip--phase" id="stagePhaseBadge">Lower</span>
+                </div>
+              </div>
+
+              <!-- Scrubbable Rep Timeline -->
+              <div class="timeline-bar">
+                <button class="ctrl-btn ctrl-btn--icon" id="stagePlayBtn" type="button" aria-label="Pause demonstration">
+                  <svg class="ic-pause" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                  <svg class="ic-play" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><polygon points="6,4 20,12 6,20"/></svg>
+                </button>
+                <div class="scrub-wrap">
+                  <input id="stageScrubber" class="scrub-input" type="range" min="0" max="4" step="0.01" value="0" aria-label="Scrub repetition timeline">
+                  <div class="phase-labels mono">
+                    <span id="stagePhaseStart">Lower</span>
+                    <span id="stagePhaseMid">Turn</span>
+                    <span id="stagePhaseEnd">Press</span>
+                  </div>
+                </div>
+                <span class="mono time-readout" id="stageClock">0.00s / 4.00s</span>
+              </div>
+            </div>
+
+            <div class="stage-inspector">
+              <div class="inspector-top">
+                <div class="inspector-badges">
+                  <span class="group-pill" id="stageGroupPill">Push</span>
+                  <span class="mono subtle-tag" id="stageTag">Heavy compound</span>
+                </div>
+                <h3 id="stageTitle">Bench press</h3>
+                <p id="stageEquipMeta" class="inspector-meta">Barbell · Chest</p>
+                <p id="stageNote" class="inspector-note">Auto-builds 4 warm-up sets before your top ramp.</p>
+              </div>
+
+              <div class="control-block">
+                <span class="mono control-label">CAMERA ANGLE <span class="muted">(keeps timestamp)</span></span>
+                <div class="segmented" role="group" aria-label="Camera angle">
+                  <button class="seg-btn is-active" id="angleBtn0" type="button" data-angle="0">Angled</button>
+                  <button class="seg-btn" id="angleBtn1" type="button" data-angle="1">Overhead</button>
+                </div>
+              </div>
+
+              <div class="control-row-2">
+                <div class="control-block">
+                  <span class="mono control-label">SPEED</span>
+                  <div class="segmented" role="group" aria-label="Playback speed">
+                    <button class="seg-btn is-active" type="button" data-speed="1">1×</button>
+                    <button class="seg-btn" type="button" data-speed="0.5">0.5×</button>
+                  </div>
+                </div>
+                <div class="control-block">
+                  <span class="mono control-label">MOVEMENT PATH</span>
+                  <button class="toggle-pill is-active" id="pathToggleBtn" type="button" aria-pressed="true">
+                    <span class="toggle-dot" aria-hidden="true"></span>
+                    <span>Path trace</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="cues-panel">
+                <span class="mono control-label">TIMED CUES</span>
+                <div class="cue-item is-active" id="cueItem0">
+                  <span class="mono cue-phase" id="cuePhase0">01 · LOWER</span>
+                  <p id="cueText0">Lower the bar toward your chest.</p>
+                </div>
+                <div class="cue-item" id="cueItem1">
+                  <span class="mono cue-phase" id="cuePhase1">02 · PRESS</span>
+                  <p id="cueText1">Press up, keeping both feet planted.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE WARM-UP RAMP & PLATE MATH -->
+    <section class="section section--tinted" id="ramp">
+      <div class="container">
+        <div class="section-header reveal-scroll">
+          <div>
+            <p class="section-kicker mono">02 · HEAVY COMPOUND PROGRESSION</p>
+            <h2>Never start a heavy lift cold.</h2>
+          </div>
+          <p class="section-desc">
+            No more jumping straight into four flat working sets. Pick a working top weight and
+            watch Hearth Fit generate exact warm-up ramp sets, ascending work sets, and per-side plate math.
+          </p>
+        </div>
+
+        <div class="ramp-panel plate-surface reveal-scroll">
+          <div class="ramp-controls">
+            <div class="lift-tabs" role="group" aria-label="Choose compound lift">
+              <button class="chip-btn is-active" type="button" data-ramp-lift="Bench press">Bench press</button>
+              <button class="chip-btn" type="button" data-ramp-lift="Back squat">Back squat</button>
+              <button class="chip-btn" type="button" data-ramp-lift="Deadlift">Deadlift</button>
+              <button class="chip-btn" type="button" data-ramp-lift="Overhead press">Overhead press</button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Weight unit">
+              <button class="seg-btn is-active" type="button" data-unit="lb">lb</button>
+              <button class="seg-btn" type="button" data-unit="kg">kg</button>
+            </div>
+          </div>
+
+          <div class="ramp-slider-row">
+            <div class="slider-heading">
+              <label for="rampSlider" class="mono control-label">WORKING TOP WEIGHT</label>
+              <strong class="mono slider-value" id="rampTopLabel">200 lb</strong>
+            </div>
+            <input id="rampSlider" class="weight-slider" type="range" min="45" max="315" step="5" value="200">
+            <div class="slider-ticks mono" id="rampTicks">
+              <span>45 lb</span>
+              <span>135 lb</span>
+              <span>225 lb</span>
+              <span>315 lb</span>
+            </div>
+          </div>
+
+          <div class="ramp-visual-grid">
+            <!-- Set Bar Diagram matching Blue Steel app -->
+            <div class="ramp-diagram-card">
+              <div class="diagram-head">
+                <h3 id="rampLiftTitle">Bench press</h3>
+                <span class="mono diagram-legend">
+                  <span class="legend-swatch warmup"></span> <span id="warmupCountText">4 warm-ups</span>
+                  <span class="legend-swatch work"></span> 3 work
+                </span>
+              </div>
+              <div class="ramp-bars" id="rampBars" role="group" aria-label="Planned ramp sets"></div>
+            </div>
+
+            <!-- Live Animated Plate Loader -->
+            <div class="plate-loader-card">
+              <div class="loader-head">
+                <span class="mono" id="selectedSetMeta">SET 1 OF 7 · WARM-UP</span>
+                <strong class="mono" id="selectedSetLoad">45 lb × 10</strong>
+              </div>
+
+              <div class="barbell-rig barbell-rig--large" id="rampBarbellRig" aria-hidden="true">
+                <div class="barbell-shaft"></div>
+                <div class="sleeve-side sleeve-left" id="rampSleeveLeft"></div>
+                <div class="sleeve-collar collar-left"></div>
+                <div class="sleeve-collar collar-right"></div>
+                <div class="sleeve-side sleeve-right" id="rampSleeveRight"></div>
+              </div>
+
+              <div class="plate-delta-banner" id="plateDeltaBanner" aria-live="polite">
+                <span class="delta-cue" id="plateDeltaCue">Empty 45 lb bar</span>
+                <span class="mono plate-breakdown" id="plateBreakdown">0 lb per side</span>
+              </div>
+
+              <div class="step-nav">
+                <button class="ctrl-btn" id="rampPrevBtn" type="button">← Previous set</button>
+                <button class="ctrl-btn ctrl-btn--accent" id="rampNextBtn" type="button">Next set →</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERACTIVE EQUIPMENT & SINGLE-DUMBBELL FILTER -->
+    <section class="section" id="equipment">
+      <div class="container">
+        <div class="section-header reveal-scroll">
+          <div>
+            <p class="section-kicker mono">03 · EQUIPMENT-FIRST ENGINE</p>
+            <h2>Built around what’s in front of you.</h2>
+          </div>
+          <p class="section-desc">
+            Save separate profiles for your home rack, commercial gym, or hotel room.
+            Toggle any of the 15 equipment items — or switch to a single dumbbell — and watch all 58 lifts filter live.
+          </p>
+        </div>
+
+        <div class="equipment-panel plate-surface reveal-scroll">
+          <div class="preset-bar">
+            <div class="preset-group" role="group" aria-label="Gym profile presets">
+              <button class="chip-btn is-active" type="button" data-preset="full">Full gym</button>
+              <button class="chip-btn" type="button" data-preset="pair-db">Home · Pair DB</button>
+              <button class="chip-btn" type="button" data-preset="single-db">Single dumbbell</button>
+              <button class="chip-btn" type="button" data-preset="bands-cables">Bands &amp; cables</button>
+              <button class="chip-btn" type="button" data-preset="bodyweight">Bodyweight</button>
+            </div>
+
+            <button class="toggle-pill" id="singleDbToggle" type="button" aria-pressed="false">
+              <span class="toggle-dot" aria-hidden="true"></span>
+              <span>One dumbbell only</span>
+            </button>
+          </div>
+
+          <div class="equip-grid-wrap">
+            <div class="equip-chips-panel" id="equipChipsPanel">
+              <!-- Generated dynamically from catalog.json (15 exact items from Equipment.swift) -->
+            </div>
+
+            <div class="catalog-results-panel">
+              <div class="results-summary">
+                <div class="results-count">
+                  <strong class="mono" id="eligibleCount">58</strong>
+                  <span>of <span class="mono">58</span> exercises available</span>
+                </div>
+                <div class="single-db-callout" id="singleDbNote" hidden></div>
+                <div class="group-bars" aria-label="Eligible exercises by training group">
+                  <div class="group-bar-row">
+                    <span class="mono g-label push">Push</span>
+                    <div class="g-track"><div class="g-fill push" id="barPush"></div></div>
+                    <span class="mono g-num" id="countPush">18</span>
+                  </div>
+                  <div class="group-bar-row">
+                    <span class="mono g-label pull">Pull</span>
+                    <div class="g-track"><div class="g-fill pull" id="barPull"></div></div>
+                    <span class="mono g-num" id="countPull">21</span>
+                  </div>
+                  <div class="group-bar-row">
+                    <span class="mono g-label legs">Legs</span>
+                    <div class="g-track"><div class="g-fill legs" id="barLegs"></div></div>
+                    <span class="mono g-num" id="countLegs">19</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="group-filter-row" role="group" aria-label="Filter exercise list by group">
+                <button class="mini-filter is-active" type="button" data-group-filter="all">All</button>
+                <button class="mini-filter" type="button" data-group-filter="push">Push</button>
+                <button class="mini-filter" type="button" data-group-filter="pull">Pull</button>
+                <button class="mini-filter" type="button" data-group-filter="legs">Legs</button>
+              </div>
+
+              <ul class="exercise-list" id="exerciseList" aria-live="polite">
+                <!-- Populated dynamically from catalog.json -->
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- APP SCREEN SHOWCASE -->
+    <section class="section section--tinted" id="screens">
+      <div class="container">
+        <div class="section-header reveal-scroll">
+          <div>
+            <p class="section-kicker mono">04 · NATIVE iPHONE CRAFT</p>
+            <h2>Designed for one-handed gym days.</h2>
+          </div>
+          <p class="section-desc">
+            Opposing chamfered plate corners, tabular numerals, and a clear next action anchored
+            above the tab bar. Real captures from the iPhone 18 Pro and iPhone Duo simulators.
+          </p>
+        </div>
+
+        <div class="screens-gallery reveal-scroll">
+          <div class="device-stage" data-tilt>
+            <figure class="iphone-bezel">
+              <img src="assets/screens/dark-plan.png" data-screen-light="assets/screens/light-plan.png" data-screen-dark="assets/screens/dark-plan.png" alt="Hearth Fit Today workout plan showing Push day with warm-ups and working sets">
+            </figure>
+            <figcaption>
+              <span class="mono cap-idx">01</span>
+              <strong>Today plan</strong>
+              <span class="cap-desc">Warm-ups, pins, rating and Mix rest in one glance.</span>
+            </figcaption>
+          </div>
+
+          <div class="device-stage device-stage--featured" data-tilt>
+            <figure class="iphone-bezel">
+              <img src="assets/screens/light-sets.png" data-screen-light="assets/screens/light-sets.png" data-screen-dark="assets/screens/dark-sets.png" alt="Hearth Fit active set entry showing plate cue and live rest timer">
+            </figure>
+            <figcaption>
+              <span class="mono cap-idx">02</span>
+              <strong>Set entry + rest timer</strong>
+              <span class="cap-desc">Exact per-side plate delta, one-tap Log set and live countdown.</span>
+            </figcaption>
+          </div>
+
+          <div class="device-stage" data-tilt>
+            <figure class="iphone-bezel">
+              <img src="assets/screens/dark-week.png" alt="Hearth Fit seven-day grid of Push, Pull and Legs working sets">
+            </figure>
+            <figcaption>
+              <span class="mono cap-idx">03</span>
+              <strong>Week grid</strong>
+              <span class="cap-desc">Rotation separate from today’s choice. Editable weekly goals.</span>
+            </figcaption>
+          </div>
+        </div>
+
+        <!-- Secondary Strip: Duo Continuity + Muscles & Journal -->
+        <div class="duo-showcase plate-surface reveal-scroll">
+          <div class="duo-copy">
+            <span class="mono section-kicker">ADAPTIVE LAYOUTS</span>
+            <h3>Built for iPhone Duo too.</h3>
+            <p>
+              Opening or closing the display keeps the exact same workout session, plate cue,
+              and rest deadline in place — reflowing seamlessly from two columns to one.
+            </p>
+            <div class="duo-tabs" role="group" aria-label="View additional screens">
+              <button class="chip-btn is-active" type="button" data-duo="duo">Duo open / closed</button>
+              <button class="chip-btn" type="button" data-duo="muscles">Muscles map</button>
+              <button class="chip-btn" type="button" data-duo="journal">Journal</button>
+              <button class="chip-btn" type="button" data-duo="setup">Gym setup</button>
+            </div>
+          </div>
+          <div class="duo-visual" id="duoVisual">
+            <div class="duo-pair">
+              <img class="duo-img duo-img--open" src="assets/screens/duo-open.png" alt="Hearth Fit running side-by-side on open iPhone Duo">
+              <img class="duo-img duo-img--closed" src="assets/screens/duo-closed.png" alt="Hearth Fit continuing in a single column on closed iPhone Duo">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHILOSOPHY & PRIVACY -->
+    <section class="section" id="privacy">
+      <div class="container">
+        <div class="section-header reveal-scroll">
+          <div>
+            <p class="section-kicker mono">05 · THE HEARTH PHILOSOPHY</p>
+            <h2>Your training data belongs to you.</h2>
+          </div>
+          <p class="section-desc">
+            The third app in the Hearth family, alongside Hearth Mail and Hearth Money.
+            No backend, no user retention, no rental fees.
+          </p>
+        </div>
+
+        <div class="trust-grid reveal-scroll">
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">01</span>
+            <h3>Local-first</h3>
+            <p>Every set is written atomically to your iPhone the instant you log it. Works 100% in airplane mode with no account.</p>
+          </article>
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">02</span>
+            <h3>Private iCloud</h3>
+            <p>Planned cross-device sync runs directly in your own private iCloud container — never on a Hearth server.</p>
+          </article>
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">03</span>
+            <h3>Two-way Apple Health</h3>
+            <p>Opt in to read workout history or save finished strength sessions. Imported records stay in memory and never enter exports.</p>
+          </article>
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">04</span>
+            <h3>Zero subscriptions</h3>
+            <p>Equipment profiles, warm-up ramps, recovery tracking and open JSON export are included with no paywall or ads.</p>
+          </article>
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">05</span>
+            <h3>Zero telemetry</h3>
+            <p>No analytics SDKs, no crash trackers, no ad identifiers — in the app or on this static website.</p>
+          </article>
+          <article class="trust-card plate-surface">
+            <span class="mono trust-idx">06</span>
+            <h3>AGPL-3.0 open source</h3>
+            <p>Read the SwiftUI code, verify every formula, run the full test suite, or build directly from Xcode.</p>
+          </article>
+        </div>
+
+        <!-- Final CTA Band -->
+        <div class="cta-band plate-surface reveal-scroll">
+          <img class="cta-bg" src="assets/brand/before-the-set.jpg" alt="" aria-hidden="true" loading="lazy">
+          <div class="cta-overlay" aria-hidden="true"></div>
+          <div class="cta-content">
+            <span class="mono cta-status">PHASE 1 · INTERNAL TESTFLIGHT VIA XCODE CLOUD</span>
+            <h2>Strength that fits.<br><span class="accent-text">Open for every lifter.</span></h2>
+            <p>Build Hearth Fit today from source on macOS with Xcode, or follow development on GitHub for future TestFlight updates.</p>
+            <div class="cta-actions">
+              <a class="plate-btn plate-btn--primary" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">
+                <span>Browse GitHub repository</span>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+              </a>
+              <a class="plate-btn plate-btn--ghost" href="https://github.com/gu-xie/hearth-fit/blob/main/Distribution/README.md" target="_blank" rel="noopener noreferrer">
+                <span>TestFlight &amp; build guide</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img class="footer-mark" src="assets/brand/mark.svg" alt="" width="24" height="24" aria-hidden="true">
+        <span><strong>Hearth Fit</strong> · Blue Steel identity</span>
+      </div>
+      <div class="footer-links mono">
+        <a href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/gu-xie/hearth-fit/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>
+        <a href="https://github.com/gu-xie/hearth-fit/blob/main/docs/VISION.md" target="_blank" rel="noopener noreferrer">Vision</a>
+      </div>
+      <p class="footer-note">Zero analytics · Zero cookies · Zero trackers · Pure static site</p>
+    </div>
+  </footer>
+</body>
+</html>

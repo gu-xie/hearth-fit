@@ -1,0 +1,110 @@
+{
+  "blue-steel": {
+    "light": {
+      "canvas": "#F0F4F8",
+      "surface": "#FFFFFF",
+      "raised": "#E4EDF7",
+      "text": "#101925",
+      "secondary": "#4E6073",
+      "separator": "#D1DCE7",
+      "control": "#63768B",
+      "accent": "#0964BB",
+      "onAccent": "#FFFFFF",
+      "success": "#0A7156",
+      "caution": "#87520B",
+      "danger": "#AF2E42",
+      "push": "#0964BB",
+      "pull": "#6851B7",
+      "legs": "#9E511C"
+    },
+    "dark": {
+      "canvas": "#0B111B",
+      "surface": "#151E2C",
+      "raised": "#202D40",
+      "text": "#F4F8FF",
+      "secondary": "#AAB9CD",
+      "separator": "#304055",
+      "control": "#758AA3",
+      "accent": "#69CEFF",
+      "onAccent": "#071828",
+      "success": "#72DDB6",
+      "caution": "#F6C567",
+      "danger": "#FF92A1",
+      "push": "#69CEFF",
+      "pull": "#BCA6FF",
+      "legs": "#FFB47E"
+    }
+  },
+  "kiln": {
+    "light": {
+      "canvas": "#F6F1EB",
+      "surface": "#FFFCF8",
+      "raised": "#F1E6DB",
+      "text": "#251715",
+      "secondary": "#67534B",
+      "separator": "#E1D2C8",
+      "control": "#907366",
+      "accent": "#BA321D",
+      "onAccent": "#FFFAF4",
+      "success": "#19664A",
+      "caution": "#815000",
+      "danger": "#AB1846",
+      "push": "#BA321D",
+      "pull": "#19626E",
+      "legs": "#7C5706"
+    },
+    "dark": {
+      "canvas": "#17110F",
+      "surface": "#241B19",
+      "raised": "#362824",
+      "text": "#FFF6EB",
+      "secondary": "#CCB8AD",
+      "separator": "#4D3831",
+      "control": "#A2887C",
+      "accent": "#FF7658",
+      "onAccent": "#230E08",
+      "success": "#87DBAD",
+      "caution": "#F8C764",
+      "danger": "#FFA0C0",
+      "push": "#FF7658",
+      "pull": "#76D1DB",
+      "legs": "#F6CB70"
+    }
+  },
+  "chalk": {
+    "light": {
+      "canvas": "#F6F4EF",
+      "surface": "#FFFEFB",
+      "raised": "#ECE8F6",
+      "text": "#221C30",
+      "secondary": "#615A71",
+      "separator": "#DBD6E2",
+      "control": "#827790",
+      "accent": "#5841B0",
+      "onAccent": "#FFFFFF",
+      "success": "#236752",
+      "caution": "#854F10",
+      "danger": "#A6294B",
+      "push": "#5841B0",
+      "pull": "#22695C",
+      "legs": "#9F492E"
+    },
+    "dark": {
+      "canvas": "#161320",
+      "surface": "#211D2E",
+      "raised": "#312A43",
+      "text": "#FCFAF2",
+      "secondary": "#C3BAD4",
+      "separator": "#463D59",
+      "control": "#9187A9",
+      "accent": "#C2AFFF",
+      "onAccent": "#1C103B",
+      "success": "#8ADBB7",
+      "caution": "#FFD185",
+      "danger": "#FF94AE",
+      "push": "#C2AFFF",
+      "pull": "#8AD8C7",
+      "legs": "#FFB08C"
+    }
+  }
+}
