@@ -130,7 +130,7 @@ struct RoutinesView: View {
         NavigationStack {
             List {
                 if !store.savedRoutines.isEmpty {
-                    Section("Saved routines") {
+                    Section {
                         ForEach(store.savedRoutines) { routine in
                             Button {
                                 selected = routine
@@ -165,6 +165,8 @@ struct RoutinesView: View {
                                 }
                             }
                         }
+                    } header: {
+                        Text("Saved routines").foregroundStyle(Brand.secondary)
                     }
                 }
                 Section {
@@ -172,7 +174,7 @@ struct RoutinesView: View {
                         dayRow(day)
                     }
                 } header: {
-                    Text("Your plan · \(store.log.minutes) min")
+                    Text("Your plan · \(store.log.minutes) min").foregroundStyle(Brand.secondary)
                 } footer: {
                     Text("Choose a day to preview the lifts and start your workout on Today.")
                         .foregroundStyle(Brand.secondary)
@@ -181,7 +183,7 @@ struct RoutinesView: View {
                     dayRow(.fresh)
                     dayRow(.light)
                 } header: {
-                    Text("This workout only")
+                    Text("This workout only").foregroundStyle(Brand.secondary)
                 } footer: {
                     if store.savedRoutines.isEmpty {
                         Text("Save a routine from Today or Journal to reuse it at any gym.")

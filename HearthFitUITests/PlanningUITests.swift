@@ -145,6 +145,10 @@ final class PlanningUITests: XCTestCase {
         XCTAssertEqual(app.buttons["logSet"].value as? String, "45 lb × 10")
         tap(app.buttons["end"])
         tap(app.buttons["Discard empty workout"])
+        // The system menu can dismiss before SwiftUI delivers its action.
+        // Verify the discard on Today as well as after a cold launch.
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["logSet"].exists)
         app.terminate()
         app.launch()
         tap(app.buttons["start"])
