@@ -123,7 +123,12 @@ extension TrainingLog {
             return proposeAdded(weight)
         }
 
-        let targetReps = lift.heavy ? 3 : (light ? 6 : 10)
+        let targetReps = LoadingSchemeBuilder.heaviestSetTargetReps(
+            for: lift,
+            scheme: loadingScheme(for: lift),
+            goal: effectiveGoal,
+            light: light
+        )
         // Invert the Epley relationship only when going to more reps.
         // Do not infer a larger weight from a short or partial workout.
         func reducedWeight(_ weight: Double, reps: Int, target: Int) -> Double {

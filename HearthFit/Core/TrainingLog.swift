@@ -21,6 +21,7 @@ struct TrainingLog: Codable, Equatable {
     // Optional per-muscle manual recovery overrides and workout variety preference.
     private(set) var recoveryOverrides: [Muscle: ManualRecoveryOverride]?
     var variability: GenerationVariability?
+    var goal: TrainingGoal?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -28,6 +29,7 @@ struct TrainingLog: Codable, Equatable {
 
     var gym: Gym? { gyms.first { $0.id == selectedGymID } }
     var savedRoutines: [SavedRoutine] { routines ?? [] }
+    var effectiveGoal: TrainingGoal { goal ?? .balanced }
     var method: TrainingMethod { defaultSplit.method ?? .fullBody }
     var nextDay: Split { defaultSplit.method == nil ? .full : defaultSplit }
 
@@ -46,13 +48,17 @@ struct TrainingLog: Codable, Equatable {
     }
 
     func loadingScheme(for exercise: Exercise) -> LoadingScheme {
-        loadingSchemes?[exercise] ?? exercise.defaultScheme
+        loadingSchemes?[exercise] ?? exercise.defaultScheme(for: effectiveGoal)
     }
 
     mutating func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) {
         var map = loadingSchemes ?? [:]
-        map[exercise] = scheme == exercise.defaultScheme ? nil : scheme
+        map[exercise] = scheme == exercise.defaultScheme(for: effectiveGoal) ? nil : scheme
         loadingSchemes = map.isEmpty ? nil : map
+    }
+
+    mutating func setGoal(_ value: TrainingGoal) {
+        goal = value == .balanced ? nil : value
     }
 
     mutating func setPreference(_ preference: Preference, for exercise: Exercise, note: String?) throws {
@@ -236,6 +242,12 @@ struct TrainingLog: Codable, Equatable {
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
             && TrainingGroup.allCases.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
             && [20, 30, 45, 60].contains(minutes)
+            && {
+                let allSessions = history + [active].compactMap { $0 }
+                guard Set(allSessions.map(\.id)).count == allSessions.count else { return false }
+                let setIDs = allSessions.flatMap(\.completed).compactMap(\.id)
+                return Set(setIDs).count == setIDs.count
+            }()
             && history.allSatisfy { $0.finishedAt != nil && $0.isValid }
             && (active == nil || (active?.finishedAt == nil && active?.isValid == true && gym != nil && active?.plan.gym == gym))
     }

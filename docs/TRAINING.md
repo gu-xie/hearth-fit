@@ -62,7 +62,7 @@ A reviewed weight takes priority for this draft. A replay keeps compatible worki
 
 - If the prior set was short, use the smaller of 90% of that weight and the prior weight multiplied by (30 + completed reps) / (30 + target reps). This adapts the [Epley relationship described by the Royal College of Physicians](https://www.rcplondon.ac.uk/media/j1llw4ul/pr_faqs_v51_aug_2025.pdf#page=18) only in the downward direction. The app never asks for a maximum attempt.
 - Zero reps in reserve reduces the next starting point by 5% when the rep target was met. A light day reduces a standard suggestion by 25% once. Repeating a light day does not apply that reduction again.
-- A proposed increase requires two recent, complete standard sessions at the same top weight. Each working set must meet its target and show at least two extra reps or three reps in reserve. Add just one available increment, up to 10%, and ask for review. If the increment is larger, keep the old weight.
+- On standard schemes, a proposed increase requires two recent, complete standard sessions at the same top weight where every working set meets its target and shows at least two extra reps or three reps in reserve. Under **Double progression**, a load increase is proposed only after completing all working sets at the top of the exercise's rep range across two sessions at the same load (until weight rises, the target holds at the top of the rep range). Add just one available increment, up to 10%, and ask for review. If the increment is larger, keep the old weight.
 - The [starter weights and multipliers](../HearthFit/Core/StrengthProfile.swift) and [adjustment rules](../HearthFit/Core/WeightSuggestion.swift) are product heuristics. They have not been validated as a way to predict individual lifting capacity. The [ACSM position stand](https://pubmed.ncbi.nlm.nih.gov/41843416/) supports individualized resistance training. [Research on strength estimation](https://pubmed.ncbi.nlm.nih.gov/35782675/) studied specific exercises and measurements. Neither source supplies these app coefficients. Check that you can control the load and choose a lighter option whenever needed.
 
 ## Saved routines and cross-gym adaptation
@@ -74,6 +74,22 @@ Save any lineup from **Today → Save routine** or any completed local session w
 - **Keep saved** preserves original lifts and rep targets, snapping each saved load independently down to an available step without rounding up below a gym's minimum.
 
 Opening a routine shows a read-only adaptation preview explaining every substitution, weight change, cap, or missing-equipment reason and letting you customize substitutions before loading into Today. Canceling leaves Today untouched. Loading a routine behaves as a one-off session so your training split rotation and the original saved routine stay intact. Unconfirmed weights stay flagged for review instead of saving placeholder minimums.
+
+## Training goals, loading schemes and supersets
+
+Every exercise belongs to a tier: **Heavy compound**, **Secondary compound** or **Isolation**. In **Training settings → Training goal**, choose a default progression bias:
+
+- **Balanced** uses ascending ramp / pyramid sets on heavy compounds and straight working sets on everything else.
+- **Strength** uses top set + back-off on secondary compounds and lower reps (8) on isolation straight sets, keeping heavy compound warm-up ramps intact.
+- **Hypertrophy** defaults all tiers to **Double progression** (advancing reps within the tier's range before proposing a load increase) with higher straight-set reps (8 / 10 / 12), while keeping heavy compound warm-up ramps intact.
+
+You can override any exercise individually between **Straight sets**, **Ramp / pyramid**, **Top set + back-off** and **Double progression** from its detail sheet. Bodyweight and pull-up movements accept optional added weight (`2.5 lb` / `1.25 kg` steps up to `200 lb` / `100 kg`) while resistance bands remain reps-only.
+
+During an active workout, tap **Plan** to reorder, add or remove upcoming unstarted lifts, or pair two adjacent upcoming lifts into a **Superset**. Interleaved rounds run warm-ups first, then alternate working sets round by round (`A1 → B1 → A2 → B2`). Started lifts and started superset partners stay locked so logged sets and Undo remain accurate.
+
+## Stable identifiers and deferred sync
+
+Newly logged sets carry stable UUIDs (`LoggedSet.id`) validated for uniqueness alongside session UUIDs (legacy logs omitting `LoggedSet.id` continue to decode cleanly). Private iCloud sync (CloudKit container transport and multi-device merge) and Lock Screen Live Activities are deferred until Apple Developer Portal container and Widget Extension IDs are registered.
 
 ## Motion and privacy
 

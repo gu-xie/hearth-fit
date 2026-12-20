@@ -780,8 +780,10 @@ enum RoutineAdapter {
             if !original.exercise.heavy && !light {
                 sets = original.workingSets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: false) }
             } else {
-                sets = (try? PlannedLift.build(replacement, in: gym, topLoad: nil, light: light).sets)
-                    ?? [SetTarget(load: 0, reps: light ? 6 : 10)]
+                sets = (try? PlannedLift.build(
+                    replacement, in: gym, topLoad: nil, light: light,
+                    scheme: log.loadingScheme(for: replacement), history: log.history, goal: log.effectiveGoal
+                ).sets) ?? [SetTarget(load: 0, reps: light ? 6 : 10)]
             }
             return AdaptedLift(
                 original: original,
@@ -813,8 +815,10 @@ enum RoutineAdapter {
         if !replacement.heavy && !original.exercise.heavy && !light {
             sets = original.workingSets.map { SetTarget(load: previewTop, reps: $0.reps, isWarmup: false) }
         } else {
-            sets = (try? PlannedLift.build(replacement, in: gym, topLoad: previewTop, light: light).sets)
-                ?? [SetTarget(load: previewTop, reps: light ? 6 : 10)]
+            sets = (try? PlannedLift.build(
+                replacement, in: gym, topLoad: previewTop, light: light,
+                scheme: log.loadingScheme(for: replacement), history: log.history, goal: log.effectiveGoal
+            ).sets) ?? [SetTarget(load: previewTop, reps: light ? 6 : 10)]
         }
 
         return AdaptedLift(

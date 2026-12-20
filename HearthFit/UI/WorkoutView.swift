@@ -407,16 +407,7 @@ struct WorkoutView: View {
                 }
                 return standard.sets.filter { !$0.isWarmup } == working
             }()
-            let sets: String
-            if isStandardHeavy {
-                sets = "3 sets"
-            } else if let first = workReps.first, workReps.allSatisfy({ $0 == first }) {
-                sets = "\(workReps.count) × \(first)"
-            } else if !workReps.isEmpty {
-                sets = "\(workReps.map(String.init).joined(separator: ", ")) reps"
-            } else {
-                sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
-            }
+            let sets = setsLabel(for: lift, working: working, isStandardHeavy: isStandardHeavy)
             if let maxLoad = workLoads.max(), maxLoad == 0 {
                 return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)"
             }
@@ -436,10 +427,33 @@ struct WorkoutView: View {
             let prefix = lift.heavy ? "Up to " : ""
             return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)\(schemeSuffix)"
         }
-        let sets = lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
+        let previewTop = store.suggestions[lift]?.load ?? gym.range(for: lift)?.minimum ?? 0
+        let estimated = store.preview(lift, topLoad: previewTop)
+        let estWorking = estimated?.sets.filter { !$0.isWarmup } ?? []
+        let estStandardHeavy: Bool = {
+            guard lift.heavy, estWorking.map(\.reps) == [5, 4, 3], let top = estWorking.last?.load,
+                  let standard = try? PlannedLift.build(lift, in: gym, topLoad: top, light: false) else {
+                return false
+            }
+            return standard.sets.filter { !$0.isWarmup } == estWorking
+        }()
+        let sets = setsLabel(for: lift, working: estWorking, isStandardHeavy: estStandardHeavy)
         guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight\(schemeSuffix)" }
         if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)" }
         return "\(sets) · Try \(weight.loadLabel) \(unit)\(schemeSuffix)"
+    }
+
+    private func setsLabel(for lift: Exercise, working: [SetTarget], isStandardHeavy: Bool) -> String {
+        let workReps = working.map(\.reps)
+        if isStandardHeavy {
+            return "3 sets"
+        } else if let first = workReps.first, workReps.allSatisfy({ $0 == first }) {
+            return "\(workReps.count) × \(first)"
+        } else if !workReps.isEmpty {
+            return "\(workReps.map(String.init).joined(separator: ", ")) reps"
+        } else {
+            return lift.heavy ? "3 sets" : (store.split == .light ? "2 × 6" : "3 × 10")
+        }
     }
 }
 

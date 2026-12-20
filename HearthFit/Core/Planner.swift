@@ -92,7 +92,8 @@ struct Planner {
         exercises: [Exercise],
         loads: [Exercise: Double],
         schemes: [Exercise: LoadingScheme] = [:],
-        history: [TrainingSession] = []
+        history: [TrainingSession] = [],
+        goal: TrainingGoal = .balanced
     ) throws -> WorkoutPlan {
         guard gym.isValid else { throw TrainingError.invalidGym }
         guard !exercises.isEmpty else { throw TrainingError.emptyPlan }
@@ -103,7 +104,7 @@ struct Planner {
         let lifts = try exercises.map {
             try PlannedLift.build(
                 $0, in: gym, topLoad: loads[$0], light: split == .light,
-                scheme: schemes[$0], history: history
+                scheme: schemes[$0], history: history, goal: goal
             )
         }
         return WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts)

@@ -174,7 +174,7 @@ final class WorkoutStore {
         }
         return try? PlannedLift.build(
             exercise, in: gym, topLoad: loads[exercise], light: split == .light,
-            scheme: log.loadingScheme(for: exercise), history: log.history
+            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
         )
     }
 
@@ -188,7 +188,7 @@ final class WorkoutStore {
         }
         return try? PlannedLift.build(
             exercise, in: gym, topLoad: topLoad, light: split == .light,
-            scheme: log.loadingScheme(for: exercise), history: log.history
+            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
         )
     }
 
@@ -207,7 +207,7 @@ final class WorkoutStore {
             }
             return try? PlannedLift.build(
                 lift, in: gym, topLoad: estimate, light: split == .light,
-                scheme: log.loadingScheme(for: lift), history: log.history
+                scheme: log.loadingScheme(for: lift), history: log.history, goal: log.effectiveGoal
             )
         }
     }
@@ -309,6 +309,13 @@ final class WorkoutStore {
     func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) -> Bool {
         guard save({ $0.setLoadingScheme(scheme, for: exercise) }) else { return false }
         routineSets[exercise] = nil
+        updateSuggestions()
+        return true
+    }
+
+    @discardableResult
+    func setGoal(_ goal: TrainingGoal) -> Bool {
+        guard save({ $0.setGoal(goal) }) else { return false }
         updateSuggestions()
         return true
     }
@@ -465,13 +472,16 @@ final class WorkoutStore {
                 } else {
                     let fallback = try? PlannedLift.build(
                         exercise, in: gym, topLoad: range.minimum, light: split == .light,
-                        scheme: log.loadingScheme(for: exercise), history: log.history
+                        scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
                     )
                     let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
                     lift = PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
                 }
             } else {
-                lift = try? PlannedLift.build(exercise, in: gym, topLoad: nil, light: split == .light)
+                lift = try? PlannedLift.build(
+                    exercise, in: gym, topLoad: nil, light: split == .light,
+                    scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+                )
             }
             lift?.supersetID = draftSupersets[exercise]
             return lift
@@ -603,7 +613,8 @@ final class WorkoutStore {
                     exercises: exercises,
                     loads: loads,
                     schemes: log.loadingSchemes ?? [:],
-                    history: log.history
+                    history: log.history,
+                    goal: log.effectiveGoal
                 )
             } else {
                 var lifts: [PlannedLift] = try exercises.map { exercise in
@@ -617,7 +628,7 @@ final class WorkoutStore {
                     } else {
                         lift = try PlannedLift.build(
                             exercise, in: gym, topLoad: loads[exercise], light: split == .light,
-                            scheme: log.loadingScheme(for: exercise), history: log.history
+                            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
                         )
                     }
                     lift.supersetID = draftSupersets[exercise]
@@ -668,7 +679,8 @@ final class WorkoutStore {
                 exercise, in: gym, topLoad: resolvedLoad,
                 light: active.plan.split == .light,
                 scheme: log.loadingScheme(for: exercise),
-                history: log.history
+                history: log.history,
+                goal: log.effectiveGoal
             )
             return save { try $0.addActiveLift(lift) }
         } catch {

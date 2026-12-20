@@ -1,5 +1,32 @@
 import Foundation
 
+enum TrainingGoal: String, Codable, CaseIterable, Identifiable {
+    case balanced
+    case strength
+    case hypertrophy
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .balanced: "Balanced"
+        case .strength: "Strength"
+        case .hypertrophy: "Hypertrophy"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .balanced:
+            "Mix strength ramps on heavy barbell lifts with straight working sets"
+        case .strength:
+            "Prioritize heavier top sets and lower reps across compound lifts"
+        case .hypertrophy:
+            "Use double progression to add reps inside your range before adding weight"
+        }
+    }
+}
+
 enum ExerciseTier: String, Codable, CaseIterable, Identifiable {
     case heavyCompound = "Heavy compound"
     case secondaryCompound = "Secondary compound"
@@ -32,7 +59,18 @@ extension Exercise {
     }
 
     var defaultScheme: LoadingScheme {
-        tier == .heavyCompound ? .rampPyramid : .straight
+        defaultScheme(for: .balanced)
+    }
+
+    func defaultScheme(for goal: TrainingGoal) -> LoadingScheme {
+        switch (goal, tier) {
+        case (.balanced, .heavyCompound): .rampPyramid
+        case (.balanced, .secondaryCompound), (.balanced, .isolation): .straight
+        case (.strength, .heavyCompound): .rampPyramid
+        case (.strength, .secondaryCompound): .topSetBackOff
+        case (.strength, .isolation): .straight
+        case (.hypertrophy, _): .doubleProgression
+        }
     }
 }
 
@@ -72,6 +110,42 @@ enum LoadingSchemeBuilder {
         }
     }
 
+    static func straightReps(for exercise: Exercise, goal: TrainingGoal = .balanced) -> Int {
+        switch (goal, exercise.tier) {
+        case (.balanced, .heavyCompound): 5
+        case (.balanced, .secondaryCompound), (.balanced, .isolation): 10
+        case (.strength, .heavyCompound): 5
+        case (.strength, .secondaryCompound): 6
+        case (.strength, .isolation): 8
+        case (.hypertrophy, .heavyCompound): 8
+        case (.hypertrophy, .secondaryCompound): 10
+        case (.hypertrophy, .isolation): 12
+        }
+    }
+
+    static func heaviestSetTargetReps(
+        for exercise: Exercise,
+        scheme: LoadingScheme,
+        goal: TrainingGoal,
+        light: Bool
+    ) -> Int {
+        if light { return 6 }
+        switch scheme {
+        case .straight:
+            return straightReps(for: exercise, goal: goal)
+        case .rampPyramid:
+            return exercise.tier == .heavyCompound ? 3 : 6
+        case .topSetBackOff:
+            switch exercise.tier {
+            case .heavyCompound: return 5
+            case .secondaryCompound: return 6
+            case .isolation: return 8
+            }
+        case .doubleProgression:
+            return repRange(for: exercise).lowerBound
+        }
+    }
+
     static func workingSets(
         for exercise: Exercise,
         topLoad: Double,
@@ -79,7 +153,8 @@ enum LoadingSchemeBuilder {
         scheme: LoadingScheme,
         light: Bool,
         history: [TrainingSession],
-        unit: WeightUnit? = nil
+        unit: WeightUnit? = nil,
+        goal: TrainingGoal = .balanced
     ) -> [SetTarget] {
         if light {
             let load = range.map { $0.load(at: $0.index(atOrBelow: topLoad)) } ?? topLoad
@@ -131,7 +206,8 @@ enum LoadingSchemeBuilder {
                     SetTarget(load: targetLoad, reps: $0, isWarmup: false)
                 }
             case .straight:
-                return Array(repeating: SetTarget(load: targetLoad, reps: 10, isWarmup: false), count: 3)
+                let reps = straightReps(for: exercise, goal: goal)
+                return Array(repeating: SetTarget(load: targetLoad, reps: reps, isWarmup: false), count: 3)
             }
         }
 
@@ -140,7 +216,7 @@ enum LoadingSchemeBuilder {
 
         switch scheme {
         case .straight:
-            let reps = exercise.tier == .heavyCompound ? 5 : 10
+            let reps = straightReps(for: exercise, goal: goal)
             return Array(repeating: SetTarget(load: top, reps: reps, isWarmup: false), count: 3)
 
         case .rampPyramid:

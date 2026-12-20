@@ -1,16 +1,16 @@
 Set up your gym
 Open Equipment on Today. Choose the exact machines, bands, cables or free weights you have. Tap a weight range to enter your own sizes. Try a single dumbbell and switch gyms. Check that suggested lifts and loads still fit.
 
-Follow a set
-Start a workout and watch the current lift. Pause it, change the camera, slow it down or expand it during rest. Log a set, move to the next exercise and try Undo. Check your weights, timer and position after reopening the app.
+Follow a set and adjust your plan
+Start a workout and watch the current lift. Pause it, change the camera, slow it down or expand it during rest. Tap Plan to reorder, add or remove upcoming lifts, or pair two adjacent lifts into a round-by-round superset. Try adding weight (+lb/+kg) to push-ups or pull-ups. Log a set, try Undo, and check your weights, timer and position after reopening the app.
 
 Try Apple Health if you want to
-Open Journal → Apple Health. Import your workout history, save new workouts, or enable both. Compare the timeline to the dates you chose to share. Finish a session with logged sets and check for one strength workout in Health. Sync twice to check for duplicates. Turning import off should hide Health workouts while preserving your own journal.
+Open Journal → Apple Health. Import your workout history, save new workouts, or enable both. Compare the timeline and monthly calendar to the dates you chose to share. Finish a session with logged sets and check for one strength workout in Health. Turning import off hides Health workouts while preserving your own journal.
 
 Save and adapt a routine
-Pin a lift on Today, confirm weights and tap Save routine (or save a finished workout from Journal). Switch to a gym with different equipment or one dumbbell, then tap Routines and open your saved routine. Review the substitution reasons, compare Adapt to gym, Update weights and Keep saved, or pick another swap before tapping Load into Today. Confirm your training split and original saved routine stay unchanged.
+Pin a lift on Today, confirm weights and tap Save routine (or save a finished workout from Journal). Switch to a gym with different equipment or one dumbbell, then open Routines. Review the substitution reasons, compare Adapt to gym, Update weights and Keep saved, or pick another swap before tapping Load into Today. Confirm your training split and original saved routine stay unchanged.
 
-Loading schemes, added bodyweight load, CSV/JSON & onboarding reset
-Tap any exercise on Today to see its tier and switch its loading scheme (Straight sets, Ramp / pyramid, Top set + back-off, or Double progression). Try adding weight (+lb/+kg) to push-ups or pull-ups during a workout. In Training settings, try Export sets (CSV), Import training log (JSON), and Replay setup (keeps your history) or Reset app to re-test onboarding.
+Goals, schemes, recovery, scores & data
+In Training settings, try switching Training goal (Balanced, Strength, Hypertrophy) and Workout variety. Tap any exercise to inspect its tier and override its loading scheme (Straight sets, Ramp / pyramid, Top set + back-off, Double progression). In Muscles, try a 48-hour manual recovery override and review your personal Strength scores and PR trends. In Training settings, try Export sets (CSV), Import training log (JSON), Replay setup (keeps your history), or Reset app to re-test onboarding.
 
-This is an internal beta. Check all weights before lifting. Export your local log before deleting the app. Please keep personal workouts and health details out of feedback screenshots.
+This is an internal TestFlight beta. Check all weights before lifting. Export your local log before deleting the app. Please keep personal workouts and health details out of feedback screenshots.

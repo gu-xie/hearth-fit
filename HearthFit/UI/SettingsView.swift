@@ -34,6 +34,15 @@ struct SettingsView: View {
                     } label: {
                         Label("Exercise preferences", systemImage: "hand.thumbsup")
                     }
+                    Picker("Training goal", selection: Binding(
+                        get: { store.log.effectiveGoal },
+                        set: { store.setGoal($0) }
+                    )) {
+                        ForEach(TrainingGoal.allCases) { goal in
+                            Text(goal.label).tag(goal)
+                        }
+                    }
+                    .accessibilityIdentifier("goalPicker")
                     Picker("Workout variety", selection: Binding(
                         get: { store.log.variability ?? .balanced },
                         set: { store.setVariability($0) }
@@ -46,7 +55,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Training").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text((store.log.variability ?? .balanced).summary)
+                    Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary).")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

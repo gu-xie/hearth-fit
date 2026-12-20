@@ -33,13 +33,14 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         topLoad: Double?,
         light: Bool,
         scheme: LoadingScheme? = nil,
-        history: [TrainingSession] = []
+        history: [TrainingSession] = [],
+        goal: TrainingGoal = .balanced
     ) throws -> Self {
         guard gym.supports(exercise), !light || !exercise.heavy else { throw TrainingError.unsupported }
         let range = gym.range(for: exercise)
         let load = topLoad ?? 0
         guard gym.allowsLoad(load, for: exercise) else { throw TrainingError.invalidLoad }
-        let effectiveScheme = scheme ?? exercise.defaultScheme
+        let effectiveScheme = scheme ?? exercise.defaultScheme(for: goal)
         let working = LoadingSchemeBuilder.workingSets(
             for: exercise,
             topLoad: load,
@@ -47,7 +48,8 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             scheme: effectiveScheme,
             light: light,
             history: history,
-            unit: gym.unit
+            unit: gym.unit,
+            goal: goal
         )
         let warmups: [SetTarget]
         if exercise.tier == .heavyCompound, !light, let range, let firstWork = working.first?.load {
@@ -324,6 +326,7 @@ extension Array where Element == PlannedLift {
 }
 
 struct LoggedSet: Codable, Equatable {
+    var id: UUID? = nil
     let exercise: Exercise
     let actual: SetTarget
     let repsInReserve: Int?
@@ -465,7 +468,13 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         if let effort, !(0...4).contains(effort) { throw TrainingError.invalidEffort }
         let warmup = current.sets[position.set].isWarmup
         let actual = SetTarget(load: load, reps: reps, isWarmup: warmup)
-        completed.append(LoggedSet(exercise: current.exercise, actual: actual, repsInReserve: effort, loggedAt: date))
+        completed.append(LoggedSet(
+            id: UUID(),
+            exercise: current.exercise,
+            actual: actual,
+            repsInReserve: effort,
+            loggedAt: date
+        ))
         let seconds = plan.timing.rest(after: position.set, in: current)
         restUntil = next == nil ? nil : date.addingTimeInterval(TimeInterval(seconds))
     }
