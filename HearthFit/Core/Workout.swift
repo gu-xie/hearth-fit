@@ -1,6 +1,6 @@
 import Foundation
 
-struct SetTarget: Codable, Equatable {
+struct SetTarget: Codable, Equatable, Hashable {
     var load: Double
     var reps: Int
     var isWarmup = false
@@ -9,9 +9,23 @@ struct SetTarget: Codable, Equatable {
 struct PlannedLift: Codable, Equatable, Identifiable {
     let exercise: Exercise
     let sets: [SetTarget]
+    var supersetID: UUID? = nil
     var id: Exercise { exercise }
     var warmups: Int { sets.filter(\.isWarmup).count }
     var workingSets: Int { sets.count - warmups }
+
+    /// Warm-up sets must form a contiguous prefix before working sets.
+    var hasCanonicalWarmups: Bool {
+        var seenWorking = false
+        for set in sets {
+            if set.isWarmup {
+                if seenWorking { return false }
+            } else {
+                seenWorking = true
+            }
+        }
+        return true
+    }
 
     static func build(
         _ exercise: Exercise,
@@ -195,19 +209,118 @@ struct PlannedLift: Codable, Equatable, Identifiable {
     }
 }
 
+struct SetSlot: Equatable {
+    let lift: Int
+    let set: Int
+}
+
 struct WorkoutPlan: Codable, Equatable {
     let gym: Gym
     let split: Split
     let minutes: Int
-    let lifts: [PlannedLift]
+    var lifts: [PlannedLift]
     var isReplay: Bool?
     var totalSets: Int { lifts.reduce(0) { $0 + $1.sets.count } }
+
+    /// Every non-nil supersetID must appear on an exact pair of two adjacent lifts
+    /// whose warm-up sets form a contiguous prefix before working sets.
+    var hasValidSupersets: Bool {
+        var seen: Set<UUID> = []
+        var i = 0
+        while i < lifts.count {
+            if let id = lifts[i].supersetID {
+                guard seen.insert(id).inserted,
+                      i + 1 < lifts.count,
+                      lifts[i + 1].supersetID == id,
+                      lifts[i].hasCanonicalWarmups,
+                      lifts[i + 1].hasCanonicalWarmups
+                else { return false }
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return true
+    }
+
+    func orderedSetSlots() -> [SetSlot] {
+        var slots: [SetSlot] = []
+        var i = 0
+        while i < lifts.count {
+            if i + 1 < lifts.count,
+               let id = lifts[i].supersetID,
+               lifts[i + 1].supersetID == id {
+                let firstWarmups = lifts[i].sets.indices.filter { lifts[i].sets[$0].isWarmup }
+                let secondWarmups = lifts[i + 1].sets.indices.filter { lifts[i + 1].sets[$0].isWarmup }
+                let firstWork = lifts[i].sets.indices.filter { !lifts[i].sets[$0].isWarmup }
+                let secondWork = lifts[i + 1].sets.indices.filter { !lifts[i + 1].sets[$0].isWarmup }
+                for idx in firstWarmups { slots.append(SetSlot(lift: i, set: idx)) }
+                for idx in secondWarmups { slots.append(SetSlot(lift: i + 1, set: idx)) }
+                let rounds = max(firstWork.count, secondWork.count)
+                for round in 0..<rounds {
+                    if round < firstWork.count { slots.append(SetSlot(lift: i, set: firstWork[round])) }
+                    if round < secondWork.count { slots.append(SetSlot(lift: i + 1, set: secondWork[round])) }
+                }
+                i += 2
+            } else {
+                for setIndex in lifts[i].sets.indices {
+                    slots.append(SetSlot(lift: i, set: setIndex))
+                }
+                i += 1
+            }
+        }
+        return slots
+    }
+
+    func supersetPartner(of index: Int) -> Int? {
+        guard lifts.indices.contains(index), let id = lifts[index].supersetID else { return nil }
+        if index + 1 < lifts.count, lifts[index + 1].supersetID == id { return index + 1 }
+        if index > 0, lifts[index - 1].supersetID == id { return index - 1 }
+        return nil
+    }
+
+    func supersetRoundLabel(at position: SetPosition) -> String? {
+        guard let partner = supersetPartner(of: position.lift) else { return nil }
+        let lift = lifts[position.lift]
+        guard lift.sets.indices.contains(position.set), !lift.sets[position.set].isWarmup else { return nil }
+        let workIndices = lift.sets.indices.filter { !lift.sets[$0].isWarmup }
+        guard let roundIndex = workIndices.firstIndex(of: position.set) else { return nil }
+        let totalRounds = max(workIndices.count, lifts[partner].workingSets)
+        return "Superset · Round \(roundIndex + 1) of \(totalRounds)"
+    }
 }
 
 struct SetPosition: Equatable, Hashable {
     let workout: UUID
     let lift: Int
     let set: Int
+    let exercise: Exercise
+    let target: SetTarget
+}
+
+extension Array where Element == PlannedLift {
+    mutating func clearInvalidSupersets() {
+        var seen: Set<UUID> = []
+        var i = 0
+        while i < count {
+            if let id = self[i].supersetID {
+                if seen.insert(id).inserted,
+                   i + 1 < count,
+                   self[i + 1].supersetID == id,
+                   self[i].hasCanonicalWarmups,
+                   self[i + 1].hasCanonicalWarmups {
+                    i += 2
+                } else {
+                    for j in indices where self[j].supersetID == id {
+                        self[j].supersetID = nil
+                    }
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
 }
 
 struct LoggedSet: Codable, Equatable {
@@ -219,14 +332,14 @@ struct LoggedSet: Codable, Equatable {
 
 struct TrainingSession: Codable, Equatable, Identifiable {
     let id: UUID
-    let plan: WorkoutPlan
+    private(set) var plan: WorkoutPlan
     let startedAt: Date
     private(set) var completed: [LoggedSet] = []
     private(set) var restUntil: Date?
     private(set) var finishedAt: Date?
 
     init(plan: WorkoutPlan, startedAt: Date) throws {
-        guard !plan.lifts.isEmpty, plan.lifts.allSatisfy({ !$0.sets.isEmpty }) else {
+        guard !plan.lifts.isEmpty, plan.lifts.allSatisfy({ !$0.sets.isEmpty }), plan.hasValidSupersets else {
             throw TrainingError.emptyPlan
         }
         self.id = UUID()
@@ -236,14 +349,110 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 
     var workingSets: [LoggedSet] { completed.filter { !$0.actual.isWarmup } }
 
+    /// Index of the first lift that has zero logged sets (and sits after all started lifts
+    /// and any already-started superset partner). Mutations at `>= firstUnstartedLiftIndex`
+    /// never shift completed slots or break an in-progress superset pair.
+    var firstUnstartedLiftIndex: Int {
+        guard !completed.isEmpty else { return 0 }
+        let startedLifts = plan.orderedSetSlots().prefix(completed.count).map(\.lift)
+        var first = (startedLifts.max().map { $0 + 1 }) ?? 0
+        if first > 0, first < plan.lifts.count, plan.supersetPartner(of: first - 1) == first {
+            first += 1
+        }
+        return first
+    }
+
     var next: SetPosition? {
         guard finishedAt == nil else { return nil }
-        var remaining = completed.count
-        for (i, lift) in plan.lifts.enumerated() {
-            if remaining < lift.sets.count { return SetPosition(workout: id, lift: i, set: remaining) }
-            remaining -= lift.sets.count
+        let slots = plan.orderedSetSlots()
+        guard completed.count < slots.count else { return nil }
+        let slot = slots[completed.count]
+        let lift = plan.lifts[slot.lift]
+        return SetPosition(
+            workout: id,
+            lift: slot.lift,
+            set: slot.set,
+            exercise: lift.exercise,
+            target: lift.sets[slot.set]
+        )
+    }
+
+    mutating func addLift(_ lift: PlannedLift) throws {
+        guard finishedAt == nil else { throw TrainingError.staleSet }
+        guard plan.gym.supports(lift.exercise),
+              plan.split != .light || !lift.exercise.heavy,
+              !plan.lifts.contains(where: { $0.exercise == lift.exercise })
+        else { throw TrainingError.unsupported }
+        guard !lift.sets.isEmpty,
+              lift.sets.allSatisfy({ (1...999).contains($0.reps) && plan.gym.allowsLoad($0.load, for: lift.exercise) })
+        else { throw TrainingError.invalidLoad }
+        var appended = lift
+        appended.supersetID = nil
+        plan.lifts.append(appended)
+    }
+
+    mutating func removeUpcomingLift(at index: Int) throws {
+        guard finishedAt == nil else { throw TrainingError.staleSet }
+        guard plan.lifts.indices.contains(index),
+              index >= firstUnstartedLiftIndex,
+              plan.lifts.count > 1
+        else { throw TrainingError.staleSet }
+        if let partner = plan.supersetPartner(of: index) {
+            plan.lifts[partner].supersetID = nil
         }
-        return nil
+        plan.lifts.remove(at: index)
+        if next == nil {
+            restUntil = nil
+        }
+    }
+
+    mutating func moveUpcomingLift(from source: Int, to destination: Int) throws {
+        guard finishedAt == nil else { throw TrainingError.staleSet }
+        guard plan.lifts.indices.contains(source),
+              plan.lifts.indices.contains(destination),
+              source >= firstUnstartedLiftIndex,
+              destination >= firstUnstartedLiftIndex,
+              source != destination
+        else { throw TrainingError.staleSet }
+        if let partner = plan.supersetPartner(of: source) {
+            plan.lifts[partner].supersetID = nil
+            plan.lifts[source].supersetID = nil
+        }
+        let item = plan.lifts.remove(at: source)
+        plan.lifts.insert(item, at: destination)
+        // Clear any superset whose pair was separated by the insertion.
+        clearBrokenSupersets()
+    }
+
+    mutating func toggleSuperset(at index: Int) throws {
+        guard finishedAt == nil else { throw TrainingError.staleSet }
+        guard index >= firstUnstartedLiftIndex,
+              index + 1 < plan.lifts.count
+        else { throw TrainingError.staleSet }
+        if let id = plan.lifts[index].supersetID, plan.lifts[index + 1].supersetID == id {
+            plan.lifts[index].supersetID = nil
+            plan.lifts[index + 1].supersetID = nil
+            return
+        }
+        guard plan.lifts[index].hasCanonicalWarmups, plan.lifts[index + 1].hasCanonicalWarmups else {
+            throw TrainingError.staleSet
+        }
+        // Unpair any existing partner on either lift before forming the new pair.
+        if let partner = plan.supersetPartner(of: index) {
+            plan.lifts[partner].supersetID = nil
+            plan.lifts[index].supersetID = nil
+        }
+        if let partner = plan.supersetPartner(of: index + 1) {
+            plan.lifts[partner].supersetID = nil
+            plan.lifts[index + 1].supersetID = nil
+        }
+        let pairID = UUID()
+        plan.lifts[index].supersetID = pairID
+        plan.lifts[index + 1].supersetID = pairID
+    }
+
+    private mutating func clearBrokenSupersets() {
+        plan.lifts.clearInvalidSupersets()
     }
 
     mutating func record(

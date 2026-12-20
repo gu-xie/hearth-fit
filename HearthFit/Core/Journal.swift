@@ -6,16 +6,35 @@ struct SessionReplay {
     let exercises: [Exercise]
     let skipped: [Exercise]
     let loads: [Exercise: Double]
+    let supersetIDs: [Exercise: UUID]
 
     init(session: TrainingSession, gym: Gym, preferences: [Exercise: Preference]) {
         let performed = Set(session.completed.map(\.exercise))
-        let ordered = session.plan.lifts.map(\.exercise).filter(performed.contains)
-        let eligible = Set(Planner(
-            gym: gym, split: session.plan.split, minutes: session.plan.minutes,
-            preferences: preferences, recovery: [:]
-        ).candidates)
-        exercises = ordered.filter(eligible.contains)
-        skipped = ordered.filter { !eligible.contains($0) }
+        let orderedLifts = session.plan.lifts.filter { performed.contains($0.exercise) }
+        func isEligible(_ exercise: Exercise) -> Bool {
+            gym.supports(exercise)
+                && preferences[exercise] != .excluded
+                && !(session.plan.split == .light && exercise.heavy)
+        }
+        let keptLifts = orderedLifts.filter { isEligible($0.exercise) }
+        exercises = keptLifts.map(\.exercise)
+        skipped = orderedLifts.map(\.exercise).filter { !isEligible($0) }
+
+        var pairs: [Exercise: UUID] = [:]
+        var i = 0
+        while i < keptLifts.count {
+            if let id = keptLifts[i].supersetID,
+               i + 1 < keptLifts.count,
+               keptLifts[i + 1].supersetID == id {
+                pairs[keptLifts[i].exercise] = id
+                pairs[keptLifts[i + 1].exercise] = id
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        supersetIDs = pairs
+
         var values: [Exercise: Double] = [:]
         for lift in exercises {
             let work = session.workingSets.filter { $0.exercise == lift }
@@ -42,14 +61,14 @@ struct SessionReplay {
 }
 
 extension TrainingSession {
-    /// Use the last actual bar weight, including any edits. This is a mass
-    /// difference for each side, independent of the gym's individual plates.
+    /// Use the last actual bar weight for the current exercise, including any edits.
+    /// This is a mass difference for each side, independent of the gym's individual plates.
     func changePerSide(to load: Double) -> Double? {
         guard let next else { return nil }
         let lift = plan.lifts[next.lift].exercise
         guard lift.gear.contains(.barbell), plan.gym.bar.contains(load) else { return nil }
-        let previous = next.set == 0 ? plan.gym.bar.minimum : completed.last?.actual.load
-        return previous.map { (load - $0) / 2 }
+        let previous = completed.last(where: { $0.exercise == lift })?.actual.load ?? plan.gym.bar.minimum
+        return (load - previous) / 2
     }
 }
 

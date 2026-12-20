@@ -16,6 +16,7 @@ final class WorkoutStore {
     private(set) var activeRoutineName: String?
     private var replaySourceID: UUID?
     private var routineSets: [Exercise: [SetTarget]] = [:]
+    private(set) var draftSupersets: [Exercise: UUID] = [:]
     private(set) var minutes = 30
     private(set) var held: Set<Exercise> = []
     private(set) var exercises: [Exercise] = []
@@ -252,6 +253,7 @@ final class WorkoutStore {
                 if !rebuilt.exercises.isEmpty {
                     exercises = rebuilt.exercises
                     loads = rebuilt.loads
+                    draftSupersets = rebuilt.supersetIDs
                     for (exercise, value) in compatibleReviewed where rebuilt.exercises.contains(exercise) {
                         loads[exercise] = value
                     }
@@ -284,6 +286,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        draftSupersets = [:]
         draftCustomized = false
         split = value
         held = []
@@ -332,6 +335,9 @@ final class WorkoutStore {
         else { return }
         exercises[index] = alternative
         routineSets[old] = nil
+        if let id = draftSupersets.removeValue(forKey: old) {
+            draftSupersets = draftSupersets.filter { $0.value != id }
+        }
         draftCustomized = true
         if held.remove(old) != nil { held.insert(alternative) }
         updateSuggestions()
@@ -356,6 +362,7 @@ final class WorkoutStore {
             let candidates = planner.exercises(variation: variation, keeping: fixed)
             if candidates != exercises {
                 exercises = candidates
+                draftSupersets = [:]
                 draftCustomized = true
                 updateSuggestions()
                 return
@@ -378,6 +385,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        draftSupersets = [:]
         pendingHealthReplan = false
         exercises = planner?.exercises(keeping: keptSlots) ?? []
         held.formIntersection(exercises)
@@ -389,6 +397,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        draftSupersets = [:]
         draftCustomized = false
         pendingHealthReplan = false
         loads = [:]
@@ -427,6 +436,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = session.id
         routineSets = [:]
+        draftSupersets = draft.supersetIDs
         draftCustomized = true
         split = session.plan.split
         minutes = session.plan.minutes
@@ -444,22 +454,29 @@ final class WorkoutStore {
     ) -> Bool {
         guard let gym = log.gym, !exercises.isEmpty else { return false }
         var unconfirmed: Set<Exercise> = []
-        let lifts: [PlannedLift] = exercises.compactMap { exercise in
-            if let exact = preview(exercise) { return exact }
-            if let range = gym.range(for: exercise) {
+        var lifts: [PlannedLift] = exercises.compactMap { exercise in
+            var lift: PlannedLift?
+            if let exact = preview(exercise) {
+                lift = exact
+            } else if let range = gym.range(for: exercise) {
                 unconfirmed.insert(exercise)
                 if let custom = routineSets[exercise] {
-                    return PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+                    lift = PlannedLift(exercise: exercise, sets: custom.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+                } else {
+                    let fallback = try? PlannedLift.build(
+                        exercise, in: gym, topLoad: range.minimum, light: split == .light,
+                        scheme: log.loadingScheme(for: exercise), history: log.history
+                    )
+                    let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
+                    lift = PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
                 }
-                let fallback = try? PlannedLift.build(
-                    exercise, in: gym, topLoad: range.minimum, light: split == .light,
-                    scheme: log.loadingScheme(for: exercise), history: log.history
-                )
-                let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
-                return PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
+            } else {
+                lift = try? PlannedLift.build(exercise, in: gym, topLoad: nil, light: split == .light)
             }
-            return try? PlannedLift.build(exercise, in: gym, topLoad: nil, light: split == .light)
+            lift?.supersetID = draftSupersets[exercise]
+            return lift
         }
+        lifts.clearInvalidSupersets()
         guard !lifts.isEmpty else { return false }
         let routine = SavedRoutine.from(
             name: name,
@@ -555,12 +572,16 @@ final class WorkoutStore {
                 guard gym.allowsLoad(load, for: exercise) else { return false }
                 confirmedLoads[exercise] = load
             }
-            planned.append(PlannedLift(exercise: exercise, sets: lift.sets))
+            planned.append(PlannedLift(exercise: exercise, sets: lift.sets, supersetID: lift.original.supersetID))
         }
         guard !planned.isEmpty else { return false }
+        planned.clearInvalidSupersets()
         exercises = planned.map(\.exercise)
         loads = confirmedLoads
         routineSets = Dictionary(uniqueKeysWithValues: planned.map { ($0.exercise, $0.sets) })
+        draftSupersets = Dictionary(uniqueKeysWithValues: planned.compactMap { lift in
+            lift.supersetID.map { (lift.exercise, $0) }
+        })
         held = adaptation.keptPinned
         isReplay = true
         activeRoutineName = adaptation.routine.name
@@ -577,7 +598,7 @@ final class WorkoutStore {
         guard let planner, let gym = log.gym else { return }
         do {
             var plan: WorkoutPlan
-            if routineSets.isEmpty {
+            if routineSets.isEmpty && !isReplay {
                 plan = try planner.makePlan(
                     exercises: exercises,
                     loads: loads,
@@ -585,14 +606,25 @@ final class WorkoutStore {
                     history: log.history
                 )
             } else {
-                let lifts: [PlannedLift] = try exercises.map { exercise in
-                    if let exact = preview(exercise) { return exact }
-                    return try PlannedLift.build(
-                        exercise, in: gym, topLoad: loads[exercise], light: split == .light,
-                        scheme: log.loadingScheme(for: exercise), history: log.history
-                    )
+                var lifts: [PlannedLift] = try exercises.map { exercise in
+                    guard gym.supports(exercise),
+                          log.preferences[exercise] != .excluded,
+                          split != .light || !exercise.heavy
+                    else { throw TrainingError.unsupported }
+                    var lift: PlannedLift
+                    if let exact = preview(exercise) {
+                        lift = exact
+                    } else {
+                        lift = try PlannedLift.build(
+                            exercise, in: gym, topLoad: loads[exercise], light: split == .light,
+                            scheme: log.loadingScheme(for: exercise), history: log.history
+                        )
+                    }
+                    lift.supersetID = draftSupersets[exercise]
+                    return lift
                 }
                 guard !lifts.isEmpty else { throw TrainingError.emptyPlan }
+                lifts.clearInvalidSupersets()
                 plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
             }
             if isReplay { plan.isReplay = true }
@@ -604,6 +636,60 @@ final class WorkoutStore {
 
     func end() {
         if save({ try $0.end() }) { resetDraft() }
+    }
+
+    var eligibleActiveAdditions: [Exercise] {
+        guard let active = log.active else { return [] }
+        let existing = Set(active.plan.lifts.map(\.exercise))
+        return Exercise.allCases.filter { lift in
+            !existing.contains(lift)
+                && active.plan.gym.supports(lift)
+                && log.preferences[lift] != .excluded
+                && !(active.plan.split == .light && lift.heavy)
+        }
+    }
+
+    @discardableResult
+    func addActiveLift(_ exercise: Exercise, topLoad: Double? = nil) -> Bool {
+        guard let active = log.active else { return false }
+        let gym = active.plan.gym
+        let resolvedLoad: Double?
+        if gym.range(for: exercise) != nil {
+            guard let topLoad else {
+                message = TrainingError.invalidLoad.errorDescription
+                return false
+            }
+            resolvedLoad = topLoad
+        } else {
+            resolvedLoad = topLoad ?? 0
+        }
+        do {
+            let lift = try PlannedLift.build(
+                exercise, in: gym, topLoad: resolvedLoad,
+                light: active.plan.split == .light,
+                scheme: log.loadingScheme(for: exercise),
+                history: log.history
+            )
+            return save { try $0.addActiveLift(lift) }
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func removeActiveLift(at index: Int) -> Bool {
+        save { try $0.removeActiveLift(at: index) }
+    }
+
+    @discardableResult
+    func moveActiveLift(from source: Int, to destination: Int) -> Bool {
+        save { try $0.moveActiveLift(from: source, to: destination) }
+    }
+
+    @discardableResult
+    func toggleActiveSuperset(at index: Int) -> Bool {
+        save { try $0.toggleActiveSuperset(at: index) }
     }
 
     var csvExport: String {

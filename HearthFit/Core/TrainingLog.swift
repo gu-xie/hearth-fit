@@ -136,6 +136,27 @@ struct TrainingLog: Codable, Equatable {
         try active?.undo()
     }
 
+    mutating func addActiveLift(_ lift: PlannedLift) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        guard preferences[lift.exercise] != .excluded else { throw TrainingError.unsupported }
+        try active?.addLift(lift)
+    }
+
+    mutating func removeActiveLift(at index: Int) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.removeUpcomingLift(at: index)
+    }
+
+    mutating func moveActiveLift(from source: Int, to destination: Int) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.moveUpcomingLift(from: source, to: destination)
+    }
+
+    mutating func toggleActiveSuperset(at index: Int) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.toggleSuperset(at: index)
+    }
+
     /// Ending early retains every logged set. Only a completely empty plan goes away.
     mutating func end(at date: Date = .now) throws {
         guard var session = active else { throw TrainingError.staleSet }
@@ -230,6 +251,7 @@ extension TrainingSession {
         guard plan.gym.isValid,
               [20, 30, 45, 60].contains(plan.minutes),
               !plan.lifts.isEmpty,
+              plan.hasValidSupersets,
               Set(plan.lifts.map(\.exercise)).count == plan.lifts.count,
               Self.isSaneDate(startedAt),
               completed.count <= plan.totalSets
@@ -243,23 +265,27 @@ extension TrainingSession {
                   restUntil.timeIntervalSince(startedAt) <= 86_400 * 30
             else { return false }
         }
-        var index = 0
         for lift in plan.lifts {
             guard !lift.sets.isEmpty, plan.gym.supports(lift.exercise) else { return false }
-            func valid(_ set: SetTarget) -> Bool {
-                (1...999).contains(set.reps) && plan.gym.allowsLoad(set.load, for: lift.exercise)
-            }
             for target in lift.sets {
-                guard valid(target) else { return false }
-                if index < completed.count {
-                    let set = completed[index]
-                    guard set.exercise == lift.exercise, set.actual.isWarmup == target.isWarmup,
-                          Self.isSaneDate(set.loggedAt),
-                          valid(set.actual), (0...4).contains(set.repsInReserve ?? 0)
-                    else { return false }
-                }
-                index += 1
+                guard (1...999).contains(target.reps),
+                      plan.gym.allowsLoad(target.load, for: lift.exercise)
+                else { return false }
             }
+        }
+        let slots = plan.orderedSetSlots()
+        guard slots.count == plan.totalSets else { return false }
+        for (index, set) in completed.enumerated() {
+            let slot = slots[index]
+            let lift = plan.lifts[slot.lift]
+            let target = lift.sets[slot.set]
+            guard set.exercise == lift.exercise,
+                  set.actual.isWarmup == target.isWarmup,
+                  Self.isSaneDate(set.loggedAt),
+                  (1...999).contains(set.actual.reps),
+                  plan.gym.allowsLoad(set.actual.load, for: lift.exercise),
+                  (0...4).contains(set.repsInReserve ?? 0)
+            else { return false }
         }
         return true
     }

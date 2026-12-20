@@ -7,6 +7,7 @@ struct ActiveWorkoutView: View {
     let session: TrainingSession
     @State private var confirmEnd = false
     @State private var editing = false
+    @State private var showingPlan = false
     @State private var preview: MovementRoutine?
     @State private var previewPlayback: MovementPlaybackState?
     @State private var pendingPlayback: MovementPlaybackState?
@@ -52,9 +53,27 @@ struct ActiveWorkoutView: View {
                             }
                             Spacer(minLength: 0)
                         }
+                        if let roundLabel = session.plan.supersetRoundLabel(at: position) {
+                            let partnerTitle = session.plan.supersetPartner(of: position.lift)
+                                .map { session.plan.lifts[$0].exercise.title }
+                            HStack(spacing: 6) {
+                                Image(systemName: "link")
+                                    .font(.caption.bold())
+                                    .accessibilityHidden(true)
+                                Text(partnerTitle.map { "\(roundLabel) · with \($0)" } ?? roundLabel)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(Brand.onAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Brand.accent, in: Plate(cut: 5))
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(.isStaticText)
+                            .accessibilityIdentifier("supersetRoundBadge")
+                        }
                         ActiveMovement(
                             exercise: lift.exercise,
-                            covered: preview != nil || editing || confirmEnd,
+                            covered: preview != nil || editing || confirmEnd || showingPlan,
                             syncedPlayback: $pendingPlayback
                         ) { playback in
                             let plan = session.plan
@@ -65,7 +84,7 @@ struct ActiveWorkoutView: View {
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 10) {
                         if let difference = session.changePerSide(to: set.load) {
-                            LoadChange(delta: difference, unit: session.plan.gym.unit, first: position.set == 0)
+                            LoadChange(delta: difference, unit: session.plan.gym.unit, first: loggedSets(for: lift).isEmpty)
                         }
                         entry(lift, set, position)
                         if let last = store.log.previousWorkSet(for: session) {
@@ -73,12 +92,12 @@ struct ActiveWorkoutView: View {
                         }
                         Rule()
                         SetDiagram(sets: actuals(lift, position), unit: session.plan.gym.unit,
-                                   completed: position.set, active: true,
+                                   completed: loggedSets(for: lift).count, active: true,
                                    tint: Brand.color(for: lift.exercise.muscle.group),
                                    exercise: lift.exercise)
                         Rule()
-                        if position.lift + 1 < session.plan.lifts.count {
-                            Label("Next lift · \(session.plan.lifts[position.lift + 1].exercise.title)", systemImage: "arrow.turn.down.right")
+                        if let nextLift = nextDifferentLift(after: position) {
+                            Label("Next lift · \(nextLift.title)", systemImage: "arrow.turn.down.right")
                                 .font(.footnote).foregroundStyle(Brand.secondary)
                         }
                     }
@@ -159,7 +178,10 @@ struct ActiveWorkoutView: View {
                 }
             }
         }
-        .onChange(of: session.next) { adjustment = nil }
+        .sheet(isPresented: $showingPlan) {
+            ActivePlanSheet()
+        }
+        .onChange(of: session.next) { _, _ in adjustment = nil }
         .sensoryFeedback(.success, trigger: session.completed.count) { previous, current in current > previous }
         .confirmationDialog("End workout?", isPresented: $confirmEnd, titleVisibility: .visible) {
             if session.completed.isEmpty {
@@ -199,6 +221,14 @@ struct ActiveWorkoutView: View {
                     }.accessibilityLabel("Undo last set")
                 }
                 if session.next != nil {
+                    Button { showingPlan = true } label: {
+                        Text("Plan")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .accessibilityIdentifier("activePlanEditor")
                     Button { confirmEnd = true } label: {
                         Text("End")
                             .frame(minWidth: 44, minHeight: 44)
@@ -213,13 +243,12 @@ struct ActiveWorkoutView: View {
 
     private var progress: some View {
         HStack(spacing: 6) {
-            ForEach(Array(session.plan.lifts.enumerated()), id: \.element.id) { i, lift in
-                let start = session.plan.lifts.prefix(i).reduce(0) { $0 + $1.sets.count }
-                let logged = min(lift.sets.count, max(0, session.completed.count - start))
+            ForEach(Array(session.plan.lifts.enumerated()), id: \.element.id) { _, lift in
+                let logged = loggedSets(for: lift).count
                 Plate(cut: 2).fill(Brand.separator)
                     .overlay(alignment: .leading) {
                         Plate(cut: 2).fill(Brand.color(for: lift.exercise.muscle.group))
-                            .scaleEffect(x: CGFloat(logged) / CGFloat(lift.sets.count), y: 1, anchor: .leading)
+                            .scaleEffect(x: CGFloat(logged) / CGFloat(max(1, lift.sets.count)), y: 1, anchor: .leading)
                             .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.08), value: logged)
                     }
                     .frame(height: 5)
@@ -229,10 +258,22 @@ struct ActiveWorkoutView: View {
         .accessibilityHidden(true)
     }
 
+    private func loggedSets(for lift: PlannedLift) -> [LoggedSet] {
+        session.completed.filter { $0.exercise == lift.exercise }
+    }
+
+    private func nextDifferentLift(after position: SetPosition) -> Exercise? {
+        let slots = session.plan.orderedSetSlots()
+        let start = session.completed.count + 1
+        guard start < slots.count else { return nil }
+        let current = session.plan.lifts[position.lift].exercise
+        return slots[start...].map { session.plan.lifts[$0.lift].exercise }.first { $0 != current }
+    }
+
     private func actuals(_ lift: PlannedLift, _ position: SetPosition) -> [SetTarget] {
-        let start = session.completed.count - position.set
+        let completedForLift = loggedSets(for: lift)
         return lift.sets.indices.map { i in
-            if i < position.set { return session.completed[start + i].actual }
+            if i < completedForLift.count { return completedForLift[i].actual }
             return i == position.set ? target(position) : lift.sets[i]
         }
     }

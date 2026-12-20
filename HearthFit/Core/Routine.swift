@@ -30,9 +30,22 @@ struct SavedRoutineLift: Codable, Equatable, Identifiable {
     var pinned: Bool = false
     var sets: [SetTarget]
     var weightUnconfirmed: Bool? = nil
+    var supersetID: UUID? = nil
 
     var workingSets: [SetTarget] {
         sets.filter { !$0.isWarmup }
+    }
+
+    var hasCanonicalWarmups: Bool {
+        var seenWorking = false
+        for set in sets {
+            if set.isWarmup {
+                if seenWorking { return false }
+            } else {
+                seenWorking = true
+            }
+        }
+        return true
     }
 
     var topLoad: Double? {
@@ -65,11 +78,31 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
     var lifts: [SavedRoutineLift]
     var updatedAt: Date = .now
 
+    var hasValidSupersets: Bool {
+        var seen: Set<UUID> = []
+        var i = 0
+        while i < lifts.count {
+            if let id = lifts[i].supersetID {
+                guard seen.insert(id).inserted,
+                      i + 1 < lifts.count,
+                      lifts[i + 1].supersetID == id,
+                      lifts[i].hasCanonicalWarmups,
+                      lifts[i + 1].hasCanonicalWarmups
+                else { return false }
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return true
+    }
+
     var isValid: Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...Self.nameLimit).contains(trimmed.count)
             && [20, 30, 45, 60].contains(minutes)
             && !lifts.isEmpty
+            && hasValidSupersets
             && Set(lifts.map(\.exercise)).count == lifts.count
             && Set(lifts.map(\.id)).count == lifts.count
         else { return false }
@@ -94,6 +127,29 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
         }
     }
 
+    private static func normalizeSupersets(_ lifts: inout [SavedRoutineLift]) {
+        var seen: Set<UUID> = []
+        var i = 0
+        while i < lifts.count {
+            if let id = lifts[i].supersetID {
+                if seen.insert(id).inserted,
+                   i + 1 < lifts.count,
+                   lifts[i + 1].supersetID == id,
+                   lifts[i].hasCanonicalWarmups,
+                   lifts[i + 1].hasCanonicalWarmups {
+                    i += 2
+                } else {
+                    for j in lifts.indices where lifts[j].supersetID == id {
+                        lifts[j].supersetID = nil
+                    }
+                    i += 1
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
+
     static func from(
         name: String,
         lifts: [PlannedLift],
@@ -106,7 +162,7 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
         updatedAt: Date = .now
     ) -> SavedRoutine {
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(nameLimit))
-        let savedLifts = lifts.map { lift in
+        var savedLifts = lifts.map { lift in
             let isUnconfirmed = gym.range(for: lift.exercise) != nil && unconfirmedWeights.contains(lift.exercise)
             let savedSets = isUnconfirmed
                 ? lift.sets.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
@@ -115,9 +171,11 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
                 exercise: lift.exercise,
                 pinned: pinned.contains(lift.exercise),
                 sets: savedSets,
-                weightUnconfirmed: isUnconfirmed ? true : nil
+                weightUnconfirmed: isUnconfirmed ? true : nil,
+                supersetID: lift.supersetID
             )
         }
+        normalizeSupersets(&savedLifts)
         return SavedRoutine(
             name: trimmed,
             split: split,
@@ -138,7 +196,7 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
         updatedAt: Date = .now
     ) -> SavedRoutine {
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(nameLimit))
-        let savedLifts = session.plan.lifts.compactMap { planned -> SavedRoutineLift? in
+        var savedLifts = session.plan.lifts.compactMap { planned -> SavedRoutineLift? in
             let performed = session.completed
                 .filter { $0.exercise == planned.exercise }
                 .map(\.actual)
@@ -146,9 +204,11 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
             return SavedRoutineLift(
                 exercise: planned.exercise,
                 pinned: pinned.contains(planned.exercise),
-                sets: performed
+                sets: performed,
+                supersetID: planned.supersetID
             )
         }
+        normalizeSupersets(&savedLifts)
         return SavedRoutine(
             name: trimmed,
             split: session.plan.split,
@@ -201,10 +261,12 @@ struct RoutineAdaptation: Equatable {
     let lifts: [AdaptedLift]
 
     var plannedLifts: [PlannedLift] {
-        lifts.compactMap { lift in
+        var result: [PlannedLift] = lifts.compactMap { lift in
             guard let exercise = lift.exercise, !lift.sets.isEmpty else { return nil }
-            return PlannedLift(exercise: exercise, sets: lift.sets)
+            return PlannedLift(exercise: exercise, sets: lift.sets, supersetID: lift.original.supersetID)
         }
+        result.clearInvalidSupersets()
+        return result
     }
 
     var loads: [Exercise: Double] {
