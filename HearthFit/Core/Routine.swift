@@ -116,9 +116,10 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
             if lift.exercise.allowsAddedWeight {
                 return lift.sets.allSatisfy { target in
                     target.load == 0 || (
-                        target.load > 0
+                        target.load.isFinite
+                            && target.load >= addedStep - 1e-7
                             && target.load <= addedMax + 1e-7
-                            && abs((target.load / addedStep).rounded() * addedStep - target.load) < 1e-7
+                            && abs(target.load / addedStep - (target.load / addedStep).rounded()) < 1e-6
                     )
                 }
             }

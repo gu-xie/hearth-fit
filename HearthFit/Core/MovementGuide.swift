@@ -70,6 +70,124 @@ struct MovementPlaybackState: Equatable {
     var angle: Int = 0
     var halfSpeed = false
     var playing: Bool? = nil
+    var autoPaused = false
+    var completedLoops = 0
+}
+
+/// Plays repeating exercise demos `maxLoops` times (default 2) and then pauses cleanly,
+/// while keeping manual pause distinct from auto-pause so advancing to the next lift
+/// plays a fresh demo unless the lifter explicitly paused.
+struct MovementPlaybackTracker: Equatable {
+    static let defaultLoops = 2
+
+    let maxLoops: Int
+    private(set) var completedLoops = 0
+    private(set) var manuallyPaused = false
+    private(set) var autoPaused = false
+
+    init(maxLoops: Int = Self.defaultLoops) {
+        self.maxLoops = max(1, maxLoops)
+    }
+
+    var shouldAutoPlay: Bool { !manuallyPaused }
+
+    mutating func resetForNewExercise() {
+        completedLoops = 0
+        autoPaused = false
+    }
+
+    mutating func userSetPlaying(_ playing: Bool) {
+        manuallyPaused = !playing
+        autoPaused = false
+        if playing { completedLoops = 0 }
+    }
+
+    mutating func syncedFromExternal(playing: Bool?) {
+        guard let playing else { return }
+        manuallyPaused = !playing
+        autoPaused = false
+        if playing { completedLoops = 0 }
+    }
+
+    mutating func restore(from state: MovementPlaybackState) {
+        completedLoops = max(0, min(maxLoops - 1, state.completedLoops))
+        if state.autoPaused {
+            autoPaused = true
+            manuallyPaused = false
+        } else if let play = state.playing {
+            manuallyPaused = !play
+            autoPaused = false
+        }
+    }
+
+    mutating func restart() {
+        completedLoops = 0
+        autoPaused = false
+    }
+
+    /// Record a completed animation rep. Returns `true` to loop from 0,
+    /// or `false` once `maxLoops` full plays have completed and playback should pause.
+    mutating func handleClipEnded() -> Bool {
+        completedLoops += 1
+        if completedLoops < maxLoops {
+            return true
+        }
+        completedLoops = 0
+        autoPaused = true
+        return false
+    }
+
+    func playbackState(
+        exercise: Exercise,
+        seconds: Double,
+        angle: Int,
+        halfSpeed: Bool,
+        playerPlaying: Bool,
+        playerFailed: Bool
+    ) -> MovementPlaybackState {
+        if playerFailed {
+            return MovementPlaybackState(
+                exercise: exercise,
+                seconds: seconds,
+                angle: angle,
+                halfSpeed: halfSpeed,
+                playing: nil,
+                autoPaused: false,
+                completedLoops: 0
+            )
+        }
+        if autoPaused {
+            return MovementPlaybackState(
+                exercise: exercise,
+                seconds: seconds,
+                angle: angle,
+                halfSpeed: halfSpeed,
+                playing: false,
+                autoPaused: true,
+                completedLoops: 0
+            )
+        }
+        if manuallyPaused {
+            return MovementPlaybackState(
+                exercise: exercise,
+                seconds: seconds,
+                angle: angle,
+                halfSpeed: halfSpeed,
+                playing: false,
+                autoPaused: false,
+                completedLoops: completedLoops
+            )
+        }
+        return MovementPlaybackState(
+            exercise: exercise,
+            seconds: seconds,
+            angle: angle,
+            halfSpeed: halfSpeed,
+            playing: playerPlaying,
+            autoPaused: false,
+            completedLoops: completedLoops
+        )
+    }
 }
 
 /// A read-only snapshot of a draft, a live plan, or one exercise from the library.
@@ -115,7 +233,7 @@ struct MovementRoutine: Identifiable {
         items = lifts.map { lift in
             Item(
                 id: lift.exercise, workReps: lift.sets.filter { !$0.isWarmup }.map(\.reps),
-                rest: lift.exercise.heavy ? WorkoutTiming.heavyRest : timing.regularRest,
+                rest: lift.exercise.heavy ? WorkoutTiming.heavyRest : (lift.exercise.isCore ? WorkoutTiming.coreRest : timing.regularRest),
                 targets: unresolved.contains(lift.exercise) ? nil : lift.sets, unit: unit)
         }
         self.split = split

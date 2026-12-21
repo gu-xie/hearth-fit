@@ -51,7 +51,7 @@ private let full = Gym(name: "Test rack", equipment: Set(Equipment.allCases))
         let moves = planner.exercises(variation: i)
         #expect(moves == planner.exercises(variation: i))
         #expect(!moves.isEmpty && moves.allSatisfy { $0 != excluded && gym.supports($0) })
-        #expect(moves.allSatisfy { split.groups.contains($0.muscle.group) })
+        #expect(moves.allSatisfy { split.groups.contains($0.muscle.group) || $0.isCore })
         var weights = [Exercise: Double]()
         for move in moves {
             let swaps = planner.replacements(for: move, in: moves)

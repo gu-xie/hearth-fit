@@ -104,34 +104,220 @@ extension Exercise {
         }
     }
 
-    /// Calibrate a first practice load from a familiar movement. These are
-    /// deliberately bounded product defaults, not strength equivalences.
-    /// Paired dumbbell factors are per hand, machines use the displayed stack.
-    var benchmarkReference: (lift: Exercise, scale: Double)? {
-        switch self {
-        case .overheadPress: (.benchPress, 0.45)
-        case .floorPress: (.benchPress, 0.30)
-        case .shoulderPress: (.benchPress, 0.18)
-        case .chestFly: (.benchPress, 0.10)
-        case .tricepsExtension, .cablePushdown: (.benchPress, 0.15)
-        case .tricepsKickback, .lateralRaise: (.benchPress, 0.07)
-        case .machineChestPress: (.benchPress, 0.45)
-        case .barbellRow: (.deadlift, 0.35)
-        case .dumbbellRow, .shrug: (.deadlift, 0.15)
-        case .curl, .hammerCurl: (.deadlift, 0.07)
-        case .reverseFly: (.deadlift, 0.04)
-        case .pullover, .cableCurl: (.deadlift, 0.10)
-        case .latPulldown, .seatedRow: (.deadlift, 0.25)
-        case .dumbbellHinge: (.deadlift, 0.30)
-        case .dumbbellBridge, .kettlebellDeadlift: (.deadlift, 0.22)
-        case .legCurl: (.deadlift, 0.14)
-        case .gobletSquat: (.backSquat, 0.30)
-        case .kettlebellSquat: (.backSquat, 0.22)
-        case .weightedCalfRaise: (.backSquat, 0.12)
-        case .legExtension: (.backSquat, 0.18)
-        case .legPress: (.backSquat, 0.55)
-        default: nil
+    struct BenchmarkFormula {
+        struct Factor {
+            let lift: Exercise
+            let scale: Double
+            let weight: Double
         }
+        let primary: [Factor]
+        let fallbacks: [(lift: Exercise, scale: Double)]
+        let ceiling: (lb: Double, kg: Double)?
+        let safety: Double
+    }
+
+    /// Biomechanical starting-weight transfer from familiar compound benchmarks
+    /// (bench press, back squat, deadlift). Factors reflect barbell totals vs.
+    /// per-hand dumbbells, displayed machine stacks, and safe small-joint ceilings.
+    var benchmarkFormula: BenchmarkFormula? {
+        typealias F = BenchmarkFormula.Factor
+        let safety = 0.92
+        switch self {
+        // Heavy / machine-supported (can go heavier or near benchmark)
+        case .legPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 1.35, weight: 1.0)],
+                fallbacks: [(.deadlift, 1.15), (.benchPress, 1.75)],
+                ceiling: nil, safety: safety
+            )
+        case .deadlift:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 1.18, weight: 1.0)],
+                fallbacks: [(.benchPress, 1.50)],
+                ceiling: nil, safety: safety
+            )
+        case .backSquat:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.82, weight: 1.0)],
+                fallbacks: [(.benchPress, 1.25)],
+                ceiling: nil, safety: safety
+            )
+        case .benchPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 0.75, weight: 0.5), F(lift: .deadlift, scale: 0.62, weight: 0.5)],
+                fallbacks: [],
+                ceiling: nil, safety: safety
+            )
+        case .machineChestPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.80, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.60), (.deadlift, 0.50)],
+                ceiling: nil, safety: safety
+            )
+        case .barbellRow:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.55, weight: 0.5), F(lift: .benchPress, scale: 0.75, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.62)],
+                ceiling: nil, safety: safety
+            )
+        case .overheadPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.62, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.46), (.deadlift, 0.38)],
+                ceiling: nil, safety: safety
+            )
+        case .latPulldown, .seatedRow:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.68, weight: 0.5), F(lift: .deadlift, scale: 0.46, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.54)],
+                ceiling: nil, safety: safety
+            )
+        case .shrug:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.26, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.30), (.benchPress, 0.36)],
+                ceiling: nil, safety: safety
+            )
+        case .dumbbellBridge:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.38, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.44), (.benchPress, 0.55)],
+                ceiling: nil, safety: safety
+            )
+        case .weightedCalfRaise:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 0.24, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.20), (.benchPress, 0.30)],
+                ceiling: nil, safety: safety
+            )
+
+        // Moderate compounds & bilateral cable/machine isolations
+        case .floorPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.36, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.27), (.deadlift, 0.22)],
+                ceiling: nil, safety: safety
+            )
+        case .shoulderPress:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.24, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.18), (.deadlift, 0.15)],
+                ceiling: nil, safety: safety
+            )
+        case .dumbbellRow:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.22, weight: 0.5), F(lift: .benchPress, scale: 0.30, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.25)],
+                ceiling: nil, safety: safety
+            )
+        case .gobletSquat:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 0.34, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.28), (.benchPress, 0.42)],
+                ceiling: nil, safety: safety
+            )
+        case .kettlebellSquat:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 0.28, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.24), (.benchPress, 0.35)],
+                ceiling: nil, safety: safety
+            )
+        case .dumbbellHinge:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.24, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.28), (.benchPress, 0.35)],
+                ceiling: nil, safety: safety
+            )
+        case .kettlebellDeadlift:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.32, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.38), (.benchPress, 0.46)],
+                ceiling: nil, safety: safety
+            )
+        case .legExtension:
+            return BenchmarkFormula(
+                primary: [F(lift: .backSquat, scale: 0.42, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.35), (.benchPress, 0.52)],
+                ceiling: nil, safety: safety
+            )
+        case .legCurl:
+            return BenchmarkFormula(
+                primary: [F(lift: .deadlift, scale: 0.32, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.38), (.benchPress, 0.48)],
+                ceiling: nil, safety: safety
+            )
+        case .cablePushdown:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.32, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.20), (.backSquat, 0.24)],
+                ceiling: nil, safety: safety
+            )
+        case .cableCurl:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.28, weight: 0.5), F(lift: .deadlift, scale: 0.18, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.21)],
+                ceiling: nil, safety: safety
+            )
+        case .tricepsExtension:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.24, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.16), (.backSquat, 0.19)],
+                ceiling: nil, safety: safety
+            )
+        case .pullover:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.28, weight: 1.0)],
+                fallbacks: [(.deadlift, 0.18), (.backSquat, 0.22)],
+                ceiling: nil, safety: safety
+            )
+
+        // Strict small-joint / long-lever isolations with explicit ceilings
+        case .curl:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.16, weight: 0.5), F(lift: .deadlift, scale: 0.11, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.13)],
+                ceiling: (lb: 55, kg: 25), safety: safety
+            )
+        case .hammerCurl:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.19, weight: 0.5), F(lift: .deadlift, scale: 0.13, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.15)],
+                ceiling: (lb: 65, kg: 30), safety: safety
+            )
+        case .chestFly:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.17, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.13), (.deadlift, 0.11)],
+                ceiling: (lb: 45, kg: 20), safety: safety
+            )
+        case .lateralRaise:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.11, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.08), (.deadlift, 0.07)],
+                ceiling: (lb: 30, kg: 14), safety: safety
+            )
+        case .tricepsKickback:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.11, weight: 1.0)],
+                fallbacks: [(.backSquat, 0.08), (.deadlift, 0.07)],
+                ceiling: (lb: 30, kg: 14), safety: safety
+            )
+        case .reverseFly:
+            return BenchmarkFormula(
+                primary: [F(lift: .benchPress, scale: 0.10, weight: 0.5), F(lift: .deadlift, scale: 0.065, weight: 0.5)],
+                fallbacks: [(.backSquat, 0.08)],
+                ceiling: (lb: 25, kg: 12), safety: safety
+            )
+
+        default:
+            return nil
+        }
+    }
+
+    /// Calibrate a first practice load from a familiar movement.
+    /// Returns the primary benchmark factor when available.
+    var benchmarkReference: (lift: Exercise, scale: Double)? {
+        benchmarkFormula?.primary.first.map { ($0.lift, $0.scale) }
     }
 
     /// A directly related variation takes precedence over a broader benchmark.

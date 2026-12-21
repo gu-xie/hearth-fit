@@ -65,7 +65,7 @@ private func logLift(
     #expect(log.suggestion(for: .benchPress, in: gym)?.basis == .reference(known))
     #expect(log.suggestion(for: .benchPress, in: gym)?.load == 185)
     let estimate = log.suggestion(for: .floorPress, in: gym)
-    #expect(estimate?.basis == .related(.benchPress, known) && estimate?.load == 30)
+    #expect(estimate?.basis == .related(.benchPress, known) && estimate?.load == 50)
     let date = Date()
     try logLift(.benchPress, load: 135, log: &log, at: date)
     log = try LocalLog.decode(JSONEncoder().encode(log))

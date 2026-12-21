@@ -472,6 +472,7 @@ struct WorkoutView: View {
 
     private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {
         let unit = gym.unit.rawValue + (lift.perHand ? " each" : "")
+        let muscleLabel = lift.isCore ? "Core" : lift.muscle.rawValue
         let scheme = store.log.loadingScheme(for: lift)
         let schemeSuffix = scheme != lift.defaultScheme ? " · \(scheme.label)" : ""
         if let plan {
@@ -487,7 +488,7 @@ struct WorkoutView: View {
             }()
             let sets = setsLabel(for: lift, working: working, isStandardHeavy: isStandardHeavy)
             if let maxLoad = workLoads.max(), maxLoad == 0 {
-                return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)"
+                return "\(muscleLabel) · \(sets)\(schemeSuffix)"
             }
             if lift.allowsAddedWeight, let maxLoad = workLoads.max(), maxLoad > 0 {
                 return "\(sets) · \(lift.loadDisplay(maxLoad, unit: gym.unit))\(schemeSuffix)"
@@ -501,7 +502,7 @@ struct WorkoutView: View {
             }
             let weight = workLoads.last ?? plan.sets.last?.load
             guard let weight else { return "\(sets) · Choose weight\(schemeSuffix)" }
-            if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)" }
+            if weight == 0 { return "\(muscleLabel) · \(sets)\(schemeSuffix)" }
             let prefix = lift.heavy ? "Up to " : ""
             return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)\(schemeSuffix)"
         }
@@ -517,7 +518,7 @@ struct WorkoutView: View {
         }()
         let sets = setsLabel(for: lift, working: estWorking, isStandardHeavy: estStandardHeavy)
         guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight\(schemeSuffix)" }
-        if weight == 0 { return "\(lift.muscle.rawValue) · \(sets)\(schemeSuffix)" }
+        if weight == 0 { return "\(muscleLabel) · \(sets)\(schemeSuffix)" }
         return "\(sets) · Try \(weight.loadLabel) \(unit)\(schemeSuffix)"
     }
 

@@ -26,7 +26,8 @@ private func examplePlan(
     }
     let limited = Planner(gym: Gym.starters[2], split: .push, minutes: 60, preferences: [.pushUp: .excluded], recovery: [:])
     let result = limited.exercises(keeping: [0: .benchPress, 1: .pushUp, 2: .pikePushUp])
-    #expect(Set(result) == Set(limited.candidates))
+    #expect(Set(result.filter { !$0.isCore }) == Set(limited.candidates.filter { !$0.isCore }))
+    #expect(result.filter(\.isCore).count == 1 && result.last?.isCore == true)
     let repeated = limited.exercises(keeping: [0: .pikePushUp, 1: .pikePushUp])
     #expect(repeated.first == .pikePushUp && Set(repeated).count == repeated.count)
 }

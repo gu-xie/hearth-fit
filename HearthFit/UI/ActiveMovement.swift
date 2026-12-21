@@ -8,7 +8,7 @@ struct ActiveMovement: View {
     @State private var player = MovementPlayer()
     @State private var angle = 0
     @State private var visible = true
-    @State private var requestedPlayback: Bool?
+    @State private var tracker = MovementPlaybackTracker()
     let exercise: Exercise
     let covered: Bool
     @Binding var syncedPlayback: MovementPlaybackState?
@@ -18,12 +18,13 @@ struct ActiveMovement: View {
     private var active: Bool { scene == .active && !covered && visible }
     private var tint: Color { Brand.color(for: exercise.muscle.group) }
     private var playbackState: MovementPlaybackState {
-        MovementPlaybackState(
+        tracker.playbackState(
             exercise: exercise,
             seconds: player.seconds,
             angle: angle,
             halfSpeed: player.halfSpeed,
-            playing: player.failed ? nil : (requestedPlayback ?? player.playing)
+            playerPlaying: player.playing,
+            playerFailed: player.failed
         )
     }
 
@@ -80,14 +81,16 @@ struct ActiveMovement: View {
             }
         }
         .onAppear {
+            tracker.resetForNewExercise()
             player.setActive(active)
-            player.setPlaying(requestedPlayback ?? !reduced)
+            player.setPlaying(tracker.shouldAutoPlay && !reduced)
             player.load(guide, angle: angle)
         }
         .onChange(of: exercise) {
             angle = 0
             syncedPlayback = nil
-            player.setPlaying(requestedPlayback ?? !reduced)
+            tracker.resetForNewExercise()
+            player.setPlaying(tracker.shouldAutoPlay && !reduced)
             player.load(guide, angle: 0)
         }
         .onChange(of: syncedPlayback) { _, updated in
@@ -98,8 +101,10 @@ struct ActiveMovement: View {
             let needsReload = angle != nextAngle || abs(player.seconds - updated.seconds) > 0.02
             angle = nextAngle
             player.setHalfSpeed(updated.halfSpeed)
-            if let play = updated.playing {
-                requestedPlayback = play
+            tracker.restore(from: updated)
+            if updated.autoPaused {
+                player.setPlaying(false)
+            } else if let play = updated.playing {
                 player.setPlaying(play)
             }
             if needsReload {
@@ -109,11 +114,18 @@ struct ActiveMovement: View {
         .onChange(of: active) { player.setActive(active) }
         .onChange(of: reduced) {
             if reduced {
-                requestedPlayback = false
+                tracker.userSetPlaying(false)
                 player.setPlaying(false)
             }
         }
-        .onMovementEnd(player) { player.seek(0) }
+        .onMovementEnd(player) {
+            if tracker.handleClipEnded() {
+                player.seek(0)
+            } else {
+                player.setPlaying(false)
+                player.seek(0)
+            }
+        }
         .onDisappear { player.clear() }
     }
 
@@ -123,7 +135,7 @@ struct ActiveMovement: View {
                 control(player.playing ? "pause.fill" : "play.fill", player.playing ? "Pause demo" : "Play demo",
                         "inlinePlay") {
                     let next = !player.playing
-                    requestedPlayback = next
+                    tracker.userSetPlaying(next)
                     player.setPlaying(next)
                 }
                 Spacer()

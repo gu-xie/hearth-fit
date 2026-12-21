@@ -84,12 +84,14 @@ private func finishSet(in log: inout TrainingLog, on day: Split, replay: Bool = 
                     })
                     let plan = try planner.makePlan(exercises: moves, loads: weights)
                     #expect(Set(moves).count == moves.count)
-                    #expect(Set(moves.map(\.muscle.group)) == Set(day.groups))
+                    #expect(Set(moves.filter { !$0.isCore }.map(\.muscle.group)) == Set(day.groups))
                     #expect(plan.timing.seconds <= 60 * minutes)
                     #expect(plan.timing.workSets == 3 * moves.count)
                     #expect(plan.lifts.allSatisfy { $0.workingSets == 3 })
                     if minutes == 30 { #expect((5...6).contains(moves.count)) }
-                    if minutes == 45 { #expect(moves.count == 8) }
+                    let maxDistinct = planner.candidates.filter { !$0.isCore }.count
+                        + (planner.candidates.contains(where: \.isCore) ? 1 : 0)
+                    if minutes == 45 { #expect(moves.count == min(8, maxDistinct)) }
                 }
             }
         }
@@ -111,7 +113,7 @@ private func finishSet(in log: inout TrainingLog, on day: Split, replay: Bool = 
         while let next = session.next {
             let set = plan.lifts[next.lift].sets[next.set]
             try session.record(next, load: set.load, reps: set.reps, effort: nil, at: now)
-            elapsed += set.reps * WorkoutTiming.secondsPerRep
+            elapsed += set.reps * (plan.lifts[next.lift].exercise.isCore ? WorkoutTiming.coreSecondsPerRep : WorkoutTiming.secondsPerRep)
             elapsed += Int(session.restUntil?.timeIntervalSince(now) ?? 0)
         }
         #expect(session.restUntil == nil && elapsed == plan.timing.seconds)

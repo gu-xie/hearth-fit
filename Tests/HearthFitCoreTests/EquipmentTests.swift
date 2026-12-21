@@ -360,7 +360,7 @@ import Testing
                     #expect(gym.supports(lift))
                     #expect(prefs[lift] != .excluded)
                     #expect(!(split == .light && lift.heavy))
-                    #expect(split.groups.contains(lift.muscle.group))
+                    #expect(split.groups.contains(lift.muscle.group) || lift.isCore)
                     if let range = gym.range(for: lift) {
                         let suggestion = log.suggestion(for: lift, in: gym, light: split == .light)
                         if let suggested = suggestion?.load {
@@ -378,7 +378,7 @@ import Testing
                         #expect(gym.supports(alt))
                         #expect(prefs[alt] != .excluded)
                         #expect(!(split == .light && alt.heavy))
-                        #expect(alt.muscle.group == lift.muscle.group)
+                        #expect(lift.isCore ? alt.isCore : (!alt.isCore && alt.muscle.group == lift.muscle.group))
                         #expect(!lineup.contains(alt))
                     }
                 }
@@ -402,7 +402,7 @@ import Testing
                         #expect(planned.warmups >= 1)
                     } else if split == .light {
                         #expect(planned.workingSets == 2)
-                        #expect(planned.sets.allSatisfy { $0.reps == 6 })
+                        #expect(planned.sets.allSatisfy { $0.reps == (planned.exercise.isCore ? 12 : 6) })
                     }
                 }
 

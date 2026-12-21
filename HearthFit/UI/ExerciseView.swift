@@ -252,7 +252,7 @@ struct ExerciseView: View {
                         LabeledContent("Plan", value: repSummary)
                     }
                 }
-                if gym.range(for: exercise) == nil && exercise.allowsAddedWeight {
+                if gym.range(for: exercise) == nil && (exercise.offersAddedWeight || (store.loads[exercise] ?? 0) > 1e-7) {
                     let currentLoad = store.loads[exercise] ?? 0
                     let step = gym.addedWeightStep
                     Section {

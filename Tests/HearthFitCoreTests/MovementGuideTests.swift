@@ -149,8 +149,16 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
                 #expect(routine.minutes == minutes && routine.split == day)
                 #expect(routine.workSets == store.timing?.workSets)
                 for item in routine.items {
-                    #expect(item.workReps == (day == .light ? [6, 6] : item.id.heavy ? [5, 4, 3] : [10, 10, 10]))
-                    #expect(item.rest == (item.id.heavy ? WorkoutTiming.heavyRest : store.timing?.regularRest))
+                    let expectedReps: [Int]
+                    if day == .light {
+                        expectedReps = item.id.isCore ? [12, 12] : [6, 6]
+                    } else if item.id.heavy {
+                        expectedReps = [5, 4, 3]
+                    } else {
+                        expectedReps = item.id.isCore ? [20, 20, 20] : [10, 10, 10]
+                    }
+                    #expect(item.workReps == expectedReps)
+                    #expect(item.rest == (item.id.heavy ? WorkoutTiming.heavyRest : (item.id.isCore ? WorkoutTiming.coreRest : store.timing?.regularRest)))
                 }
                 #expect(before == store.loads)
                 #expect(store.log.active == nil && store.log.history.isEmpty)

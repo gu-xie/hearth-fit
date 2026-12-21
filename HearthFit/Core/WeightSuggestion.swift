@@ -51,7 +51,7 @@ private struct PreviousLift {
         warmupRepsAtTopLoad = session.completed.lazy.filter {
             $0.exercise == exercise && $0.actual.isWarmup && $0.actual.load == heaviest.actual.load
         }.map(\.actual.reps).max() ?? 0
-        missed = zip(logged, targets).contains { $0.actual.reps < $1.reps }
+        missed = zip(logged, targets).contains { $0.actual.reps < $1.reps && $0.actual.load <= $1.load + 1e-7 }
         hard = logged.contains { $0.repsInReserve == 0 }
         // A workout-level review may veto an increase. It cannot raise the
         // weight, replace per-set effort, or turn an import into lift history.
@@ -80,12 +80,19 @@ extension TrainingLog {
         var target = LoadingSchemeBuilder.heaviestSetTargetReps(
             for: lift, scheme: scheme, goal: effectiveGoal, light: light
         )
+        if !light, savedSets == nil, scheme == .straight,
+           let carried = LoadingSchemeBuilder.carriedStraightReps(for: lift, history: history, before: date) {
+            target = carried
+        }
         // A sparse rack can collapse a ramp or a back-off onto the top load.
         // A saved routine can ask for more reps than the current training goal.
         // Re-evaluate from the original evidence, never from a rounded estimate.
         // Each pass raises the target to a distinct rep count in the template.
+        let reusingAddedWeight = savedSets?.contains { !$0.isWarmup && $0.load > 1e-7 } ?? false
         while let result = suggestedLoad(for: lift, in: gym, light: light, targetReps: target,
-                                         reusingSets: savedSets != nil, records: records, at: date) {
+                                         reusingSets: savedSets != nil,
+                                         reusingAddedWeight: reusingAddedWeight,
+                                         records: records, at: date) {
             guard let load = result.load, load > 0 else { return result }
             let sets: [SetTarget]
             if let savedSets {
@@ -96,7 +103,8 @@ extension TrainingLog {
                 // rep at an unchanged weight after completing the prior target.
                 guard lift.heavy || scheme == .rampPyramid || scheme == .topSetBackOff,
                       let plan = try? PlannedLift.build(lift, in: gym, topLoad: load, light: light,
-                                                       scheme: scheme, goal: effectiveGoal) else { return result }
+                                                       scheme: scheme, history: scheme == .straight ? history : [],
+                                                       before: date, goal: effectiveGoal) else { return result }
                 sets = plan.sets
             }
             // At the empty bar the warm-up and work sets can share a weight.
@@ -126,7 +134,7 @@ extension TrainingLog {
 
     private func suggestedLoad(
         for lift: Exercise, in gym: Gym, light: Bool, targetReps: Int, reusingSets: Bool,
-        records: [PreviousLift], at date: Date
+        reusingAddedWeight: Bool, records: [PreviousLift], at date: Date
     ) -> WeightSuggestion? {
         let returnInterval: TimeInterval = 56 * 24 * 3600
         let isDoubleProgression = loadingScheme(for: lift) == .doubleProgression
@@ -134,7 +142,9 @@ extension TrainingLog {
         guard let range = gym.range(for: lift), range.isValid else {
             // On a saved routine, even zero is evidence. Otherwise an older
             // added plate can silently return after a bodyweight session.
-            guard lift.allowsAddedWeight, let latest = records.first, latest.top.load > 0 || reusingSets else {
+            // Legacy weighted Core history must not leak into new bodyweight Core routines.
+            guard (lift.offersAddedWeight || reusingAddedWeight), lift.allowsAddedWeight,
+                  let latest = records.first, latest.top.load > 0 || reusingSets else {
                 return nil
             }
             let step = gym.addedWeightStep
@@ -221,18 +231,67 @@ extension TrainingLog {
                            change: short ? .missedReps : .repeatLoad)
         }
         guard strengthProfile?.age != .under18 else { return nil }
-        for pair in [lift.alternativeReference, lift.benchmarkReference].compactMap({ $0 })
-            where preferences[pair.lift] != .excluded {
-            let prior = recentLifts(for: pair.lift, at: date).first
-            guard let reference = prior?.top ?? strengthProfile?.references[pair.lift],
-                  let trial = lift.trialWeight(in: gym.unit) else { continue }
-            let weight = reference.unit.convert(reference.load, to: gym.unit)
+        func repScale(from refReps: Int, to targetReps: Int) -> Double {
+            let srcFactor = refReps <= 1 ? 1.0 : 1.0 + Double(min(refReps, 12)) / 30.0
+            let dstFactor = targetReps <= 1 ? 1.0 : 1.0 + Double(targetReps) / 30.0
+            return min(1.12, srcFactor / dstFactor)
+        }
+        func referenceEvidence(for source: Exercise) -> (reference: StrengthReference, reduce: Bool)? {
+            guard preferences[source] != .excluded else { return nil }
+            let prior = recentLifts(for: source, at: date).first
+            guard let reference = prior?.top ?? strengthProfile?.references[source] else { return nil }
             let reduce = prior.map { $0.hard || $0.missed || date.timeIntervalSince($0.date) > returnInterval } ?? false
-            // Translate a familiar set to the target rep count without projecting
-            // loads upward from high-rep sets. Cap transfers before rounding down.
-            let adjusted = weight * min(1, Double(30 + reference.reps) / Double(30 + targetReps))
-            let estimate = adjusted * pair.scale * (reduce ? 0.9 : 1)
-            return propose(min(estimate, 3 * trial), from: .related(pair.lift, reference))
+            return (reference, reduce)
+        }
+        func applyCeiling(_ estimate: Double, for lift: Exercise) -> Double {
+            if let ceiling = lift.benchmarkFormula?.ceiling {
+                return min(estimate, gym.unit == .lb ? ceiling.lb : ceiling.kg)
+            }
+            return estimate
+        }
+        if let alt = lift.alternativeReference, let ev = referenceEvidence(for: alt.lift) {
+            let weight = ev.reference.unit.convert(ev.reference.load, to: gym.unit)
+            let estimate = applyCeiling(
+                weight * repScale(from: ev.reference.reps, to: targetReps) * alt.scale * (ev.reduce ? 0.9 : 1),
+                for: lift
+            )
+            return propose(estimate, from: .related(alt.lift, ev.reference))
+        }
+        if let formula = lift.benchmarkFormula {
+            let matched: [(factor: Exercise.BenchmarkFormula.Factor, ev: (reference: StrengthReference, reduce: Bool))] =
+                formula.primary.compactMap { factor in
+                    guard let ev = referenceEvidence(for: factor.lift) else { return nil }
+                    return (factor, ev)
+                }
+            if !matched.isEmpty {
+                var weightedSum = 0.0
+                var totalWeight = 0.0
+                for entry in matched {
+                    let weight = entry.ev.reference.unit.convert(entry.ev.reference.load, to: gym.unit)
+                    let term = weight
+                        * repScale(from: entry.ev.reference.reps, to: targetReps)
+                        * entry.factor.scale
+                        * (entry.ev.reduce ? 0.9 : 1)
+                        * formula.safety
+                    weightedSum += term * entry.factor.weight
+                    totalWeight += entry.factor.weight
+                }
+                let blended = totalWeight > 0 ? weightedSum / totalWeight : weightedSum
+                let estimate = applyCeiling(blended, for: lift)
+                return propose(estimate, from: .related(matched[0].factor.lift, matched[0].ev.reference))
+            }
+            for fallback in formula.fallbacks {
+                if let ev = referenceEvidence(for: fallback.lift) {
+                    let weight = ev.reference.unit.convert(ev.reference.load, to: gym.unit)
+                    let raw = weight
+                        * repScale(from: ev.reference.reps, to: targetReps)
+                        * fallback.scale
+                        * (ev.reduce ? 0.9 : 1)
+                        * formula.safety
+                    let estimate = applyCeiling(raw, for: lift)
+                    return propose(estimate, from: .related(fallback.lift, ev.reference))
+                }
+            }
         }
         let profile = strengthProfile ?? StrengthProfile()
         guard let trial = profile.firstTrial(for: lift, unit: gym.unit) else { return nil }

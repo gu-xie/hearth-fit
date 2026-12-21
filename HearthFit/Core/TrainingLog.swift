@@ -151,6 +151,10 @@ struct TrainingLog: Codable, Equatable {
         try active?.record(position, load: load, reps: reps, effort: effort, at: date)
     }
 
+    mutating func adjustRest(by deltaSeconds: Int, at date: Date = .now) {
+        active?.adjustRest(by: deltaSeconds, at: date)
+    }
+
     mutating func skipRest() { active?.skipRest() }
 
     mutating func undo() throws {
@@ -195,6 +199,15 @@ struct TrainingLog: Codable, Equatable {
 
     func week(at date: Date, calendar: Calendar = .current) -> [TrainingGroup: Int] {
         TrainingWeek(log: self, at: date, calendar: calendar).totals
+    }
+
+    /// Returns a read-only snapshot with an isolated history and no active session
+    /// for chronological recap and progression checks.
+    func isolating(history snapshot: [TrainingSession]) -> TrainingLog {
+        var copy = self
+        copy.history = snapshot
+        copy.active = nil
+        return copy
     }
 
     func activeRecoveryOverride(for muscle: Muscle, at date: Date) -> ManualRecoveryOverride? {
@@ -321,6 +334,12 @@ extension TrainingSession {
             guard Self.isSaneDate(restUntil),
                   restUntil.timeIntervalSince(startedAt) >= -60,
                   restUntil.timeIntervalSince(startedAt) <= 86_400 * 30
+            else { return false }
+        }
+        if let restStartedAt {
+            guard Self.isSaneDate(restStartedAt),
+                  let restUntil,
+                  restStartedAt <= restUntil
             else { return false }
         }
         for lift in plan.lifts {

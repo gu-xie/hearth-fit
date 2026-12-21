@@ -214,10 +214,10 @@ struct Gym: Codable, Equatable, Identifiable {
     var addedWeightMaximum: Double { unit == .lb ? 200 : 100 }
 
     func allowsAddedWeight(_ load: Double) -> Bool {
-        guard load.isFinite, load >= 0, load <= addedWeightMaximum + 1e-7 else { return false }
         if load == 0 { return true }
-        let steps = (load / addedWeightStep).rounded()
-        return abs(steps * addedWeightStep - load) < 1e-7
+        guard load.isFinite, load >= addedWeightStep - 1e-7, load <= addedWeightMaximum + 1e-7 else { return false }
+        let steps = load / addedWeightStep
+        return abs(steps - steps.rounded()) < 1e-6
     }
 
     func allowsLoad(_ load: Double, for lift: Exercise) -> Bool {

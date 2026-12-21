@@ -72,7 +72,7 @@ final class MovementPreviewTests: XCTestCase {
         verifyRoutine(
             in: launch(),
             order: [
-                "Bench press", "Dumbbell row", "Goblet squat", "Dumbbell shoulder press", "Dumbbell curl",
+                "Bench press", "Dumbbell row", "Goblet squat", "Dumbbell shoulder press", "Plank up-down",
             ])
     }
 
@@ -80,7 +80,7 @@ final class MovementPreviewTests: XCTestCase {
         verifyRoutine(
             in: launch(gym: "Bodyweight"),
             order: [
-                "Push-up", "Prone pull-down", "Bodyweight squat", "Pike push-up", "Self-resisted curl", "Glute bridge",
+                "Push-up", "Prone pull-down", "Bodyweight squat", "Pike push-up", "Self-resisted curl", "Plank up-down",
             ])
     }
 
@@ -279,7 +279,7 @@ final class MovementPreviewTests: XCTestCase {
         let app = launch()
         tap(app, "previewRoutine")
         tap(app, "playPreview")
-        tap(app, "demo.curl")
+        tap(app, "demo.dumbbellRow")
         tap(app, "repeatPreview")
         tap(app, "speedToggle")
         let seek = app.otherElements["previewSeek"]
@@ -287,9 +287,9 @@ final class MovementPreviewTests: XCTestCase {
         XCTAssertTrue((seek.value as? String)?.hasPrefix("Lower,") == true)
         tap(app, "playPreview")
         let rewound = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value BEGINSWITH 'Curl,'"), object: seek)
+            predicate: NSPredicate(format: "value BEGINSWITH 'Pull,'"), object: seek)
         XCTAssertEqual(XCTWaiter.wait(for: [rewound], timeout: 6), .completed)
-        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Dumbbell curl")
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Dumbbell row")
         XCTAssertEqual(app.buttons["speedToggle"].value as? String, "Half speed")
         XCTAssertEqual(app.buttons["playPreview"].label, "Pause")
         tap(app, "closePreview")
@@ -303,10 +303,10 @@ final class MovementPreviewTests: XCTestCase {
         tap(app, "playPreview")
         XCTAssertTrue(app.staticTexts["45 min · 8 lifts · 24 work sets"].exists)
         tap(app, "previousPreview")
-        let last = app.buttons["demo.pullUp"]
+        let last = app.buttons["demo.plankUpDown"]
         XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertTrue(last.isSelected)
-        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Pull-up")
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Plank up-down")
         XCTAssertEqual(app.buttons["playPreview"].label, "Play")
         photo("LastOfEight")
         tap(app, "nextPreview")

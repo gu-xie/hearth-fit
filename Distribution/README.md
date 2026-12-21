@@ -53,8 +53,8 @@ Wait for processing in App Store Connect. Verify the build number assigned by Xc
 
 Before adding an SDK, analytics, networking or new storage APIs, review the [privacy manifest](../HearthFit/PrivacyInfo.xcprivacy) and [encryption declaration](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption). The app uses iOS file protection. Private reviews of imported workouts stay out of exports and device backups.
 
-## Internal device checks for 0.1.0 (6)
+## Internal device checks for 0.1.0 (7)
 
-Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone. Check an upgrade with local history and a fresh setup. **Replay setup** preserves existing sessions. Verify the preferred name, training experience, optional Health check, both dip demos and the next day after a Journal classification. Verify that prior Health write preferences and pending saves produce no write prompt or new Health entries.
+Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone. Check an upgrade with local history (including legacy bodyweight/core logs and saved routines) and a fresh setup. Verify inline Weight & Reps rolling wheels, in-session and next-workout carry-forward, 2-rep exercise demo auto-pause, the docked Resting card (`-15s` / `+15s` / `Skip`) and Lock Screen / Dynamic Island Live Activity (with zero PII on the Lock Screen), Bench/Squat/Deadlift starting-weight scaling, high-rep bodyweight Core finishers at the end of sessions, and the Post-Session Progress recap on completion and in Journal. Verify **Replay setup** preserves existing sessions and that prior Health write preferences produce no write prompt or new Health entries.
 
 On a device where you choose to share workouts, check basic read access before enabling optional metrics. Compare one session recorded in Fitness and logged in Hearth Fit. A clear match shows the shared details alongside your sets and counts once. Also try import off, recovery off and declined access. [Apple Health](../docs/APPLE_HEALTH.md) describes the matching and privacy rules.

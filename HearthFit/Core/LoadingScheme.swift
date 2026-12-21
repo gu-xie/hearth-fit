@@ -63,7 +63,8 @@ extension Exercise {
     }
 
     func defaultScheme(for goal: TrainingGoal) -> LoadingScheme {
-        switch (goal, tier) {
+        if isCore { return goal == .hypertrophy ? .doubleProgression : .straight }
+        return switch (goal, tier) {
         case (.balanced, .heavyCompound): .rampPyramid
         case (.balanced, .secondaryCompound), (.balanced, .isolation): .straight
         case (.strength, .heavyCompound): .rampPyramid
@@ -103,7 +104,8 @@ enum LoadingScheme: String, Codable, CaseIterable, Identifiable {
 
 enum LoadingSchemeBuilder {
     static func repRange(for exercise: Exercise) -> ClosedRange<Int> {
-        switch exercise.tier {
+        if exercise.isCore { return 15...25 }
+        return switch exercise.tier {
         case .heavyCompound: 5...8
         case .secondaryCompound: 8...12
         case .isolation: 10...15
@@ -111,7 +113,8 @@ enum LoadingSchemeBuilder {
     }
 
     static func straightReps(for exercise: Exercise, goal: TrainingGoal = .balanced) -> Int {
-        switch (goal, exercise.tier) {
+        if exercise.isCore { return goal == .strength ? 15 : 20 }
+        return switch (goal, exercise.tier) {
         case (.balanced, .heavyCompound): 5
         case (.balanced, .secondaryCompound), (.balanced, .isolation): 10
         case (.strength, .heavyCompound): 5
@@ -129,13 +132,15 @@ enum LoadingSchemeBuilder {
         goal: TrainingGoal,
         light: Bool
     ) -> Int {
-        if light { return 6 }
+        if light { return exercise.isCore ? 12 : 6 }
         switch scheme {
         case .straight:
             return straightReps(for: exercise, goal: goal)
         case .rampPyramid:
+            if exercise.isCore { return 15 }
             return exercise.tier == .heavyCompound ? 3 : 6
         case .topSetBackOff:
+            if exercise.isCore { return 15 }
             switch exercise.tier {
             case .heavyCompound: return 5
             case .secondaryCompound: return 6
@@ -153,12 +158,14 @@ enum LoadingSchemeBuilder {
         scheme: LoadingScheme,
         light: Bool,
         history: [TrainingSession],
+        before: Date? = nil,
         unit: WeightUnit? = nil,
         goal: TrainingGoal = .balanced
     ) -> [SetTarget] {
         if light {
             let load = range.map { $0.load(at: $0.index(atOrBelow: topLoad)) } ?? topLoad
-            return Array(repeating: SetTarget(load: load, reps: 6, isWarmup: false), count: 2)
+            let reps = exercise.isCore ? 12 : 6
+            return Array(repeating: SetTarget(load: load, reps: reps, isWarmup: false), count: 2)
         }
 
         guard let range else {
@@ -185,14 +192,14 @@ enum LoadingSchemeBuilder {
                 if exercise.allowsAddedWeight, targetLoad > 0 {
                     let mid = max(0, targetLoad - step)
                     let low = max(0, targetLoad - step * 2)
-                    return zip([low, mid, targetLoad], [10, 8, 6]).map {
+                    return zip([low, mid, targetLoad], exercise.isCore ? [22, 18, 15] : [10, 8, 6]).map {
                         SetTarget(load: $0, reps: $1, isWarmup: false)
                     }
                 }
-                return [12, 10, 8].map { SetTarget(load: targetLoad, reps: $0, isWarmup: false) }
+                return (exercise.isCore ? [22, 18, 15] : [12, 10, 8]).map { SetTarget(load: targetLoad, reps: $0, isWarmup: false) }
             case .topSetBackOff:
-                let topReps = exercise.tier == .isolation ? 8 : 6
-                let backOffReps = topReps + 2
+                let topReps = exercise.isCore ? 15 : (exercise.tier == .isolation ? 8 : 6)
+                let backOffReps = exercise.isCore ? 20 : topReps + 2
                 if exercise.allowsAddedWeight, targetLoad > 0 {
                     let rawBackOff = ((targetLoad * 0.85 + 1e-7) / step).rounded(.down) * step
                     let backOff = min(max(0, targetLoad - step), rawBackOff)
@@ -206,7 +213,7 @@ enum LoadingSchemeBuilder {
                     SetTarget(load: targetLoad, reps: $0, isWarmup: false)
                 }
             case .straight:
-                let reps = straightReps(for: exercise, goal: goal)
+                let reps = carriedStraightReps(for: exercise, history: history, before: before) ?? straightReps(for: exercise, goal: goal)
                 return Array(repeating: SetTarget(load: targetLoad, reps: reps, isWarmup: false), count: 3)
             }
         }
@@ -216,7 +223,7 @@ enum LoadingSchemeBuilder {
 
         switch scheme {
         case .straight:
-            let reps = straightReps(for: exercise, goal: goal)
+            let reps = carriedStraightReps(for: exercise, history: history, before: before) ?? straightReps(for: exercise, goal: goal)
             return Array(repeating: SetTarget(load: top, reps: reps, isWarmup: false), count: 3)
 
         case .rampPyramid:
@@ -299,6 +306,62 @@ enum LoadingSchemeBuilder {
         return sets
     }
 
+    static func carriedStraightReps(
+        for exercise: Exercise,
+        history: [TrainingSession],
+        before date: Date? = nil
+    ) -> Int? {
+        var streakReps: Int?
+        for session in history where session.plan.split != .light {
+            let logged = session.completed.filter { $0.exercise == exercise && !$0.actual.isWarmup }
+            guard !logged.isEmpty,
+                  let lift = session.plan.lifts.first(where: { $0.exercise == exercise }) else { continue }
+            guard let heaviestIndex = logged.indices.max(by: {
+                let lhs = logged[$0].actual, rhs = logged[$1].actual
+                return lhs.load == rhs.load ? lhs.reps < rhs.reps : lhs.load < rhs.load
+            }) else { continue }
+            let heaviest = logged[heaviestIndex]
+            if let date, heaviest.loggedAt > date { continue }
+            if exercise.isCore && heaviest.actual.load > 1e-7 {
+                // Legacy weighted Core sets must not override new high-rep bodyweight Core prescriptions.
+                return nil
+            }
+            let prevTargets = lift.sets.filter { !$0.isWarmup }
+            guard let firstTarget = prevTargets.first,
+                  prevTargets.allSatisfy({ $0.reps == firstTarget.reps }) else { return nil }
+            let prescribed = prevTargets.indices.contains(heaviestIndex) ? prevTargets[heaviestIndex] : firstTarget
+            let actual = heaviest.actual
+            let wasMissedAtSameOrLowerLoad = actual.reps < prescribed.reps && actual.load <= prescribed.load + 1e-7
+            if let target = streakReps {
+                if actual.reps == target {
+                    if actual.reps != prescribed.reps && !wasMissedAtSameOrLowerLoad {
+                        return target
+                    }
+                    if prescribed.reps == target {
+                        continue
+                    } else {
+                        return nil
+                    }
+                } else if wasMissedAtSameOrLowerLoad && prescribed.reps == target {
+                    continue
+                } else {
+                    return nil
+                }
+            } else {
+                if wasMissedAtSameOrLowerLoad {
+                    streakReps = prescribed.reps
+                    continue
+                }
+                if actual.reps != prescribed.reps {
+                    return actual.reps
+                } else {
+                    streakReps = actual.reps
+                }
+            }
+        }
+        return nil
+    }
+
     private static func nextDoubleProgressionReps(
         for exercise: Exercise,
         topLoad: Double,
@@ -318,11 +381,20 @@ enum LoadingSchemeBuilder {
             guard allMatchLoad else { return repRange.lowerBound }
             let prevTargets = lift.sets.filter { !$0.isWarmup }
             let prevTargetReps = prevTargets.first?.reps ?? repRange.lowerBound
-            let clamped = min(max(prevTargetReps, repRange.lowerBound), repRange.upperBound)
-            if logged.count >= prevTargets.count && logged.allSatisfy({ $0.actual.reps >= prevTargetReps }) {
-                return min(repRange.upperBound, clamped + 1)
+            let achievedFloor = logged.map(\.actual.reps).min() ?? prevTargetReps
+            let raisedLoad = !prevTargets.isEmpty && zip(logged, prevTargets).allSatisfy { $0.actual.load > $1.load + 1e-7 }
+            if raisedLoad {
+                let clampedAchieved = min(max(achievedFloor, repRange.lowerBound), repRange.upperBound)
+                if logged.count >= prevTargets.count && achievedFloor >= repRange.lowerBound {
+                    return min(repRange.upperBound, clampedAchieved + 1)
+                }
+                return clampedAchieved
             }
-            return clamped
+            let effectiveBase = min(max(max(prevTargetReps, achievedFloor), repRange.lowerBound), repRange.upperBound)
+            if logged.count >= prevTargets.count && logged.allSatisfy({ $0.actual.reps >= prevTargetReps }) {
+                return min(repRange.upperBound, effectiveBase + 1)
+            }
+            return effectiveBase
         }
         return repRange.lowerBound
     }

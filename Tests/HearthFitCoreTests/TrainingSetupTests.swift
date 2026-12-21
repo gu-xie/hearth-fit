@@ -72,6 +72,13 @@ private let familiarSets: [Exercise: StrengthReference] = [
     #expect(log.suggestion(for: .floorPress, in: single) == nil)
     #expect(log.suggestion(for: .gobletSquat, in: single)?.load == 37)
     try log.setPreference(.excluded, for: .backSquat, note: nil)
+    if case .related(.deadlift, _)? = log.suggestion(for: .gobletSquat, in: single)?.basis {
+        // Expected fallback to deadlift when back squat is excluded.
+    } else {
+        Issue.record("Expected .related(.deadlift, ...), got \(String(describing: log.suggestion(for: .gobletSquat, in: single)?.basis))")
+    }
+    try log.setPreference(.excluded, for: .deadlift, note: nil)
+    try log.setPreference(.excluded, for: .benchPress, note: nil)
     #expect(log.suggestion(for: .gobletSquat, in: single)?.basis == .profile)
     log.strengthProfile?.age = .under18
     #expect(log.suggestion(for: .latPulldown, in: gym) == nil)

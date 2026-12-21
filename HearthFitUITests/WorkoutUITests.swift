@@ -107,13 +107,16 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["history.0"])
         tap(app.buttons["useAgain"])
         tap(app.buttons["start"])
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 11")
+        tap(app.buttons["decrease.reps"])
         XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 10")
         capture("Match")
+        XCTAssertTrue(app.buttons["matchPrevious"].waitForExistence(timeout: 3))
         tap(app.buttons["matchPrevious"])
         XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 11")
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 3 sets")
         tap(app.buttons["logSet"])
-        XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 10")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 11")
         XCTAssertFalse(app.buttons["matchPrevious"].exists)
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
@@ -152,7 +155,6 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["20 min"])
         tap(app.buttons["start"])
         weight("185", for: "benchPress", in: app)
-        weight("25", for: "shoulderPress", in: app)
         let apply = app.buttons["reviewWeights"]
         XCTAssertTrue(apply.wait(for: \.isEnabled, toEqual: true, timeout: 6))
         XCTAssertTrue(apply.wait(for: \.isHittable, toEqual: true, timeout: 6))
@@ -168,7 +170,12 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["increase.weight"])
         XCTAssertEqual(app.staticTexts["barChange"].label, "Add 2.5 lb per side")
         tap(app.buttons["decrease.weight"])
-        tap(app.buttons["plate.4"])
+        let plate = app.buttons["plate.4"]
+        XCTAssertTrue(plate.waitForExistence(timeout: 6))
+        if plate.frame.midY >= app.buttons["logSet"].frame.minY - 8 {
+            app.swipeUp()
+        }
+        tap(plate)
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 10 sets")
         let steps = ["70 lb × 6", "105 lb × 4", "140 lb × 2", "175 lb × 5"]
         for (index, value) in steps.enumerated() {
@@ -218,7 +225,7 @@ final class WorkoutUITests: XCTestCase {
         XCTAssertEqual(app.buttons["logSet"].value as? String, "185 lb × 3")
         capture("TopSet")
         tap(app.buttons["logSet"])
-        XCTAssertEqual(app.buttons["logSet"].value as? String, "25 lb × 10")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "20 reps")
         XCTAssertFalse(app.staticTexts["barChange"].exists)
     }
 

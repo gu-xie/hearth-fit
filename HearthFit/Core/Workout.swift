@@ -34,11 +34,12 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         light: Bool,
         scheme: LoadingScheme? = nil,
         history: [TrainingSession] = [],
+        before: Date? = nil,
         goal: TrainingGoal = .balanced
     ) throws -> Self {
         guard gym.supports(exercise), !light || !exercise.heavy else { throw TrainingError.unsupported }
         let range = gym.range(for: exercise)
-        let load = topLoad ?? 0
+        let load = (exercise.isCore && topLoad == nil) ? 0 : (topLoad ?? 0)
         guard gym.allowsLoad(load, for: exercise) else { throw TrainingError.invalidLoad }
         let effectiveScheme = scheme ?? exercise.defaultScheme(for: goal)
         let working = LoadingSchemeBuilder.workingSets(
@@ -48,6 +49,7 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             scheme: effectiveScheme,
             light: light,
             history: history,
+            before: before,
             unit: gym.unit,
             goal: goal
         )
@@ -334,10 +336,14 @@ struct LoggedSet: Codable, Equatable {
 }
 
 struct TrainingSession: Codable, Equatable, Identifiable {
+    static let restAdjustmentStep = 15
+    static let maximumRestDuration: TimeInterval = 15 * 60
+
     let id: UUID
     private(set) var plan: WorkoutPlan
     let startedAt: Date
     private(set) var completed: [LoggedSet] = []
+    private(set) var restStartedAt: Date?
     private(set) var restUntil: Date?
     private(set) var finishedAt: Date?
     var review: WorkoutReview?
@@ -366,6 +372,53 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         return first
     }
 
+    func effectiveTarget(lift liftIndex: Int, set setIndex: Int) -> SetTarget {
+        guard plan.lifts.indices.contains(liftIndex),
+              plan.lifts[liftIndex].sets.indices.contains(setIndex)
+        else { return SetTarget(load: 0, reps: 1) }
+        let lift = plan.lifts[liftIndex]
+        let planned = lift.sets[setIndex]
+        if planned.isWarmup { return planned }
+        let completedForLift = completed.filter { $0.exercise == lift.exercise }
+        guard let prevIndex = (0..<min(setIndex, completedForLift.count))
+            .reversed()
+            .first(where: { !lift.sets[$0].isWarmup && !completedForLift[$0].actual.isWarmup })
+        else {
+            return planned
+        }
+        let prevPrescribed = lift.sets[prevIndex]
+        let prevActual = completedForLift[prevIndex].actual
+
+        let load: Double
+        if abs(prevActual.load - prevPrescribed.load) < 1e-7 {
+            load = planned.load
+        } else if abs(planned.load - prevPrescribed.load) < 1e-7 {
+            load = prevActual.load
+        } else if let range = plan.gym.range(for: lift.exercise) {
+            let deltaSteps = range.index(atOrBelow: planned.load) - range.index(atOrBelow: prevPrescribed.load)
+            let shifted = min(range.lastIndex, max(0, range.index(atOrBelow: prevActual.load) + deltaSteps))
+            load = range.load(at: shifted)
+        } else if lift.exercise.allowsAddedWeight {
+            let step = plan.gym.addedWeightStep
+            let delta = planned.load - prevPrescribed.load
+            let raw = min(plan.gym.addedWeightMaximum, max(0, prevActual.load + delta))
+            let snapped = ((raw / step).rounded() * step * 100).rounded() / 100
+            load = min(plan.gym.addedWeightMaximum, max(0, snapped))
+        } else {
+            load = planned.load
+        }
+
+        let reps: Int
+        if prevActual.reps == prevPrescribed.reps {
+            reps = planned.reps
+        } else if planned.reps == prevPrescribed.reps {
+            reps = prevActual.reps
+        } else {
+            reps = min(999, max(1, prevActual.reps + (planned.reps - prevPrescribed.reps)))
+        }
+        return SetTarget(load: load, reps: reps, isWarmup: false)
+    }
+
     var next: SetPosition? {
         guard finishedAt == nil else { return nil }
         let slots = plan.orderedSetSlots()
@@ -377,7 +430,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
             lift: slot.lift,
             set: slot.set,
             exercise: lift.exercise,
-            target: lift.sets[slot.set]
+            target: effectiveTarget(lift: slot.lift, set: slot.set)
         )
     }
 
@@ -406,6 +459,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         }
         plan.lifts.remove(at: index)
         if next == nil {
+            restStartedAt = nil
             restUntil = nil
         }
     }
@@ -477,21 +531,67 @@ struct TrainingSession: Codable, Equatable, Identifiable {
             loggedAt: date
         ))
         let seconds = plan.timing.rest(after: position.set, in: current)
-        restUntil = next == nil ? nil : date.addingTimeInterval(TimeInterval(seconds))
+        if next == nil {
+            restStartedAt = nil
+            restUntil = nil
+        } else {
+            restStartedAt = date
+            restUntil = date.addingTimeInterval(TimeInterval(seconds))
+        }
     }
 
-    mutating func skipRest() { restUntil = nil }
+    mutating func adjustRest(by deltaSeconds: Int, at date: Date = .now) {
+        guard finishedAt == nil, next != nil, let currentUntil = restUntil else { return }
+        if deltaSeconds == 0 { return }
+        if deltaSeconds < 0 && currentUntil <= date {
+            restUntil = nil
+            restStartedAt = nil
+            return
+        }
+        let base = max(date, currentUntil)
+        var proposed = base.addingTimeInterval(TimeInterval(deltaSeconds))
+        if proposed <= date {
+            restUntil = nil
+            restStartedAt = nil
+            return
+        }
+        proposed = min(
+            proposed,
+            min(
+                date.addingTimeInterval(Self.maximumRestDuration),
+                startedAt.addingTimeInterval(86_400 * 30 - 1)
+            )
+        )
+        guard proposed > date else {
+            restUntil = nil
+            restStartedAt = nil
+            return
+        }
+        restUntil = proposed
+        if currentUntil <= date {
+            restStartedAt = date
+        } else {
+            restStartedAt = min(restStartedAt ?? completed.last?.loggedAt ?? date, date)
+        }
+    }
+
+    mutating func skipRest() {
+        restUntil = nil
+        restStartedAt = nil
+    }
 
     mutating func undo() throws {
         guard finishedAt == nil, !completed.isEmpty else { throw TrainingError.staleSet }
         completed.removeLast()
         restUntil = nil
+        restStartedAt = nil
     }
 
     mutating func finish(at date: Date) throws {
         guard finishedAt == nil, !completed.isEmpty else { throw TrainingError.nothingLogged }
         finishedAt = max(date, startedAt)
         restUntil = nil
+        restStartedAt = nil
     }
 }
 

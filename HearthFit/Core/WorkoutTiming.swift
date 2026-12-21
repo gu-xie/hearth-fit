@@ -4,8 +4,10 @@ import Foundation
 /// station and a minute between lifts. There is no rest after the last set.
 struct WorkoutTiming: Equatable {
     static let secondsPerRep = 3
+    static let coreSecondsPerRep = 2
     static let changeover = 60
     static let warmupRest = 60
+    static let coreRest = 45
     static let heavyRest = 150
     static let minimumRest = 60
     static let maximumRest = 90
@@ -41,12 +43,19 @@ struct WorkoutTiming: Equatable {
         let sets = lifts.flatMap(\.sets)
         warmups = sets.filter(\.isWarmup).count
         workSets = sets.count - warmups
-        workSeconds = sets.filter { !$0.isWarmup }.reduce(0) { $0 + $1.reps * Self.secondsPerRep }
-        warmupSeconds = sets.filter(\.isWarmup).reduce(0) { $0 + $1.reps * Self.secondsPerRep }
+        workSeconds = lifts.reduce(0) { total, lift in
+            let perRep = lift.exercise.isCore ? Self.coreSecondsPerRep : Self.secondsPerRep
+            return total + lift.sets.filter { !$0.isWarmup }.reduce(0) { $0 + $1.reps * perRep }
+        }
+        warmupSeconds = lifts.reduce(0) { total, lift in
+            let perRep = lift.exercise.isCore ? Self.coreSecondsPerRep : Self.secondsPerRep
+            return total + lift.sets.filter(\.isWarmup).reduce(0) { $0 + $1.reps * perRep }
+        }
         setupSeconds = lifts.count * Self.changeover
         let heavyBreaks = lifts.filter(\.exercise.heavy).reduce(0) { $0 + max(0, $1.workingSets - 1) }
-        let otherBreaks = lifts.filter { !$0.exercise.heavy }.reduce(0) { $0 + max(0, $1.workingSets - 1) }
-        let fixedRest = warmups * Self.warmupRest + heavyBreaks * Self.heavyRest
+        let coreBreaks = lifts.filter(\.exercise.isCore).reduce(0) { $0 + max(0, $1.workingSets - 1) }
+        let otherBreaks = lifts.filter { !$0.exercise.heavy && !$0.exercise.isCore }.reduce(0) { $0 + max(0, $1.workingSets - 1) }
+        let fixedRest = warmups * Self.warmupRest + heavyBreaks * Self.heavyRest + coreBreaks * Self.coreRest
         let available = minutes * 60 - setupSeconds - warmupSeconds - workSeconds - fixedRest
         // Put spare time into rest in five-second steps. Edited or replayed
         // plans can run over the budget. Surface that instead of cutting rest.
@@ -58,6 +67,7 @@ struct WorkoutTiming: Equatable {
     func rest(after set: Int, in lift: PlannedLift) -> Int {
         if set + 1 == lift.sets.count { return Self.changeover }
         if lift.sets[set].isWarmup { return Self.warmupRest }
+        if lift.exercise.isCore { return Self.coreRest }
         return lift.exercise.heavy ? Self.heavyRest : regularRest
     }
 }

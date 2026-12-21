@@ -30,14 +30,15 @@ extension WorkoutPlan {
 }
 
 struct RoutinePreview: View {
-    let routine: MovementRoutine
+    private let routine: MovementRoutine
+    private let initialPlayback: MovementPlaybackState?
     private let initialTime: Double
     private let initialHalfSpeed: Bool
-    private let initialPlaying: Bool?
     private let firstLift: Exercise
     private let onStart: (() -> Void)?
     private let onClose: ((MovementPlaybackState) -> Void)?
     @State private var player = MovementPlayer()
+    @State private var tracker = MovementPlaybackTracker()
     @State private var index: Int
     @State private var alternate: Bool
     @State private var path = true
@@ -65,9 +66,9 @@ struct RoutinePreview: View {
         let opening = firstLift.flatMap { first in routine.items.firstIndex { $0.id == first } }
         let initialIndex = routine.focusOne ? routine.startIndex : (opening ?? routine.startIndex)
         let matching = initialPlayback?.exercise == routine.items[initialIndex].id ? initialPlayback : nil
+        self.initialPlayback = matching
         initialTime = matching?.seconds ?? 0
         initialHalfSpeed = matching?.halfSpeed ?? false
-        initialPlaying = matching?.playing
         _index = State(initialValue: initialIndex)
         _alternate = State(initialValue: matching?.angle == 1)
         _replay = State(initialValue: routine.focusOne)
@@ -117,15 +118,40 @@ struct RoutinePreview: View {
         }
         .pageSurface()
         .onAppear {
+            if let initialPlayback {
+                tracker.restore(from: initialPlayback)
+                if initialPlayback.autoPaused {
+                    player.setPlaying(false)
+                } else {
+                    player.setPlaying(initialPlayback.playing ?? !reduced)
+                }
+            } else {
+                tracker.restart()
+                player.setPlaying(!reduced)
+            }
             player.setActive(phase == .active)
             player.setHalfSpeed(initialHalfSpeed)
-            player.setPlaying(initialPlaying ?? !reduced)
             player.load(guide, angle: angle, at: initialTime)
         }
         .onChange(of: phase) { player.setActive(phase == .active) }
-        .onChange(of: reduced) { if reduced { player.setPlaying(false) } }
+        .onChange(of: reduced) {
+            if reduced {
+                tracker.userSetPlaying(false)
+                player.setPlaying(false)
+            }
+        }
         .onMovementEnd(player) {
-            if replay { player.seek(0) } else { select(index + 1) }
+            if replay {
+                if tracker.handleClipEnded() {
+                    player.seek(0)
+                } else {
+                    player.setPlaying(false)
+                    player.seek(0)
+                }
+            } else {
+                tracker.resetForNewExercise()
+                select(index + 1)
+            }
         }
         .onDisappear {
             reportClose()
@@ -450,6 +476,7 @@ struct RoutinePreview: View {
                 Spacer(minLength: 0)
                 Button {
                     replay.toggle()
+                    tracker.restart()
                     status = replay ? "Repeat this lift" : "Play all lifts"
                 } label: {
                     Image(systemName: "repeat.1").foregroundStyle(replay ? Brand.accent : Brand.secondary)
@@ -460,6 +487,7 @@ struct RoutinePreview: View {
                 .accessibilityIdentifier("repeatPreview")
             } else {
                 Button {
+                    tracker.restart()
                     player.seek(0)
                 } label: {
                     Image(systemName: "backward.end.fill").frame(width: 44, height: 44).contentShape(Rectangle())
@@ -546,23 +574,29 @@ struct RoutinePreview: View {
     private func reportClose() {
         guard !reportedClose else { return }
         reportedClose = true
-        let state = MovementPlaybackState(
+        let state = tracker.playbackState(
             exercise: item.id,
             seconds: player.seconds,
             angle: angle,
             halfSpeed: player.halfSpeed,
-            playing: player.failed ? nil : player.playing
+            playerPlaying: player.playing,
+            playerFailed: player.failed
         )
         onClose?(state)
     }
 
     private func togglePlayback() {
         if player.failed { player.load(guide, angle: angle) }
-        if !player.failed { player.setPlaying(!player.playing) }
+        if !player.failed {
+            let next = !player.playing
+            tracker.userSetPlaying(next)
+            player.setPlaying(next)
+        }
     }
 
     private func select(_ destination: Int) {
         status = nil
+        tracker.resetForNewExercise()
         index = (destination + items.count) % items.count
         player.load(guide, angle: angle)
     }

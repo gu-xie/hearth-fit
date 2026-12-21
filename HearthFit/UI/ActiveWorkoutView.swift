@@ -20,7 +20,7 @@ struct ActiveWorkoutView: View {
 
     private func target(_ position: SetPosition) -> SetTarget {
         if let adjustment, adjustment.position == position { return adjustment.set }
-        return session.plan.lifts[position.lift].sets[position.set]
+        return position.target
     }
 
     var body: some View {
@@ -56,7 +56,7 @@ struct ActiveWorkoutView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
                                     .accessibilityAddTraits(.isHeader)
-                                Text(lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
+                                Text(lift.exercise.isCore ? "Bodyweight · Core" : lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
                                     .font(.footnote).foregroundStyle(Brand.secondary)
                             }
                             Spacer(minLength: 0)
@@ -115,38 +115,49 @@ struct ActiveWorkoutView: View {
                 completion
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ActionBar {
-                if let until = session.restUntil {
-                    RestTimer(until: until) { store.save { $0.skipRest() } }
-                } else if let position = session.next {
-                    let lift = session.plan.lifts[position.lift]
-                    let next = target(position)
-                    Text(next.description(for: lift.exercise, unit: session.plan.gym.unit))
-                        .monospacedDigit()
-                        .accessibilityIdentifier("currentTarget")
-                } else {
-                    Text(session.plan.gym.name).font(.footnote)
+            VStack(spacing: 0) {
+                if session.next != nil, let until = session.restUntil {
+                    RestingCard(
+                        startedAt: session.restStartedAt ?? session.completed.last?.loggedAt,
+                        until: until,
+                        adjust: { delta in store.adjustRest(by: delta) },
+                        skip: { store.skipRest() },
+                        onExpire: { store.syncRestActivity() }
+                    )
                 }
-            } action: {
-                if let position = session.next {
-                    let lift = session.plan.lifts[position.lift]
-                    let set = target(position)
-                    Button {
-                        store.save { try $0.record(position, load: set.load, reps: set.reps) }
-                    } label: {
-                        Label("Log set", systemImage: "checkmark")
-                            .frame(minWidth: 100)
+                ActionBar {
+                    if let position = session.next {
+                        let lift = session.plan.lifts[position.lift]
+                        let next = target(position)
+                        let prefix = session.restUntil != nil ? "Next · " : ""
+                        Text(prefix + next.description(for: lift.exercise, unit: session.plan.gym.unit))
+                            .monospacedDigit()
+                            .accessibilityIdentifier("currentTarget")
+                    } else {
+                        Text(session.plan.gym.name).font(.footnote)
                     }
-                    .accessibilityValue(set.description(for: lift.exercise, unit: session.plan.gym.unit))
-                    .accessibilityIdentifier("logSet")
-                } else {
-                    Button("Finish workout") { store.end() }
-                        .accessibilityIdentifier("finish")
+                } action: {
+                    if let position = session.next {
+                        let lift = session.plan.lifts[position.lift]
+                        let set = target(position)
+                        Button {
+                            store.save { try $0.record(position, load: set.load, reps: set.reps) }
+                        } label: {
+                            Label("Log set", systemImage: "checkmark")
+                                .frame(minWidth: 100)
+                        }
+                        .accessibilityValue(set.description(for: lift.exercise, unit: session.plan.gym.unit))
+                        .accessibilityIdentifier("logSet")
+                    } else {
+                        Button("Finish workout") { store.end() }
+                            .accessibilityIdentifier("finish")
+                    }
                 }
             }
+            .background { Brand.canvas.ignoresSafeArea(edges: .bottom) }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
         .fullScreenCover(item: $preview) { routine in
             RoutinePreview(routine: routine, initialPlayback: previewPlayback, onClose: { state in
                 previewPlayback = nil
@@ -186,6 +197,7 @@ struct ActiveWorkoutView: View {
             let count = session.plan.lifts.count
             Text("\(session.workingSets.count) working sets · \(count) \(count == 1 ? "exercise" : "exercises")")
                 .font(.subheadline).foregroundStyle(Brand.secondary)
+            SessionRecapCard(recap: store.recap(for: session))
             if session.plan.isReplay != true, session.plan.split.method == store.log.method,
                store.log.method.days.count > 1 {
                 Label("Up next · \(store.log.method.after(session.plan.split).shortTitle)", systemImage: "arrow.right")
@@ -295,7 +307,7 @@ struct ActiveWorkoutView: View {
         let completedForLift = loggedSets(for: lift)
         return lift.sets.indices.map { i in
             if i < completedForLift.count { return completedForLift[i].actual }
-            return i == position.set ? target(position) : lift.sets[i]
+            return i == position.set ? target(position) : session.effectiveTarget(lift: position.lift, set: i)
         }
     }
 
@@ -345,9 +357,10 @@ struct ActiveWorkoutView: View {
                     EditSetView(session: session, position: position, target: set)
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { steppers(lift, set, position) }
+            if type.isAccessibilitySize {
                 VStack(spacing: 8) { steppers(lift, set, position) }
+            } else {
+                HStack(spacing: 10) { steppers(lift, set, position) }
             }
         }.padding(.bottom, 6)
     }
@@ -357,60 +370,118 @@ struct ActiveWorkoutView: View {
         let gym = session.plan.gym
         if let range = gym.range(for: lift.exercise) {
             let index = range.index(atOrBelow: set.load)
-            QuickAdjustment(label: "weight", amount: set.load.loadLabel, unit: gym.unit.rawValue,
-                            canLower: index > 0, canRaise: index < range.lastIndex) { delta in
-                var updated = set
-                updated.load = range.load(at: index + delta)
-                adjustment = Adjustment(position: position, set: updated)
+            let options = range.lastIndex <= 200
+                ? Array(0...range.lastIndex)
+                : Array(max(0, index - 100)...min(range.lastIndex, index + 100))
+            let binding = Binding<Int>(
+                get: { index },
+                set: { nextIndex in
+                    let clamped = min(range.lastIndex, max(0, nextIndex))
+                    var updated = set
+                    updated.load = range.load(at: clamped)
+                    adjustment = Adjustment(position: position, set: updated)
+                }
+            )
+            WheelAdjustment(
+                label: "weight",
+                header: "WEIGHT · \(gym.unit.rawValue)",
+                options: options,
+                selection: binding,
+                rowLabel: { range.load(at: $0).loadLabel },
+                canLower: index > 0,
+                canRaise: index < range.lastIndex
+            ) { delta in
+                binding.wrappedValue = index + delta
             }
-        } else if lift.exercise.allowsAddedWeight {
+        } else if lift.exercise.offersAddedWeight || set.load > 1e-7 {
             let step = gym.addedWeightStep
-            let display = lift.exercise.loadDisplay(set.load, unit: gym.unit)
-            QuickAdjustment(label: "weight",
-                            amount: set.load == 0 ? "BW" : "+\(set.load.loadLabel)",
-                            unit: set.load == 0 ? "bodyweight" : "\(gym.unit.rawValue) added",
-                            canLower: set.load > 1e-7,
-                            canRaise: set.load + step <= gym.addedWeightMaximum + 1e-7,
-                            accessibilityValue: display) { delta in
-                var updated = set
-                let next = ((set.load / step).rounded() + Double(delta)) * step
-                updated.load = min(gym.addedWeightMaximum, max(0, next))
-                adjustment = Adjustment(position: position, set: updated)
+            let maxStep = Int((gym.addedWeightMaximum / step).rounded())
+            let currentStep = min(maxStep, max(0, Int((set.load / step).rounded())))
+            let options = Array(0...maxStep)
+            let binding = Binding<Int>(
+                get: { currentStep },
+                set: { nextStep in
+                    let clamped = min(maxStep, max(0, nextStep))
+                    var updated = set
+                    let raw = (Double(clamped) * step * 100).rounded() / 100
+                    updated.load = min(gym.addedWeightMaximum, max(0, raw))
+                    adjustment = Adjustment(position: position, set: updated)
+                }
+            )
+            WheelAdjustment(
+                label: "weight",
+                header: "ADDED · \(gym.unit.rawValue)",
+                options: options,
+                selection: binding,
+                rowLabel: { i in i == 0 ? "BW" : "+\((Double(i) * step).loadLabel)" },
+                canLower: currentStep > 0,
+                canRaise: currentStep < maxStep
+            ) { delta in
+                binding.wrappedValue = currentStep + delta
             }
         }
-        QuickAdjustment(label: "reps", amount: String(set.reps), unit: set.reps == 1 ? "rep" : "reps",
-                        canLower: set.reps > 1, canRaise: set.reps < 999) { delta in
-            var updated = set
-            updated.reps += delta
-            adjustment = Adjustment(position: position, set: updated)
+        let maxReps = max(100, min(999, set.reps + 50))
+        let repOptions = Array(1...maxReps)
+        let repBinding = Binding<Int>(
+            get: { set.reps },
+            set: { nextReps in
+                var updated = set
+                updated.reps = min(999, max(1, nextReps))
+                adjustment = Adjustment(position: position, set: updated)
+            }
+        )
+        WheelAdjustment(
+            label: "reps",
+            header: "REPS",
+            options: repOptions,
+            selection: repBinding,
+            rowLabel: { String($0) },
+            canLower: set.reps > 1,
+            canRaise: set.reps < 999
+        ) { delta in
+            repBinding.wrappedValue = set.reps + delta
         }
     }
 }
 
-private struct QuickAdjustment: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+private struct WheelAdjustment: View {
     let label: String
-    let amount: String
-    let unit: String
+    let header: String
+    let options: [Int]
+    let selection: Binding<Int>
+    let rowLabel: (Int) -> String
     let canLower: Bool
     let canRaise: Bool
-    var accessibilityValue: String? = nil
     let change: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            control(-1).disabled(!canLower)
-            VStack(spacing: 0) {
-                Text(amount).font(.title2.weight(.semibold).monospacedDigit())
-                    .contentTransition(reduceMotion ? .identity : .numericText(value: amount.number ?? 0))
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.19), value: amount)
-                Text(unit).font(.caption).foregroundStyle(Brand.secondary)
-            }.fixedSize(horizontal: true, vertical: false)
-                .frame(maxWidth: .infinity, minHeight: 58)
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(accessibilityValue ?? "\(amount) \(unit)")
-            control(1).disabled(!canRaise)
+        VStack(alignment: .leading, spacing: 0) {
+            IndexLabel(header)
+                .padding(.top, 6)
+                .padding(.horizontal, 10)
+            HStack(spacing: 0) {
+                control(-1).disabled(!canLower)
+                Picker(label.capitalized, selection: selection) {
+                    ForEach(options, id: \.self) { value in
+                        Text(rowLabel(value))
+                            .font(.title3.weight(.semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .tag(value)
+                    }
+                }
+                .pickerStyle(.wheel)
+                .labelsHidden()
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(height: 72)
+                .clipped()
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("wheel.\(label)")
+                control(1).disabled(!canRaise)
+            }
+            .padding(.bottom, 2)
         }
+        .frame(maxWidth: .infinity)
         .background(Brand.surface, in: Plate(cut: 8))
         .overlay { Plate(cut: 8).stroke(Brand.separator, lineWidth: 0.7) }
     }
@@ -446,34 +517,131 @@ private struct LoadChange: View {
     }
 }
 
-private struct RestTimer: View {
+private struct RestingCard: View {
+    @Environment(\.dynamicTypeSize) private var type
+    let startedAt: Date?
     let until: Date
+    let adjust: (Int) -> Void
     let skip: () -> Void
+    let onExpire: () -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let raw = until.timeIntervalSince(context.date)
-            let remaining = Int(ceil(raw.isFinite ? min(max(0, raw), 86_400) : 0))
-            if remaining > 0 {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        IndexLabel("Rest")
-                        Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
-                            .font(.headline.monospacedDigit()).foregroundStyle(Brand.accent)
-                            .accessibilityIdentifier("restTime")
+            let remainingExact = raw.isFinite ? min(max(0, raw), 86_400) : 0
+            let remaining = Int(ceil(remainingExact))
+            let isExpired = remaining == 0
+            let startDate = startedAt ?? context.date
+            let total = max(1, until.timeIntervalSince(startDate))
+            let progress = isExpired ? 1.0 : max(0, min(1, remainingExact / total))
+            let tint = isExpired ? Brand.success : Brand.accent
+
+            VStack(alignment: .leading, spacing: 6) {
+                if type.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        statusAndTime(remaining: remaining, isExpired: isExpired, tint: tint)
+                        controls(remaining: remaining, isExpired: isExpired)
                     }
-                    Button(action: skip) {
-                        Text("Skip")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                } else {
+                    HStack(alignment: .center, spacing: 8) {
+                        statusAndTime(remaining: remaining, isExpired: isExpired, tint: tint)
+                        Spacer(minLength: 4)
+                        controls(remaining: remaining, isExpired: isExpired)
                     }
-                    .font(.footnote.weight(.medium))
-                    .accessibilityIdentifier("skipRest")
                 }
-            } else {
-                Label("Rest complete", systemImage: "checkmark").font(.footnote)
+                Plate(cut: 2).fill(Brand.separator)
+                    .overlay(alignment: .leading) {
+                        Plate(cut: 2).fill(tint)
+                            .scaleEffect(x: progress, y: 1, anchor: .leading)
+                    }
+                    .frame(height: 4)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Brand.surface, in: Plate(cut: 10))
+            .overlay { Plate(cut: 10).stroke(tint, lineWidth: 1.5) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("restingBanner")
+            .onChange(of: isExpired, initial: true) { _, nowExpired in
+                if nowExpired { onExpire() }
             }
         }
+        .padding(.horizontal, 18)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func statusAndTime(remaining: Int, isExpired: Bool, tint: Color) -> some View {
+        let layout = type.isAccessibilitySize
+            ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+        return layout {
+            HStack(spacing: 5) {
+                Image(systemName: isExpired ? "checkmark.circle.fill" : "timer")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                IndexLabel(isExpired ? "Rest complete" : "Resting", tint: tint)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+            if remaining > 0 {
+                Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
+                    .font(type.isAccessibilitySize ? .title2.bold().monospacedDigit() : .title.bold().monospacedDigit())
+                    .foregroundStyle(Brand.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("restTime")
+            } else {
+                Text("Ready for next set")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.success)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func controls(remaining: Int, isExpired: Bool) -> some View {
+        HStack(spacing: 6) {
+            if remaining > 0 {
+                adjustButton(delta: -TrainingSession.restAdjustmentStep, title: "-15s",
+                             label: "Subtract 15 seconds", id: "decreaseRest")
+            }
+            if remaining > 0 || isExpired {
+                adjustButton(delta: TrainingSession.restAdjustmentStep, title: "+15s",
+                             label: "Add 15 seconds", id: "increaseRest")
+            }
+            if remaining > 0 {
+                Button(action: skip) {
+                    Text("Skip")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Brand.accent)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("skipRest")
+            }
+        }
+    }
+
+    private func adjustButton(delta: Int, title: String, label: String, id: String) -> some View {
+        Button { adjust(delta) } label: {
+            Text(title)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Brand.accent)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Brand.raised, in: Plate(cut: 6))
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(id)
     }
 }
 
@@ -553,7 +721,7 @@ extension SetTarget {
     }
 
     func description(for exercise: Exercise, unit: WeightUnit) -> String {
-        if exercise.allowsAddedWeight {
+        if exercise.offersAddedWeight || (exercise.allowsAddedWeight && load > 1e-7) {
             return "\(exercise.loadDisplay(load, unit: unit)) × \(reps)"
         }
         return description(unit: unit)

@@ -8,6 +8,7 @@ final class WorkoutStore {
     private let file: LocalLog
     private let now: () -> Date
     let health: HealthSync
+    let restActivity: RestActivityCoordinator
     var logURL: URL { file.url }
     private(set) var log = TrainingLog()
     private(set) var loadFailed = false
@@ -32,12 +33,19 @@ final class WorkoutStore {
     init(
         file: LocalLog = .application,
         healthClient: (any WorkoutHealthClient)? = nil,
+        restActivityClient: (any RestActivityClient)? = nil,
         now: @escaping () -> Date = { .now }
     ) {
         self.file = file
         self.now = now
         health = HealthSync(client: healthClient)
+        restActivity = RestActivityCoordinator(client: restActivityClient)
         reload()
+    }
+
+    func syncRestActivity() {
+        guard !loadFailed else { return }
+        restActivity.reconcile(session: log.active, at: now())
     }
 
     func reload() {
@@ -46,6 +54,7 @@ final class WorkoutStore {
             loadFailed = false
             message = nil
             resetDraft()
+            syncRestActivity()
         } catch {
             loadFailed = true
         }
@@ -56,11 +65,22 @@ final class WorkoutStore {
         guard !loadFailed else { return false }
         do {
             try file.commit(&log, update)
+            syncRestActivity()
             return true
         } catch {
             message = error.localizedDescription
             return false
         }
+    }
+
+    @discardableResult
+    func adjustRest(by deltaSeconds: Int) -> Bool {
+        save { $0.adjustRest(by: deltaSeconds, at: now()) }
+    }
+
+    @discardableResult
+    func skipRest() -> Bool {
+        save { $0.skipRest() }
     }
 
     var healthMatches: HealthMatches {
@@ -167,6 +187,10 @@ final class WorkoutStore {
 
     var strengthScores: StrengthScores {
         StrengthAnalytics.scores(from: log.history, unit: log.gym?.unit ?? .lb)
+    }
+
+    func recap(for session: TrainingSession) -> SessionRecap {
+        SessionRecap.build(for: session, in: log, at: now())
     }
 
     @discardableResult
@@ -715,7 +739,7 @@ final class WorkoutStore {
                 plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
             }
             if isReplay { plan.isReplay = true }
-            if save({ try $0.begin(plan) }) {
+            if save({ try $0.begin(plan, at: now()) }) {
                 // Starting from a guide can remove Today and its sheet together.
                 draftSheetCount = 0
                 pendingHealthReplan = false
@@ -726,7 +750,7 @@ final class WorkoutStore {
     }
 
     func end() {
-        if save({ try $0.end() }) { resetDraft() }
+        if save({ try $0.end(at: now()) }) { resetDraft() }
     }
 
     var eligibleActiveAdditions: [Exercise] {

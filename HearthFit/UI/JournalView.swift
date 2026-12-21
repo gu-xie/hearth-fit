@@ -591,6 +591,9 @@ private struct SessionDetail: View {
                     .font(.footnote).foregroundStyle(Brand.secondary)
                 Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(session.workingSets.count) \(session.workingSets.count == 1 ? "work set" : "work sets")")
                     .font(.subheadline.weight(.medium))
+                if !session.workingSets.isEmpty {
+                    SessionRecapCard(recap: store.recap(for: session))
+                }
                 let trained = performedExercises.map(\.muscle)
                 if let linked, let review = linked.review, session.review == nil {
                     WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained)
@@ -612,7 +615,8 @@ private struct SessionDetail: View {
                         SetDiagram(sets: logged.map(\.actual), unit: session.plan.gym.unit,
                                    tint: Brand.color(for: lift.exercise.muscle.group),
                                    exercise: lift.exercise)
-                        if lift.exercise.allowsAddedWeight {
+                        if lift.exercise.offersAddedWeight
+                            || (lift.exercise.allowsAddedWeight && logged.contains { $0.actual.load > 1e-7 }) {
                             let summary = logged.map { set in
                                 "\(lift.exercise.loadDisplay(set.actual.load, unit: session.plan.gym.unit)) × \(set.actual.reps)"
                             }.joined(separator: " · ")

@@ -4,7 +4,24 @@ import UIKit
 
 @main
 struct HearthFitApp: App {
-    @State private var store = WorkoutStore(file: Self.logFile, healthClient: Self.healthClient)
+    @State private var store = WorkoutStore(
+        file: Self.logFile,
+        healthClient: Self.healthClient,
+        restActivityClient: Self.restActivityClient
+    )
+
+    private static var restActivityClient: (any RestActivityClient)? {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["HEARTH_TEST_LIVE_ACTIVITY"] == "disabled" {
+            return DisabledRestActivityClient()
+        }
+        #endif
+        #if canImport(ActivityKit)
+        return ActivityKitRestClient()
+        #else
+        return nil
+        #endif
+    }
 
     private static var healthClient: (any WorkoutHealthClient)? {
         #if DEBUG
@@ -142,9 +159,13 @@ struct RootView: View {
         .onChange(of: scene, initial: true) {
             privacyShield.setVisible(shouldConcealHealth)
             if scene == .active {
+                store.syncRestActivity()
                 store.replanForHealth()
                 refreshHealth()
             }
+        }
+        .onOpenURL { url in
+            if url.scheme == "hearthfit" { tab = .today }
         }
         .onChange(of: shouldConcealHealth) {
             privacyShield.setVisible(shouldConcealHealth)

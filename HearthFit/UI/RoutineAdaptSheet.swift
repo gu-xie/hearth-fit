@@ -330,7 +330,7 @@ struct RoutineAdaptSheet: View {
         guard let exercise = lift.exercise, let topLoad = lift.topLoad else {
             return structureText
         }
-        if exercise.allowsAddedWeight {
+        if exercise.offersAddedWeight || (exercise.allowsAddedWeight && topLoad > 1e-7) {
             return "\(structureText) · \(exercise.loadDisplay(topLoad, unit: gym.unit))"
         }
         let unit = gym.unit.rawValue + (exercise.perHand ? " each" : "")

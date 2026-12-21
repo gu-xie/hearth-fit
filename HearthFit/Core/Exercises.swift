@@ -209,9 +209,18 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// Bodyweight high-rep core finisher woven into the end of each workout.
+    var isCore: Bool {
+        switch self {
+        case .plankUpDown, .birdDog, .swimmer: true
+        default: false
+        }
+    }
+
     var heavy: Bool { gear.contains(.barbell) }
 
     var allowsAddedWeight: Bool { gear.isEmpty || gear == [.pullUpBar] || gear == [.dipBar] }
+    var offersAddedWeight: Bool { allowsAddedWeight && !isCore }
 
     func loadDisplay(_ load: Double, unit: WeightUnit) -> String {
         if gear.contains(where: \.isWeighted) {
@@ -276,6 +285,9 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         // "Rack" and "squat rack" find the rack. "Squat" alone should find
         // the movement without pulling in bench and overhead presses.
         var fields = [title, muscle.rawValue, equipmentLabel]
+        if isCore {
+            fields += ["Core", "Abs", "Abdominals", "Core finisher"]
+        }
         if gear.contains(.dipBar) {
             fields += [title + "s", "Dip bars", "Parallel bars", "Weighted dips"]
             if self == .tricepsDip { fields.append("Tricep dips") }
