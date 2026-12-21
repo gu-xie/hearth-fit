@@ -12,6 +12,7 @@ struct ActiveWorkoutView: View {
     @State private var previewPlayback: MovementPlaybackState?
     @State private var pendingPlayback: MovementPlaybackState?
     @State private var adjustment: Adjustment?
+    @State private var isWide = false
 
     private struct Adjustment {
         let position: SetPosition
@@ -35,86 +36,23 @@ struct ActiveWorkoutView: View {
     }
 
     private var workout: some View {
-        TrainingPage(spacing: 10) { columns in
-            controls.id("activeTop")
-            progress
-            if store.fitnessReminder && session.completed.isEmpty {
-                Label("Start Strength Training in Fitness or Workout on your Apple Watch.", systemImage: "applewatch")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Brand.accent)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("fitnessReminder")
-            }
+        let wide = isWide && type <= .xxLarge
+        return TrainingPage(spacing: 10) { columns in
+            activeHeader
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
                 let set = target(position)
                 columns {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            IndexLabel(String(format: "%02d", position.lift + 1), tint: Brand.color(for: lift.exercise.muscle.group))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
-                                    .accessibilityAddTraits(.isHeader)
-                                Text(lift.exercise.isCore ? "Bodyweight · Core" : lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
-                                    .font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        if let roundLabel = session.plan.supersetRoundLabel(at: position) {
-                            let partnerTitle = session.plan.supersetPartner(of: position.lift)
-                                .map { session.plan.lifts[$0].exercise.title }
-                            HStack(spacing: 6) {
-                                Image(systemName: "link")
-                                    .font(.caption.bold())
-                                    .accessibilityHidden(true)
-                                Text(partnerTitle.map { "\(roundLabel) · with \($0)" } ?? roundLabel)
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(Brand.onAccent)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Brand.accent, in: Plate(cut: 5))
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(.isStaticText)
-                            .accessibilityIdentifier("supersetRoundBadge")
-                        }
-                        ActiveMovement(
-                            exercise: lift.exercise,
-                            covered: preview != nil || editing || confirmEnd || showingPlan,
-                            syncedPlayback: $pendingPlayback
-                        ) { playback in
-                            let plan = session.plan
-                            previewPlayback = playback
-                            preview = MovementRoutine(lifts: plan.lifts, split: plan.split, minutes: plan.minutes,
-                                                      focus: lift.exercise, restUntil: session.restUntil, unit: plan.gym.unit)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let difference = session.changePerSide(to: set.load) {
-                            LoadChange(delta: difference, unit: session.plan.gym.unit, first: loggedSets(for: lift).isEmpty)
-                        }
-                        entry(lift, set, position)
-                        if let last = store.log.previousWorkSet(for: session) {
-                            previous(last, set, position)
-                        }
-                        Rule()
-                        SetDiagram(sets: actuals(lift, position), unit: session.plan.gym.unit,
-                                   completed: loggedSets(for: lift).count, active: true,
-                                   tint: Brand.color(for: lift.exercise.muscle.group),
-                                   exercise: lift.exercise)
-                        Rule()
-                        if let nextLift = nextDifferentLift(after: position) {
-                            Label("Next lift · \(nextLift.title)", systemImage: "arrow.turn.down.right")
-                                .font(.footnote).foregroundStyle(Brand.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    activeLeading(lift: lift, position: position, wide: wide)
+                    activeTrailing(lift: lift, set: set, position: position, wide: wide)
                 }
             } else {
                 completion
             }
         }
+        .onGeometryChange(for: Bool.self) { geo in
+            geo.size.width >= 720
+        } action: { isWide = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -182,6 +120,93 @@ struct ActiveWorkoutView: View {
         } message: {
             Text(endMessage)
         }
+    }
+
+    private var activeHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            controls.id("activeTop")
+            progress
+            if store.fitnessReminder && session.completed.isEmpty {
+                Label("Start Strength Training in Fitness or Workout on your Apple Watch.", systemImage: "applewatch")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Brand.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("fitnessReminder")
+            }
+        }
+    }
+
+    private func activeLeading(lift: PlannedLift, position: SetPosition, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                IndexLabel(String(format: "%02d", position.lift + 1), tint: Brand.color(for: lift.exercise.muscle.group))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(lift.exercise.isCore ? "Bodyweight · Core" : lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
+                        .font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            if let roundLabel = session.plan.supersetRoundLabel(at: position) {
+                let partnerTitle = session.plan.supersetPartner(of: position.lift)
+                    .map { session.plan.lifts[$0].exercise.title }
+                HStack(spacing: 6) {
+                    Image(systemName: "link")
+                        .font(.caption.bold())
+                        .accessibilityHidden(true)
+                    Text(partnerTitle.map { "\(roundLabel) · with \($0)" } ?? roundLabel)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(Brand.onAccent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Brand.accent, in: Plate(cut: 5))
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityIdentifier("supersetRoundBadge")
+            }
+            ActiveMovement(
+                exercise: lift.exercise,
+                covered: preview != nil || editing || confirmEnd || showingPlan,
+                syncedPlayback: $pendingPlayback,
+                maxStageWidth: wide ? 460 : 378
+            ) { playback in
+                let plan = session.plan
+                previewPlayback = playback
+                preview = MovementRoutine(lifts: plan.lifts, split: plan.split, minutes: plan.minutes,
+                                          focus: lift.exercise, restUntil: session.restUntil, unit: plan.gym.unit)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func activeTrailing(lift: PlannedLift, set: SetTarget, position: SetPosition, wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let difference = session.changePerSide(to: set.load) {
+                LoadChange(delta: difference, unit: session.plan.gym.unit, first: loggedSets(for: lift).isEmpty)
+            }
+            entry(lift, set, position)
+            if let last = store.log.previousWorkSet(for: session) {
+                previous(last, set, position)
+            }
+            Rule()
+            SetDiagram(sets: actuals(lift, position), unit: session.plan.gym.unit,
+                       completed: loggedSets(for: lift).count, active: true,
+                       tint: Brand.color(for: lift.exercise.muscle.group),
+                       exercise: lift.exercise)
+            if wide {
+                upNextCard(after: position)
+            } else {
+                Rule()
+                if let nextLift = nextDifferentLift(after: position) {
+                    Label("Next lift · \(nextLift.title)", systemImage: "arrow.turn.down.right")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var endMessage: String {
@@ -299,6 +324,72 @@ struct ActiveWorkoutView: View {
         session.completed.filter { $0.exercise == lift.exercise }
     }
 
+    private func upcomingLiftIndices(after position: SetPosition, limit: Int = 3) -> [Int] {
+        let slots = session.plan.orderedSetSlots()
+        let start = session.completed.count + 1
+        guard start < slots.count else { return [] }
+        var seen: Set<Int> = [position.lift]
+        var result: [Int] = []
+        for slot in slots[start...] {
+            guard !seen.contains(slot.lift) else { continue }
+            seen.insert(slot.lift)
+            result.append(slot.lift)
+            if result.count == limit { break }
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func upNextCard(after position: SetPosition) -> some View {
+        let upcoming = upcomingLiftIndices(after: position)
+        if !upcoming.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    IndexLabel("Up next", tint: Brand.secondary)
+                    Spacer(minLength: 0)
+                    Button("Plan") { showingPlan = true }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Brand.accent)
+                        .frame(minWidth: 44, minHeight: 32)
+                        .contentShape(Rectangle())
+                }
+                VStack(spacing: 0) {
+                    ForEach(Array(upcoming.enumerated()), id: \.element) { offset, liftIndex in
+                        let upcomingLift = session.plan.lifts[liftIndex]
+                        let tint = Brand.color(for: upcomingLift.exercise.muscle.group)
+                        let isSuperset = session.plan.supersetPartner(of: liftIndex) != nil
+                        if offset > 0 { Rule() }
+                        HStack(spacing: 10) {
+                            IndexLabel(String(format: "%02d", liftIndex + 1), tint: tint)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(upcomingLift.exercise.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Brand.text)
+                                        .lineLimit(1)
+                                    if isSuperset {
+                                        Image(systemName: "link")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(Brand.accent)
+                                            .accessibilityLabel("Superset")
+                                    }
+                                }
+                                Text("\(upcomingLift.workingSets) work \(upcomingLift.workingSets == 1 ? "set" : "sets") · \(upcomingLift.exercise.muscle.rawValue)")
+                                    .font(.caption)
+                                    .foregroundStyle(Brand.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 7)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Brand.surface, in: Plate(cut: 10))
+        }
+    }
+
     private func nextDifferentLift(after position: SetPosition) -> Exercise? {
         let slots = session.plan.orderedSetSlots()
         let start = session.completed.count + 1
@@ -381,7 +472,8 @@ struct ActiveWorkoutView: View {
                 get: { index },
                 set: { nextIndex in
                     let clamped = min(range.lastIndex, max(0, nextIndex))
-                    var updated = set
+                    guard clamped != index else { return }
+                    var updated = target(position)
                     updated.load = range.load(at: clamped)
                     adjustment = Adjustment(position: position, set: updated)
                 }
@@ -406,7 +498,8 @@ struct ActiveWorkoutView: View {
                 get: { currentStep },
                 set: { nextStep in
                     let clamped = min(maxStep, max(0, nextStep))
-                    var updated = set
+                    guard clamped != currentStep else { return }
+                    var updated = target(position)
                     let raw = (Double(clamped) * step * 100).rounded() / 100
                     updated.load = min(gym.addedWeightMaximum, max(0, raw))
                     adjustment = Adjustment(position: position, set: updated)
@@ -429,8 +522,10 @@ struct ActiveWorkoutView: View {
         let repBinding = Binding<Int>(
             get: { set.reps },
             set: { nextReps in
-                var updated = set
-                updated.reps = min(999, max(1, nextReps))
+                let clamped = min(999, max(1, nextReps))
+                guard clamped != set.reps else { return }
+                var updated = target(position)
+                updated.reps = clamped
                 adjustment = Adjustment(position: position, set: updated)
             }
         )
@@ -584,7 +679,7 @@ private struct RestingCard: View {
         .padding(.horizontal, 18)
         .padding(.top, 4)
         .padding(.bottom, 2)
-        .frame(maxWidth: 900)
+        .frame(maxWidth: 1180)
         .frame(maxWidth: .infinity)
     }
 

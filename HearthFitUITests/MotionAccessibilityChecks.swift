@@ -112,4 +112,208 @@ final class MotionAccessibilityChecks: XCTestCase {
             auditFilter(issue)
         }
     }
+
+    func testExerciseStudioAccessibilityAndLayout() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.finishSetup("Full gym")
+        photo("TodayScreen")
+
+        let bench = app.buttons["exercise.benchPress"]
+        XCTAssertTrue(bench.waitForExistence(timeout: 6))
+        bench.tap()
+
+        XCTAssertTrue(app.buttons["previewExercise"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["exerciseTierBadge"].firstMatch.exists)
+        photo("ExerciseStudioTop")
+
+        let picker = app.descendants(matching: .any)["loadingSchemePicker"].firstMatch
+        for _ in 0..<4 {
+            if picker.exists && picker.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
+            guard issue.auditType == .contrast else { return false }
+            // Ignore detached nil-element contrast warnings on occluded scroll nodes.
+            guard let element = issue.element else { return true }
+            // iOS 27 Liquid Glass toolbar "Close" reports a false contrast failure on dark mode
+            // (measured rendered contrast is 6.11:1: #69CEFF on rgb(50,62,81)).
+            return element.elementType == .button && element.label == "Close"
+        }
+
+        let note = app.descendants(matching: .any)["preferenceNote"].firstMatch
+        for _ in 0..<5 {
+            if note.exists && note.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        photo("ExerciseStudioBottom")
+
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
+    }
+
+    func testExerciseStudioLargeText() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += [
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ]
+        app.launch()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.finishSetup("Full gym")
+
+        let bench = app.buttons["exercise.benchPress"]
+        for _ in 0..<4 {
+            if bench.exists && bench.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(bench.waitForExistence(timeout: 6))
+        bench.tap()
+
+        let badge = app.descendants(matching: .any)["exerciseTierBadge"].firstMatch
+        for _ in 0..<4 {
+            if badge.exists && badge.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(badge.waitForExistence(timeout: 6))
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(badge.frame.minX, windowFrame.minX, "Tier badge clipped on left")
+        XCTAssertLessThanOrEqual(badge.frame.maxX, windowFrame.maxX, "Tier badge clipped on right")
+        photo("ExerciseStudioXXXL")
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
+            guard issue.auditType == .contrast else { return false }
+            guard let element = issue.element else { return true }
+            return element.elementType == .button && element.label == "Close"
+        }
+        app.buttons["Close"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
+    }
+
+    #if compiler(>=6.4) && targetEnvironment(simulator)
+    func testDuoWideStudioTodayAndJournal() throws {
+        guard let hinge = XCUIDevice.shared.hinge else { throw XCTSkip("Requires iPhone Duo") }
+        let original = hinge.angle
+        defer { hinge.angle = original }
+        hinge.angle = .pi
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 6))
+        app.finishSetup("Full gym")
+
+        XCTAssertTrue(app.buttons["spotlightNext"].waitForExistence(timeout: 6))
+        photo("DuoWideToday")
+        app.buttons["spotlightNext"].tap()
+        Thread.sleep(forTimeInterval: 0.4)
+        photo("DuoWideTodaySpotlight2")
+
+        app.buttons["exercise.benchPress"].tap()
+        XCTAssertTrue(app.buttons["previewExercise"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["exerciseTierBadge"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["loadingSchemePicker"].firstMatch.exists)
+        let note = app.descendants(matching: .any)["preferenceNote"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 6))
+        photo("DuoWideExerciseStudio")
+        try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
+            guard issue.auditType == .contrast else { return false }
+            guard let element = issue.element else { return true }
+            return element.elementType == .button && element.label == "Close"
+        }
+
+        // H1: Unsaved preference note survives fold/unfold across the 580pt breakpoint.
+        let draftNote = "Keep elbows tucked"
+        note.tap()
+        note.typeText(draftNote)
+        XCTAssertEqual(note.value as? String, draftNote)
+        hinge.angle = 0
+        XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: false, timeout: 8))
+        for _ in 0..<5 {
+            if note.exists && note.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(note.waitForExistence(timeout: 6))
+        XCTAssertEqual(note.value as? String, draftNote, "Unsaved note should survive folding ExerciseView")
+        hinge.angle = .pi
+        XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: true, timeout: 8))
+        XCTAssertTrue(note.waitForExistence(timeout: 6))
+        XCTAssertEqual(note.value as? String, draftNote, "Unsaved note should survive unfolding ExerciseView")
+        app.buttons["Close"].tap()
+
+        // Switch to Bodyweight so we can log a quick set without weight review and verify Active + Journal + Muscles + Week.
+        app.buttons["gym"].tap()
+        app.buttons["Bodyweight"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+        app.buttons["start"].tap()
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        photo("DuoWideActiveWorkout")
+        app.buttons["logSet"].tap()
+        app.buttons["end"].tap()
+        app.buttons["Save logged sets"].tap()
+
+        // Log a second distinct workout (Light day) so Journal has two entries for filtered-fold continuity.
+        XCTAssertTrue(app.buttons["sessionMode"].waitForExistence(timeout: 6))
+        app.buttons["sessionMode"].tap()
+        XCTAssertTrue(app.buttons["Light day"].waitForExistence(timeout: 5))
+        app.buttons["Light day"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+        app.buttons["start"].tap()
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        app.buttons["logSet"].tap()
+        app.buttons["end"].tap()
+        app.buttons["Save logged sets"].tap()
+
+        app.buttons["Journal"].tap()
+        let secondHistory = app.buttons["history.1"]
+        XCTAssertTrue(secondHistory.waitForExistence(timeout: 6))
+        // Select older "Full body" (workout A), then filter it out via "Light" so "Light day" (workout B) appears inline.
+        secondHistory.tap()
+        let recap = app.descendants(matching: .any)["sessionRecap"].firstMatch
+        XCTAssertTrue(recap.waitForExistence(timeout: 6))
+        photo("DuoWideJournal")
+
+        app.buttons["Search journal"].tap()
+        let searchField = app.textFields["journalSearch"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
+        searchField.tap()
+        searchField.typeText("Light")
+        XCTAssertTrue(app.staticTexts["Light day"].firstMatch.waitForExistence(timeout: 5))
+
+        // M1: Folding while workout A is filtered out must present the visible resolved workout B ("Light day").
+        hinge.angle = 0
+        XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: false, timeout: 8))
+        XCTAssertTrue(recap.waitForExistence(timeout: 6), "Resolved workout detail should open after folding")
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["Light day"].exists, "Narrow sheet should show resolved Light day, not filtered-out Full body")
+        hinge.angle = .pi
+        XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: true, timeout: 8))
+        XCTAssertTrue(recap.waitForExistence(timeout: 6), "Selected workout detail should remain inline after unfolding")
+        XCTAssertFalse(app.buttons["Done"].exists, "Narrow detail modal should dismiss cleanly when unfolding to wide")
+        app.buttons["Close search"].tap()
+
+        app.buttons["Muscles"].tap()
+        XCTAssertTrue(app.buttons["muscle.Chest"].waitForExistence(timeout: 6))
+        photo("DuoWideMuscles")
+
+        app.buttons["Week"].tap()
+        XCTAssertTrue(app.staticTexts["2 of 36 sets"].waitForExistence(timeout: 6))
+        photo("DuoWideWeek")
+    }
+    #endif
+}
+
+private extension XCUIElement {
+    var isWideDuo: Bool { frame.width >= 720 }
 }

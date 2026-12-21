@@ -9,16 +9,32 @@ struct WorkoutView: View {
     @State private var expanded: Exercise?
     @State private var rating = false
     @State private var preview: MovementRoutine?
+    @State private var spotlight: Exercise?
+    @State private var spotlightPlayback: MovementPlaybackState?
+    @State private var spotlightPreviewPlayback: MovementPlaybackState?
+    @State private var previewFromSpotlight = false
     let gym: Gym
 
     private var method: TrainingMethod { store.log.method }
     private var oneOff: Bool { store.isReplay || store.split.method == nil }
     private var upcoming: Split { store.upcomingDays.dropFirst().first ?? store.nextDay }
+    private var spotlightLift: Exercise? {
+        if let spotlight, store.exercises.contains(spotlight) { return spotlight }
+        return store.exercises.first
+    }
+    private var targetMuscles: [Muscle] {
+        var seen = Set<Muscle>()
+        let fromLineup = store.exercises.map(\.muscle).filter { seen.insert($0).inserted }
+        if !fromLineup.isEmpty { return fromLineup }
+        let allowed = Set(store.split.groups)
+        return Muscle.allCases.filter { allowed.contains($0.group) }
+    }
 
     var body: some View {
-        TrainingPage(spacing: 6) { columns in
+        DuoSplitPane(spacing: 8, leadingFraction: 0.45) {
             header
-            columns {
+        } leading: { wide in
+            VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) {
@@ -83,17 +99,25 @@ struct WorkoutView: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: method)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if store.exercises.isEmpty {
-                    ContentUnavailableView {
-                        Label("No matching exercises", systemImage: "dumbbell")
-                    } description: {
-                        Text("Try another training day or review your equipment and exclusions.")
-                    } actions: {
-                        Button("Review settings") { sheet = .settings }
+
+                if wide && !store.exercises.isEmpty {
+                    targetReadinessStrip
+                    if let lift = spotlightLift {
+                        spotlightCard(lift)
                     }
-                } else {
-                    lineup
                 }
+            }
+        } trailing: { wide in
+            if store.exercises.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching exercises", systemImage: "dumbbell")
+                } description: {
+                    Text("Try another training day or review your equipment and exclusions.")
+                } actions: {
+                    Button("Review settings") { sheet = .settings }
+                }
+            } else {
+                lineup(wide: wide)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -143,13 +167,30 @@ struct WorkoutView: View {
             // releases it when the presenting view has already disappeared.
             RoutinePreview(
                 routine: routine,
+                initialPlayback: previewFromSpotlight ? spotlightPreviewPlayback : nil,
                 firstLift: firstLift(in: routine),
                 onStart: store.needsWeights ? nil : { store.start() },
-                onClose: { _ in store.endDraftSheet() }
+                onClose: { state in
+                    if previewFromSpotlight {
+                        spotlightPreviewPlayback = nil
+                        previewFromSpotlight = false
+                        if let current = spotlightLift, state.exercise == current {
+                            spotlightPlayback = state
+                        }
+                    }
+                    store.endDraftSheet()
+                }
             )
         }
         .onChange(of: isDraftSheet) { _, open in updateDraftSheet(open) }
-        .onChange(of: store.exercises) { expanded = nil }
+        .onChange(of: store.exercises) { _, next in
+            expanded = nil
+            if let current = spotlight, !next.contains(current) {
+                spotlight = next.first
+            } else if spotlight == nil {
+                spotlight = next.first
+            }
+        }
         .onChange(of: store.split) { rating = false }
         .onDisappear { updateDraftSheet(false) }
     }
@@ -328,7 +369,154 @@ struct WorkoutView: View {
         }
     }
 
-    private var lineup: some View {
+    private var targetReadinessStrip: some View {
+        let levels = store.log.recovery(at: .now, including: store.recoveryActivities)
+        return VStack(alignment: .leading, spacing: 4) {
+            IndexLabel("Target muscles", tint: Brand.secondary)
+            WrapLayout(spacing: 5, lineSpacing: 5) {
+                ForEach(targetMuscles) { muscle in
+                    let pct = levels[muscle]
+                    let tint: Color = {
+                        guard let pct else { return Brand.secondary }
+                        if pct >= 80 { return Brand.success }
+                        if pct >= 50 { return Brand.caution }
+                        return Brand.danger
+                    }()
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(muscle.rawValue)
+                            .foregroundStyle(Brand.text)
+                        Text(pct.map { "\($0)%" } ?? "–")
+                            .monospacedDigit()
+                            .foregroundStyle(tint)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Brand.surface, in: Plate(cut: 5))
+                    .overlay {
+                        Plate(cut: 5).stroke(tint.opacity(0.35), lineWidth: 0.7)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func spotlightCard(_ lift: Exercise) -> some View {
+        let index = store.exercises.firstIndex(of: lift) ?? 0
+        let count = store.exercises.count
+        let tint = Brand.color(for: lift.muscle.group)
+        let plan = store.preview(lift)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                IndexLabel(String(format: "%02d", index + 1), tint: tint)
+                Text(lift.title)
+                    .font(.subheadline.weight(.semibold)).tracking(-0.2)
+                    .foregroundStyle(Brand.text)
+                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                if count > 1 {
+                    Button {
+                        let prev = (index - 1 + count) % count
+                        spotlight = store.exercises[prev]
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.bold())
+                            .frame(width: 44, height: 44)
+                            .background(Brand.raised, in: Plate(cut: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Brand.accent)
+                    .accessibilityLabel("Previous movement")
+                    .accessibilityIdentifier("spotlightPrev")
+
+                    Button {
+                        let next = (index + 1) % count
+                        spotlight = store.exercises[next]
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .frame(width: 44, height: 44)
+                            .background(Brand.raised, in: Plate(cut: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Brand.accent)
+                    .accessibilityLabel("Next movement")
+                    .accessibilityIdentifier("spotlightNext")
+                }
+            }
+
+            ActiveMovement(
+                exercise: lift,
+                covered: sheet != nil || preview != nil,
+                syncedPlayback: $spotlightPlayback,
+                maxStageWidth: 320,
+                expandIdentifier: "spotlightExpand",
+                onDisappearState: { state in
+                    if preview == nil {
+                        spotlightPlayback = state
+                    }
+                }
+            ) { playback in
+                previewFromSpotlight = true
+                spotlightPreviewPlayback = playback
+                store.beginDraftSheet()
+                preview = store.movementRoutine(focus: lift) ?? MovementRoutine(exercise: lift)
+            }
+
+            WrapLayout(spacing: 6, lineSpacing: 6) {
+                spotlightChip(lift.muscle.rawValue, tint: tint)
+                spotlightChip(lift.tier.rawValue, tint: Brand.accent)
+                spotlightChip(lift.equipmentLabel, tint: Brand.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Text(subtitle(lift, plan: plan))
+                    .font(.footnote.weight(.medium).monospacedDigit())
+                    .foregroundStyle(Brand.secondary)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button {
+                    sheet = .exercise(lift)
+                } label: {
+                    Text("Customize")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Brand.accent)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(Brand.raised, in: Plate(cut: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("spotlightCustomize")
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    private func spotlightChip(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Brand.text)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Brand.raised, in: Plate(cut: 4))
+            .overlay {
+                Plate(cut: 4).stroke(tint.opacity(0.45), lineWidth: 0.7)
+            }
+    }
+
+    private func lineup(wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -352,7 +540,7 @@ struct WorkoutView: View {
             Rule()
             ForEach(Array(store.exercises.enumerated()), id: \.element) { index, lift in
                 VStack(spacing: 0) {
-                    exerciseRow(lift, number: index + 1)
+                    exerciseRow(lift, number: index + 1, wide: wide)
                     Rule()
                 }
                 .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 7)))
@@ -390,75 +578,90 @@ struct WorkoutView: View {
         return "Pin a lift to keep it when you mix. Tap a lift to swap it."
     }
 
-    private func exerciseRow(_ exercise: Exercise, number: Int) -> some View {
+    private func exerciseRow(_ exercise: Exercise, number: Int, wide: Bool) -> some View {
         let plan = store.preview(exercise)
         let held = store.held.contains(exercise)
         let preference = store.log.preferences[exercise] ?? .neutral
         let tint = Brand.color(for: exercise.muscle.group)
         let showsRamp = exercise.heavy && (expanded ?? store.exercises.first(where: { $0.heavy })) == exercise
-        return VStack(alignment: .leading, spacing: 5) {
-            let layout = type.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
-                : AnyLayout(HStackLayout(spacing: 7))
-            layout {
-                Button { sheet = .exercise(exercise) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        IndexLabel(String(format: "%02d", number), tint: tint)
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 5) {
-                                Text(exercise.title).font(.subheadline.weight(.semibold)).tracking(-0.2)
-                                if !rating && preference != .neutral {
-                                    Image(systemName: preference.symbol + ".fill")
-                                        .font(.caption2).foregroundStyle(preference == .less ? Brand.caution : tint)
-                                        .accessibilityLabel(preference.label)
+        let isSpotlighted = wide && !rating && spotlightLift == exercise
+        return HStack(spacing: 0) {
+            if isSpotlighted {
+                Plate(cut: 1).fill(tint)
+                    .frame(width: 3)
+                    .padding(.vertical, 6)
+                    .padding(.trailing, 8)
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                    : AnyLayout(HStackLayout(spacing: 7))
+                layout {
+                    Button {
+                        spotlight = exercise
+                        sheet = .exercise(exercise)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            IndexLabel(String(format: "%02d", number), tint: tint)
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    Text(exercise.title).font(.subheadline.weight(.semibold)).tracking(-0.2)
+                                    if !rating && preference != .neutral {
+                                        Image(systemName: preference.symbol + ".fill")
+                                            .font(.caption2).foregroundStyle(preference == .less ? Brand.caution : tint)
+                                            .accessibilityLabel(preference.label)
+                                    }
                                 }
-                            }
-                            Text(subtitle(exercise, plan: plan))
-                                .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
-                            if let note = progressNote(for: exercise) {
-                                Label(note, systemImage: "arrow.up.right")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(Brand.success)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }.multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        if !rating { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Brand.secondary) }
+                                Text(subtitle(exercise, plan: plan))
+                                    .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                                if let note = progressNote(for: exercise) {
+                                    Label(note, systemImage: "arrow.up.right")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(Brand.success)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                            if !rating { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Brand.secondary) }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("exercise.\(exercise.rawValue)")
+                    if rating {
+                        RatingControls(exercise: exercise, current: preference) { value in
+                            store.setPreference(value, for: exercise, keepOrder: true)
+                        }
+                    } else {
+                        Button { store.toggleHold(exercise) } label: {
+                            Image(systemName: held ? "pin.fill" : "pin")
+                                .rotationEffect(.degrees(held ? 0 : 25))
+                                .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
+                                .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel((held ? "Release " : "Hold ") + exercise.title)
+                        .accessibilityIdentifier("hold.\(exercise.rawValue)")
+                        .sensoryFeedback(.selection, trigger: held)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("exercise.\(exercise.rawValue)")
-                if rating {
-                    RatingControls(exercise: exercise, current: preference) { value in
-                        store.setPreference(value, for: exercise, keepOrder: true)
+                if let plan, exercise.heavy && !rating {
+                    if showsRamp {
+                        SetDiagram(sets: plan.sets, unit: gym.unit, tint: tint)
+                            .padding(.vertical, 5)
+                    } else {
+                        Button { expanded = exercise } label: {
+                            Label("Show ramp", systemImage: "chart.bar.fill")
+                                .font(.footnote.weight(.medium)).frame(minHeight: 44)
+                        }.foregroundStyle(tint).padding(.leading, 26)
                     }
-                } else {
-                    Button { store.toggleHold(exercise) } label: {
-                        Image(systemName: held ? "pin.fill" : "pin")
-                            .rotationEffect(.degrees(held ? 0 : 25))
-                            .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
-                            .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel((held ? "Release " : "Hold ") + exercise.title)
-                    .accessibilityIdentifier("hold.\(exercise.rawValue)")
-                    .sensoryFeedback(.selection, trigger: held)
                 }
             }
-            if let plan, exercise.heavy && !rating {
-                if showsRamp {
-                    SetDiagram(sets: plan.sets, unit: gym.unit, tint: tint)
-                        .padding(.vertical, 5)
-                } else {
-                    Button { expanded = exercise } label: {
-                        Label("Show ramp", systemImage: "chart.bar.fill")
-                            .font(.footnote.weight(.medium)).frame(minHeight: 44)
-                    }.foregroundStyle(tint).padding(.leading, 26)
-                }
-            }
-        }.padding(.vertical, 7)
+            .padding(.vertical, 7)
+        }
+        .padding(.horizontal, isSpotlighted ? 6 : 0)
+        .background(isSpotlighted ? Brand.surface.opacity(0.65) : Color.clear, in: Plate(cut: 6))
     }
 
     private func progressNote(for exercise: Exercise) -> String? {

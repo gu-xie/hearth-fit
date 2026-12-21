@@ -318,7 +318,17 @@ final class WorkoutUITests: XCTestCase {
         app.finishSetup("Bodyweight")
         tap(app.buttons["start"])
         tap(app.buttons["logSet"])
-        tap(app.buttons["increase.reps"])
+        let increaseReps = app.buttons["increase.reps"]
+        let restingBanner = app.otherElements["restingBanner"]
+        XCTAssertTrue(increaseReps.waitForExistence(timeout: 6))
+        for _ in 0..<3 {
+            if increaseReps.isHittable && (!restingBanner.exists || increaseReps.frame.maxY <= restingBanner.frame.minY) {
+                break
+            }
+            app.swipeUp()
+        }
+        tap(increaseReps)
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 11")
         let progress = app.staticTexts["sessionProgress"]
         XCTAssertEqual(progress.label, "1 of 18 sets")
         let folded = app.windows.firstMatch.frame.size

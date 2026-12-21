@@ -135,6 +135,9 @@ struct IndexLabel: View {
             .font(.caption2.monospaced().weight(.semibold))
             .tracking(0.65)
             .foregroundStyle(tint)
+            .lineLimit(nil)
+            .padding(.trailing, 2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -166,7 +169,7 @@ struct ActionBar<Summary: View, Action: View>: View {
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 6)
-        .frame(maxWidth: 900)
+        .frame(maxWidth: 1180)
         .frame(maxWidth: .infinity)
         .background(Brand.canvas)
     }
@@ -233,10 +236,153 @@ struct TrainingPage<Content: View>: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 4)
                 .padding(.bottom, 14)
-                .frame(maxWidth: wide ? 900 : 640)
+                .frame(maxWidth: wide ? 1180 : 640)
                 .frame(maxWidth: .infinity)
             }
         }
         .pageSurface()
+    }
+}
+
+/// Two independently scrollable panes when a Duo unfolds or the screen is wide,
+/// collapsing cleanly into a single ScrollView on iPhone and at large text sizes.
+struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
+    @Environment(\.dynamicTypeSize) private var type
+    private let spacing: CGFloat
+    private let leadingFraction: CGFloat
+    private let header: (Bool) -> Header
+    private let leading: (Bool) -> Leading
+    private let trailing: (Bool) -> Trailing
+
+    init(
+        spacing: CGFloat = 14,
+        leadingFraction: CGFloat = 0.45,
+        @ViewBuilder header: @escaping (Bool) -> Header,
+        @ViewBuilder leading: @escaping (Bool) -> Leading,
+        @ViewBuilder trailing: @escaping (Bool) -> Trailing
+    ) {
+        self.spacing = spacing
+        self.leadingFraction = leadingFraction
+        self.header = header
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    init(
+        spacing: CGFloat = 14,
+        leadingFraction: CGFloat = 0.45,
+        @ViewBuilder header: @escaping () -> Header,
+        @ViewBuilder leading: @escaping (Bool) -> Leading,
+        @ViewBuilder trailing: @escaping (Bool) -> Trailing
+    ) {
+        self.spacing = spacing
+        self.leadingFraction = leadingFraction
+        self.header = { _ in header() }
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            let wide = bounds.size.width >= 720 && type <= .xxLarge
+            if wide {
+                let horizontalPadding: CGFloat = 18
+                let contentWidth = max(0, min(bounds.size.width, 1180) - horizontalPadding * 2)
+                let dividerSpace: CGFloat = 24 + 0.7 + 24
+                let usable = max(0, contentWidth - dividerSpace)
+                let leadingWidth = max(0, (usable * leadingFraction).rounded(.down))
+                VStack(alignment: .leading, spacing: spacing) {
+                    header(true)
+                        .padding(.horizontal, horizontalPadding)
+                        .padding(.top, 4)
+                    HStack(alignment: .top, spacing: 24) {
+                        ScrollView {
+                            leading(true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 18)
+                        }
+                        .frame(width: leadingWidth)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        Rectangle()
+                            .fill(Brand.separator)
+                            .frame(width: 0.7)
+                            .frame(maxHeight: .infinity)
+                            .accessibilityHidden(true)
+                        ScrollView {
+                            trailing(true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.bottom, 18)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+                .frame(maxWidth: 1180, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: spacing) {
+                        header(false)
+                        leading(false)
+                        trailing(false)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .pageSurface()
+    }
+}
+
+/// Simple left-aligned wrapping row for compact metadata and readiness chips.
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let childProposal = maxWidth.isFinite ? ProposedViewSize(width: maxWidth, height: nil) : .unspecified
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var widest: CGFloat = 0
+        for subview in subviews {
+            let measured = subview.sizeThatFits(childProposal)
+            let w = maxWidth.isFinite ? min(measured.width, maxWidth) : measured.width
+            if x > 0 && x + w > maxWidth {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            widest = max(widest, x + w)
+            x += w + spacing
+            rowHeight = max(rowHeight, measured.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? min(maxWidth, widest) : widest, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width.isFinite && bounds.width > 0 ? bounds.width : (proposal.width ?? .infinity)
+        let childProposal = maxWidth.isFinite ? ProposedViewSize(width: maxWidth, height: nil) : .unspecified
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let measured = subview.sizeThatFits(childProposal)
+            let w = maxWidth.isFinite ? min(measured.width, maxWidth) : measured.width
+            if x > bounds.minX && x + w > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: measured.height))
+            x += w + spacing
+            rowHeight = max(rowHeight, measured.height)
+        }
     }
 }

@@ -108,6 +108,10 @@ final class LoadingSchemeUITests: XCTestCase {
             dismissRegion.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
         }
         XCTAssertTrue(app.buttons["confirmResetAllData"].waitForNonExistence(timeout: 5))
+        for _ in 0..<3 {
+            if replay.exists && replay.isHittable { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(replay.waitForExistence(timeout: 6))
         replay.tap()
 

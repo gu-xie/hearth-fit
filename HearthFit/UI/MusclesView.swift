@@ -31,11 +31,11 @@ struct MusclesView: View {
                             ForEach([false, true], id: \.self) { back in
                                 VStack(spacing: 5) {
                                     RecoveryDiagram(back: back, levels: levels)
-                                        .frame(height: 134)
+                                        .frame(height: 156)
                                         .accessibilityHidden(true)
                                     IndexLabel(back ? "Back" : "Front")
                                 }
-                                if !back { Rectangle().fill(Brand.separator).frame(width: 0.7, height: 122) }
+                                if !back { Rectangle().fill(Brand.separator).frame(width: 0.7, height: 142) }
                             }
                         }
                         .padding(.vertical, 6)

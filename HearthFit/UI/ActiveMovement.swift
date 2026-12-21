@@ -13,6 +13,9 @@ struct ActiveMovement: View {
     let exercise: Exercise
     let covered: Bool
     @Binding var syncedPlayback: MovementPlaybackState?
+    var maxStageWidth: CGFloat = 378
+    var expandIdentifier: String = "previewActive"
+    var onDisappearState: ((MovementPlaybackState) -> Void)? = nil
     let expand: (MovementPlaybackState) -> Void
 
     private var guide: MovementGuide? { MovementGuide.library[exercise] }
@@ -51,7 +54,7 @@ struct ActiveMovement: View {
                         }
                     }
                     .overlay(alignment: .topTrailing) {
-                        control("arrow.up.left.and.arrow.down.right", "Expand \(exercise.title)", "previewActive") {
+                        control("arrow.up.left.and.arrow.down.right", "Expand \(exercise.title)", expandIdentifier) {
                             expand(playbackState)
                         }.padding(4)
                     }
@@ -71,7 +74,7 @@ struct ActiveMovement: View {
                         .accessibilityHidden(true)
                     }
                     .stageViewportFrame(colorScheme: colorScheme)
-                    .frame(maxWidth: 378)
+                    .frame(maxWidth: maxStageWidth)
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: Bool.self) { geo in
                         guard let bounds = geo.bounds(of: .scrollView) else { return true }
@@ -96,10 +99,27 @@ struct ActiveMovement: View {
             }
         }
         .onAppear {
-            tracker.resetForNewExercise()
-            player.setActive(active)
-            player.setPlaying(tracker.shouldAutoPlay && !reduced)
-            player.load(guide, angle: angle)
+            if let restored = syncedPlayback, restored.exercise == exercise {
+                syncedPlayback = nil
+                let nextAngle = restored.angle == 1 ? 1 : 0
+                angle = nextAngle
+                player.setHalfSpeed(restored.halfSpeed)
+                tracker.restore(from: restored)
+                player.setActive(active)
+                if restored.autoPaused {
+                    player.setPlaying(false)
+                } else if let play = restored.playing {
+                    player.setPlaying(play && !reduced)
+                } else {
+                    player.setPlaying(tracker.shouldAutoPlay && !reduced)
+                }
+                player.load(guide, angle: nextAngle, at: restored.seconds)
+            } else {
+                tracker.resetForNewExercise()
+                player.setActive(active)
+                player.setPlaying(tracker.shouldAutoPlay && !reduced)
+                player.load(guide, angle: angle)
+            }
         }
         .onChange(of: exercise) {
             angle = 0
@@ -141,7 +161,12 @@ struct ActiveMovement: View {
                 player.seek(0)
             }
         }
-        .onDisappear { player.clear() }
+        .onDisappear {
+            if !player.failed {
+                onDisappearState?(playbackState)
+            }
+            player.clear()
+        }
     }
 
     @ViewBuilder private var transport: some View {

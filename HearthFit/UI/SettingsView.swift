@@ -84,6 +84,23 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Section {
+                    ForEach(store.log.gyms) { gym in
+                        NavigationLink {
+                            EditGymView(gym: gym)
+                        } label: {
+                            HStack {
+                                Text(gym.name)
+                                if gym.id == store.log.selectedGymID {
+                                    Image(systemName: "checkmark").foregroundStyle(Brand.accent)
+                                }
+                            }
+                        }
+                    }
+                    NavigationLink("Add gym") { EditGymView(gym: Gym(name: "", equipment: [])) }
+                } header: {
+                    Text("Gym profiles").foregroundStyle(Brand.secondary)
+                }
+                Section {
                     Toggle("Rest completion alert", isOn: Binding(
                         get: { store.log.effectiveRestAlertsEnabled },
                         set: { store.setRestAlertsEnabled($0) }
@@ -118,23 +135,6 @@ struct SettingsView: View {
                     Text("Shows a live countdown on the Lock Screen and Dynamic Island, and plays a sound or haptic alert when rest finishes.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                Section {
-                    ForEach(store.log.gyms) { gym in
-                        NavigationLink {
-                            EditGymView(gym: gym)
-                        } label: {
-                            HStack {
-                                Text(gym.name)
-                                if gym.id == store.log.selectedGymID {
-                                    Image(systemName: "checkmark").foregroundStyle(Brand.accent)
-                                }
-                            }
-                        }
-                    }
-                    NavigationLink("Add gym") { EditGymView(gym: Gym(name: "", equipment: [])) }
-                } header: {
-                    Text("Gym profiles").foregroundStyle(Brand.secondary)
                 }
                 Section {
                     HealthButton(compact: true)

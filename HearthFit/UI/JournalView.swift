@@ -4,7 +4,13 @@ struct JournalView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.calendar) private var calendar
-    @State private var selection: JournalSelection?
+    @State private var selectedEntry: JournalSelection?
+    @State private var narrowSheetOpen = false
+    @State private var reopenNarrowDetailAfterEditor = false
+    @State private var wideWidth: Bool?
+    @State private var isWide: Bool?
+    @State private var editorSheet: JournalEditorSheet?
+    @State private var preview: MovementRoutine?
     @State private var period = TrainingJourney.Period.all
     @State private var searching = false
     @State private var query = ""
@@ -12,6 +18,53 @@ struct JournalView: View {
     @State private var selectedDay: Date?
     @FocusState private var focused: Bool
     let onReplay: () -> Void
+
+    private var hasActiveEditor: Bool {
+        editorSheet != nil || preview != nil
+    }
+
+    private var narrowSheetBinding: Binding<JournalSelection?> {
+        Binding(
+            get: { narrowSheetOpen ? selectedEntry : nil },
+            set: { next in
+                if next == nil {
+                    narrowSheetOpen = false
+                    reopenNarrowDetailAfterEditor = false
+                } else {
+                    selectedEntry = next
+                    narrowSheetOpen = true
+                }
+            }
+        )
+    }
+
+    private var outerEditorSheetBinding: Binding<JournalEditorSheet?> {
+        Binding(
+            get: { narrowSheetOpen ? nil : editorSheet },
+            set: { if !narrowSheetOpen { editorSheet = $0 } }
+        )
+    }
+
+    private var innerEditorSheetBinding: Binding<JournalEditorSheet?> {
+        Binding(
+            get: { narrowSheetOpen ? editorSheet : nil },
+            set: { if narrowSheetOpen { editorSheet = $0 } }
+        )
+    }
+
+    private var outerPreviewBinding: Binding<MovementRoutine?> {
+        Binding(
+            get: { narrowSheetOpen ? nil : preview },
+            set: { if !narrowSheetOpen { preview = $0 } }
+        )
+    }
+
+    private var innerPreviewBinding: Binding<MovementRoutine?> {
+        Binding(
+            get: { narrowSheetOpen ? preview : nil },
+            set: { if narrowSheetOpen { preview = $0 } }
+        )
+    }
 
     var body: some View {
         let hasHistory = !store.log.history.isEmpty || !store.health.workouts.isEmpty
@@ -21,100 +74,144 @@ struct JournalView: View {
             guard let selectedDay else { return journey.entries }
             return journey.entries.filter { calendar.isDate($0.start, inSameDayAs: selectedDay) }
         }()
-        TrainingPage {
-            HStack {
-                PageTitle("Journal")
-                if hasHistory || searching {
-                    Button {
-                        searching.toggle()
-                        query = ""
-                        focused = searching
-                    } label: {
-                        Image(systemName: searching ? "xmark" : "magnifyingglass")
-                            .font(.body.weight(.medium))
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .foregroundStyle(Brand.accent)
-                    .accessibilityLabel(searching ? "Close search" : "Search journal")
-                }
-            }
-            if searching {
-                TextField("Exercise, gym, muscle or notes", text: $query)
-                    .focused($focused).font(.subheadline)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.search).textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("journalSearch")
-            } else {
-                HealthButton()
-            }
-            if hasHistory {
-                Picker("Time period", selection: $period) {
-                    ForEach(TrainingJourney.Period.allCases, id: \.self) { range in
-                        Text(range.rawValue).tag(range)
-                    }
-                }
-                .pickerStyle(.segmented)
-                if journey.entries.isEmpty {
-                    Text("No matching workouts. Try another period or search.")
-                        .font(.subheadline).foregroundStyle(Brand.secondary)
-                } else {
-                    if !searching { JourneySummary(journey: journey) }
-                    if let selectedDay {
-                        HStack {
-                            Text(selectedDay.formatted(date: .abbreviated, time: .omitted))
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Brand.accent)
-                            Spacer()
-                            Button("Clear day") {
-                                self.selectedDay = nil
+        let activeSelection = resolvedSelection(in: filteredEntries)
+
+        GeometryReader { bounds in
+            let wide = bounds.size.width >= 720 && type <= .xxLarge
+            Group {
+                if wide {
+                    DuoSplitPane(spacing: 10, leadingFraction: 0.44) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            headerRow(hasHistory: hasHistory)
+                            if searching {
+                                searchField
+                            } else {
+                                HealthButton()
                             }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                            .accessibilityIdentifier("clearCalendarDay")
+                        }
+                    } leading: { _ in
+                        VStack(alignment: .leading, spacing: 12) {
+                            if hasHistory {
+                                periodPicker
+                                if let selectedDay {
+                                    selectedDayBanner(selectedDay)
+                                }
+                                if journey.entries.isEmpty {
+                                    Text("No matching workouts. Try another period or search.")
+                                        .font(.subheadline).foregroundStyle(Brand.secondary)
+                                } else if filteredEntries.isEmpty {
+                                    Text("No workouts logged on this day.")
+                                        .font(.subheadline).foregroundStyle(Brand.secondary)
+                                } else {
+                                    rows(filteredEntries, linked: journey.linked, selectedID: activeSelection, inlineSelect: true)
+                                }
+                                if !searching {
+                                    calendarCard(from: journey)
+                                    JourneySummary(journey: journey)
+                                }
+                            } else {
+                                emptyHistoryState
+                            }
+                        }
+                    } trailing: { _ in
+                        wideDetailPane(for: activeSelection, hasHistory: hasHistory)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .refreshable { await store.health.refresh(in: store) }
+                } else {
+                    TrainingPage {
+                        headerRow(hasHistory: hasHistory)
+                        if searching {
+                            searchField
+                        } else {
+                            HealthButton()
+                        }
+                        if hasHistory {
+                            periodPicker
+                            if journey.entries.isEmpty {
+                                Text("No matching workouts. Try another period or search.")
+                                    .font(.subheadline).foregroundStyle(Brand.secondary)
+                            } else {
+                                if !searching { JourneySummary(journey: journey) }
+                                if let selectedDay {
+                                    selectedDayBanner(selectedDay)
+                                }
+                                if filteredEntries.isEmpty {
+                                    Text("No workouts logged on this day.")
+                                        .font(.subheadline).foregroundStyle(Brand.secondary)
+                                } else {
+                                    rows(filteredEntries, linked: journey.linked, selectedID: nil, inlineSelect: false)
+                                }
+                                if !searching {
+                                    calendarCard(from: journey)
+                                }
+                            }
+                        } else {
+                            emptyHistoryState
                         }
                     }
-                    if filteredEntries.isEmpty {
-                        Text("No workouts logged on this day.")
-                            .font(.subheadline).foregroundStyle(Brand.secondary)
-                    } else {
-                        rows(filteredEntries, linked: journey.linked)
-                    }
-                    if !searching {
-                        let periodSessions = journey.entries.compactMap { entry -> TrainingSession? in
-                            if case .local(let session) = entry { return session }
-                            return nil
-                        }
-                        let periodImports = journey.entries.compactMap { entry -> HealthWorkout? in
-                            if case .imported(let workout) = entry { return workout }
-                            return nil
-                        }
-                        HistoryCalendarCard(
-                            month: $displayedMonth,
-                            selectedDay: $selectedDay,
-                            sessions: periodSessions,
-                            imported: periodImports,
-                            calendar: calendar
-                        )
-                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .refreshable { await store.health.refresh(in: store) }
                 }
-            } else {
-                SteelBar(draftingLines: true).frame(height: 86)
-                SectionHeading("Your first page")
-                Text("Finish a workout to see every set here, or bring in your history from Apple Health.")
-                    .font(.subheadline).foregroundStyle(Brand.secondary)
+            }
+            .onGeometryChange(for: Bool.self) { geo in
+                geo.size.width >= 720
+            } action: { hasWideWidth in
+                wideWidth = hasWideWidth
+                handleLayoutChange(nowWide: hasWideWidth && type <= .xxLarge, activeSelection: activeSelection)
+            }
+            .onChange(of: type) { _, nextType in
+                guard let wideWidth else { return }
+                handleLayoutChange(nowWide: wideWidth && nextType <= .xxLarge, activeSelection: activeSelection)
             }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .refreshable { await store.health.refresh(in: store) }
-        .sheet(item: $selection) { target in
-            JournalDetail(target: target, onReplay: onReplay)
+        .sheet(item: narrowSheetBinding) { target in
+            JournalDetail(
+                target: target,
+                onReplay: onReplay,
+                onSaveRoutine: { editorSheet = .saveRoutine($0) },
+                onPreview: { preview = $0 },
+                onOpenReview: { target, review, muscles in
+                    editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                }
+            )
+            .sheet(item: innerEditorSheetBinding) { editor in
+                editorSheetContent(editor)
+            }
+            .fullScreenCover(item: innerPreviewBinding) { routine in
+                RoutinePreview(routine: routine)
+            }
+        }
+        .background {
+            Color.clear
+                .sheet(item: outerEditorSheetBinding) { editor in
+                    editorSheetContent(editor)
+                }
+        }
+        .fullScreenCover(item: outerPreviewBinding) { routine in
+            RoutinePreview(routine: routine)
+        }
+        .onChange(of: hasActiveEditor) { _, active in
+            guard !active else { return }
+            if isWide == true && narrowSheetOpen {
+                narrowSheetOpen = false
+            } else if isWide == false && reopenNarrowDetailAfterEditor {
+                reopenNarrowDetailAfterEditor = false
+                if selectedEntry != nil {
+                    narrowSheetOpen = true
+                }
+            }
         }
         .onChange(of: hasHistory) { _, present in
             if !present {
                 searching = false
                 query = ""
                 selectedDay = nil
+                selectedEntry = nil
+                narrowSheetOpen = false
+                reopenNarrowDetailAfterEditor = false
+                editorSheet = nil
+                preview = nil
             }
         }
         .onChange(of: period) {
@@ -122,7 +219,206 @@ struct JournalView: View {
         }
     }
 
-    private func rows(_ history: [JournalWorkout], linked: [UUID: HealthWorkout]) -> some View {
+    private func handleLayoutChange(nowWide: Bool, activeSelection: JournalSelection?) {
+        let previous = isWide
+        isWide = nowWide
+        guard let previous, previous != nowWide else { return }
+        if nowWide {
+            // Narrow -> wide: dismiss modal cleanly once no sub-editor is active
+            // so the wide inline pane shows the exact same workout with no duplicate.
+            reopenNarrowDetailAfterEditor = false
+            if !hasActiveEditor {
+                narrowSheetOpen = false
+            }
+        } else {
+            // Wide -> narrow: synchronize with the resolved visible workout before presenting.
+            if hasActiveEditor {
+                if let activeSelection {
+                    selectedEntry = activeSelection
+                }
+                if !narrowSheetOpen && selectedEntry != nil {
+                    reopenNarrowDetailAfterEditor = true
+                }
+            } else if selectedEntry != nil {
+                selectedEntry = activeSelection
+                narrowSheetOpen = activeSelection != nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func editorSheetContent(_ editor: JournalEditorSheet) -> some View {
+        switch editor {
+        case .saveRoutine(let session):
+            let performed = session.plan.lifts
+                .filter { lift in session.workingSets.contains { $0.exercise == lift.exercise } }
+                .map(\.exercise)
+            SaveRoutineSheet(
+                initialName: "\(session.plan.split.rawValue) routine",
+                lifts: performed,
+                initialPinned: []
+            ) { name, pinned, mode in
+                store.saveSessionAsRoutine(session, name: name, pinned: pinned, defaultMode: mode)
+            }
+        case .review(let target, let review, let defaultMuscles):
+            WorkoutReviewEditor(target: target, review: review, defaultMuscles: defaultMuscles)
+        }
+    }
+
+    private func resolvedSelection(in filteredEntries: [JournalWorkout]) -> JournalSelection? {
+        if let selectedEntry {
+            switch selectedEntry {
+            case .session(let id):
+                if filteredEntries.contains(where: { if case .local(let s) = $0 { return s.id == id }; return false }) {
+                    return selectedEntry
+                }
+            case .imported(let id):
+                if filteredEntries.contains(where: { if case .imported(let w) = $0 { return w.id == id }; return false }) {
+                    return selectedEntry
+                }
+            }
+        }
+        guard let first = filteredEntries.first else { return nil }
+        switch first {
+        case .local(let session): return .session(session.id)
+        case .imported(let workout): return .imported(workout.id)
+        }
+    }
+
+    private func headerRow(hasHistory: Bool) -> some View {
+        HStack {
+            PageTitle("Journal")
+            if hasHistory || searching {
+                Button {
+                    searching.toggle()
+                    query = ""
+                    focused = searching
+                } label: {
+                    Image(systemName: searching ? "xmark" : "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .foregroundStyle(Brand.accent)
+                .accessibilityLabel(searching ? "Close search" : "Search journal")
+            }
+        }
+    }
+
+    private var searchField: some View {
+        TextField("Exercise, gym, muscle or notes", text: $query)
+            .focused($focused).font(.subheadline)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .submitLabel(.search).textFieldStyle(.roundedBorder)
+            .accessibilityIdentifier("journalSearch")
+    }
+
+    private var periodPicker: some View {
+        Picker("Time period", selection: $period) {
+            ForEach(TrainingJourney.Period.allCases, id: \.self) { range in
+                Text(range.rawValue).tag(range)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private func selectedDayBanner(_ day: Date) -> some View {
+        HStack {
+            Text(day.formatted(date: .abbreviated, time: .omitted))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Brand.accent)
+            Spacer()
+            Button("Clear day") {
+                selectedDay = nil
+            }
+            .font(.footnote.weight(.semibold))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .accessibilityIdentifier("clearCalendarDay")
+        }
+    }
+
+    private func calendarCard(from journey: TrainingJourney) -> some View {
+        let periodSessions = journey.entries.compactMap { entry -> TrainingSession? in
+            if case .local(let session) = entry { return session }
+            return nil
+        }
+        let periodImports = journey.entries.compactMap { entry -> HealthWorkout? in
+            if case .imported(let workout) = entry { return workout }
+            return nil
+        }
+        return HistoryCalendarCard(
+            month: $displayedMonth,
+            selectedDay: $selectedDay,
+            sessions: periodSessions,
+            imported: periodImports,
+            calendar: calendar
+        )
+    }
+
+    private var emptyHistoryState: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SteelBar(draftingLines: true).frame(height: 86)
+            SectionHeading("Your first page")
+            Text("Finish a workout to see every set here, or bring in your history from Apple Health.")
+                .font(.subheadline).foregroundStyle(Brand.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func wideDetailPane(for active: JournalSelection?, hasHistory: Bool) -> some View {
+        switch active {
+        case .session(let id):
+            if let session = store.log.history.first(where: { $0.id == id }) {
+                SessionDetailContent(
+                    session: session,
+                    linked: store.healthMatches.linked[id],
+                    inline: true,
+                    onReplay: onReplay,
+                    onSaveRoutine: { editorSheet = .saveRoutine($0) },
+                    onPreview: { preview = $0 },
+                    onOpenReview: { target, review, muscles in
+                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                    }
+                )
+            } else {
+                emptyDetailPlaceholder(hasHistory: hasHistory)
+            }
+        case .imported(let id):
+            if let workout = store.health.workouts.first(where: { $0.id == id }) {
+                HealthWorkoutDetailContent(
+                    workout: workout,
+                    inline: true,
+                    onOpenReview: { target, review, muscles in
+                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                    }
+                )
+            } else {
+                emptyDetailPlaceholder(hasHistory: hasHistory)
+            }
+        case nil:
+            emptyDetailPlaceholder(hasHistory: hasHistory)
+        }
+    }
+
+    private func emptyDetailPlaceholder(hasHistory: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: hasHistory ? "calendar" : "book.closed")
+                .font(.title2)
+                .foregroundStyle(Brand.accent)
+                .accessibilityHidden(true)
+            SectionHeading(hasHistory ? "No workout selected" : "Ready when you are")
+            Text(hasHistory
+                 ? "Choose a workout from the list or clear the date filter to inspect sets, recap, and telemetry."
+                 : "Complete a workout or import from Apple Health to inspect full session details here.")
+                .font(.subheadline)
+                .foregroundStyle(Brand.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .panel(padding: 18)
+    }
+
+    private func rows(_ history: [JournalWorkout], linked: [UUID: HealthWorkout],
+                      selectedID: JournalSelection?, inlineSelect: Bool) -> some View {
         LazyVStack(spacing: 0) {
             ForEach(Array(history.enumerated()), id: \.element.id) { index, entry in
                 if index == 0 || !calendar.isDate(history[index - 1].start, equalTo: entry.start, toGranularity: .month) {
@@ -131,21 +427,68 @@ struct JournalView: View {
                         .padding(.top, 10).padding(.bottom, 8)
                     Rule()
                 }
-                switch entry {
-                case .local(let session):
-                    Button { selection = .session(session.id) } label: {
-                        JournalEntry(session: session, linked: linked[session.id])
+                let entrySelection: JournalSelection = {
+                    switch entry {
+                    case .local(let session): .session(session.id)
+                    case .imported(let workout): .imported(workout.id)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("history.\(index)")
-                case .imported(let workout):
-                    Button { selection = .imported(workout.id) } label: {
-                        HealthJournalEntry(workout: workout)
+                }()
+                let isSelected = inlineSelect && selectedID == entrySelection
+                HStack(spacing: 0) {
+                    if isSelected {
+                        Plate(cut: 1).fill(Brand.accent)
+                            .frame(width: 3)
+                            .padding(.vertical, 8)
+                            .padding(.trailing, 8)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("healthHistory.\(index)")
+                    Group {
+                        switch entry {
+                        case .local(let session):
+                            Button {
+                                selectedEntry = .session(session.id)
+                                if !inlineSelect {
+                                    narrowSheetOpen = true
+                                }
+                            } label: {
+                                JournalEntry(session: session, linked: linked[session.id])
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("history.\(index)")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        case .imported(let workout):
+                            Button {
+                                selectedEntry = .imported(workout.id)
+                                if !inlineSelect {
+                                    narrowSheetOpen = true
+                                }
+                            } label: {
+                                HealthJournalEntry(workout: workout)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("healthHistory.\(index)")
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        }
+                    }
                 }
+                .padding(.horizontal, isSelected ? 6 : 0)
+                .background(isSelected ? Brand.surface : Color.clear, in: Plate(cut: 6))
                 Rule()
+            }
+        }
+    }
+}
+
+private enum JournalEditorSheet: Identifiable {
+    case saveRoutine(TrainingSession)
+    case review(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle])
+
+    var id: String {
+        switch self {
+        case .saveRoutine(let session): "saveRoutine.\(session.id.uuidString)"
+        case .review(let target, _, _):
+            switch target {
+            case .session(let id): "review.session.\(id.uuidString)"
+            case .imported(let id): "review.imported.\(id.uuidString)"
             }
         }
     }
@@ -158,18 +501,28 @@ private struct JournalDetail: View {
     @Environment(\.dismiss) private var dismiss
     let target: JournalSelection
     let onReplay: () -> Void
+    let onSaveRoutine: (TrainingSession) -> Void
+    let onPreview: (MovementRoutine) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
 
     var body: some View {
         switch target {
         case .session(let id):
             if let session = store.log.history.first(where: { $0.id == id }) {
-                SessionDetail(session: session, linked: store.healthMatches.linked[id], onReplay: onReplay)
+                SessionDetail(
+                    session: session,
+                    linked: store.healthMatches.linked[id],
+                    onReplay: onReplay,
+                    onSaveRoutine: onSaveRoutine,
+                    onPreview: onPreview,
+                    onOpenReview: onOpenReview
+                )
             } else {
                 Color.clear.onAppear { dismiss() }
             }
         case .imported(let id):
             if let workout = store.health.workouts.first(where: { $0.id == id }) {
-                HealthWorkoutDetail(workout: workout)
+                HealthWorkoutDetail(workout: workout, onOpenReview: onOpenReview)
             } else {
                 Color.clear.onAppear { dismiss() }
             }
@@ -489,25 +842,51 @@ private struct HealthWorkoutFacts: View {
 }
 
 private struct HealthWorkoutDetail: View {
-    @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let workout: HealthWorkout
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
 
     var body: some View {
         NavigationStack {
             TrainingPage {
-                WorkoutReviewView(target: .imported(workout.id), review: workout.review,
-                                  defaultMuscles: workout.activity.muscles)
-                HealthWorkoutFacts(workout: workout)
-                if store.log.health?.useForRecovery == true {
-                    recovery
-                }
-                Text("The original workout stays in Apple Health. To change it, open Health or the recording app.")
-                    .font(.footnote).foregroundStyle(Brand.secondary)
+                HealthWorkoutDetailContent(workout: workout, inline: false, onOpenReview: onOpenReview)
             }
             .navigationTitle(workout.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+private struct HealthWorkoutDetailContent: View {
+    @Environment(WorkoutStore.self) private var store
+    let workout: HealthWorkout
+    var inline = false
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if inline {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(workout.title)
+                        .font(.title2.bold()).tracking(-0.5)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(workout.startedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            }
+            WorkoutReviewView(
+                target: .imported(workout.id),
+                review: workout.review,
+                defaultMuscles: workout.activity.muscles,
+                onOpenEditor: onOpenReview
+            )
+            HealthWorkoutFacts(workout: workout)
+            if store.log.health?.useForRecovery == true {
+                recovery
+            }
+            Text("The original workout stays in Apple Health. To change it, open Health or the recording app.")
+                .font(.footnote).foregroundStyle(Brand.secondary)
         }
     }
 
@@ -572,11 +951,12 @@ private struct SessionDetail: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type
-    @State private var preview: MovementRoutine?
-    @State private var savingRoutine = false
     let session: TrainingSession
     let linked: HealthWorkout?
     let onReplay: () -> Void
+    let onSaveRoutine: (TrainingSession) -> Void
+    let onPreview: (MovementRoutine) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
 
     private var performedExercises: [Exercise] {
         session.plan.lifts
@@ -587,64 +967,18 @@ private struct SessionDetail: View {
     var body: some View {
         NavigationStack {
             TrainingPage {
-                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.footnote).foregroundStyle(Brand.secondary)
-                Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(session.workingSets.count) \(session.workingSets.count == 1 ? "work set" : "work sets")")
-                    .font(.subheadline.weight(.medium))
-                if !session.workingSets.isEmpty {
-                    SessionRecapCard(recap: store.recap(for: session))
-                }
-                if !session.completed.isEmpty {
-                    WorkoutExportActions(session: session)
-                }
-                let trained = performedExercises.map(\.muscle)
-                if let linked, let review = linked.review, session.review == nil {
-                    WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained)
-                } else {
-                    WorkoutReviewView(target: .session(session.id), review: session.review, defaultMuscles: trained)
-                }
-                if let linked { HealthWorkoutFacts(workout: linked, linked: true) }
-                ForEach(session.plan.lifts) { lift in
-                    let logged = session.completed.filter { $0.exercise == lift.exercise }
-                    if !logged.isEmpty {
-                        Rule()
-                        HStack(spacing: 8) {
-                            SectionHeading(lift.exercise.title + (lift.exercise.perHand ? " · each" : ""))
-                            Spacer(minLength: 0)
-                            WatchExerciseButton(exercise: lift.exercise, compact: true) {
-                                preview = MovementRoutine(exercise: lift.exercise)
-                            }
-                        }
-                        SetDiagram(sets: logged.map(\.actual), unit: session.plan.gym.unit,
-                                   tint: Brand.color(for: lift.exercise.muscle.group),
-                                   exercise: lift.exercise)
-                        if lift.exercise.offersAddedWeight
-                            || (lift.exercise.allowsAddedWeight && logged.contains { $0.actual.load > 1e-7 }) {
-                            let summary = logged.map { set in
-                                "\(lift.exercise.loadDisplay(set.actual.load, unit: session.plan.gym.unit)) × \(set.actual.reps)"
-                            }.joined(separator: " · ")
-                            Text(summary)
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(Brand.secondary)
-                                .accessibilityIdentifier("journalAddedLoad.\(lift.exercise.rawValue)")
-                        }
-                        if logged.contains(where: { $0.repsInReserve != nil }) {
-                            let effort = logged.map { $0.repsInReserve.map { $0 == 4 ? "4+" : String($0) } ?? "–" }
-                            Text("Reps in reserve · " + effort.joined(separator: " / "))
-                                .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
-                        }
-                    }
-                }
-                if let gym = store.log.gym, store.log.active == nil {
-                    let draft = SessionReplay(session: session, gym: gym, preferences: store.log.preferences)
-                    Rule()
-                    Text("On Today you can review the lifts and weights for \(gym.name) before you start.")
-                        .font(.footnote).foregroundStyle(Brand.secondary)
-                    if !draft.skipped.isEmpty {
-                        Text("Skipped for this gym or your preferences · " + draft.skipped.map(\.title).joined(separator: ", "))
-                            .font(.footnote).foregroundStyle(Brand.caution)
-                    }
-                }
+                SessionDetailContent(
+                    session: session,
+                    linked: linked,
+                    inline: false,
+                    onReplay: {
+                        dismiss()
+                        onReplay()
+                    },
+                    onSaveRoutine: onSaveRoutine,
+                    onPreview: onPreview,
+                    onOpenReview: onOpenReview
+                )
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let gym = store.log.gym {
@@ -663,7 +997,7 @@ private struct SessionDetail: View {
                             : AnyLayout(HStackLayout(spacing: 8))
                         buttons {
                             Button {
-                                savingRoutine = true
+                                onSaveRoutine(session)
                             } label: {
                                 Text("Save routine")
                                     .font(.subheadline.weight(.semibold))
@@ -691,18 +1025,129 @@ private struct SessionDetail: View {
                 }
             }
             .navigationTitle(session.plan.split.rawValue)
-            .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
-            .sheet(isPresented: $savingRoutine) {
-                SaveRoutineSheet(
-                    initialName: "\(session.plan.split.rawValue) routine",
-                    lifts: performedExercises,
-                    initialPinned: []
-                ) { name, pinned, mode in
-                    store.saveSessionAsRoutine(session, name: name, pinned: pinned, defaultMode: mode)
-                }
-            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+private struct SessionDetailContent: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dynamicTypeSize) private var type
+    let session: TrainingSession
+    let linked: HealthWorkout?
+    let inline: Bool
+    let onReplay: () -> Void
+    let onSaveRoutine: (TrainingSession) -> Void
+    let onPreview: (MovementRoutine) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+
+    private var performedExercises: [Exercise] {
+        session.plan.lifts
+            .filter { lift in session.workingSets.contains { $0.exercise == lift.exercise } }
+            .map(\.exercise)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if inline {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(session.plan.split.rawValue)
+                        .font(.title2.bold()).tracking(-0.5)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            } else {
+                Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+            }
+            Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(session.workingSets.count) \(session.workingSets.count == 1 ? "work set" : "work sets")")
+                .font(.subheadline.weight(.medium))
+            if !session.workingSets.isEmpty {
+                SessionRecapCard(recap: store.recap(for: session))
+            }
+            if !session.completed.isEmpty {
+                WorkoutExportActions(session: session)
+            }
+            if inline, let gym = store.log.gym {
+                let draft = SessionReplay(session: session, gym: gym, preferences: store.log.preferences)
+                HStack(spacing: 10) {
+                    Button {
+                        onSaveRoutine(session)
+                    } label: {
+                        Text("Save as routine")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Brand.accent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(Brand.surface, in: Plate(cut: 6))
+                            .overlay(Plate(cut: 6).stroke(Brand.separator, lineWidth: 1))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(performedExercises.isEmpty)
+                    .opacity(performedExercises.isEmpty ? 0.5 : 1)
+                    .accessibilityIdentifier("saveJournalRoutine")
+                    Button("Use again") {
+                        if store.replay(session) {
+                            onReplay()
+                        }
+                    }
+                    .buttonStyle(MainActionStyle())
+                    .disabled(store.log.active != nil || draft.exercises.isEmpty)
+                    .accessibilityIdentifier("useAgain")
+                    Spacer(minLength: 0)
+                }
+            }
+            let trained = performedExercises.map(\.muscle)
+            if let linked, let review = linked.review, session.review == nil {
+                WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained, onOpenEditor: onOpenReview)
+            } else {
+                WorkoutReviewView(target: .session(session.id), review: session.review, defaultMuscles: trained, onOpenEditor: onOpenReview)
+            }
+            if let linked { HealthWorkoutFacts(workout: linked, linked: true) }
+            ForEach(session.plan.lifts) { lift in
+                let logged = session.completed.filter { $0.exercise == lift.exercise }
+                if !logged.isEmpty {
+                    Rule()
+                    HStack(spacing: 8) {
+                        SectionHeading(lift.exercise.title + (lift.exercise.perHand ? " · each" : ""))
+                        Spacer(minLength: 0)
+                        WatchExerciseButton(exercise: lift.exercise, compact: true) {
+                            onPreview(MovementRoutine(exercise: lift.exercise))
+                        }
+                    }
+                    SetDiagram(sets: logged.map(\.actual), unit: session.plan.gym.unit,
+                               tint: Brand.color(for: lift.exercise.muscle.group),
+                               exercise: lift.exercise)
+                    if lift.exercise.offersAddedWeight
+                        || (lift.exercise.allowsAddedWeight && logged.contains { $0.actual.load > 1e-7 }) {
+                        let summary = logged.map { set in
+                            "\(lift.exercise.loadDisplay(set.actual.load, unit: session.plan.gym.unit)) × \(set.actual.reps)"
+                        }.joined(separator: " · ")
+                        Text(summary)
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(Brand.secondary)
+                            .accessibilityIdentifier("journalAddedLoad.\(lift.exercise.rawValue)")
+                    }
+                    if logged.contains(where: { $0.repsInReserve != nil }) {
+                        let effort = logged.map { $0.repsInReserve.map { $0 == 4 ? "4+" : String($0) } ?? "–" }
+                        Text("Reps in reserve · " + effort.joined(separator: " / "))
+                            .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                    }
+                }
+            }
+            if let gym = store.log.gym, store.log.active == nil {
+                let draft = SessionReplay(session: session, gym: gym, preferences: store.log.preferences)
+                Rule()
+                Text("On Today you can review the lifts and weights for \(gym.name) before you start.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
+                if !draft.skipped.isEmpty {
+                    Text("Skipped for this gym or your preferences · " + draft.skipped.map(\.title).joined(separator: ", "))
+                        .font(.footnote).foregroundStyle(Brand.caution)
+                }
+            }
         }
     }
 }

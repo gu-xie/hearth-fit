@@ -24,11 +24,18 @@ struct WorkoutReviewView: View {
     let target: JournalSelection
     let review: WorkoutReview?
     let defaultMuscles: [Muscle]
+    var onOpenEditor: ((JournalSelection, WorkoutReview?, [Muscle]) -> Void)? = nil
     @State private var editing: JournalSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Button { editing = target } label: {
+            Button {
+                if let onOpenEditor {
+                    onOpenEditor(target, review, defaultMuscles)
+                } else {
+                    editing = target
+                }
+            } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.and.pencil").font(.title3)
                     Text(review == nil ? "Classify & rate" : "Edit workout review")
@@ -142,7 +149,7 @@ struct SetupStrengthReview: View {
     }
 }
 
-private struct WorkoutReviewEditor: View {
+struct WorkoutReviewEditor: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type

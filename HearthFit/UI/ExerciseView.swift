@@ -195,8 +195,13 @@ struct SuggestionDetail: View {
 struct ExerciseView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @State private var edited: String?
     @State private var preview: MovementRoutine?
+    @State private var previewPlayback: MovementPlaybackState?
+    @State private var pendingPlayback: MovementPlaybackState?
+    @State private var preferenceNote = ""
+    @State private var loadedPreferenceNote = false
     let gym: Gym
     let exercise: Exercise
 
@@ -209,154 +214,437 @@ struct ExerciseView: View {
     private var replacements: [Exercise] {
         store.planner?.replacements(for: exercise, in: store.exercises) ?? []
     }
+    private var groupTint: Color {
+        Brand.color(for: exercise.muscle.group)
+    }
+    private var currentAmount: Double? {
+        guard let range = gym.range(for: exercise),
+              let amount = (edited ?? initial).number,
+              range.contains(amount) else { return nil }
+        return amount
+    }
+    private var showsRamp: Bool {
+        currentAmount != nil && (exercise.heavy || currentScheme != .straight)
+    }
+    private var bodyweightSummary: String? {
+        guard gym.range(for: exercise) == nil,
+              let plan = store.preview(exercise),
+              let first = plan.sets.first else { return nil }
+        let repList = plan.sets.filter { !$0.isWarmup }.map(\.reps)
+        return repList.allSatisfy({ $0 == first.reps })
+            ? "\(plan.workingSets) sets of \(first.reps) reps"
+            : "\(repList.map(String.init).joined(separator: ", ")) reps"
+    }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                ExercisePreferenceSection(exercise: exercise) { dismiss() }
-                Section {
-                    Button {
-                        preview = store.movementRoutine(focus: exercise) ?? MovementRoutine(exercise: exercise)
-                    } label: {
-                        Label("Preview movement", systemImage: "play.circle.fill")
-                            .frame(minHeight: 32)
-                    }
-                    .accessibilityIdentifier("previewExercise")
-                    LabeledContent("Primary muscle", value: exercise.muscle.rawValue)
-                    LabeledContent("Tier") {
-                        Text(exercise.tier.rawValue)
-                            .foregroundStyle(Brand.secondary)
-                            .accessibilityIdentifier("exerciseTierBadge")
-                    }
-                    LabeledContent("Equipment", value: exercise.equipmentLabel)
-                    if let range = gym.range(for: exercise) {
-                        if let suggestion = store.suggestions[exercise], store.loads[exercise] == nil {
-                            SuggestionDetail(suggestion: suggestion, lift: exercise)
-                        }
-                        WeightInput(input: Binding(get: { edited ?? initial }, set: { edited = $0 }),
-                                    range: range, unit: gym.unit, exercise: exercise)
-                        if let amount = (edited ?? initial).number, range.contains(amount) {
-                            if exercise.heavy || currentScheme != .straight {
-                                RampPreview(exercise: exercise, gym: gym, top: amount)
-                            }
-                            Button("Use \(amount.loadLabel) \(gym.unit.rawValue)") {
-                                store.useWeights([exercise: amount])
-                                dismiss()
-                            }
-                        }
-                    } else if let plan = store.preview(exercise), let first = plan.sets.first {
-                        let repList = plan.sets.filter { !$0.isWarmup }.map(\.reps)
-                        let repSummary = repList.allSatisfy({ $0 == first.reps })
-                            ? "\(plan.workingSets) sets of \(first.reps) reps"
-                            : "\(repList.map(String.init).joined(separator: ", ")) reps"
-                        LabeledContent("Plan", value: repSummary)
-                    }
-                }
-                if gym.range(for: exercise) == nil && (exercise.offersAddedWeight || (store.loads[exercise] ?? 0) > 1e-7) {
-                    let currentLoad = store.loads[exercise] ?? 0
-                    let step = gym.addedWeightStep
-                    Section {
-                        HStack(spacing: 12) {
-                            Text(exercise.loadDisplay(currentLoad, unit: gym.unit))
-                                .font(.body.weight(.semibold).monospacedDigit())
-                                .accessibilityIdentifier("exerciseAddedWeight")
-                            Spacer(minLength: 0)
-                            Button {
-                                let next = max(0, ((currentLoad / step).rounded() - 1) * step)
-                                store.useWeights([exercise: next])
-                            } label: {
-                                Image(systemName: "minus")
-                                    .font(.subheadline.bold())
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(currentLoad <= 1e-7)
-                            .accessibilityLabel("Decrease added weight")
-                            .accessibilityIdentifier("decreaseAddedWeight")
-                            Button {
-                                let next = min(gym.addedWeightMaximum, ((currentLoad / step).rounded() + 1) * step)
-                                store.useWeights([exercise: next])
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.subheadline.bold())
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(currentLoad + step > gym.addedWeightMaximum + 1e-7)
-                            .accessibilityLabel("Increase added weight")
-                            .accessibilityIdentifier("increaseAddedWeight")
-                        }
-                        if let suggestion = store.suggestions[exercise],
-                           let suggestedLoad = suggestion.load,
-                           suggestedLoad > 0 {
-                            SuggestionDetail(suggestion: suggestion, lift: exercise)
-                            if abs(currentLoad - suggestedLoad) > 1e-6 {
-                                Button("Use \(exercise.loadDisplay(suggestedLoad, unit: gym.unit))") {
-                                    store.useWeights([exercise: suggestedLoad])
+        let stack = NavigationStack {
+            GeometryReader { geo in
+                let wide = geo.size.width >= 580 && type <= .xxLarge
+                if wide {
+                    let horizontalPadding: CGFloat = 18
+                    let contentWidth = max(0, min(geo.size.width, 1040) - horizontalPadding * 2)
+                    let usable = max(0, contentWidth - 22)
+                    let leadingWidth = max(0, (usable * 0.47).rounded(.down))
+                    HStack(alignment: .top, spacing: 22) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                heroStage(maxWidth: 460)
+                                metadataChipStrip
+                                if let amount = currentAmount, showsRamp {
+                                    diagramCard(top: amount)
+                                } else if let summary = bodyweightSummary {
+                                    planSummaryCard(summary)
                                 }
-                                .accessibilityIdentifier("acceptAddedWeightSuggestion")
                             }
+                            .padding(.top, 8)
+                            .padding(.bottom, 24)
                         }
-                    } header: {
-                        Text("Added weight · Optional").foregroundStyle(Brand.secondary)
-                    } footer: {
-                        Text("Bodyweight workouts start immediately without setting added weight.")
-                            .foregroundStyle(Brand.secondary)
+                        .frame(width: leadingWidth)
+                        .frame(maxHeight: .infinity, alignment: .top)
+
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                weightAndSchemeCard(includeDiagram: false)
+                                replacementsCard
+                                ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                            }
+                            .padding(.top, 8)
+                            .padding(.bottom, 24)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .padding(.horizontal, horizontalPadding)
+                    .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            heroStage(maxWidth: 378)
+                            metadataChipStrip
+                            weightAndSchemeCard(includeDiagram: true)
+                            replacementsCard
+                            ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
+                        .frame(maxWidth: 640)
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                Section {
-                    Picker("Loading scheme", selection: Binding(
-                        get: { currentScheme },
-                        set: { store.setLoadingScheme($0, for: exercise) }
-                    )) {
-                        ForEach(LoadingScheme.allCases) { scheme in
-                            Text(scheme.label).tag(scheme)
-                        }
-                    }
-                    .accessibilityIdentifier("loadingSchemePicker")
-                } header: {
-                    Text("Loading scheme").foregroundStyle(Brand.secondary)
-                } footer: {
-                    Text(currentScheme.summary + (exercise.heavy ? " Heavy compounds always keep ascending warm-up ramps." : ""))
-                        .foregroundStyle(Brand.secondary)
+            }
+            .background(Brand.canvas.ignoresSafeArea())
+            .navigationTitle(exercise.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar { Button("Close") { dismiss() } }
+            .onAppear {
+                if !loadedPreferenceNote {
+                    preferenceNote = store.log.preferenceNotes?[exercise] ?? ""
+                    loadedPreferenceNote = true
                 }
-                Section("Replace for today") {
-                    if replacements.isEmpty {
-                        Text("No other movement in this group fits your equipment and preferences.")
-                            .foregroundStyle(.secondary)
+            }
+            .fullScreenCover(item: $preview) { routine in
+                RoutinePreview(routine: routine, initialPlayback: previewPlayback, onClose: { state in
+                    previewPlayback = nil
+                    if state.exercise == exercise {
+                        pendingPlayback = state
                     }
-                    ForEach(replacements) { replacement in
+                })
+            }
+        }
+        if #available(iOS 18.0, *) {
+            stack.presentationSizing(.page)
+        } else {
+            stack
+        }
+    }
+
+    private func heroStage(maxWidth: CGFloat) -> some View {
+        ActiveMovement(
+            exercise: exercise,
+            covered: preview != nil,
+            syncedPlayback: $pendingPlayback,
+            maxStageWidth: maxWidth,
+            expandIdentifier: "previewExercise",
+            onDisappearState: { state in
+                if preview == nil {
+                    pendingPlayback = state
+                }
+            }
+        ) { playback in
+            previewPlayback = playback
+            preview = store.movementRoutine(focus: exercise) ?? MovementRoutine(exercise: exercise)
+        }
+    }
+
+    private var metadataChipStrip: some View {
+        WrapLayout(spacing: 8, lineSpacing: 8) {
+            metadataChip(exercise.muscle.rawValue, symbol: "figure.strengthtraining.traditional", tint: groupTint)
+            metadataChip(exercise.tier.rawValue, symbol: "chart.bar.fill", tint: Brand.accent, id: "exerciseTierBadge")
+            metadataChip(exercise.equipmentLabel, symbol: "dumbbell.fill", tint: Brand.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func metadataChip(_ title: String, symbol: String, tint: Color, id: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Group {
+                if let id {
+                    Text(title).accessibilityIdentifier(id)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Brand.text)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Brand.surface, in: Plate(cut: 5))
+        .overlay {
+            Plate(cut: 5).stroke(tint.opacity(0.45), lineWidth: 0.9)
+        }
+    }
+
+    private func diagramCard(top: Double) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            IndexLabel("Planned sets", tint: groupTint)
+            RampPreview(exercise: exercise, gym: gym, top: top)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    private func planSummaryCard(_ summary: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            IndexLabel("Plan", tint: groupTint)
+            Text(summary)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(Brand.text)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    private func weightAndSchemeCard(includeDiagram: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let range = gym.range(for: exercise) {
+                IndexLabel("Today’s weight & sets", tint: Brand.accent)
+                if let suggestion = store.suggestions[exercise], store.loads[exercise] == nil {
+                    SuggestionDetail(suggestion: suggestion, lift: exercise)
+                }
+                WeightInput(
+                    input: Binding(get: { edited ?? initial }, set: { edited = $0 }),
+                    range: range,
+                    unit: gym.unit,
+                    exercise: exercise
+                )
+                if includeDiagram, let amount = currentAmount, showsRamp {
+                    Rule()
+                    RampPreview(exercise: exercise, gym: gym, top: amount)
+                }
+                if let amount = currentAmount {
+                    Button {
+                        store.useWeights([exercise: amount])
+                        dismiss()
+                    } label: {
+                        Text("Use \(amount.loadLabel) \(gym.unit.rawValue)")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(MainActionStyle())
+                }
+                Rule()
+            } else {
+                if includeDiagram, let summary = bodyweightSummary {
+                    IndexLabel("Today’s plan", tint: Brand.accent)
+                    LabeledContent("Plan", value: summary)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                    Rule()
+                }
+                if exercise.offersAddedWeight || (store.loads[exercise] ?? 0) > 1e-7 {
+                    addedWeightControls
+                    Rule()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text("Loading scheme")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Brand.text)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        loadingSchemeMenu
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Loading scheme")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Brand.text)
+                        loadingSchemeMenu
+                    }
+                }
+                Text(currentScheme.summary + "." + (exercise.heavy ? " Heavy compounds always keep ascending warm-up ramps." : ""))
+                    .font(.footnote)
+                    .foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    private var loadingSchemeMenu: some View {
+        Picker("Loading scheme", selection: Binding(
+            get: { currentScheme },
+            set: { store.setLoadingScheme($0, for: exercise) }
+        )) {
+            ForEach(LoadingScheme.allCases) { scheme in
+                Text(scheme.label).tag(scheme)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .tint(Brand.accent)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .frame(minHeight: 40)
+        .background(Brand.raised, in: Plate(cut: 6))
+        .accessibilityIdentifier("loadingSchemePicker")
+    }
+
+    @ViewBuilder
+    private var addedWeightControls: some View {
+        let currentLoad = store.loads[exercise] ?? 0
+        let step = gym.addedWeightStep
+        VStack(alignment: .leading, spacing: 8) {
+            IndexLabel("Added weight · Optional", tint: Brand.accent)
+            HStack(spacing: 12) {
+                Text(exercise.loadDisplay(currentLoad, unit: gym.unit))
+                    .font(.body.weight(.semibold).monospacedDigit())
+                    .accessibilityIdentifier("exerciseAddedWeight")
+                Spacer(minLength: 0)
+                Button {
+                    let next = max(0, ((currentLoad / step).rounded() - 1) * step)
+                    store.useWeights([exercise: next])
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.subheadline.bold())
+                        .frame(width: 44, height: 44)
+                        .background(Brand.raised, in: Plate(cut: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(currentLoad <= 1e-7)
+                .accessibilityLabel("Decrease added weight")
+                .accessibilityIdentifier("decreaseAddedWeight")
+                Button {
+                    let next = min(gym.addedWeightMaximum, ((currentLoad / step).rounded() + 1) * step)
+                    store.useWeights([exercise: next])
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.subheadline.bold())
+                        .frame(width: 44, height: 44)
+                        .background(Brand.raised, in: Plate(cut: 6))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(currentLoad + step > gym.addedWeightMaximum + 1e-7)
+                .accessibilityLabel("Increase added weight")
+                .accessibilityIdentifier("increaseAddedWeight")
+            }
+            if let suggestion = store.suggestions[exercise],
+               let suggestedLoad = suggestion.load,
+               suggestedLoad > 0 {
+                SuggestionDetail(suggestion: suggestion, lift: exercise)
+                if abs(currentLoad - suggestedLoad) > 1e-6 {
+                    Button("Use \(exercise.loadDisplay(suggestedLoad, unit: gym.unit))") {
+                        store.useWeights([exercise: suggestedLoad])
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("acceptAddedWeightSuggestion")
+                }
+            }
+            Text("Bodyweight workouts start immediately without setting added weight.")
+                .font(.footnote)
+                .foregroundStyle(Brand.secondary)
+        }
+    }
+
+    private var replacementsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeading("Replace for today")
+            if replacements.isEmpty {
+                Text("No other movement in this group fits your equipment and preferences.")
+                    .font(.footnote)
+                    .foregroundStyle(Brand.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(replacements.enumerated()), id: \.element.id) { index, replacement in
+                        if index > 0 { Rule() }
                         HStack(spacing: 12) {
                             WatchExerciseButton(exercise: replacement) {
+                                previewPlayback = nil
                                 preview = MovementRoutine(exercise: replacement)
                             }
                             Button {
                                 store.replace(exercise, with: replacement)
                                 dismiss()
                             } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(replacement.title)
-                                    Text(replacement.equipmentLabel).font(.footnote).foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(replacement.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Brand.text)
+                                        Text(replacement.equipmentLabel)
+                                            .font(.footnote)
+                                            .foregroundStyle(Brand.secondary)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "arrow.left.arrow.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Brand.accent)
+                                        .accessibilityHidden(true)
                                 }
                                 .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("replace.\(replacement.rawValue)")
                         }
+                        .padding(.vertical, 8)
                     }
                 }
             }
-            .formSurface()
-            .navigationTitle(exercise.title)
-            .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
-            .navigationBarTitleDisplayMode(.inline)
-            .scrollDismissesKeyboard(.interactively)
-            .toolbar { Button("Close") { dismiss() } }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+}
+
+struct ExercisePreferenceCard: View {
+    @Environment(WorkoutStore.self) private var store
+    let exercise: Exercise
+    @Binding var note: String
+    let onSave: () -> Void
+
+    private var current: Preference { store.log.preferences[exercise] ?? .neutral }
+    private var original: String { store.log.preferenceNotes?[exercise] ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                IndexLabel("Preference · \(current.label)", tint: Brand.secondary)
+                Spacer(minLength: 0)
+            }
+            RatingControls(exercise: exercise, current: current, labeled: true) { save($0) }
+                .disabled(note.count > TrainingLog.noteLimit)
+            TextField("Note (optional)", text: $note, axis: .vertical)
+                .lineLimit(1...4)
+                .font(.subheadline)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(Brand.raised, in: Plate(cut: 7))
+                .overlay {
+                    Plate(cut: 7).stroke(Brand.separator, lineWidth: 0.7)
+                }
+                .accessibilityIdentifier("preferenceNote")
+            if note.count > TrainingLog.noteLimit {
+                Text(TrainingError.noteTooLong.localizedDescription)
+                    .font(.footnote).foregroundStyle(Brand.danger)
+            } else if note != original {
+                Button("Save note") { save(current) }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .frame(minHeight: 44)
+            }
+            Text(current == .excluded ? "Excluded from all new plans. Tap Exclude again to restore."
+                 : "Tap again to clear. Exclude keeps it out of future plans.")
+                .font(.footnote)
+                .foregroundStyle(Brand.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    private func save(_ preference: Preference) {
+        if store.setPreference(preference, for: exercise, note: note) { onSave() }
     }
 }
 
@@ -451,9 +739,12 @@ struct WeightInput: View {
                             input = ""
                             focus.wrappedValue = exercise
                         } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(Brand.secondary)
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(Brand.secondary)
                                 .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .frame(minWidth: 44, minHeight: 44)
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear weight for \(exercise.title)")
                         .accessibilityIdentifier("clearWeight.\(exercise.rawValue)")

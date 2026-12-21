@@ -1,13 +1,15 @@
-Hearth Fit 0.1.0 (9) · Internal testing
+Hearth Fit 0.1.0 (10) · Internal testing
 
-Interactive Lock Screen & Dynamic Island rest countdown + rest alerts
-Start a workout and log a set to start the rest timer. Lock your iPhone (or switch to another app) and verify the Blue Steel Lock Screen banner and Dynamic Island tick down live every second. Tap −15s, +15s, or Skip directly on the Lock Screen or Expanded Dynamic Island and confirm the countdown updates in real time without unlocking. Let a rest countdown finish while locked or in another app and verify you receive the "Rest complete" alert (sound/vibration/Apple Watch mirror, with zero personal name, gym name, Health data, or notes). Tap the banner or alert to jump straight back to Today. Check Training settings → Rest timer to toggle Rest completion alert and verify the foreground completion haptic follows that setting.
+Redesigned Exercise Studio (live 3D preview right inside every lift)
+Before starting a workout, tap any lift in Today's lineup (such as Bench press or Dumbbell Romanian deadlift). Confirm the old Settings-style form is gone and replaced with a Blue Steel Movement Studio: a live blended 3D movement preview at the top (2-rep auto-pause, Play/Pause, ½×, 3D angle, and expand to full-screen guide), compact Muscle / Tier / Equipment chips, a Today's weight & sets card with live SetDiagram and loading scheme selector, Replace for today cards with feathered thumbnails, and Preference & Note tucked cleanly at the bottom. On an unfolded Duo, confirm the studio opens in a crisp two-column page layout.
 
-Seamless animation stage blending (Dark & Light Mode)
-Open an active workout and the full-screen Routine Preview in both Dark Mode and Light Mode. In Dark Mode, confirm the 3D exercise demos blend smoothly into the dark Blue Steel background with no boxy frame or sharp bottom floor edge. In Light Mode, confirm the demos sit inside a clean rounded feathered Blue Steel viewport with crisp dark-glass controls and two-rep auto-pause.
+Full-width unfolded Duo split-pane layouts & fold/unfold continuity
+Unfold on Duo and check every tab:
+- Today (pre-workout): Pinned left pane with split/gym/timing controls, Target Muscle Recovery chips, and an interactive Live 3D Movement Spotlight (< / > through today's lifts) beside the independently scrolling exercise lineup.
+- Today (active workout): Larger 460 pt blended 3D stage on the left, rolling Weight & Reps wheels + SetDiagram + UP NEXT queue on the right, and widened Resting card & ActionBar.
+- Journal: Two-pane master-detail with History + Month Calendar on the left and live inline Session Detail (Progress Recap, Copy for Bevel, Export / Image, Review, Set Diagrams) on the right.
+- Muscles & Week: Expanded wide-screen containers filling the Duo display cleanly.
+Fold and unfold mid-workout, inside the Exercise Studio (with an unsaved preference note), and while filtering workouts in Journal — confirm your active rep/weight adjustments, playback position, unsaved notes, and visible filtered workout all carry across smoothly.
 
-Export workouts & routines for Bevel (text copy + PNG log card)
-Finish a workout (or open any saved workout in Journal, or open a Saved Routine) and tap "Copy for Bevel" for an instant clipboard copy with canonical exercise names, per-dumbbell ("each") weights, warm-up vs. working sets, superset pairings (2A/2B), and RPE (from RIR). Tap "Export / Image" to toggle warm-ups or RPE, preview the text, and tap "Share log card image" to save or share a single high-contrast PNG log sheet directly into Bevel's Log Workout → Import a Photo. Verify unconfirmed routine weights appear as "Weight TBD" and never include gym names, Health workouts, or private review notes.
-
-Core ergonomics & continuity checks
-Verify inline Weight & Reps rolling wheels, in-session and next-workout carry-forward, Bench/Squat/Deadlift starting-weight scaling, high-rep bodyweight Core finishers woven at the end of sessions, and the Post-Session Progress recap. Confirm your JSON backup preserves legacy logs, gyms, and routines while keeping Health workouts and private reviews out of exports.
+Live Activity rest controls, alerts & Bevel export checks
+Confirm interactive Lock Screen / Dynamic Island −15s, +15s, and Skip buttons, Rest complete notifications & foreground haptics (plus Rest timer settings below Gym profiles), and 1-tap Copy for Bevel + Share log card image PNG across Completion, Journal, and Saved Routines.
