@@ -9,6 +9,7 @@ final class WorkoutStore {
     private let now: () -> Date
     let health: HealthSync
     let restActivity: RestActivityCoordinator
+    let restAlerts: RestAlertCoordinator
     var logURL: URL { file.url }
     private(set) var log = TrainingLog()
     private(set) var loadFailed = false
@@ -34,18 +35,27 @@ final class WorkoutStore {
         file: LocalLog = .application,
         healthClient: (any WorkoutHealthClient)? = nil,
         restActivityClient: (any RestActivityClient)? = nil,
+        restAlertClient: (any RestAlertClient)? = nil,
         now: @escaping () -> Date = { .now }
     ) {
         self.file = file
         self.now = now
         health = HealthSync(client: healthClient)
         restActivity = RestActivityCoordinator(client: restActivityClient)
+        restAlerts = RestAlertCoordinator(client: restAlertClient, now: now)
         reload()
     }
 
-    func syncRestActivity() {
+    func syncRestActivity(requestAlertPermission: Bool = false) {
         guard !loadFailed else { return }
-        restActivity.reconcile(session: log.active, at: now())
+        let timestamp = now()
+        restActivity.reconcile(session: log.active, at: timestamp)
+        restAlerts.reconcile(
+            session: log.active,
+            enabled: log.effectiveRestAlertsEnabled,
+            at: timestamp,
+            requestPermissionIfNeeded: requestAlertPermission
+        )
     }
 
     func reload() {
@@ -61,11 +71,11 @@ final class WorkoutStore {
     }
 
     @discardableResult
-    func save(_ update: (inout TrainingLog) throws -> Void) -> Bool {
+    func save(requestAlertPermission: Bool = false, _ update: (inout TrainingLog) throws -> Void) -> Bool {
         guard !loadFailed else { return false }
         do {
             try file.commit(&log, update)
-            syncRestActivity()
+            syncRestActivity(requestAlertPermission: requestAlertPermission)
             return true
         } catch {
             message = error.localizedDescription
@@ -75,12 +85,41 @@ final class WorkoutStore {
 
     @discardableResult
     func adjustRest(by deltaSeconds: Int) -> Bool {
-        save { $0.adjustRest(by: deltaSeconds, at: now()) }
+        save(requestAlertPermission: deltaSeconds > 0) { $0.adjustRest(by: deltaSeconds, at: now()) }
     }
 
     @discardableResult
     func skipRest() -> Bool {
         save { $0.skipRest() }
+    }
+
+    func adjustRestFromIntent(by deltaSeconds: Int, sessionID: String, restToken: String) async {
+        guard !loadFailed,
+              let active = log.active,
+              active.id.uuidString == sessionID,
+              active.currentRestToken == restToken
+        else { return }
+        guard save(requestAlertPermission: deltaSeconds > 0, { $0.adjustRest(by: deltaSeconds, at: now()) }) else {
+            return
+        }
+        await restActivity.flush()
+        await restAlerts.flush()
+    }
+
+    func skipRestFromIntent(sessionID: String, restToken: String) async {
+        guard !loadFailed,
+              let active = log.active,
+              active.id.uuidString == sessionID,
+              active.currentRestToken == restToken
+        else { return }
+        guard save({ $0.skipRest() }) else { return }
+        await restActivity.flush()
+        await restAlerts.flush()
+    }
+
+    @discardableResult
+    func setRestAlertsEnabled(_ enabled: Bool) -> Bool {
+        save(requestAlertPermission: enabled) { $0.restAlertsEnabled = enabled ? nil : false }
     }
 
     var healthMatches: HealthMatches {

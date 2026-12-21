@@ -3,6 +3,7 @@ import SwiftUI
 /// The session chooses the lift. Playback, rest and set logging use separate
 /// clocks so a paused demonstration never pauses a workout or starts a set.
 struct ActiveMovement: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var player = MovementPlayer()
@@ -16,7 +17,7 @@ struct ActiveMovement: View {
 
     private var guide: MovementGuide? { MovementGuide.library[exercise] }
     private var active: Bool { scene == .active && !covered && visible }
-    private var tint: Color { Brand.color(for: exercise.muscle.group) }
+    private var stageTint: Color { MovementStagePalette.tint(for: exercise.muscle.group) }
     private var playbackState: MovementPlaybackState {
         tracker.playbackState(
             exercise: exercise,
@@ -32,14 +33,20 @@ struct ActiveMovement: View {
         TimelineView(.animation(minimumInterval: 1 / Double(MovementGuide.fps), paused: !player.advancing)) { _ in
             let time = player.seconds
             let step = time >= MovementGuide.duration / 2 ? 1 : 0
+            let progress = min(1, max(0, time / MovementGuide.duration))
             VStack(alignment: .leading, spacing: 8) {
-                MovementFilm(exercise: exercise, player: player, angle: angle, path: true, time: time)
+                MovementFilm(exercise: exercise, player: player, angle: angle, path: true, time: time, blend: .inline)
                     .overlay(alignment: .topLeading) {
                         if let guide, !player.failed {
-                            IndexLabel(guide.phase[step], tint: tint)
-                                .padding(.vertical, 6).padding(.horizontal, 10)
-                                .background(.black.opacity(0.84), in: Plate(cut: 4))
-                                .padding(10).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            IndexLabel(guide.phase[step], tint: stageTint)
+                                .padding(.vertical, 5)
+                                .padding(.horizontal, 10)
+                                .background(MovementStagePalette.darkGlassFill, in: Capsule())
+                                .overlay {
+                                    Capsule().stroke(MovementStagePalette.darkGlassStroke, lineWidth: 0.75)
+                                }
+                                .padding(10)
+                                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -50,12 +57,20 @@ struct ActiveMovement: View {
                     }
                     .overlay(alignment: .bottom) { transport }
                     .overlay(alignment: .bottom) {
-                        ProgressView(value: min(1, max(0, time / MovementGuide.duration)))
-                            .progressViewStyle(.linear).tint(tint)
-                            .allowsHitTesting(false).accessibilityHidden(true)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.14))
+                                Capsule().fill(stageTint)
+                                    .frame(width: max(0, geo.size.width * progress))
+                            }
+                        }
+                        .frame(height: 2.5)
+                        .padding(.horizontal, colorScheme == .dark ? 12 : 14)
+                        .padding(.bottom, colorScheme == .dark ? 2 : 4)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .clipShape(Plate(cut: 10))
-                    .environment(\.colorScheme, .dark)
+                    .stageViewportFrame(colorScheme: colorScheme)
                     .frame(maxWidth: 378)
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: Bool.self) { geo in
@@ -142,9 +157,15 @@ struct ActiveMovement: View {
                 Button { player.changeSpeed() } label: {
                     Text(player.halfSpeed ? "½×" : "1×")
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(player.halfSpeed ? tint : .white)
+                        .foregroundStyle(player.halfSpeed ? stageTint : .white)
                         .frame(width: 36, height: 36)
-                        .background(.black.opacity(0.84), in: Circle())
+                        .background(MovementStagePalette.darkGlassFill, in: Circle())
+                        .overlay {
+                            Circle().stroke(
+                                player.halfSpeed ? stageTint.opacity(0.65) : MovementStagePalette.darkGlassStroke,
+                                lineWidth: 0.75
+                            )
+                        }
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Demo speed")
@@ -156,7 +177,8 @@ struct ActiveMovement: View {
                     player.load(guide, angle: angle, at: time)
                 }.accessibilityValue(guide.angles[angle])
             }
-            .padding(.horizontal, 4).padding(.bottom, 8)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 8)
         }
     }
 
@@ -166,7 +188,10 @@ struct ActiveMovement: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
-                .background(.black.opacity(0.84), in: Circle())
+                .background(MovementStagePalette.darkGlassFill, in: Circle())
+                .overlay {
+                    Circle().stroke(MovementStagePalette.darkGlassStroke, lineWidth: 0.75)
+                }
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(title)

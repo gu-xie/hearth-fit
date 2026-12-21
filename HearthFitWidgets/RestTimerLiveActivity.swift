@@ -1,4 +1,7 @@
 import ActivityKit
+#if canImport(AppIntents)
+import AppIntents
+#endif
 import SwiftUI
 import WidgetKit
 
@@ -73,8 +76,12 @@ private extension Color {
 struct RestTimerLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RestTimerAttributes.self) { context in
-            LockScreenBanner(state: context.state, isStale: context.isStale)
-                .widgetURL(deepLinkURL)
+            LockScreenBanner(
+                sessionID: context.attributes.sessionID,
+                state: context.state,
+                isStale: context.isStale
+            )
+            .widgetURL(deepLinkURL)
         } dynamicIsland: { context in
             let state = context.state
             let isStale = context.isStale
@@ -101,6 +108,7 @@ struct RestTimerLiveActivity: Widget {
                         } else {
                             Text(timerInterval: interval, countsDown: true)
                                 .font(.title2.weight(.bold).monospacedDigit())
+                                .contentTransition(.numericText(countsDown: true))
                                 .foregroundStyle(palette.accent)
                                 .monospacedDigit()
                         }
@@ -151,6 +159,13 @@ struct RestTimerLiveActivity: Widget {
                             .progressViewStyle(.linear)
                             .tint(groupColor)
                         }
+                        RestTimerControlRow(
+                            sessionID: context.attributes.sessionID.uuidString,
+                            restToken: state.restToken,
+                            isStale: isStale,
+                            palette: palette,
+                            compact: true
+                        )
                     }
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
@@ -168,6 +183,7 @@ struct RestTimerLiveActivity: Widget {
                 } else {
                     Text(timerInterval: interval, countsDown: true)
                         .font(.caption.weight(.bold).monospacedDigit())
+                        .contentTransition(.numericText(countsDown: true))
                         .foregroundStyle(palette.accent)
                         .frame(minWidth: 34, maxWidth: 52)
                         .multilineTextAlignment(.trailing)
@@ -184,8 +200,52 @@ struct RestTimerLiveActivity: Widget {
     }
 }
 
+private struct RestTimerControlRow: View {
+    let sessionID: String
+    let restToken: String
+    let isStale: Bool
+    let palette: BlueSteel.Palette
+    let compact: Bool
+
+    var body: some View {
+        #if canImport(AppIntents)
+        HStack(spacing: compact ? 6 : 8) {
+            if !isStale {
+                Button(intent: AdjustRestTimerIntent(seconds: -15, sessionID: sessionID, restToken: restToken)) {
+                    pillLabel("-15s")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Subtract 15 seconds")
+            }
+            Button(intent: AdjustRestTimerIntent(seconds: 15, sessionID: sessionID, restToken: restToken)) {
+                pillLabel("+15s")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add 15 seconds")
+            Button(intent: SkipRestTimerIntent(sessionID: sessionID, restToken: restToken)) {
+                pillLabel(isStale ? "Dismiss" : "Skip")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isStale ? "Dismiss rest timer" : "Skip rest")
+        }
+        #endif
+    }
+
+    private func pillLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(palette.accent)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, compact ? 5 : 7)
+            .padding(.horizontal, compact ? 8 : 10)
+            .background(palette.raised, in: Capsule())
+    }
+}
+
 private struct LockScreenBanner: View {
     @Environment(\.colorScheme) private var colorScheme
+    let sessionID: UUID
     let state: RestTimerAttributes.ContentState
     let isStale: Bool
 
@@ -215,6 +275,7 @@ private struct LockScreenBanner: View {
                         } else {
                             Text(timerInterval: interval, countsDown: true)
                                 .font(.title2.weight(.bold).monospacedDigit())
+                                .contentTransition(.numericText(countsDown: true))
                                 .foregroundStyle(palette.accent)
                         }
                     }
@@ -264,6 +325,15 @@ private struct LockScreenBanner: View {
                         .foregroundStyle(palette.accent)
                         .lineLimit(1)
                 }
+
+                RestTimerControlRow(
+                    sessionID: sessionID.uuidString,
+                    restToken: state.restToken,
+                    isStale: isStale,
+                    palette: palette,
+                    compact: false
+                )
+                .padding(.top, 2)
             }
         }
         .padding(.horizontal, 14)

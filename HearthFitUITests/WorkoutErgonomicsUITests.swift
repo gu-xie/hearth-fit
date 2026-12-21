@@ -162,5 +162,11 @@ final class WorkoutErgonomicsUITests: XCTestCase {
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
         XCTAssertTrue(app.descendants(matching: .any)["sessionRecap"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["copyForBevel"].waitForExistence(timeout: 4))
+        tap(app.buttons["openBevelExport"])
+        XCTAssertTrue(app.buttons["exportCopyText"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["exportShareImage"].waitForExistence(timeout: 5))
+        tap(app.buttons["exportCopyText"])
+        tap(app.buttons["closeBevelExport"])
     }
 }

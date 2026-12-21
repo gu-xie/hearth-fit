@@ -594,6 +594,9 @@ private struct SessionDetail: View {
                 if !session.workingSets.isEmpty {
                     SessionRecapCard(recap: store.recap(for: session))
                 }
+                if !session.completed.isEmpty {
+                    WorkoutExportActions(session: session)
+                }
                 let trained = performedExercises.map(\.muscle)
                 if let linked, let review = linked.review, session.review == nil {
                     WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained)

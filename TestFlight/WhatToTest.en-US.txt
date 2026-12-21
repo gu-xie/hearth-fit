@@ -1,21 +1,13 @@
-Hearth Fit 0.1.0 (8) · Internal testing
+Hearth Fit 0.1.0 (9) · Internal testing
 
-Weight & rep wheels and carry-forward
-Start any weighted workout and flick the inline Weight and Reps rolling wheels (or use − / + for single steps) to change Set 1 — for example, raising a cable or dumbbell lift to a heavier working weight or changing reps. Log Set 1 and verify Set 2 and Set 3 immediately carry forward your chosen weight and reps. Tap Undo to confirm Set 1 reverts cleanly. Finish the session and confirm the next workout picks up where you left off in weight and reps.
+Interactive Lock Screen & Dynamic Island rest countdown + rest alerts
+Start a workout and log a set to start the rest timer. Lock your iPhone (or switch to another app) and verify the Blue Steel Lock Screen banner and Dynamic Island tick down live every second. Tap −15s, +15s, or Skip directly on the Lock Screen or Expanded Dynamic Island and confirm the countdown updates in real time without unlocking. Let a rest countdown finish while locked or in another app and verify you receive the "Rest complete" alert (sound/vibration/Apple Watch mirror, with zero personal name, gym name, Health data, or notes). Tap the banner or alert to jump straight back to Today. Check Training settings → Rest timer to toggle Rest completion alert and verify the foreground completion haptic follows that setting.
 
-Prominent resting timer & Lock Screen Live Activity
-After logging a set, check the docked Resting card above Log set with the countdown timer, live progress bar and −15s / +15s / Skip controls. Lock your iPhone during rest to check the Blue Steel Lock Screen banner and Dynamic Island countdown, then tap the Live Activity to jump back to Today. Verify no personal name, gym name, Health metrics or notes appear on the Lock Screen. Also test Undo, Skip, app relaunch during rest, and Live Activities disabled in iOS Settings.
+Seamless animation stage blending (Dark & Light Mode)
+Open an active workout and the full-screen Routine Preview in both Dark Mode and Light Mode. In Dark Mode, confirm the 3D exercise demos blend smoothly into the dark Blue Steel background with no boxy frame or sharp bottom floor edge. In Light Mode, confirm the demos sit inside a clean rounded feathered Blue Steel viewport with crisp dark-glass controls and two-rep auto-pause.
 
-Exercise demo auto-pause
-Watch the inline movement demo on an active workout (or open an exercise preview). Confirm the animation plays two full reps and then pauses cleanly at the starting pose instead of looping continuously. Tap Play to run two more reps, or move to the next exercise to confirm fresh demos play twice unless you manually paused.
+Export workouts & routines for Bevel (text copy + PNG log card)
+Finish a workout (or open any saved workout in Journal, or open a Saved Routine) and tap "Copy for Bevel" for an instant clipboard copy with canonical exercise names, per-dumbbell ("each") weights, warm-up vs. working sets, superset pairings (2A/2B), and RPE (from RIR). Tap "Export / Image" to toggle warm-ups or RPE, preview the text, and tap "Share log card image" to save or share a single high-contrast PNG log sheet directly into Bevel's Log Workout → Import a Photo. Verify unconfirmed routine weights appear as "Weight TBD" and never include gym names, Health workouts, or private review notes.
 
-Bench, squat & deadlift starting weights
-In Training settings → Replay setup (or Strength profile), enter familiar bench press, back squat or deadlift sets and check the estimated starting weights across Today. Heavy/machine-supported lifts (like Leg press) should scale higher, compound pulls and cables should scale realistically, and small-joint isolations (like Lateral raise and Reverse fly) should stay conservatively bounded.
-
-High-rep bodyweight Core finishers
-Check Push, Pull, Legs, Upper, Lower, Full body and Light day sessions. Confirm a bodyweight high-rep Core finisher (Plank up-down, Bird dog or Prone swimmer — 3 × 20 Balanced/Hypertrophy, 3 × 15 Strength, 2 × 12 Light, 45 s rest, no weight required) is woven into the end of your workout and rotates across sessions.
-
-Post-session progress recap
-Complete all sets of a workout (or open a saved workout in Journal) and review the Session Progress recap card: personal records (e1RM, heaviest load, rep PRs), lift-by-lift growth vs. your last session, total volume and percentage delta, Strength Score change, unlocked weight increases, weekly target bars and multi-week streak.
-
-Your JSON backup preserves legacy logs, gyms and routines. Health workouts and their private reviews stay out of exports. Please keep personal information and Health data out of feedback screenshots.
+Core ergonomics & continuity checks
+Verify inline Weight & Reps rolling wheels, in-session and next-workout carry-forward, Bench/Squat/Deadlift starting-weight scaling, high-rep bodyweight Core finishers woven at the end of sessions, and the Post-Session Progress recap. Confirm your JSON backup preserves legacy logs, gyms, and routines while keeping Health workouts and private reviews out of exports.

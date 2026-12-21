@@ -7,6 +7,7 @@ import Foundation
 /// data, preference notes, or workout review notes to these fields.
 struct RestTimerAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
+        var restToken: String
         var restStartedAt: Date
         var restEndsAt: Date
         var nextExerciseTitle: String

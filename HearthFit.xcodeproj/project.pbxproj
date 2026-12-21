@@ -10,6 +10,8 @@
 		E10000000000000000000001 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000002 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000003 /* HearthFitWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* HearthFitWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E10000000000000000000004 /* RestTimerIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* RestTimerIntents.swift */; };
+		E10000000000000000000005 /* RestTimerIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* RestTimerIntents.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -49,6 +51,7 @@
 		F10000000000000000000003 /* HearthFitUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HearthFitUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000004 /* HearthFitWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HearthFitWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000005 /* RestTimerAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestTimerAttributes.swift; sourceTree = "<group>"; };
+		F10000000000000000000006 /* RestTimerIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestTimerIntents.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -59,11 +62,21 @@
 			);
 			target = A20000000000000000000003 /* HearthFitWidgets */;
 		};
+		F40000000000000000000002 /* Exceptions for "HearthFit" folder in "HearthFit" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A20000000000000000000001 /* HearthFit */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		F20000000000000000000001 /* HearthFit */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F40000000000000000000002 /* Exceptions for "HearthFit" folder in "HearthFit" target */,
+			);
 			path = HearthFit;
 			sourceTree = "<group>";
 		};
@@ -133,6 +146,7 @@
 			isa = PBXGroup;
 			children = (
 				F10000000000000000000005 /* RestTimerAttributes.swift */,
+				F10000000000000000000006 /* RestTimerIntents.swift */,
 			);
 			path = HearthFitShared;
 			sourceTree = "<group>";
@@ -279,6 +293,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E10000000000000000000001 /* RestTimerAttributes.swift in Sources */,
+				E10000000000000000000004 /* RestTimerIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -294,6 +309,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E10000000000000000000002 /* RestTimerAttributes.swift in Sources */,
+				E10000000000000000000005 /* RestTimerIntents.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -356,8 +372,9 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = HearthFit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show workouts in Journal, estimate muscle recovery and suggest your next training day. You can also share heart rate, active energy and effort.";
@@ -381,8 +398,9 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = HearthFit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Show workouts in Journal, estimate muscle recovery and suggest your next training day. You can also share heart rate, active energy and effort.";
@@ -425,7 +443,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFitWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit Rest Timer";
@@ -442,6 +460,7 @@
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "HEARTHFIT_WIDGET_EXTENSION $(inherited)";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
@@ -451,7 +470,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 8;
+				CURRENT_PROJECT_VERSION = 9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFitWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit Rest Timer";
@@ -468,6 +487,7 @@
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "HEARTHFIT_WIDGET_EXTENSION $(inherited)";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};

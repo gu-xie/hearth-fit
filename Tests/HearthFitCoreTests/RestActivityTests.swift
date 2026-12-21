@@ -131,7 +131,7 @@ private func tempLog() -> (URL, LocalLog) {
     #expect(!rendered.contains("ShoulderSensitiveNote"))
     let propertyNames = Set(Mirror(reflecting: snap).children.compactMap(\.label))
     #expect(propertyNames == [
-        "sessionID", "restStartedAt", "restEndsAt", "nextExerciseTitle",
+        "sessionID", "restToken", "restStartedAt", "restEndsAt", "nextExerciseTitle",
         "nextSetLabel", "supersetRoundLabel", "completedSets", "totalSets", "group"
     ])
 }
@@ -366,6 +366,7 @@ private func tempLog() -> (URL, LocalLog) {
     // Outdated record triggers update
     let staleSnapshot = RestActivitySnapshot(
         sessionID: session.id,
+        restToken: exactSnapshot.restToken,
         restStartedAt: exactSnapshot.restStartedAt,
         restEndsAt: exactSnapshot.restEndsAt.addingTimeInterval(-30),
         nextExerciseTitle: exactSnapshot.nextExerciseTitle,
@@ -510,6 +511,7 @@ private func tempLog() -> (URL, LocalLog) {
             sessionID: session.id,
             snapshot: RestActivitySnapshot(
                 sessionID: session.id,
+                restToken: snap.restToken,
                 restStartedAt: snap.restStartedAt,
                 restEndsAt: snap.restEndsAt.addingTimeInterval(-10),
                 nextExerciseTitle: snap.nextExerciseTitle,
@@ -554,6 +556,7 @@ private func tempLog() -> (URL, LocalLog) {
     let existingSessionID = UUID()
     let snapshot = RestActivitySnapshot(
         sessionID: existingSessionID,
+        restToken: UUID().uuidString,
         restStartedAt: now.addingTimeInterval(-30),
         restEndsAt: now.addingTimeInterval(60),
         nextExerciseTitle: "Push-up",

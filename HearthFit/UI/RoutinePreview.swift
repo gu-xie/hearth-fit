@@ -45,6 +45,7 @@ struct RoutinePreview: View {
     @State private var replay: Bool
     @State private var status: String?
     @State private var reportedClose = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
@@ -234,15 +235,19 @@ struct RoutinePreview: View {
     }
 
     private func stage(at time: Double) -> some View {
-        MovementFilm(exercise: item.id, player: player, angle: angle, path: path, time: time)
+        let stageTint = MovementStagePalette.tint(for: item.id.muscle.group)
+        return MovementFilm(exercise: item.id, player: player, angle: angle, path: path, time: time, blend: .preview)
         .overlay(alignment: .topLeading) {
             if multiple {
                 Text("Lift \(index + 1) of \(items.count)")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.black, in: Plate(cut: 4))
+                    .padding(.vertical, 5)
+                    .background(MovementStagePalette.lightStudioSlate, in: Capsule())
+                    .overlay {
+                        Capsule().stroke(MovementStagePalette.darkGlassStroke, lineWidth: 0.75)
+                    }
                     .padding(10)
                     .contentShape(Rectangle())
                     .accessibilityElement(children: .ignore)
@@ -264,7 +269,10 @@ struct RoutinePreview: View {
         .overlay(alignment: .bottom) {
             if let guide {
                 HStack(spacing: 0) {
-                    overlayButton("rotate.3d", "Change angle", "viewAngle", on: alternate, value: guide.angles[angle]) {
+                    overlayButton(
+                        "rotate.3d", "Change angle", "viewAngle",
+                        on: alternate, tint: stageTint, value: guide.angles[angle]
+                    ) {
                         let position = player.seconds
                         alternate.toggle()
                         player.load(guide, angle: angle, at: position)
@@ -273,7 +281,7 @@ struct RoutinePreview: View {
                     Spacer()
                     overlayButton(
                         "point.bottomleft.forward.to.point.topright.scurvepath",
-                        "Movement path", "pathToggle", on: path
+                        "Movement path", "pathToggle", on: path, tint: stageTint
                     ) {
                         path.toggle()
                         status = path ? "Path on" : "Path off"
@@ -286,24 +294,32 @@ struct RoutinePreview: View {
                 Text(status).font(.caption.bold())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.black.opacity(0.84), in: Capsule()).padding(10)
+                    .background(MovementStagePalette.darkGlassFill, in: Capsule())
+                    .overlay {
+                        Capsule().stroke(MovementStagePalette.darkGlassStroke, lineWidth: 0.75)
+                    }
+                    .padding(10)
                     .dynamicTypeSize(...DynamicTypeSize.xLarge).allowsHitTesting(false)
             }
         }
-        .clipShape(Plate(cut: 11))
-        .environment(\.colorScheme, .dark)
+        .stageViewportFrame(colorScheme: colorScheme)
     }
 
     private func overlayButton(
         _ symbol: String, _ name: String, _ id: String,
-        on: Bool, value: String? = nil, action: @escaping () -> Void
+        on: Bool, tint: Color, value: String? = nil, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 17, weight: .medium))
-                .foregroundStyle(on ? item.tint : Brand.text)
+                .foregroundStyle(on ? tint : .white)
                 .frame(width: 36, height: 36)
-                .background(Brand.surface.opacity(0.85), in: Circle())
-                .overlay(Circle().stroke((on ? item.tint : Brand.control).opacity(0.85)))
+                .background(MovementStagePalette.darkGlassFill, in: Circle())
+                .overlay {
+                    Circle().stroke(
+                        on ? tint.opacity(0.65) : MovementStagePalette.darkGlassStroke,
+                        lineWidth: 0.75
+                    )
+                }
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityIdentifier(id)
@@ -511,12 +527,19 @@ struct RoutinePreview: View {
                             select(i)
                         } label: {
                             VStack(spacing: 5) {
-                                MovementThumbnail(exercise: clip.id)
-                                    .overlay(Color.black.opacity(i == index ? 0 : 0.33))
-                                    .clipShape(Plate(cut: 6))
-                                    .overlay(
-                                        Plate(cut: 6).stroke(
-                                            i == index ? clip.tint : Brand.separator, lineWidth: i == index ? 2 : 0.7))
+                                ZStack {
+                                    MovementStagePalette.lightStudioSlate
+                                    MovementThumbnail(exercise: clip.id)
+                                    StageEdgeFeather(edge: MovementStagePalette.lightStudioSlate, intensity: 0.8)
+                                }
+                                .overlay(Color.black.opacity(i == index ? 0 : 0.33))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(
+                                        i == index ? clip.tint : Brand.separator.opacity(0.75),
+                                        lineWidth: i == index ? 2 : 0.75
+                                    )
+                                )
                                 Plate(cut: 2).fill(clip.tint.opacity(i == index ? 1 : 0.62)).frame(height: 4)
                             }
                             .padding(1)

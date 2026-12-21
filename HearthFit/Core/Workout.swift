@@ -359,6 +359,13 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 
     var workingSets: [LoggedSet] { completed.filter { !$0.actual.isWarmup } }
 
+    /// Deterministic identifier for the active rest period so stale Lock Screen
+    /// or Dynamic Island button taps cannot mutate a newer rest or session.
+    var currentRestToken: String? {
+        guard restUntil != nil else { return nil }
+        return completed.last?.id?.uuidString ?? "count-\(completed.count)"
+    }
+
     /// Index of the first lift that has zero logged sets (and sits after all started lifts
     /// and any already-started superset partner). Mutations at `>= firstUnstartedLiftIndex`
     /// never shift completed slots or break an in-progress superset pair.

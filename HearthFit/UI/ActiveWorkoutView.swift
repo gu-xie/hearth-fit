@@ -57,7 +57,7 @@ struct ActiveWorkoutView: View {
                                 Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
                                     .accessibilityAddTraits(.isHeader)
                                 Text(lift.exercise.isCore ? "Bodyweight · Core" : lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
-                                    .font(.footnote).foregroundStyle(Brand.secondary)
+                                    .font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
                             }
                             Spacer(minLength: 0)
                         }
@@ -122,6 +122,7 @@ struct ActiveWorkoutView: View {
                     RestingCard(
                         startedAt: session.restStartedAt ?? session.completed.last?.loggedAt,
                         until: until,
+                        hapticEnabled: store.log.effectiveRestAlertsEnabled,
                         adjust: { delta in store.adjustRest(by: delta) },
                         skip: { store.skipRest() },
                         onExpire: { store.syncRestActivity() }
@@ -143,7 +144,7 @@ struct ActiveWorkoutView: View {
                         let lift = session.plan.lifts[position.lift]
                         let set = target(position)
                         Button {
-                            store.save { try $0.record(position, load: set.load, reps: set.reps) }
+                            store.save(requestAlertPermission: true) { try $0.record(position, load: set.load, reps: set.reps) }
                         } label: {
                             Label("Log set", systemImage: "checkmark")
                                 .frame(minWidth: 100)
@@ -198,6 +199,9 @@ struct ActiveWorkoutView: View {
             Text("\(session.workingSets.count) working sets · \(count) \(count == 1 ? "exercise" : "exercises")")
                 .font(.subheadline).foregroundStyle(Brand.secondary)
             SessionRecapCard(recap: store.recap(for: session))
+            if !session.completed.isEmpty {
+                WorkoutExportActions(session: session)
+            }
             if session.plan.isReplay != true, session.plan.split.method == store.log.method,
                store.log.method.days.count > 1 {
                 Label("Up next · \(store.log.method.after(session.plan.split).shortTitle)", systemImage: "arrow.right")
@@ -519,8 +523,12 @@ private struct LoadChange: View {
 
 private struct RestingCard: View {
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expiredPulse = 0
+    @State private var lastExpired: Bool?
     let startedAt: Date?
     let until: Date
+    let hapticEnabled: Bool
     let adjust: (Int) -> Void
     let skip: () -> Void
     let onExpire: () -> Void
@@ -553,6 +561,7 @@ private struct RestingCard: View {
                     .overlay(alignment: .leading) {
                         Plate(cut: 2).fill(tint)
                             .scaleEffect(x: progress, y: 1, anchor: .leading)
+                            .animation(reduceMotion ? nil : .linear(duration: 0.95), value: remaining)
                     }
                     .frame(height: 4)
                     .accessibilityHidden(true)
@@ -564,9 +573,14 @@ private struct RestingCard: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("restingBanner")
             .onChange(of: isExpired, initial: true) { _, nowExpired in
+                defer { lastExpired = nowExpired }
+                if hapticEnabled, let lastExpired, !lastExpired, nowExpired {
+                    expiredPulse += 1
+                }
                 if nowExpired { onExpire() }
             }
         }
+        .sensoryFeedback(.success, trigger: expiredPulse)
         .padding(.horizontal, 18)
         .padding(.top, 4)
         .padding(.bottom, 2)
@@ -591,6 +605,7 @@ private struct RestingCard: View {
             if remaining > 0 {
                 Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
                     .font(type.isAccessibilitySize ? .title2.bold().monospacedDigit() : .title.bold().monospacedDigit())
+                    .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
                     .foregroundStyle(Brand.accent)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -705,7 +720,7 @@ private struct EditSetView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Log set") {
                         guard valid, let count = Int(reps) else { return }
-                        if store.save({ try $0.record(position, load: load.number ?? 0, reps: count, effort: effort) }) {
+                        if store.save(requestAlertPermission: true, { try $0.record(position, load: load.number ?? 0, reps: count, effort: effort) }) {
                             dismiss()
                         }
                     }.disabled(!valid).accessibilityIdentifier("logEditedSet")

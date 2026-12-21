@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
@@ -79,6 +80,42 @@ struct SettingsView: View {
                     Text("Training").foregroundStyle(Brand.secondary)
                 } footer: {
                     Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary).")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
+                    Toggle("Rest completion alert", isOn: Binding(
+                        get: { store.log.effectiveRestAlertsEnabled },
+                        set: { store.setRestAlertsEnabled($0) }
+                    ))
+                    .accessibilityIdentifier("restAlertsToggle")
+                    if store.restActivity.status == .disabledByUser {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Live Activities are turned off for Hearth Fit in iOS Settings.")
+                                .font(.footnote)
+                                .foregroundStyle(Brand.secondary)
+                            if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                                Link("Open Settings", destination: settingsURL)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Brand.accent)
+                            }
+                        }
+                    } else if store.log.effectiveRestAlertsEnabled && store.restAlerts.status == .denied {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Notifications are turned off for Hearth Fit in iOS Settings.")
+                                .font(.footnote)
+                                .foregroundStyle(Brand.secondary)
+                            if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                                Link("Open Settings", destination: settingsURL)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Brand.accent)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Rest timer").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Shows a live countdown on the Lock Screen and Dynamic Island, and plays a sound or haptic alert when rest finishes.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

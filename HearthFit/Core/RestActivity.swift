@@ -5,6 +5,7 @@ import Observation
 /// Never include user name, strength profile, gym name, Apple Health data, or notes.
 struct RestActivitySnapshot: Equatable, Sendable {
     let sessionID: UUID
+    let restToken: String
     let restStartedAt: Date
     let restEndsAt: Date
     let nextExerciseTitle: String
@@ -19,6 +20,7 @@ struct RestActivitySnapshot: Equatable, Sendable {
               session.finishedAt == nil,
               let position = session.next,
               let restUntil = session.restUntil,
+              let restToken = session.currentRestToken,
               restUntil > now
         else { return nil }
         let lift = session.plan.lifts[position.lift]
@@ -29,6 +31,7 @@ struct RestActivitySnapshot: Equatable, Sendable {
         let startedAt = min(session.restStartedAt ?? session.completed.last?.loggedAt ?? now, restUntil)
         return RestActivitySnapshot(
             sessionID: session.id,
+            restToken: restToken,
             restStartedAt: startedAt,
             restEndsAt: restUntil,
             nextExerciseTitle: lift.exercise.title,

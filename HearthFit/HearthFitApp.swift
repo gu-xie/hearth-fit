@@ -4,11 +4,36 @@ import UIKit
 
 @main
 struct HearthFitApp: App {
-    @State private var store = WorkoutStore(
-        file: Self.logFile,
-        healthClient: Self.healthClient,
-        restActivityClient: Self.restActivityClient
-    )
+    @State private var store: WorkoutStore
+
+    init() {
+        let store = WorkoutStore(
+            file: Self.logFile,
+            healthClient: Self.healthClient,
+            restActivityClient: Self.restActivityClient,
+            restAlertClient: Self.restAlertClient
+        )
+        _store = State(initialValue: store)
+        RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
+            await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
+        }
+        RestTimerIntentBridge.skipRest = { [weak store] sessionID, restToken in
+            await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
+        }
+        RestNotificationDelegate.install()
+    }
+
+    private static var restAlertClient: (any RestAlertClient)? {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil {
+            if environment["HEARTH_TEST_REST_ALERTS"] != "simulator" {
+                return nil
+            }
+        }
+        #endif
+        return UserNotificationRestAlertClient()
+    }
 
     private static var restActivityClient: (any RestActivityClient)? {
         #if DEBUG
@@ -166,6 +191,9 @@ struct RootView: View {
         }
         .onOpenURL { url in
             if url.scheme == "hearthfit" { tab = .today }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
+            tab = .today
         }
         .onChange(of: shouldConcealHealth) {
             privacyShield.setVisible(shouldConcealHealth)

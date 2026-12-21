@@ -26,6 +26,8 @@ struct TrainingLog: Codable, Equatable {
     // Missing in older logs. Preserve their manual split and weight review.
     var trainingDaysPerWeek: Int?
     var startWithSuggestions: Bool?
+    // Optional so earlier v1 snapshots default to rest completion alerts enabled.
+    var restAlertsEnabled: Bool?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -34,6 +36,7 @@ struct TrainingLog: Codable, Equatable {
     var gym: Gym? { gyms.first { $0.id == selectedGymID } }
     var savedRoutines: [SavedRoutine] { routines ?? [] }
     var effectiveGoal: TrainingGoal { goal ?? .balanced }
+    var effectiveRestAlertsEnabled: Bool { restAlertsEnabled ?? true }
     var method: TrainingMethod { defaultSplit.method ?? .fullBody }
     var nextDay: Split { defaultSplit.method == nil ? .full : defaultSplit }
 

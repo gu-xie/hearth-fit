@@ -45,6 +45,20 @@ struct RoutineAdaptSheet: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
                             headerCard(adaptation)
+                            if !adaptation.plannedLifts.isEmpty {
+                                WorkoutExportActions(
+                                    plan: WorkoutPlan(
+                                        gym: adaptation.targetGym,
+                                        split: adaptation.routine.split,
+                                        minutes: adaptation.routine.minutes,
+                                        lifts: adaptation.plannedLifts
+                                    ),
+                                    title: routine.name,
+                                    unresolved: adaptation.unconfirmedExercises
+                                )
+                            } else {
+                                WorkoutExportActions(routine: routine, gym: store.log.gym)
+                            }
                             modeSection
                             summaryBanner(adaptation)
                             liftsSection(adaptation)

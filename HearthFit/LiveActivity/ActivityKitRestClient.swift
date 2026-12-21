@@ -23,6 +23,7 @@ final class ActivityKitRestClient: RestActivityClient {
             let snapshot = TrainingGroup(rawValue: state.groupRawValue).map { group in
                 RestActivitySnapshot(
                     sessionID: activity.attributes.sessionID,
+                    restToken: state.restToken,
                     restStartedAt: state.restStartedAt,
                     restEndsAt: state.restEndsAt,
                     nextExerciseTitle: state.nextExerciseTitle,
@@ -91,6 +92,7 @@ final class ActivityKitRestClient: RestActivityClient {
 private extension RestActivitySnapshot {
     var contentState: RestTimerAttributes.ContentState {
         RestTimerAttributes.ContentState(
+            restToken: restToken,
             restStartedAt: restStartedAt,
             restEndsAt: restEndsAt,
             nextExerciseTitle: nextExerciseTitle,
