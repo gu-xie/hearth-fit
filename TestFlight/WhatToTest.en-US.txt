@@ -1,4 +1,4 @@
-Hearth Fit 0.1.0 (7) · Internal testing
+Hearth Fit 0.1.0 (8) · Internal testing
 
 Weight & rep wheels and carry-forward
 Start any weighted workout and flick the inline Weight and Reps rolling wheels (or use − / + for single steps) to change Set 1 — for example, raising a cable or dumbbell lift to a heavier working weight or changing reps. Log Set 1 and verify Set 2 and Set 3 immediately carry forward your chosen weight and reps. Tap Undo to confirm Set 1 reverts cleanly. Finish the session and confirm the next workout picks up where you left off in weight and reps.
