@@ -1,13 +1,25 @@
 """Kettlebells, bands, pulleys and selectorized machines in the Blue Steel studio."""
 
-from math import cos, sin, sqrt
+from math import acos, cos, pi, sin, sqrt
 
-from legs import SIDES, _frame, _leg, _reach, _shoulder, _stance
-from studio import V, X, Y, Z, ik, rad, unit
+from legs import FORE, SIDES, UPPER, _frame, _leg, _reach, _shoulder, _stance, _toe_roll
+from studio import V, X, Y, Z, across, cap, ik, mix, rad, rotate_pair, unit
 
 
-def _move(group, muscle, phase, cues, shots, angles=("Angled", "Side")):
-    return dict(group=group, muscle=muscle, angles=angles, phase=phase, cues=cues, shots=shots)
+def _move(group, muscle, phase, cues, shots, angles=("Angled", "Side"), radius=None):
+    info = dict(group=group, muscle=muscle, angles=angles, phase=phase, cues=cues, shots=shots)
+    if radius is not None:
+        info["radius"] = radius
+    return info
+
+
+def _sweep(t):
+    position = acos(cap(1 - 2 * t, -1, 1)) / pi
+    ramp = 0.06
+    edge = min(position, 1 - position)
+    distance = edge**2 / (2 * ramp) if edge < ramp else edge - ramp / 2
+    distance /= 1 - ramp
+    return distance if position <= 0.5 else 1 - distance
 
 
 MOVES = {
@@ -43,6 +55,55 @@ MOVES = {
         ("Keep your elbows tucked as you press down.", "Bend at the elbows to return."),
         [(-53, 12, V(0, 0.40, 1.0), 2.91), (82, 11, V(0, 0.43, 0.98), 2.88)],
     ),
+    "kettlebellSwing": _move(
+        "legs", "Glutes", ("Drive", "Hinge"),
+        ("Snap your hips forward to float the bell to chest height.", "Wait for the bell, then hinge your hips back cleanly."),
+        [(76, 11, V(0, 0.16, 0.94), 2.75), (-42, 13, V(0, 0.14, 0.94), 2.75)],
+        ("Side", "Angled"),
+        radius=0.78,
+    ),
+    "kettlebellPress": _move(
+        "push", "Shoulders", ("Press", "Lower"),
+        ("Brace your ribs and press the bell straight overhead.", "Pull your elbow back to the rack, then switch arms."),
+        [(16, 9, V(0, 0.02, 1.14), 3.12), (58, 10, V(0, 0.02, 1.14), 3.12)],
+        ("Front", "Angled"),
+        radius=0.678,
+    ),
+    "kettlebellRow": _move(
+        "pull", "Back", ("Row", "Lower"),
+        ("Brace on your front leg and draw the bell toward your hip.", "Lower straight down under control, then switch arms."),
+        [(78, 12, V(0, 0.04, 0.72), 2.28), (32, 15, V(0, 0.04, 0.72), 2.28)],
+        ("Side", "Angled"),
+        radius=0.68,
+    ),
+    "bandChestPress": _move(
+        "push", "Chest", ("Press", "Return"),
+        ("Press both hands forward against the band at chest height.", "Bend your elbows back smoothly without shrugging."),
+        [(42, 13, V(0, 0.14, 0.94), 2.55), (-78, 12, V(0, 0.14, 0.94), 2.55)],
+        ("Angled", "Side"),
+        radius=0.70,
+    ),
+    "bandSquat": _move(
+        "legs", "Quads", ("Lower", "Stand"),
+        ("Keep the band anchored under both feet as you sit down.", "Drive up strongly against the band's tension."),
+        [(38, 13, V(0, 0.04, 0.90), 2.52), (-78, 11, V(0, 0.04, 0.90), 2.52)],
+        ("Angled", "Side"),
+        radius=0.62,
+    ),
+    "facePull": _move(
+        "pull", "Back", ("Pull", "Return"),
+        ("Pull the rope toward your forehead with elbows high and wide.", "Extend your arms forward slowly without letting the stack drop."),
+        [(48, 14, V(0, 0.36, 0.98), 2.94), (-82, 11, V(0, 0.40, 0.98), 2.90)],
+        ("Angled", "Side"),
+        radius=0.78,
+    ),
+    "cableLateralRaise": _move(
+        "push", "Shoulders", ("Raise", "Lower"),
+        ("Sweep your arm out to shoulder height with a soft elbow.", "Lower across your front under control, then switch sides."),
+        [(12, 11, V(-0.14, 0.10, 0.96), 2.98), (-42, 14, V(-0.14, 0.10, 0.96), 2.98)],
+        ("Front", "Angled"),
+        radius=0.85,
+    ),
 }
 
 
@@ -54,6 +115,75 @@ def _bell_pose(st, lift, t):
         r["bell"] = r["hip"] + 0.493 * r["w"] + 0.257 * r["f"]
         for s in SIDES:
             _reach(r, s, r["bell"] + s * 0.108 * X, Z, 0.098 * s * X - r["w"] + 0.1 * r["f"])
+    elif lift == "kettlebellSwing":
+        u = _sweep(t)
+        tilt = 54 - 55 * u
+        hip = mix(V(0, -0.26, 0.85), V(0, 0.02, 0.99), u)
+        r = _frame(lift, t, hip, tilt, tilt * 0.65)
+        for s in SIDES:
+            direction = Y * cos(rad(22)) + s * X * sin(rad(22))
+            _leg(r, s, V(s * 0.26, 0, 0.104), direction, direction + 0.12 * s * X)
+        shoulder_mid = r["hip"] + 0.528 * r["w"] + 0.012 * r["f"]
+        arm_angle = rad(-26 + 110 * u)
+        arm_dir = sin(arm_angle) * Y - cos(arm_angle) * Z
+        handle = shoulder_mid + 0.622 * arm_dir
+        bell_up = -arm_dir
+        r["bellAxis"] = bell_up
+        r["bell"] = handle - 0.079 * bell_up
+        pole_yz = -cos(arm_angle) * Y - sin(arm_angle) * Z
+        for s in SIDES:
+            _reach(r, s, handle + s * 0.055 * X, X, pole_yz + 0.16 * s * X)
+    elif lift == "kettlebellPress":
+        r = _frame(lift, t, V(0, -0.008, 0.991), 0, 2)
+        _stance(r, 0.18, 10)
+        # Left arm stays slightly abducted with an open hand for balance.
+        s_left = _shoulder(r, -1)
+        upper_l = unit(V(-0.37, 0.04, -0.93))
+        fore_l = unit(V(-0.33, 0.12, -0.94))
+        e_left = s_left + UPPER * upper_l
+        g_left = e_left + FORE * fore_l
+        r["arms"].append((-1, s_left, e_left, g_left, Y))
+        r["palms"][-1] = (fore_l, unit(V(0.85, 0.52, 0)))
+
+        # Right arm presses from front rack straight overhead while the bell
+        # nests cleanly against the outside/back of the forearm.
+        s_right = _shoulder(r, 1) + 0.024 * t * Z
+        el = rad(-55 + 139 * t)
+        horiz = unit(mix(V(0.32, 0.95, 0), V(0.88, 0.47, 0), sin(pi * t * 0.5)))
+        upper_r = cos(el) * horiz + sin(el) * Z
+        e_right = s_right + UPPER * upper_r
+        fx = -0.22 * (1 - t) - 0.06 * t
+        fy = 0.20 * (1 - t) + 0.02 * t
+        fore_r = unit(V(fx, fy, 0.96 + 0.04 * t))
+        g_right = e_right + FORE * fore_r
+        yaw_h = rad(108 - 95 * t)
+        handle_axis = across(fore_r, V(cos(yaw_h), sin(yaw_h), 0))
+        out = unit(-st.np.cross(fore_r, handle_axis))
+        bell_up = cos(rad(46)) * fore_r - sin(rad(46)) * out
+        r["bellAxis"] = bell_up
+        r["bellHandle"] = handle_axis
+        r["bell"] = g_right - 0.079 * bell_up
+        r["arms"].append((1, s_right, e_right, g_right, handle_axis))
+    elif lift == "kettlebellRow":
+        r = _frame(lift, t, V(0, -0.14, 0.82), 56, 46)
+        _leg(r, -1, V(-0.17, 0.26, 0.104), unit(Y - 0.12 * X), Y - 0.08 * X)
+        f_r, n_r, h_r, _ = _toe_roll(26)
+        _leg(r, 1, V(0.18, -0.50, h_r), f_r, Y + 0.08 * X, n_r)
+
+        # Left open palm braces cleanly on top of the front left thigh.
+        _, hip_l, knee_l, _, _ = r["legs"][0]
+        thigh_dir = unit(knee_l - hip_l)
+        thigh_up = across(thigh_dir, Z)
+        brace = mix(hip_l, knee_l, 0.74) + 0.086 * thigh_up
+        _reach(r, -1, brace, X, -0.38 * X - Y + 0.2 * Z, (thigh_dir, -thigh_up))
+
+        # Right arm rows the kettlebell straight up toward the right hip.
+        s_right = _shoulder(r, 1) + (0.024 * (1 - t) - 0.010) * r["f"]
+        grip = mix(V(0.265, 0.30, 0.475), V(0.30, 0.03, 0.80), t)
+        elbow = ik(s_right, grip, UPPER, FORE, 0.24 * X - Y + 0.25 * Z)
+        r["arms"].append((1, s_right, elbow, grip, Y))
+        r["bellHandle"] = Y
+        r["bell"] = grip - 0.079 * Z
     else:
         # Solve the trunk from the two close-set grips. The bell rests on
         # the floor at t=0. A wider stance keeps the knees outside the arms.
@@ -67,6 +197,62 @@ def _bell_pose(st, lift, t):
         r["bell"] = handle - 0.079 * Z
         for s in SIDES:
             _reach(r, s, handle + s * 0.055 * X, X, -Y)
+    return r
+
+
+def _band_chest_press(t):
+    r = _frame("bandChestPress", t, V(0, -0.02, 0.955), 7, 2)
+    _leg(r, -1, V(-0.15, 0.20, 0.104), unit(Y - 0.10 * X), Y - 0.08 * X)
+    f_r, n_r, h_r, _ = _toe_roll(16)
+    _leg(r, 1, V(0.16, -0.28, h_r), f_r, Y + 0.08 * X, n_r)
+    for s in SIDES:
+        grip = mix(V(s * 0.28, 0.22, 1.32), V(s * 0.15, 0.67, 1.37), t)
+        _reach(r, s, grip, Z, s * 0.95 * X - 0.52 * Y - 0.18 * Z)
+    return r
+
+
+def _band_squat(st, t):
+    base = st.rig("squat", t)
+    r = _frame("bandSquat", t, base["hip"], 3 + 29 * t, 3 + 13 * t)
+    r["legs"] = base["legs"]
+    for s in SIDES:
+        shoulder = _shoulder(r, s)
+        grip = shoulder + s * 0.135 * X + 0.135 * r["f"] - 0.030 * r["w"]
+        _reach(r, s, grip, X, 0.26 * s * X + 0.65 * r["f"] - r["w"])
+    return r
+
+
+def _face_pull(t):
+    r = _frame("facePull", t, V(0, -0.06, 0.985), -5, -3)
+    _stance(r, 0.17, 10)
+    pulley = V(0, 0.808, 1.68)
+    rope_len = 0.295
+    mid = mix(V(0, 0.45, 1.58), V(0, 0.06, 1.72), t)
+    hx = mix(0.085, 0.265, t)
+    pull_dir = unit(pulley - mid)
+    r["join"] = mid + sqrt(rope_len**2 - hx**2) * pull_dir
+    for s in SIDES:
+        grip = mid + s * hx * X
+        axis = unit(r["join"] - grip)
+        pole = s * X - 0.24 * Z - 0.45 * Y
+        _reach(r, s, grip, axis, pole)
+    return r
+
+
+def _cable_lateral_raise(t):
+    r = _frame("cableLateralRaise", t, V(0, 0, 0.991), 0, 1)
+    _stance(r, 0.165, 10)
+    # Left hand rests calmly on the outer left hip, cleanly behind the cable line.
+    _reach(r, -1, V(-0.204, 0.01, 0.99), Y, -0.8 * X - 0.4 * Y - 0.1 * Z, (-Z + 0.25 * X, X))
+    # Right arm sweeps in a scaption plane cleanly in front of the thighs.
+    s_right = _shoulder(r, 1)
+    theta = rad(-21 + 107 * t)
+    reach = 0.630
+    target = s_right + reach * unit(sin(theta) * X - cos(theta) * Z + (0.38 - 0.11 * t) * Y)
+    pole = -0.35 * cos(theta) * X - 0.95 * Y - 0.35 * sin(theta) * Z
+    elbow = ik(s_right, target, UPPER, FORE, pole)
+    axis = unit(Y - 0.20 * X)
+    r["arms"].append((1, s_right, elbow, target, axis))
     return r
 
 
@@ -97,6 +283,14 @@ def _standing(lift, t):
 def pose(st, lift, t):
     if lift.startswith("kettlebell"):
         return _bell_pose(st, lift, t)
+    if lift == "bandChestPress":
+        return _band_chest_press(t)
+    if lift == "bandSquat":
+        return _band_squat(st, t)
+    if lift == "facePull":
+        return _face_pull(t)
+    if lift == "cableLateralRaise":
+        return _cable_lateral_raise(t)
     if lift.startswith(("band", "cable")):
         return _standing(lift, t)
     return _seated(lift, t)
@@ -108,9 +302,20 @@ def _midpoint(r):
 
 def points(r, view):
     lift = r["lift"]
+    if lift == "kettlebellSwing":
+        return [r["bell"] - 0.078 * r["bellAxis"]]
+    if lift == "kettlebellPress":
+        return [r["bell"] - 0.085 * r["bellAxis"]]
     if lift.startswith("kettlebell"):
         return [r["bell"] - 0.078 * Z]
-    if lift in ("legPress", "legCurl", "legExtension"):
+    if lift == "bandSquat":
+        near = 1 if MOVES[lift]["shots"][view][0] > 0 else -1
+        return [r["hip"] + near * 0.16 * X]
+    if lift == "facePull":
+        return [r["join"]]
+    if lift == "cableLateralRaise":
+        return [r["arms"][1][3]]
+    if lift in ("legPress", "legPressCalfRaise", "legCurl", "legExtension"):
         return [r["legs"][view][3]]
     if lift in ("cablePushdown", "cableCurl", "latPulldown"):
         length = 0.608 if lift == "latPulldown" else 0.302
@@ -120,20 +325,23 @@ def points(r, view):
     return [r["arms"][int(MOVES[lift]["shots"][view][0] > 0)][3]]
 
 
-def _bell(st, p):
+def _bell(st, p, up=Z, axis=X):
     # Rounded cast-iron shell, flat foot, enamel ring and a single curved handle.
-    center = p - 0.085 * Z
-    st.oval(center, 0.108, 0.090, 0.096, st.BELL, n=40, st=22, expo=0.82)
-    st.band(center - 0.091 * Z, Z, 0.065, 0.012, st.IRON, n=40)
+    up = unit(up)
+    axis = across(up, axis)
+    fwd = unit(st.np.cross(up, axis))
+    center = p - 0.085 * up
+    st.oval(center, 0.108, 0.090, 0.096, st.BELL, w=up, side=axis, front=fwd, n=40, st=22, expo=0.82)
+    st.band(center - 0.091 * up, up, 0.065, 0.012, st.IRON, side=axis, n=40)
     for s in SIDES:
-        st.band(center + s * 0.087 * Y, Y, 0.051, 0.009, st.ACTIVE)
-        st.band(center + s * 0.092 * Y, Y, 0.037, 0.008, st.IRON)
-        st.rod(p + 0.07 * s * X - 0.021 * Z, p + 0.108 * s * X + 0.005 * Z, 0.019, st.IRON)
-        st.rod(p + 0.108 * s * X, p + 0.108 * s * X + 0.052 * Z, 0.018, st.GRIP)
-        arc = [p + s * (0.081 + 0.027 * cos(a)) * X + (0.052 + 0.027 * sin(a)) * Z
+        st.band(center + s * 0.087 * fwd, fwd, 0.051, 0.009, st.ACTIVE, side=axis)
+        st.band(center + s * 0.092 * fwd, fwd, 0.037, 0.008, st.IRON, side=axis)
+        st.rod(p + 0.07 * s * axis - 0.021 * up, p + 0.108 * s * axis + 0.005 * up, 0.019, st.IRON, side=axis)
+        st.rod(p + 0.108 * s * axis, p + 0.108 * s * axis + 0.052 * up, 0.018, st.GRIP, side=axis)
+        arc = [p + s * (0.081 + 0.027 * cos(a)) * axis + (0.052 + 0.027 * sin(a)) * up
                for a in (rad(i) for i in range(0, 91, 10))]
-        st.pipe(arc, 0.018, st.IRON, n=18, ref=Y)
-    st.band(p + 0.079 * Z, X, 0.018, 0.162, st.GRIP, side=Y)
+        st.pipe(arc, 0.018, st.IRON, n=18, ref=fwd)
+    st.band(p + 0.079 * up, axis, 0.018, 0.162, st.GRIP, side=fwd)
 
 
 def _cable_bar(st, grip, half=0.302):
@@ -163,10 +371,30 @@ def _tower(st, r, y, height, pulley, grip, range_ratio=0.5):
     st.rod(grip, grip + 0.068 * unit(pulley - grip), 0.012, st.CHROME)
 
 
+def _side_tower(st, r, x, y, height, pulley, grip, range_ratio=0.45):
+    # Lateral low-pulley tower facing +X beside the athlete.
+    for s in SIDES:
+        st.rect(V(x, y + s * 0.205, height / 2), Z, 0.073, 0.049, height, st.FRAME)
+        st.rect(V(x, y + s * 0.205, 0.025), Z, 0.44, 0.083, 0.05, st.GRIP)
+        st.band(V(x, y + s * 0.097, height / 2), Z, 0.011, height - 0.07, st.CHROME)
+    st.rect(V(x, y, height - 0.045), Z, 0.10, 0.47, 0.085, st.IRON)
+    st.rect(V(x, y, 0.057), Z, 0.13, 0.46, 0.076, st.IRON)
+    for i in range(13):
+        dz = 0 if i < 9 else r["travel"] * range_ratio
+        color = st.LOW if i == 9 else st.IRON
+        st.rect(V(x, y, 0.12 + i * 0.041 + dz), Z, 0.145, 0.33, 0.037, color, be=0.006)
+    st.band(V(x + 0.081, y, 0.489 + r["travel"] * range_ratio), X, 0.013, 0.026, st.HOT)
+    st.rod(pulley, V(x, y, min(pulley[2], height - 0.046)), 0.026, st.FRAME, side=Z)
+    st.band(pulley, Y, 0.053, 0.071, st.GRIP, side=Z)
+    st.band(pulley, Y, 0.019, 0.082, st.STEEL, side=Z)
+    st.rod(pulley, grip, 0.006, st.DARK, side=Z)
+    st.rod(grip, grip + 0.068 * unit(pulley - grip), 0.012, st.CHROME, side=Z)
+
+
 def equipment(st, r):
     lift = r["lift"]
     if lift.startswith("kettlebell"):
-        _bell(st, r["bell"])
+        _bell(st, r["bell"], r.get("bellAxis", Z), r.get("bellHandle", X))
     elif lift == "bandPullApart":
         a, b = (arm[3] for arm in r["arms"])
         st.rect((a + b) / 2, X, 0.024, 0.005, b[0] - a[0], st.HOT, side=Z, be=0.001)
@@ -176,6 +404,53 @@ def equipment(st, r):
             st.rod(floor, grip, 0.009, st.ACTIVE, side=X)
             st.rod(floor, floor - s * 0.078 * X, 0.008, st.HOT, side=Y)
             st.band(grip, X, 0.015, 0.145, st.GRIP, side=Z)
+    elif lift == "bandChestPress":
+        back = r["hip"] + 0.38 * r["w"]
+        left_hand, right_hand = r["arms"][0][3], r["arms"][1][3]
+        arc = [
+            back + (-0.205 * cos(a)) * X + (-0.123 * sin(a) + 0.014 * cos(a) ** 2) * r["f"]
+            for a in (rad(i) for i in range(0, 181, 10))
+        ]
+        st.pipe([left_hand, *arc, right_hand], 0.010, st.HOT, n=14, ref=Z)
+        for _, _, _, grip, axis in r["arms"]:
+            st.band(grip, axis, 0.016, 0.135, st.GRIP, side=X)
+    elif lift == "bandSquat":
+        left_out = V(-0.340, 0.062, 0.0055)
+        right_out = V(0.340, 0.062, 0.0055)
+        st.rod(left_out, right_out, 0.0055, st.HOT, side=Z)
+        for s, _, _, grip, _ in r["arms"]:
+            floor = V(s * 0.340, 0.062, 0.0055)
+            anchor = grip + s * 0.048 * X
+            st.rod(floor, anchor, 0.009, st.ACTIVE, side=X)
+            st.band(grip, X, 0.015, 0.145, st.GRIP, side=Z)
+    elif lift == "facePull":
+        pulley = V(0, 0.808, 1.68)
+        join = r["join"]
+        start_join = _face_pull(0)["join"]
+        r["travel"] = st.np.linalg.norm(pulley - join) - st.np.linalg.norm(pulley - start_join)
+        _tower(st, r, 1.00, 2.044, pulley, join)
+        st.oval(join, 0.022, 0.022, 0.022, st.CHROME, n=18, st=10)
+        for _, _, _, grip, _ in r["arms"]:
+            tail_dir = unit(grip - join)
+            tail = grip + 0.068 * tail_dir
+            st.rod(join, tail, 0.013, st.GRIP, side=Z)
+            st.oval(tail, 0.027, 0.027, 0.031, st.IRON, w=tail_dir, side=Z, n=18, st=10)
+            st.band(tail - 0.014 * tail_dir, tail_dir, 0.028, 0.010, st.HOT, side=Z)
+    elif lift == "cableLateralRaise":
+        pulley = V(-0.69, 0.24, 0.127)
+        grip = r["arms"][1][3]
+        axis = r["arms"][1][4]
+        to_pulley = unit(pulley - grip)
+        d_ring = grip + 0.108 * to_pulley
+        start_grip = _cable_lateral_raise(0)["arms"][1][3]
+        start_ring = start_grip + 0.108 * unit(pulley - start_grip)
+        r["travel"] = st.np.linalg.norm(pulley - d_ring) - st.np.linalg.norm(pulley - start_ring)
+        _side_tower(st, r, -0.88, 0.24, 2.044, pulley, d_ring)
+        st.band(grip, axis, 0.016, 0.138, st.GRIP, side=Z)
+        for s in SIDES:
+            end = grip + s * 0.064 * axis
+            st.band(end, axis, 0.019, 0.012, st.HOT, side=Z)
+            st.rod(end, d_ring, 0.007, st.CHROME)
     elif lift.startswith("cable"):
         grip = _midpoint(r)
         pulley = V(0, 0.808, 1.98 if lift == "cablePushdown" else 0.127)
@@ -219,13 +494,47 @@ MOVES.update({
         [(-71, 15, V(0, 0.04, 0.66), 2.28), (126, 26, V(0, 0.07, 0.66), 2.34)],
         ("Side", "Rear"),
     ),
+    "legPressCalfRaise": _move(
+        "legs", "Calves", ("Press", "Lower"),
+        ("Press the platform away through the balls of both feet.", "Let your heels ease back into a full calf stretch."),
+        [(-74, 14, V(0, 0.14, 0.66), 2.40), (116, 20, V(0, 0.14, 0.66), 2.48)],
+        ("Side", "Angled"),
+        radius=0.78,
+    ),
 })
+
+
+def _calf_sled(t):
+    # Forefoot stays planted on the lower platform as the ankle moves from
+    # dorsiflexion (-18 deg) to plantarflexion (+32 deg) with soft knees.
+    alpha = rad(-18 + 50 * t)
+    toe = cos(alpha) * Z + sin(alpha) * Y
+    sole = -cos(alpha) * Y + sin(alpha) * Z
+    reach_y = max(
+        ys * sin(alpha) + z_off * cos(alpha)
+        for ys, z_off in (
+            (0.134, 0.104),
+            (0.181, 0.102),
+            (0.203, 0.097),
+            (0.213, 0.090),
+            (0.220, 0.078),
+            (0.223, 0.065),
+        )
+    )
+    ankle_z = 0.66 - (0.16 * cos(alpha) - 0.104 * sin(alpha))
+    dz = ankle_z - 0.60
+    ankle_y = -0.27 + sqrt(0.880**2 - dz * dz - 0.051**2)
+    return ankle_y, ankle_z, toe, sole, ankle_y + reach_y + 0.0255
 
 
 def _seated(lift, t):
     press = lift == "legPress"
-    tilt = -24 if press else -4 if lift == "seatedRow" else -9
+    calf = lift == "legPressCalfRaise"
+    tilt = -24 if (press or calf) else -4 if lift == "seatedRow" else -9
     r = _frame(lift, t, V(0, -0.27, 0.60), tilt, tilt * 0.45)
+    if calf:
+        ankle_y, ankle_z, toe, sole, plat_y = _calf_sled(t)
+        r["sledY"] = plat_y
     for s in SIDES:
         hip = r["hip"] + s * 0.1 * X
         if lift in ("legCurl", "legExtension"):
@@ -239,6 +548,8 @@ def _seated(lift, t):
             r["kneePoles"] = {s: Z for s in SIDES}
         elif press:
             _leg(r, s, V(s * 0.151, 0.328 + 0.276 * t, 0.634), Z, Z + 0.12 * s * X, -Y)
+        elif calf:
+            _leg(r, s, V(s * 0.151, ankle_y, ankle_z), toe, Z + 0.10 * s * X, sole)
         else:
             _leg(r, s, V(s * 0.146, 0.247, 0.104), Y, Y + Z + s * 0.08 * X)
 
@@ -331,6 +642,18 @@ def _machine(st, r):
             st.rect(runner, Y, 0.092, 0.057, 0.177, st.IRON)
             st.rod(runner, platform + s * 0.18 * X, 0.03, st.STEEL)
         st.rect(V(0, 0.835, 0.057), Z, 0.58, 0.082, 0.113, st.IRON)
+    elif lift == "legPressCalfRaise":
+        platform = V(0, r["sledY"], 0.815)
+        st.rect(platform, Y, 0.566, 0.477, 0.051, st.IRON, be=0.023)
+        for i in range(-5, 6):
+            st.rect(platform - 0.027 * Y + i * 0.037 * Z, Y, 0.52, 0.013, 0.006, st.TREAD)
+        for s in SIDES:
+            st.rect(V(s * 0.22, 0.575, 0.088), Y, 0.064, 0.078, 0.96, st.FRAME)
+            runner = V(s * 0.22, platform[1] + 0.072, 0.145)
+            st.rect(runner, Y, 0.092, 0.057, 0.177, st.IRON)
+            st.rod(runner, platform + s * 0.22 * X + 0.042 * Y, 0.028, st.STEEL)
+            st.rod(platform + s * 0.22 * X + 0.042 * Y, platform + s * 0.22 * X + 0.016 * Y, 0.028, st.STEEL)
+        st.rect(V(0, 1.035, 0.057), Z, 0.62, 0.082, 0.113, st.IRON)
     else:
         # The shin roller is in front for extensions and behind for curls.
         _, _, knee, ankle, toe = r["legs"][1]
