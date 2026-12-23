@@ -342,11 +342,11 @@ def main() -> None:
         json.dumps(showcase_out, separators=(",", ":")), encoding="utf-8"
     )
 
-    # 4. Generate exact 16-equipment / 60-exercise catalog straight from Swift sources
+    # 4. Generate exact 16-equipment / 100-exercise catalog straight from Swift sources
     equipment = parse_equipment()
     exercises = parse_exercises()
     assert len(equipment) == 16, f"Expected 16 equipment items, got {len(equipment)}"
-    assert len(exercises) == 60, f"Expected 60 exercises, got {len(exercises)}"
+    assert len(exercises) == 100, f"Expected 100 exercises, got {len(exercises)}"
 
     catalog = {
         "equipment": equipment,

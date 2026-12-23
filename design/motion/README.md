@@ -1,6 +1,6 @@
 # Exercise previews
 
-The HearthFit app includes a four-second demonstration of each of the 60 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
+The HearthFit app includes a four-second demonstration of each of the 100 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
 
 - Tap **Today → Preview** for one rep of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
 - Use the camera button to switch angles at the same point in the rep. Drag the progress bar to inspect a pose. The path button hides or shows the trace. Choose **0.5×** to slow down.
@@ -27,7 +27,7 @@ The library offers search and Push, Pull and Legs filters. The smaller file show
 
 ## How a rep works
 
-1. [studio.py](studio.py) builds the figure, equipment, materials, lighting and cameras. [push.py](push.py), [pull.py](pull.py), [legs.py](legs.py) and [stations.py](stations.py) extend the original five scenes. [assets.py](assets.py) maps scene names to stable Swift exercise IDs. In particular, the original `squat` scene is the goblet squat, and `bodySquat` is the bodyweight squat.
+1. [studio.py](studio.py) builds the figure, equipment, materials, lighting and cameras. [push.py](push.py), [pull.py](pull.py), [legs.py](legs.py), [stations.py](stations.py) and [core.py](core.py) extend the original five scenes. [assets.py](assets.py) maps scene names to stable Swift exercise IDs. In particular, the original `squat` scene is the goblet squat, and `bodySquat` is the bodyweight squat.
 2. [track.py](track.py) projects one or two equipment or body landmarks into each camera at the 55 rendered poses. It writes normalized coordinates, view labels and cues to `ExerciseGuides.json`.
 3. [encode.py](encode.py) makes two 960 × 800 H.264 movies at 30 fps and a 360 × 300 JPEG for each exercise. Each direction starts with five held frames followed by the 55 poses. The return half reverses the poses. Each complete loop contains 120 frames.
 4. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
@@ -49,7 +49,7 @@ python encode.py ../../build/motion-frames
 python verify.py --frames ../../build/motion-frames
 ```
 
-Use `--lifts barbellRow,birdDog` to render only selected scenes. For a quick pose study, omit `--half` and use `--poses 0,.5,1` with a separate output directory. Full regeneration creates 5,060 source frames. Only the encoded resources and manifest belong in the app.
+Use `--lifts barbellRow,birdDog` to render only selected scenes. For a quick pose study, omit `--half` and use `--poses 0,.5,1` with a separate output directory. Full regeneration creates 11,000 source frames. Only the encoded resources and manifest belong in the app.
 
 - `continuity.py` checks joint lengths, finite coordinates, vertex continuity, camera framing and alignment with the saved paths.
 - `verify.py` can run without the source frames. It decodes all covers and movies, checks their format, timing, motion, loop seams and distinct views. With `--frames`, it also compares every decoded frame with the expected source pose.
