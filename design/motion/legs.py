@@ -9,10 +9,13 @@ from math import acos, asin, atan2, cos, degrees, pi, sin, sqrt
 from studio import V, X, Y, Z, cap, ik, rad, rotate_pair, unit
 
 
-def _move(muscle, phases, cues, angles, first, second):
-    return dict(
+def _move(muscle, phases, cues, angles, first, second, radius=None):
+    data = dict(
         muscle=muscle, angles=list(angles), phase=list(phases), cues=list(cues), shots=[first, second]
     )
+    if radius is not None:
+        data["radius"] = radius
+    return data
 
 
 MOVES = {
@@ -119,6 +122,84 @@ MOVES = {
         ("Side", "Rear"),
         (76, 14, V(0, -0.206, 0.50), 1.99),
         (132, 22, V(0, -0.142, 0.45), 1.92),
+    ),
+    "frontSquat": _move(
+        "Quads",
+        ("Lower", "Stand"),
+        ("Keep your elbows high and torso upright as you squat.", "Drive straight up through both feet."),
+        ("Angled", "Side"),
+        (38, 12, V(0, 0.04, 0.92), 2.60),
+        (-76, 11, V(0, 0.04, 0.92), 2.60),
+        radius=0.64,
+    ),
+    "barbellRDL": _move(
+        "Hamstrings",
+        ("Hinge", "Stand"),
+        ("Push your hips back and slide the bar close along your legs.", "Drive your hips forward to stand tall."),
+        ("Side", "Angled"),
+        (72, 11, V(0, 0.0, 0.88), 2.62),
+        (-42, 13, V(0, 0.0, 0.88), 2.62),
+        radius=0.64,
+    ),
+    "barbellHipThrust": _move(
+        "Glutes",
+        ("Thrust", "Lower"),
+        (
+            "Drive through your heels to lift your hips level with your knees.",
+            "Lower your hips smoothly while keeping your ribs tucked.",
+        ),
+        ("Side", "Angled"),
+        (78, 14, V(0, 0.45, 0.46), 2.75),
+        (-46, 20, V(0, 0.45, 0.46), 2.85),
+        radius=0.95,
+    ),
+    "bulgarianSplitSquat": _move(
+        "Quads",
+        ("Lower", "Stand"),
+        (
+            "Drop your back knee down while keeping weight on the front foot.",
+            "Drive through your front leg to stand. Switch legs.",
+        ),
+        ("Side", "Angled"),
+        (76, 12, V(0, 0.44, 0.86), 2.75),
+        (-36, 14, V(0, 0.44, 0.86), 2.75),
+        radius=0.92,
+    ),
+    "dumbbellLunge": _move(
+        "Quads",
+        ("Step back", "Return"),
+        (
+            "Step back and lower your knee with weights steady at your sides.",
+            "Push through your front foot to stand. Switch sides.",
+        ),
+        ("Side", "Front"),
+        (64, 12, V(0, -0.30, 0.86), 2.58),
+        (-20, 13, V(0, -0.24, 0.87), 2.55),
+        radius=0.78,
+    ),
+    "dumbbellSingleLegRDL": _move(
+        "Hamstrings",
+        ("Hinge", "Stand"),
+        (
+            "Hinge with the weight in the opposite hand as your back leg lifts.",
+            "Drive your hip forward to stand. Switch sides.",
+        ),
+        ("Side", "Angled"),
+        (-76, 12, V(0, -0.09, 0.89), 2.56),
+        (38, 13, V(0, -0.09, 0.89), 2.56),
+        radius=0.72,
+    ),
+    "seatedCalfRaise": _move(
+        "Calves",
+        ("Rise", "Lower"),
+        (
+            "Press onto the balls of your feet, lifting the weights on your knees.",
+            "Lower your heels slowly under control.",
+        ),
+        ("Side", "Angled"),
+        (78, 11, V(0, 0.20, 0.58), 2.25),
+        (-36, 15, V(0, 0.20, 0.58), 2.25),
+        radius=0.85,
     ),
 }
 
@@ -390,6 +471,121 @@ def _donkey(lift, t):
     return r
 
 
+def _side_bells(r, flare=0.195):
+    for s in SIDES:
+        shoulder = _shoulder(r, s)
+        direction = unit(V(s * flare, 0.025, -1))
+        grip = shoulder + 0.643 * direction
+        _reach(r, s, grip, Y, -Y)
+
+
+def _front_squat(lift, t):
+    # Keep the barbell squarely over midfoot on the anterior-delt shelf with high parallel elbows.
+    tilt = 2 + 13 * t
+    f, w = rotate_pair(Y, Z, -tilt)
+    up, front = 0.572, 0.106
+    hip = V(0, 0.075 - up * w[1] - front * f[1], 0.980 - 0.474 * t)
+    r = _frame(lift, t, hip, tilt, tilt * 0.35)
+    for s in SIDES:
+        direction = Y * cos(rad(20)) + s * X * sin(rad(20))
+        _leg(r, s, V(s * 0.215, 0, 0.104), direction, direction + 0.18 * s * X)
+    r["bar"] = hip + up * r["w"] + front * r["f"]
+    for s in SIDES:
+        _reach(r, s, r["bar"] + s * 0.39 * X, X, Y - 0.16 * Z)
+    return r
+
+
+def _barbell_rdl(lift, t):
+    angle = rad(71 * t)
+    hip = V(0, -0.008 - 0.345 * (sin(angle) / sin(rad(71))) ** 1.32, 0.99 - 0.132 * t)
+    r = _frame(lift, t, hip, degrees(angle), degrees(angle) * 0.90)
+    _stance(r)
+    shoulder = _shoulder(r, 1)
+    bar_y = 0.148 - 0.036 * t
+    bar_z = shoulder[2] - sqrt(0.645**2 - 0.090**2 - (bar_y - shoulder[1]) ** 2)
+    r["bar"] = V(0, bar_y, bar_z)
+    for s in SIDES:
+        _reach(r, s, r["bar"] + s * 0.285 * X, X, -Y)
+    return r
+
+
+def _barbell_hip_thrust(lift, t):
+    # Pivot upper back tangent to the rounded front edge of the bench pad.
+    tilt = -52 - 38 * t
+    gaze = -36 - 26 * t
+    f, w = rotate_pair(Y, Z, -tilt)
+    pivot = V(0, 0.558, 0.4225) + 0.144 * f
+    hip = pivot - 0.42 * w
+    r = _frame(lift, t, hip, tilt, gaze)
+    for s in SIDES:
+        direction = Y * cos(rad(10)) + s * X * sin(rad(10))
+        _leg(r, s, V(s * 0.185, 1.427, 0.104), direction, Z + 0.08 * s * X)
+    r["bar"] = hip + V(0, 0.070, 0.140 - 0.015 * t)
+    for s in SIDES:
+        _reach(r, s, r["bar"] + s * 0.32 * X, X, 0.55 * s * X - Z)
+    return r
+
+
+def _bulgarian_split_squat(lift, t):
+    hip = V(0.04, 1.07 - 0.11 * t, 0.96 - 0.385 * t)
+    r = _frame(lift, t, hip, 4 + 12 * t, 3 + 6 * t)
+    r["kneePoles"] = {-1: Y}
+    pitch = rad(19 + 3 * t)
+    toe_rear = -cos(pitch) * Y - sin(pitch) * Z
+    sole_rear = sin(pitch) * Y - cos(pitch) * Z
+    _leg(r, -1, V(-0.095, 0.562 + 0.014 * t, 0.487 + 0.004 * t), toe_rear, Y - Z, sole_rear)
+    dir_front = Y * cos(rad(6)) + X * sin(rad(6))
+    _leg(r, 1, V(0.15, 1.28, 0.104), dir_front, dir_front)
+    _side_bells(r, flare=0.21)
+    return r
+
+
+def _dumbbell_lunge(lift, t):
+    u = _clock(t)
+    hip = V(0.048 * sin(pi * t), -0.433 * t, 0.99 - 0.466 * t)
+    r = _frame(lift, t, hip, 2 + 13 * t, 2 + 7 * t)
+    _leg(r, 1, V(0.136, 0, 0.104), Y, Y)
+    stride = _stride(u / 0.64)
+    f, n, h, roll = _toe_roll(54 * stride + 24 * _ease((u - 0.64) / 0.36))
+    travel = 0.87 + _toe_roll(78)[3]
+    ankle = V(-0.136, roll - travel * stride, h + 0.052 * sin(pi * stride))
+    _leg(r, -1, ankle, f, Y, n)
+    _side_bells(r, flare=0.21)
+    return r
+
+
+def _dumbbell_single_leg_rdl(lift, t):
+    hip = V(0.034, -0.014 - 0.133 * t, 0.988 - 0.048 * t)
+    r = _frame(lift, t, hip, 4 + 69 * t, 3 + 62 * t)
+    _leg(r, 1, V(0.134, 0, 0.104), Y, Y)
+    h = hip - 0.10 * X
+    k = h - THIGH * rotate_pair(Y, Z, -(2 + 66 * t))[1]
+    a = k - SHIN * rotate_pair(Y, Z, -(32 + 54 * t))[1]
+    direction, normal = rotate_pair(Y, Z, -(10 + 78 * t))
+    r["legs"].append((-1, h, k, a, direction))
+    r["soles"][-1] = normal
+    left_s = _shoulder(r, -1)
+    left_dir = unit(V(0.05 + 0.04 * t, 0.15 - 0.23 * t, -1))
+    _reach(r, -1, left_s + 0.643 * left_dir, unit(X + 0.24 * Y), -Y)
+    right_s = _shoulder(r, 1)
+    right_dir = unit(V(0.20 + 0.42 * t, -0.04 - 0.48 * t, -1))
+    _reach(r, 1, right_s + 0.643 * right_dir, Y, -Y + 0.20 * X, (right_dir, -X))
+    return r
+
+
+def _seated_calf_raise(lift, t):
+    f, n, h, dy = _toe_roll(42 * t)
+    r = _frame(lift, t, V(0, 0.32, 0.550), 7, 5)
+    for s in SIDES:
+        _leg(r, s, V(s * 0.155, 0.75 + dy, h), f, Z + 0.08 * s * X, n)
+    for s, hip_j, knee, _, _ in r["legs"]:
+        thigh = unit(knee - hip_j)
+        axis = unit(Z - thigh * (thigh[2]))
+        grip = knee - 0.11 * thigh + 0.230 * axis
+        _reach(r, s, grip, axis, 0.35 * s * X - Y - 0.5 * Z)
+    return r
+
+
 def pose(st, lift, t):
     if lift in ("bodySquat", "backSquat"):
         return _squat(st, lift, t)
@@ -404,15 +600,34 @@ def pose(st, lift, t):
         "lateralLunge": _lateral_lunge,
         "singleLegHinge": _single_hinge,
         "donkeyKick": _donkey,
+        "frontSquat": _front_squat,
+        "barbellRDL": _barbell_rdl,
+        "barbellHipThrust": _barbell_hip_thrust,
+        "bulgarianSplitSquat": _bulgarian_split_squat,
+        "dumbbellLunge": _dumbbell_lunge,
+        "dumbbellSingleLegRDL": _dumbbell_single_leg_rdl,
+        "seatedCalfRaise": _seated_calf_raise,
     }[lift](lift, t)
 
 
 def equipment(st, r):
+    lift = r["lift"]
+    if lift in ("barbellHipThrust", "bulgarianSplitSquat", "seatedCalfRaise"):
+        st.bench()
     if "bar" in r:
         st.barbell(r["bar"])
     elif "bell" in r:
         st.dumbbell(r["bell"], X, 0.084)
-    elif r["lift"] in ("weightedCalfRaise", "dumbbellHinge"):
+    elif lift == "dumbbellSingleLegRDL":
+        _, _, _, grip, axis = r["arms"][0]
+        st.dumbbell(grip, axis, 0.084)
+    elif lift == "seatedCalfRaise":
+        for _, _, _, grip, axis in r["arms"]:
+            st.dumbbell(grip, axis, 0.082, side=X)
+    elif lift == "bulgarianSplitSquat":
+        for _, _, _, grip, axis in r["arms"]:
+            st.dumbbell(grip, axis, 0.082)
+    elif lift in ("weightedCalfRaise", "dumbbellHinge", "dumbbellLunge"):
         for _, _, _, grip, axis in r["arms"]:
             st.dumbbell(grip, axis, 0.084)
 
@@ -426,14 +641,18 @@ def points(r, view):
         return [r["bar"] + s * 1.06 * X for s in SIDES]
     if "bell" in r:
         return [r["bell"] + near * 0.151 * X]
-    if lift in ("weightedCalfRaise", "dumbbellHinge"):
+    if lift == "dumbbellSingleLegRDL":
+        _, _, _, grip, axis = r["arms"][0]
+        face = 1 if axis[0] * sin(rad(yaw)) + axis[1] * cos(rad(yaw)) >= 0 else -1
+        return [grip + face * 0.151 * axis]
+    if lift in ("weightedCalfRaise", "dumbbellHinge", "bulgarianSplitSquat", "dumbbellLunge"):
         result = []
         for s, _, _, grip, axis in r["arms"]:
             if s == near:
                 face = 1 if axis[0] * sin(rad(yaw)) + axis[1] * cos(rad(yaw)) >= 0 else -1
                 result.append(grip + face * 0.151 * axis)
         return result
-    if lift in ("calfRaise", "hamstringWalkout"):
+    if lift in ("calfRaise", "hamstringWalkout", "seatedCalfRaise"):
         return [
             a - 0.067 * d - 0.053 * r["soles"][s]
             for s, _, _, a, d in r["legs"]
