@@ -116,6 +116,7 @@ struct Gym: Codable, Equatable, Identifiable {
     var bar: LoadRange
     var dumbbell: LoadRange
     var singleDumbbell: Bool?
+    var barPlates: [Double]?
     private var customRanges: [Equipment: LoadRange]?
 
     init(name: String, equipment: Set<Equipment>, unit: WeightUnit = .lb) {
@@ -132,6 +133,38 @@ struct Gym: Codable, Equatable, Identifiable {
             : LoadRange(minimum: 20, increment: 2.5, maximum: 140)
     }
 
+    static func defaultBarPlates(_ unit: WeightUnit) -> [Double] {
+        unit == .lb ? [45, 25, 10, 5, 2.5] : [20, 15, 10, 5, 2.5, 1.25]
+    }
+
+    static func selectableBarPlates(_ unit: WeightUnit) -> [Double] {
+        unit == .lb ? [45, 35, 25, 10, 5, 2.5, 1.25] : [25, 20, 15, 10, 5, 2.5, 1.25, 0.5]
+    }
+
+    static func normalizeBarPlates(_ plates: [Double]) -> [Double]? {
+        guard !plates.isEmpty, plates.allSatisfy(Self.isValidBarPlate) else { return nil }
+        return Set(plates.map { ($0 * 100).rounded() / 100 }).sorted(by: >)
+    }
+
+    private static func isValidBarPlate(_ value: Double) -> Bool {
+        value.isFinite && (0.25...100).contains(value) && abs(value * 100 - (value * 100).rounded()) < 1e-7
+    }
+
+    var effectiveBarPlates: [Double] {
+        if let barPlates, !barPlates.isEmpty { return barPlates }
+        return Self.defaultBarPlates(unit)
+    }
+
+    func platesPerSide(for totalLoad: Double) -> [Double]? {
+        BarbellPlateMath.platesPerSide(for: totalLoad, barWeight: bar.minimum, plates: effectiveBarPlates)
+    }
+
+    func plateBreakdownLabel(for totalLoad: Double) -> String? {
+        guard let plates = platesPerSide(for: totalLoad) else { return nil }
+        if plates.isEmpty { return "Empty bar" }
+        return "\(plates.map(\.loadLabel).joined(separator: " + ")) \(unit.rawValue) / side"
+    }
+
     static func defaultDumbbell(_ unit: WeightUnit) -> LoadRange {
         unit == .lb
             ? LoadRange(minimum: 5, increment: 5, maximum: 50)
@@ -139,7 +172,16 @@ struct Gym: Codable, Equatable, Identifiable {
     }
 
     var isValid: Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && bar.isValid && dumbbell.isValid
+        let validPlates: Bool
+        if let barPlates {
+            validPlates = !barPlates.isEmpty
+                && barPlates.allSatisfy(Self.isValidBarPlate)
+                && zip(barPlates, barPlates.dropFirst()).allSatisfy(>)
+        } else {
+            validPlates = true
+        }
+        return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && bar.isValid && dumbbell.isValid
+            && validPlates
             && (customRanges?.allSatisfy { $0.key.isWeighted && $0.value.isValid } ?? true)
     }
 
@@ -176,6 +218,7 @@ struct Gym: Codable, Equatable, Identifiable {
         unit = newUnit
         bar = Self.defaultBar(unit)
         dumbbell = Self.defaultDumbbell(unit)
+        barPlates = nil
         customRanges = nil
     }
 
@@ -183,6 +226,7 @@ struct Gym: Codable, Equatable, Identifiable {
         guard saved.unit == unit else { return }
         bar = saved.bar
         dumbbell = saved.dumbbell
+        barPlates = saved.barPlates
         customRanges = saved.customRanges
     }
 
@@ -207,7 +251,11 @@ struct Gym: Codable, Equatable, Identifiable {
     }
 
     func range(for lift: Exercise) -> LoadRange? {
-        lift.gear.first(where: \.isWeighted).flatMap(inventory)
+        guard let raw = lift.gear.first(where: \.isWeighted).flatMap(inventory) else { return nil }
+        guard lift.gear.contains(.barbell), let explicitPlates = barPlates, raw.isValid else { return raw }
+        let solver = BarbellPlateMath.Solver(barWeight: raw.minimum, plates: explicitPlates, maxTotal: raw.maximum)
+        let buildable = (0...raw.lastIndex).map { raw.load(at: $0) }.filter { solver.canBuild($0) }
+        return LoadRange.exact(buildable) ?? raw
     }
 
     var addedWeightStep: Double { unit == .lb ? 2.5 : 1.25 }
@@ -228,6 +276,125 @@ struct Gym: Codable, Equatable, Identifiable {
 
     func supports(_ lift: Exercise) -> Bool {
         equipment.isSuperset(of: lift.gear) && !(singleDumbbell == true && lift.perHand)
+    }
+}
+
+enum BarbellPlateMath {
+    /// Exact unbounded min-plate DP solver precomputed once up to `maxTotal`.
+    struct Solver {
+        let barCents: Int
+        let plateCents: [Int]
+        let gcdCents: Int
+        let scaledPlates: [Int]
+        let maxPerSideCents: Int
+        private let dp: [Int]
+        private let choice: [Int]
+        private let inf: Int
+
+        init(barWeight: Double, plates: [Double], maxTotal: Double) {
+            let bar = barWeight.isFinite ? Int((barWeight * 100.0).rounded()) : 0
+            self.barCents = bar
+            let uniquePlates = Set(
+                plates.filter { $0.isFinite && $0 > 0 }
+                    .map { Int(($0 * 100.0).rounded()) }
+                    .filter { $0 > 0 }
+            ).sorted(by: >)
+            self.plateCents = uniquePlates
+            let g = uniquePlates.reduce(0, BarbellPlateMath.gcd)
+            self.gcdCents = g
+            let scaled = g > 0 ? uniquePlates.map { $0 / g } : []
+            self.scaledPlates = scaled
+            let maxTotalCents = maxTotal.isFinite ? Int((maxTotal * 100.0).rounded()) : bar
+            let maxDiff = max(0, maxTotalCents - bar)
+            self.maxPerSideCents = maxDiff / 2
+            let maxScaled = (g > 0 && maxPerSideCents > 0) ? maxPerSideCents / g : 0
+            let sentinel = maxScaled + 1
+            self.inf = sentinel
+            if scaled.isEmpty || maxScaled == 0 {
+                self.dp = [0]
+                self.choice = [-1]
+                return
+            }
+            var dp = Array(repeating: sentinel, count: maxScaled + 1)
+            var choice = Array(repeating: -1, count: maxScaled + 1)
+            dp[0] = 0
+            for sum in 1...maxScaled {
+                var best = sentinel
+                var bestIndex = -1
+                for i in scaled.indices {
+                    let p = scaled[i]
+                    if p <= sum && dp[sum - p] + 1 < best {
+                        best = dp[sum - p] + 1
+                        bestIndex = i
+                    }
+                }
+                dp[sum] = best
+                choice[sum] = bestIndex
+            }
+            self.dp = dp
+            self.choice = choice
+        }
+
+        private func scaledTarget(for totalLoad: Double) -> Int? {
+            guard totalLoad.isFinite else { return nil }
+            let totalCents = Int((totalLoad * 100.0).rounded())
+            let diff = totalCents - barCents
+            guard diff >= 0, diff.isMultiple(of: 2) else { return nil }
+            if diff == 0 { return 0 }
+            guard gcdCents > 0 else { return nil }
+            let perSideCents = diff / 2
+            guard barCents + 2 * perSideCents == totalCents,
+                  perSideCents <= maxPerSideCents,
+                  perSideCents.isMultiple(of: gcdCents)
+            else { return nil }
+            let target = perSideCents / gcdCents
+            guard target < dp.count, dp[target] < inf else { return nil }
+            return target
+        }
+
+        func canBuild(_ totalLoad: Double) -> Bool {
+            scaledTarget(for: totalLoad) != nil
+        }
+
+        func plateCount(for totalLoad: Double) -> Int? {
+            guard let target = scaledTarget(for: totalLoad) else { return nil }
+            return dp[target]
+        }
+
+        func platesPerSide(for totalLoad: Double) -> [Double]? {
+            guard let target = scaledTarget(for: totalLoad) else { return nil }
+            if target == 0 { return [] }
+            var result: [Double] = []
+            var cursor = target
+            while cursor > 0 {
+                let idx = choice[cursor]
+                guard idx >= 0 else { return nil }
+                result.append(Double(plateCents[idx]) / 100.0)
+                cursor -= scaledPlates[idx]
+            }
+            return result.sorted(by: >)
+        }
+    }
+
+    static func normalizedPlates(_ plates: [Double]) -> [Double] {
+        Gym.normalizeBarPlates(plates) ?? []
+    }
+
+    static func platesPerSide(for totalLoad: Double, barWeight: Double, plates: [Double]) -> [Double]? {
+        guard totalLoad.isFinite, barWeight.isFinite, totalLoad >= barWeight - 1e-7 else { return nil }
+        if abs(totalLoad - barWeight) < 1e-7 { return [] }
+        let solver = Solver(barWeight: barWeight, plates: plates, maxTotal: totalLoad)
+        return solver.platesPerSide(for: totalLoad)
+    }
+
+    private static func gcd(_ a: Int, _ b: Int) -> Int {
+        var x = abs(a), y = abs(b)
+        while y != 0 {
+            let t = x % y
+            x = y
+            y = t
+        }
+        return x
     }
 }
 

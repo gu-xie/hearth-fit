@@ -218,6 +218,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     }
 
     var heavy: Bool { gear.contains(.barbell) }
+    var isDumbbellHero: Bool { gear.contains(.dumbbells) && movement.heavy }
 
     var allowsAddedWeight: Bool { gear.isEmpty || gear == [.pullUpBar] || gear == [.dipBar] }
     var offersAddedWeight: Bool { allowsAddedWeight && !isCore }

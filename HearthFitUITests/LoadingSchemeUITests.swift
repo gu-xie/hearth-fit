@@ -70,6 +70,7 @@ final class LoadingSchemeUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
         let addedSummary = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'journalAddedLoad.'")).firstMatch
@@ -85,6 +86,7 @@ final class LoadingSchemeUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         // 2. Open Training settings, verify resetAllData confirmation dialog can be canceled safely, then replayOnboarding.
         tap(app.buttons["settings"])

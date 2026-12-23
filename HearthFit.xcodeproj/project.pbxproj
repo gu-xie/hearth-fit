@@ -372,7 +372,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
@@ -398,7 +398,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = HearthAccent;
 				CODE_SIGN_ENTITLEMENTS = Distribution/HearthFit.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFit/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit";
@@ -443,7 +443,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFitWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit Rest Timer";
@@ -470,7 +470,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 11;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = HearthFitWidgets/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Hearth Fit Rest Timer";

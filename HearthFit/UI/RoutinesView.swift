@@ -125,6 +125,7 @@ struct RoutinesView: View {
     @State private var replacing: Split?
     @State private var renaming: SavedRoutine?
     @State private var renameText = ""
+    @State private var creating = false
 
     var body: some View {
         NavigationStack {
@@ -195,9 +196,23 @@ struct RoutinesView: View {
             .navigationTitle("Routines")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        creating = true
+                    } label: {
+                        Label("New routine", systemImage: "plus")
+                    }
+                    .disabled(store.log.gym == nil)
+                    .accessibilityIdentifier("createRoutine")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .accessibilityIdentifier("closeRoutines")
+                }
+            }
+            .sheet(isPresented: $creating) {
+                CustomRoutineBuilderSheet {
+                    dismiss()
                 }
             }
             .sheet(item: $selected) { routine in
@@ -343,5 +358,252 @@ struct RoutinesView: View {
         .padding(.vertical, 4)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
+    }
+}
+
+struct CustomRoutineBuilderSheet: View {
+    private static let splitOptions: [Split] = [.full, .push, .pull, .legs, .upper, .lower]
+    private static let minuteOptions: [Int] = [20, 30, 45, 60]
+
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let onLoadedToday: () -> Void
+
+    @State private var name = ""
+    @State private var split: Split = .full
+    @State private var minutes = 30
+    @State private var defaultMode: RoutineReloadMode = .adapt
+    @State private var exercises: [Exercise] = []
+    @State private var pinned: Set<Exercise> = []
+    @State private var addingExercises = false
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canSave: Bool {
+        store.log.gym != nil
+            && (1...SavedRoutine.nameLimit).contains(trimmedName.count)
+            && !exercises.isEmpty
+    }
+
+    private var eligibleExercises: [Exercise] {
+        guard let gym = store.log.gym else { return [] }
+        return Exercise.allCases.filter {
+            gym.supports($0)
+                && store.log.preferences[$0] != .excluded
+                && !(split == .light && $0.heavy)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Routine name", text: $name)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("customRoutineName")
+                        .onChange(of: name) { _, updated in
+                            let capped = String(updated.replacingOccurrences(of: "\n", with: "").prefix(SavedRoutine.nameLimit))
+                            if capped != updated { name = capped }
+                        }
+                    Picker("Split", selection: $split) {
+                        ForEach(Self.splitOptions, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    Picker("Duration", selection: $minutes) {
+                        ForEach(Self.minuteOptions, id: \.self) { value in
+                            Text("\(value) min").tag(value)
+                        }
+                    }
+                    Picker("Default reload", selection: $defaultMode) {
+                        ForEach(RoutineReloadMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                } header: {
+                    Text("Details").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Weighted lifts are saved without placeholder weights and reviewed when you start.")
+                        .foregroundStyle(Brand.secondary)
+                }
+
+                Section {
+                    if exercises.isEmpty {
+                        Text("Add one or more exercises to build this routine.")
+                            .font(.subheadline)
+                            .foregroundStyle(Brand.secondary)
+                    } else {
+                        ForEach(Array(exercises.enumerated()), id: \.element) { index, lift in
+                            selectedRow(lift, at: index)
+                        }
+                    }
+                    Button {
+                        addingExercises = true
+                    } label: {
+                        Label("Add exercises", systemImage: "plus.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Brand.accent)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(store.log.gym == nil)
+                    .accessibilityIdentifier("customRoutineAddExercises")
+                } header: {
+                    Text("Exercises (\(exercises.count))").foregroundStyle(Brand.secondary)
+                }
+
+                Section {
+                    Button {
+                        if save(loadToday: true) != nil {
+                            dismiss()
+                            onLoadedToday()
+                        }
+                    } label: {
+                        Text("Save & Load Today")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!canSave || store.log.active != nil)
+                    .accessibilityIdentifier("saveAndLoadCustomRoutine")
+                }
+            }
+            .formSurface()
+            .navigationTitle("New routine")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .accessibilityIdentifier("cancelCustomRoutine")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        if save(loadToday: false) != nil {
+                            dismiss()
+                        }
+                    }
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("saveCustomRoutine")
+                }
+            }
+            .sheet(isPresented: $addingExercises) {
+                if let gym = store.log.gym {
+                    AddExerciseSheet(
+                        exercises: eligibleExercises,
+                        selected: Set(exercises),
+                        gym: gym,
+                        light: split == .light,
+                        canRemoveLast: true,
+                        onAdd: { lift in
+                            if !exercises.contains(lift) {
+                                exercises.append(lift)
+                            }
+                        },
+                        onRemove: { lift in
+                            exercises.removeAll { $0 == lift }
+                            pinned.remove(lift)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private func selectedRow(_ lift: Exercise, at index: Int) -> some View {
+        let isPinned = pinned.contains(lift)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Plate(cut: 2)
+                    .fill(Brand.color(for: lift.muscle.group))
+                    .frame(width: 4, height: 28)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lift.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Brand.text)
+                    Text("\(lift.muscle.rawValue) · \(lift.equipmentLabel)")
+                        .font(.caption)
+                        .foregroundStyle(Brand.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Brand.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            HStack(spacing: 4) {
+                Button {
+                    if isPinned { pinned.remove(lift) } else { pinned.insert(lift) }
+                } label: {
+                    Label(isPinned ? "Pinned" : "Pin", systemImage: isPinned ? "pin.fill" : "pin")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isPinned ? Brand.accent : Brand.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(isPinned ? "Unpin \(lift.title)" : "Pin \(lift.title)")
+
+                Spacer(minLength: 4)
+
+                Button {
+                    guard index > 0 else { return }
+                    exercises.swapAt(index, index - 1)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.caption.bold())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+                .accessibilityLabel("Move \(lift.title) up")
+
+                Button {
+                    guard index + 1 < exercises.count else { return }
+                    exercises.swapAt(index, index + 1)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.caption.bold())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(index + 1 >= exercises.count)
+                .accessibilityLabel("Move \(lift.title) down")
+
+                Button(role: .destructive) {
+                    exercises.removeAll { $0 == lift }
+                    pinned.remove(lift)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption.bold())
+                        .foregroundStyle(Brand.danger)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Remove \(lift.title)")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func save(loadToday: Bool) -> SavedRoutine? {
+        guard let saved = store.saveCustomRoutine(
+            name: trimmedName,
+            split: split,
+            minutes: minutes,
+            exercises: exercises,
+            pinned: pinned,
+            defaultMode: defaultMode
+        ) else { return nil }
+        if loadToday, let adaptation = store.adaptRoutine(saved, mode: saved.defaultMode) {
+            store.applyRoutine(adaptation)
+        }
+        return saved
     }
 }

@@ -24,14 +24,15 @@ struct WorkoutReviewView: View {
     let target: JournalSelection
     let review: WorkoutReview?
     let defaultMuscles: [Muscle]
-    var onOpenEditor: ((JournalSelection, WorkoutReview?, [Muscle]) -> Void)? = nil
+    var prefill: WorkoutReview? = nil
+    var onOpenEditor: ((JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void)? = nil
     @State private var editing: JournalSelection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Button {
                 if let onOpenEditor {
-                    onOpenEditor(target, review, defaultMuscles)
+                    onOpenEditor(target, review, defaultMuscles, prefill)
                 } else {
                     editing = target
                 }
@@ -68,7 +69,7 @@ struct WorkoutReviewView: View {
         }
         .panel()
         .sheet(item: $editing) { selected in
-            WorkoutReviewEditor(target: selected, review: review, defaultMuscles: defaultMuscles)
+            WorkoutReviewEditor(target: selected, review: review, defaultMuscles: defaultMuscles, prefill: prefill)
         }
         .onChange(of: target) { editing = nil }
     }
@@ -156,22 +157,33 @@ struct WorkoutReviewEditor: View {
     let target: JournalSelection
     let defaultMuscles: [Muscle]
     let original: WorkoutReview?
+    let initialDraft: WorkoutReview
+    let prefilled: Bool
     let setupMethod: TrainingMethod?
     @State private var draft: WorkoutReview
     @State private var custom: Bool
     @State private var showAll = false
     @State private var saveIssue: String?
 
-    init(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle], setupMethod: TrainingMethod? = nil) {
+    init(
+        target: JournalSelection,
+        review: WorkoutReview?,
+        defaultMuscles: [Muscle],
+        setupMethod: TrainingMethod? = nil,
+        prefill: WorkoutReview? = nil
+    ) {
         self.target = target
         self.setupMethod = setupMethod
         self.defaultMuscles = defaultMuscles
         original = review
-        _draft = State(initialValue: review ?? WorkoutReview())
-        _custom = State(initialValue: review?.customMuscles.isEmpty == false)
+        let startDraft = review ?? prefill ?? WorkoutReview()
+        initialDraft = startDraft
+        prefilled = (review == nil && prefill != nil && !(prefill?.isEmpty ?? true))
+        _draft = State(initialValue: startDraft)
+        _custom = State(initialValue: !startDraft.customMuscles.isEmpty)
     }
 
-    private var changed: Bool { draft != (original ?? WorkoutReview()) }
+    private var hasUnsavedEdits: Bool { draft != initialDraft }
     private var invalid: Bool { !draft.isValid || (draft.isEmpty && original == nil) }
 
     var body: some View {
@@ -210,7 +222,7 @@ struct WorkoutReviewEditor: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Review workout")
             .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(changed)
+            .interactiveDismissDisabled(hasUnsavedEdits)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: {
@@ -265,6 +277,12 @@ struct WorkoutReviewEditor: View {
     private var focus: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeading("What did you train?")
+            if prefilled {
+                Text("Pre-filled from your tracked workout. Adjust anything as needed.")
+                    .font(.footnote).foregroundStyle(Brand.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("review.prefilledNote")
+            }
             if target.isImported && store.log.health?.useForRecovery == true && (setupMethod ?? store.log.method) != .fullBody {
                 Text("Your latest training day guides the next workout on Today. You can always pick another day.")
                     .font(.footnote).foregroundStyle(Brand.secondary)

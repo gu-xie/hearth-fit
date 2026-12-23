@@ -20,7 +20,8 @@ import Testing
 
     // Strength & Hypertrophy defaults.
     #expect(Exercise.benchPress.defaultScheme(for: .strength) == .rampPyramid)
-    #expect(Exercise.floorPress.defaultScheme(for: .strength) == .topSetBackOff)
+    #expect(Exercise.floorPress.defaultScheme(for: .strength) == .straight)
+    #expect(Exercise.legPress.defaultScheme(for: .strength) == .topSetBackOff)
     #expect(Exercise.curl.defaultScheme(for: .strength) == .straight)
     #expect(LoadingSchemeBuilder.straightReps(for: .curl, goal: .strength) == 8)
 

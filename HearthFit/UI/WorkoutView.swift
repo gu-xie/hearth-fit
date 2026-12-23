@@ -114,6 +114,10 @@ struct WorkoutView: View {
                 } description: {
                     Text("Try another training day or review your equipment and exclusions.")
                 } actions: {
+                    if !store.eligibleDraftAdditions.isEmpty {
+                        Button("Add exercise") { sheet = .addExercise }
+                            .accessibilityIdentifier("addDraftExercise")
+                    }
                     Button("Review settings") { sheet = .settings }
                 }
             } else {
@@ -159,6 +163,20 @@ struct WorkoutView: View {
                 ) { name, pinned, mode in
                     store.saveCurrentDraftAsRoutine(name: name, pinned: pinned, defaultMode: mode)
                 }
+            case .addExercise:
+                AddExerciseSheet(
+                    exercises: Exercise.allCases.filter {
+                        gym.supports($0)
+                            && store.log.preferences[$0] != .excluded
+                            && !(store.split == .light && $0.heavy)
+                    },
+                    selected: Set(store.exercises),
+                    gym: gym,
+                    light: store.split == .light,
+                    canRemoveLast: false,
+                    onAdd: { store.addDraftExercise($0) },
+                    onRemove: { store.removeDraftExercise($0) }
+                )
             case .exercise(let lift): ExerciseView(gym: gym, exercise: lift)
             }
         }
@@ -207,7 +225,7 @@ struct WorkoutView: View {
 
     private var isDraftSheet: Bool {
         switch sheet {
-        case .weights, .exercise, .routines, .saveRoutine: true
+        case .weights, .exercise, .routines, .saveRoutine, .addExercise: true
         default: false
         }
     }
@@ -351,7 +369,7 @@ struct WorkoutView: View {
     private var lineupActions: some View {
         let layout = type > .accessibility1
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: 16))
+            : AnyLayout(HStackLayout(spacing: 14))
         return layout {
             Button { rating.toggle() } label: {
                 Label(rating ? "Done" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
@@ -359,6 +377,12 @@ struct WorkoutView: View {
             }
             .accessibilityIdentifier("rateLifts")
             if !rating {
+                Button { sheet = .addExercise } label: {
+                    Label("Add", systemImage: "plus")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("addDraftExercise")
+                .disabled(store.eligibleDraftAdditions.isEmpty)
                 Button { store.shuffle() } label: {
                     Label(store.held.isEmpty ? "Mix" : "Mix rest", systemImage: "shuffle")
                         .frame(minWidth: 52, minHeight: 44)
@@ -574,6 +598,9 @@ struct WorkoutView: View {
         if let level = store.log.recovery(at: .now, including: store.recoveryActivities)[first.muscle] {
             return "\(first.title) first. Your \(first.muscle.rawValue.lowercased()) recovery estimate is \(level)%."
         }
+        if store.split != .light && store.log.effectiveAnchorHeavyBarbellFirst && first.heavy {
+            return "\(first.title) anchors today’s workout as your primary barbell lift."
+        }
         if store.split == .fresh { return "Your least recently trained muscles get priority today." }
         return "Pin a lift to keep it when you mix. Tap a lift to swap it."
     }
@@ -690,28 +717,32 @@ struct WorkoutView: View {
                 return standard.sets.filter { !$0.isWarmup } == working
             }()
             let sets = setsLabel(for: lift, working: working, isStandardHeavy: isStandardHeavy)
+            let warmupPrefix = (!lift.heavy && plan.warmups > 0) ? "\(plan.warmups) warm-up\(plan.warmups == 1 ? "" : "s") · " : ""
             if let maxLoad = workLoads.max(), maxLoad == 0 {
-                return "\(muscleLabel) · \(sets)\(schemeSuffix)"
+                return "\(warmupPrefix)\(muscleLabel) · \(sets)\(schemeSuffix)"
             }
             if lift.allowsAddedWeight, let maxLoad = workLoads.max(), maxLoad > 0 {
-                return "\(sets) · \(lift.loadDisplay(maxLoad, unit: gym.unit))\(schemeSuffix)"
+                return "\(warmupPrefix)\(sets) · \(lift.loadDisplay(maxLoad, unit: gym.unit))\(schemeSuffix)"
             }
             if !isStandardHeavy,
                let firstLoad = workLoads.first,
                workLoads.count > 1,
                !workLoads.allSatisfy({ abs($0 - firstLoad) < 1e-6 }) {
                 let loadSequence = workLoads.map(\.loadLabel).joined(separator: ", ")
-                return "\(sets) · \(loadSequence) \(unit)\(schemeSuffix)"
+                return "\(warmupPrefix)\(sets) · \(loadSequence) \(unit)\(schemeSuffix)"
             }
             let weight = workLoads.last ?? plan.sets.last?.load
-            guard let weight else { return "\(sets) · Choose weight\(schemeSuffix)" }
-            if weight == 0 { return "\(muscleLabel) · \(sets)\(schemeSuffix)" }
+            guard let weight else { return "\(warmupPrefix)\(sets) · Choose weight\(schemeSuffix)" }
+            if weight == 0 { return "\(warmupPrefix)\(muscleLabel) · \(sets)\(schemeSuffix)" }
             let prefix = lift.heavy ? "Up to " : ""
-            return "\(sets) · \(prefix)\(weight.loadLabel) \(unit)\(schemeSuffix)"
+            return "\(warmupPrefix)\(sets) · \(prefix)\(weight.loadLabel) \(unit)\(schemeSuffix)"
         }
         let previewTop = store.suggestions[lift]?.load ?? gym.range(for: lift)?.minimum ?? 0
         let estimated = store.preview(lift, topLoad: previewTop)
         let estWorking = estimated?.sets.filter { !$0.isWarmup } ?? []
+        let estWarmupPrefix = (!lift.heavy && (estimated?.warmups ?? 0) > 0)
+            ? "\(estimated!.warmups) warm-up\(estimated!.warmups == 1 ? "" : "s") · "
+            : ""
         let estStandardHeavy: Bool = {
             guard lift.heavy, estWorking.map(\.reps) == [5, 4, 3], let top = estWorking.last?.load,
                   let standard = try? PlannedLift.build(lift, in: gym, topLoad: top, light: false) else {
@@ -720,9 +751,9 @@ struct WorkoutView: View {
             return standard.sets.filter { !$0.isWarmup } == estWorking
         }()
         let sets = setsLabel(for: lift, working: estWorking, isStandardHeavy: estStandardHeavy)
-        guard let weight = store.suggestions[lift]?.load else { return "\(sets) · Choose weight\(schemeSuffix)" }
-        if weight == 0 { return "\(muscleLabel) · \(sets)\(schemeSuffix)" }
-        return "\(sets) · Try \(weight.loadLabel) \(unit)\(schemeSuffix)"
+        guard let weight = store.suggestions[lift]?.load else { return "\(estWarmupPrefix)\(sets) · Choose weight\(schemeSuffix)" }
+        if weight == 0 { return "\(estWarmupPrefix)\(muscleLabel) · \(sets)\(schemeSuffix)" }
+        return "\(estWarmupPrefix)\(sets) · Try \(weight.loadLabel) \(unit)\(schemeSuffix)"
     }
 
     private func setsLabel(for lift: Exercise, working: [SetTarget], isStandardHeavy: Bool) -> String {
@@ -740,7 +771,7 @@ struct WorkoutView: View {
 }
 
 private enum WorkoutSheet: Identifiable {
-    case settings, method, timing, weights, equipment, newGym, routines, saveRoutine, exercise(Exercise)
+    case settings, method, timing, weights, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise)
     var id: String {
         switch self {
         case .settings: "settings"
@@ -751,6 +782,7 @@ private enum WorkoutSheet: Identifiable {
         case .weights: "weights"
         case .routines: "routines"
         case .saveRoutine: "saveRoutine"
+        case .addExercise: "addExercise"
         case .exercise(let lift): lift.rawValue
         }
     }

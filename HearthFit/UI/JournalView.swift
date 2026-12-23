@@ -171,8 +171,8 @@ struct JournalView: View {
                 onReplay: onReplay,
                 onSaveRoutine: { editorSheet = .saveRoutine($0) },
                 onPreview: { preview = $0 },
-                onOpenReview: { target, review, muscles in
-                    editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                onOpenReview: { target, review, muscles, prefill in
+                    editorSheet = .review(target: target, review: review, defaultMuscles: muscles, prefill: prefill)
                 }
             )
             .sheet(item: innerEditorSheetBinding) { editor in
@@ -260,8 +260,8 @@ struct JournalView: View {
             ) { name, pinned, mode in
                 store.saveSessionAsRoutine(session, name: name, pinned: pinned, defaultMode: mode)
             }
-        case .review(let target, let review, let defaultMuscles):
-            WorkoutReviewEditor(target: target, review: review, defaultMuscles: defaultMuscles)
+        case .review(let target, let review, let defaultMuscles, let prefill):
+            WorkoutReviewEditor(target: target, review: review, defaultMuscles: defaultMuscles, prefill: prefill)
         }
     }
 
@@ -376,8 +376,8 @@ struct JournalView: View {
                     onReplay: onReplay,
                     onSaveRoutine: { editorSheet = .saveRoutine($0) },
                     onPreview: { preview = $0 },
-                    onOpenReview: { target, review, muscles in
-                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                    onOpenReview: { target, review, muscles, prefill in
+                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles, prefill: prefill)
                     }
                 )
             } else {
@@ -388,8 +388,8 @@ struct JournalView: View {
                 HealthWorkoutDetailContent(
                     workout: workout,
                     inline: true,
-                    onOpenReview: { target, review, muscles in
-                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles)
+                    onOpenReview: { target, review, muscles, prefill in
+                        editorSheet = .review(target: target, review: review, defaultMuscles: muscles, prefill: prefill)
                     }
                 )
             } else {
@@ -480,12 +480,12 @@ struct JournalView: View {
 
 private enum JournalEditorSheet: Identifiable {
     case saveRoutine(TrainingSession)
-    case review(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle])
+    case review(target: JournalSelection, review: WorkoutReview?, defaultMuscles: [Muscle], prefill: WorkoutReview?)
 
     var id: String {
         switch self {
         case .saveRoutine(let session): "saveRoutine.\(session.id.uuidString)"
-        case .review(let target, _, _):
+        case .review(let target, _, _, _):
             switch target {
             case .session(let id): "review.session.\(id.uuidString)"
             case .imported(let id): "review.imported.\(id.uuidString)"
@@ -503,7 +503,7 @@ private struct JournalDetail: View {
     let onReplay: () -> Void
     let onSaveRoutine: (TrainingSession) -> Void
     let onPreview: (MovementRoutine) -> Void
-    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
 
     var body: some View {
         switch target {
@@ -844,7 +844,7 @@ private struct HealthWorkoutFacts: View {
 private struct HealthWorkoutDetail: View {
     @Environment(\.dismiss) private var dismiss
     let workout: HealthWorkout
-    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
 
     var body: some View {
         NavigationStack {
@@ -862,7 +862,7 @@ private struct HealthWorkoutDetailContent: View {
     @Environment(WorkoutStore.self) private var store
     let workout: HealthWorkout
     var inline = false
-    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -956,7 +956,7 @@ private struct SessionDetail: View {
     let onReplay: () -> Void
     let onSaveRoutine: (TrainingSession) -> Void
     let onPreview: (MovementRoutine) -> Void
-    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
 
     private var performedExercises: [Exercise] {
         session.plan.lifts
@@ -1040,7 +1040,7 @@ private struct SessionDetailContent: View {
     let onReplay: () -> Void
     let onSaveRoutine: (TrainingSession) -> Void
     let onPreview: (MovementRoutine) -> Void
-    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle]) -> Void
+    let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
 
     private var performedExercises: [Exercise] {
         session.plan.lifts
@@ -1101,10 +1101,17 @@ private struct SessionDetailContent: View {
                 }
             }
             let trained = performedExercises.map(\.muscle)
+            let prefill = session.review == nil ? WorkoutReview.prefill(for: session) : nil
             if let linked, let review = linked.review, session.review == nil {
                 WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: trained, onOpenEditor: onOpenReview)
             } else {
-                WorkoutReviewView(target: .session(session.id), review: session.review, defaultMuscles: trained, onOpenEditor: onOpenReview)
+                WorkoutReviewView(
+                    target: .session(session.id),
+                    review: session.review,
+                    defaultMuscles: trained,
+                    prefill: prefill,
+                    onOpenEditor: onOpenReview
+                )
             }
             if let linked { HealthWorkoutFacts(workout: linked, linked: true) }
             ForEach(session.plan.lifts) { lift in

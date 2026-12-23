@@ -455,25 +455,28 @@ import Testing
     #expect(store.applyRoutine(adaptation))
     #expect(store.activeRoutineName == "Varied Floor Press")
     #expect(store.isReplay)
-    #expect(store.preview(.floorPress)?.sets.map(\.reps) == [12, 10, 8])
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup }.map(\.reps) == [12, 10, 8])
+    #expect(store.preview(.floorPress)?.sets.filter(\.isWarmup).map(\.reps) == [8])
 
-    // Manual weight override keeps [12, 10, 8]
+    // Manual weight override keeps [12, 10, 8] working reps and scales the Slot 1 dumbbell hero warm-up.
     store.useWeights([.floorPress: 30])
-    #expect(store.preview(.floorPress)?.sets.map(\.reps) == [12, 10, 8])
-    #expect(store.preview(.floorPress)?.sets.allSatisfy { $0.load == 30 } == true)
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup }.map(\.reps) == [12, 10, 8])
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup }.allSatisfy { $0.load == 30 } == true)
+    #expect(store.preview(.floorPress)?.sets.filter(\.isWarmup) == [SetTarget(load: 15, reps: 8, isWarmup: true)])
 
     // Renaming active gym preserves staged routine
     full.name = "Main Full Gym"
     #expect(store.choose(full))
     #expect(store.activeRoutineName == "Varied Floor Press")
-    #expect(store.preview(.floorPress)?.sets.map(\.reps) == [12, 10, 8])
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup }.map(\.reps) == [12, 10, 8])
 
     // Starting and completing does NOT advance defaultSplit or pausedDays, and applyRoutine is refused while active
     store.start()
     #expect(store.log.active != nil)
     #expect(!store.applyRoutine(adaptation))
     let activePlan = try #require(store.log.active?.plan)
-    #expect(activePlan.lifts[0].sets.map(\.reps) == [12, 10, 8])
+    #expect(activePlan.lifts[0].sets.filter { !$0.isWarmup }.map(\.reps) == [12, 10, 8])
+    #expect(activePlan.lifts[0].sets.filter(\.isWarmup) == [SetTarget(load: 15, reps: 8, isWarmup: true)])
     while let pos = store.log.active?.next {
         let target = activePlan.lifts[pos.lift].sets[pos.set]
         #expect(store.save { try $0.record(pos, load: target.load, reps: target.reps, effort: 2, at: clock) })

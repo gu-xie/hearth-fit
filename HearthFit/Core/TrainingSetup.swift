@@ -72,7 +72,8 @@ extension TrainingLog {
         return Planner(
             gym: gym, split: split, minutes: minutes, preferences: preferences,
             recovery: recovery(at: date, including: activities),
-            variability: variability ?? .balanced, recentCounts: recent
+            variability: variability ?? .balanced, recentCounts: recent,
+            anchorHeavyBarbellFirst: effectiveAnchorHeavyBarbellFirst
         )
     }
 }
@@ -101,12 +102,14 @@ struct SetupPlan {
         self.gym = gym
         minutes = setup.minutes
         let planner = candidate.planner(for: gym, split: day, minutes: setup.minutes, at: date, including: activities)
-        rows = planner.exercises().map { exercise in
+        let plannedExercises = planner.exercises()
+        rows = plannedExercises.map { exercise in
             let suggestion = candidate.suggestion(for: exercise, in: gym, at: date)
             let load = gym.range(for: exercise) == nil ? nil : suggestion?.load
             let lift = try? PlannedLift.build(
                 exercise, in: gym, topLoad: load, light: false, scheme: candidate.loadingScheme(for: exercise),
-                history: candidate.history, goal: candidate.effectiveGoal
+                history: candidate.history, goal: candidate.effectiveGoal,
+                heroWarmup: Planner.usesDumbbellHeroWarmup(exercise, in: plannedExercises, split: day)
             )
             return Row(id: exercise, suggestion: suggestion, lift: lift)
         }

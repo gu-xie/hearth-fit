@@ -87,9 +87,19 @@ struct EditGymView: View {
         }
         .sheet(item: $editing) { item in
             if let range = gym.inventory(for: item) {
-                InventoryEditor(item: item, range: range, unit: gym.unit, single: gym.singleDumbbell == true) { values, single in
+                InventoryEditor(
+                    item: item,
+                    range: range,
+                    unit: gym.unit,
+                    single: gym.singleDumbbell == true,
+                    barPlates: item == .barbell ? gym.barPlates : nil
+                ) { values, single, plates in
                     gym.setInventory(values, for: item)
                     if item == .dumbbells { gym.singleDumbbell = single }
+                    if item == .barbell {
+                        let defaults = Gym.defaultBarPlates(gym.unit)
+                        gym.barPlates = (plates == defaults) ? nil : plates
+                    }
                 }
             }
         }

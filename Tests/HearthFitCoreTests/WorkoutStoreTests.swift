@@ -92,8 +92,11 @@ import Testing
     store.useWeights([.floorPress: 17.5, .shoulderPress: 12.5, .tricepsExtension: 10])
     store.start()
     let active = try #require(store.log.active)
-    let position = try #require(active.next)
     #expect(active.plan.gym == metric)
+    if let warmup = active.next, warmup.target.isWarmup {
+        #expect(store.save { try $0.record(warmup, load: warmup.target.load, reps: warmup.target.reps) })
+    }
+    let position = try #require(store.log.active?.next)
     #expect(store.save { try $0.record(position, load: 17.5, reps: 8) })
     store.end()
     store.choose(original)

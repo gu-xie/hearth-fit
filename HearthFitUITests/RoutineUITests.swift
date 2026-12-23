@@ -73,6 +73,7 @@ final class RoutineUITests: XCTestCase {
         tap(log)
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
         tap(app.buttons["saveJournalRoutine"])
@@ -296,6 +297,7 @@ final class RoutineUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         // Require trainingOrder to exist and assert Push is the leading (first) scheduled day.
         tap(app.buttons["Week"])

@@ -224,7 +224,7 @@ struct ExerciseView: View {
         return amount
     }
     private var showsRamp: Bool {
-        currentAmount != nil && (exercise.heavy || currentScheme != .straight)
+        currentAmount != nil && (exercise.heavy || currentScheme != .straight || (store.preview(exercise)?.warmups ?? 0) > 0)
     }
     private var bodyweightSummary: String? {
         guard gym.range(for: exercise) == nil,
@@ -267,6 +267,7 @@ struct ExerciseView: View {
                                 weightAndSchemeCard(includeDiagram: false)
                                 replacementsCard
                                 ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                                removeFromTodayCard
                             }
                             .padding(.top, 8)
                             .padding(.bottom, 24)
@@ -284,6 +285,7 @@ struct ExerciseView: View {
                             weightAndSchemeCard(includeDiagram: true)
                             replacementsCard
                             ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                            removeFromTodayCard
                         }
                         .padding(.horizontal, 18)
                         .padding(.top, 8)
@@ -593,6 +595,28 @@ struct ExerciseView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.surface, in: Plate(cut: 10))
+    }
+
+    @ViewBuilder
+    private var removeFromTodayCard: some View {
+        if store.exercises.contains(exercise) && store.exercises.count > 1 {
+            Button(role: .destructive) {
+                if store.removeDraftExercise(exercise) {
+                    dismiss()
+                }
+            } label: {
+                Label("Remove from today’s workout", systemImage: "trash")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.danger)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(Brand.surface, in: Plate(cut: 10))
+            .accessibilityIdentifier("removeDraftExercise")
+        }
     }
 }
 

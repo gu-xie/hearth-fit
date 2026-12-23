@@ -6,7 +6,7 @@ private let full = Gym(name: "Test rack", equipment: Set(Equipment.allCases))
 
 @Test func heavyRampUsesPlateMathAndCapsTheLoad() throws {
     let lift = try PlannedLift.build(.benchPress, in: full, topLoad: 185, light: false)
-    #expect(lift.sets.map(\.load) == [45, 70, 105, 140, 175, 180, 185])
+    #expect(lift.sets.map(\.load) == [45, 65, 95, 135, 165, 175, 185])
     #expect(lift.sets.map(\.reps) == [10, 6, 4, 2, 5, 4, 3])
     #expect(lift.warmups == 4)
     #expect(lift.workingSets == 3)

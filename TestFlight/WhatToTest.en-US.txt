@@ -1,15 +1,13 @@
-Hearth Fit 0.1.0 (10) · Internal testing
+Hearth Fit 0.1.0 (11) · Internal testing
 
-Redesigned Exercise Studio (live 3D preview right inside every lift)
-Before starting a workout, tap any lift in Today's lineup (such as Bench press or Dumbbell Romanian deadlift). Confirm the old Settings-style form is gone and replaced with a Blue Steel Movement Studio: a live blended 3D movement preview at the top (2-rep auto-pause, Play/Pause, ½×, 3D angle, and expand to full-screen guide), compact Muscle / Tier / Equipment chips, a Today's weight & sets card with live SetDiagram and loading scheme selector, Replace for today cards with feathered thumbnails, and Preference & Note tucked cleanly at the bottom. On an unfolded Duo, confirm the studio opens in a crisp two-column page layout.
+Half-page Resting Focus Console & Dynamic Island polish
+Log a set during any workout and confirm the new elevated Blue Steel Resting Console fills roughly half the screen with a large monospaced countdown, thick recovery progress bar, Up Next / barbell plate-prep strip, chunky -15s / +15s / Skip rest controls (and Dismiss when Ready), and a softened Log set CTA so your focus stays on recovery. Switch away from Hearth Fit while resting (including on an unfolded Duo vertical Dynamic Island) and confirm the countdown stays crisp, centered, unclipped, and Blue Steel-matched.
 
-Full-width unfolded Duo split-pane layouts & fold/unfold continuity
-Unfold on Duo and check every tab:
-- Today (pre-workout): Pinned left pane with split/gym/timing controls, Target Muscle Recovery chips, and an interactive Live 3D Movement Spotlight (< / > through today's lifts) beside the independently scrolling exercise lineup.
-- Today (active workout): Larger 460 pt blended 3D stage on the left, rolling Weight & Reps wheels + SetDiagram + UP NEXT queue on the right, and widened Resting card & ActionBar.
-- Journal: Two-pane master-detail with History + Month Calendar on the left and live inline Session Detail (Progress Recap, Copy for Bevel, Export / Image, Review, Set Diagrams) on the right.
-- Muscles & Week: Expanded wide-screen containers filling the Duo display cleanly.
-Fold and unfold mid-workout, inside the Exercise Studio (with an unsaved preference note), and while filtering workouts in Journal — confirm your active rep/weight adjustments, playback position, unsaved notes, and visible filtered workout all carry across smoothly.
+Plate-aware barbell ramps, gym plate inventory & heavy barbell hero anchor
+Open Equipment -> Barbell and plates to select the exact plates your gym owns per side (for example 45, 25, 10, 5, 2.5 lb). Check a heavy lift such as a 205 lb Back squat: warm-ups and working sets now use practical plate-friendly jumps (45 -> 65 -> 95 -> 135 | 165 -> 185 -> 205) with per-side plate breakdowns at the rack and zero impossible loads even when small plates are unchecked. Open Training settings and confirm "Anchor heavy barbell first" keeps a heavy barbell compound in Slot 01 when your gym, exclusions, and time allow.
 
-Live Activity rest controls, alerts & Bevel export checks
-Confirm interactive Lock Screen / Dynamic Island −15s, +15s, and Skip buttons, Rest complete notifications & foreground haptics (plus Rest timer settings below Gym profiles), and 1-tap Copy for Bevel + Share log card image PNG across Completion, Journal, and Saved Routines.
+Dumbbell straight sets + Slot 01 dumbbell hero warm-up
+Check dumbbell exercises across Balanced, Strength, and Hypertrophy goals: working sets stay at a consistent single weight (no drop-set dumbbell swaps mid-exercise). On a dumbbell-only gym (or routine with no barbell), confirm the primary Slot 01 dumbbell compound gets a single lighter warm-up set (~65% x 8) followed by straight target-weight working sets.
+
+Pre-workout + Add, custom routine builder, post-workout summary & auto-filled Classify & rate
+Tap + Add on Today to search, filter (All / Push / Pull / Legs / Core), preview 3D animations, and add exercises to today's draft, or open Routines -> + New routine to build and save a custom routine from scratch. Tap End -> Save logged sets after logging one or more sets and confirm the Workout Summary screen appears immediately with your Session Progress recap, 1-tap Copy for Bevel, performed-lift ratings, and Classify & rate pre-filled with the split you just tracked (such as Legs) ready to adjust or save.

@@ -104,13 +104,16 @@ struct RestTimerLiveActivity: Widget {
                         if isStale {
                             Text("0:00")
                                 .font(.title2.weight(.bold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
                                 .foregroundStyle(palette.success)
                         } else {
-                            Text(timerInterval: interval, countsDown: true)
-                                .font(.title2.weight(.bold).monospacedDigit())
-                                .contentTransition(.numericText(countsDown: true))
-                                .foregroundStyle(palette.accent)
-                                .monospacedDigit()
+                            BoundedCountdownText(
+                                interval: interval,
+                                font: .title2.weight(.bold),
+                                color: palette.accent,
+                                alignment: .leading
+                            )
                         }
                     }
                     .padding(.leading, 4)
@@ -173,29 +176,33 @@ struct RestTimerLiveActivity: Widget {
             } compactLeading: {
                 Image(systemName: isStale ? "checkmark.circle.fill" : "timer")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isStale ? palette.success : groupColor)
+                    .foregroundStyle(isStale ? palette.success : palette.accent)
                     .accessibilityLabel(isStale ? "Rest complete" : "Rest timer")
             } compactTrailing: {
                 if isStale {
                     Text("0:00")
                         .font(.caption.weight(.bold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                         .foregroundStyle(palette.success)
+                        .padding(.horizontal, 1)
                 } else {
-                    Text(timerInterval: interval, countsDown: true)
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .contentTransition(.numericText(countsDown: true))
-                        .foregroundStyle(palette.accent)
-                        .frame(minWidth: 34, maxWidth: 52)
-                        .multilineTextAlignment(.trailing)
+                    BoundedCountdownText(
+                        interval: interval,
+                        font: .caption.weight(.bold),
+                        color: palette.accent,
+                        alignment: .center
+                    )
+                    .padding(.horizontal, 1)
                 }
             } minimal: {
                 Image(systemName: isStale ? "checkmark" : "timer")
                     .font(.caption2.weight(.bold))
-                    .foregroundStyle(isStale ? palette.success : groupColor)
+                    .foregroundStyle(isStale ? palette.success : palette.accent)
                     .accessibilityLabel(isStale ? "Rest complete" : "Rest timer")
             }
             .widgetURL(deepLinkURL)
-            .keylineTint(isStale ? palette.success : groupColor)
+            .keylineTint(isStale ? palette.success : palette.accent)
         }
     }
 }
@@ -271,12 +278,16 @@ private struct LockScreenBanner: View {
                         if isStale {
                             Text("0:00")
                                 .font(.title2.weight(.bold).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
                                 .foregroundStyle(palette.success)
                         } else {
-                            Text(timerInterval: interval, countsDown: true)
-                                .font(.title2.weight(.bold).monospacedDigit())
-                                .contentTransition(.numericText(countsDown: true))
-                                .foregroundStyle(palette.accent)
+                            BoundedCountdownText(
+                                interval: interval,
+                                font: .title2.weight(.bold),
+                                color: palette.accent,
+                                alignment: .leading
+                            )
                         }
                     }
 
@@ -340,6 +351,39 @@ private struct LockScreenBanner: View {
         .padding(.vertical, 12)
         .activityBackgroundTint(palette.surface)
         .activitySystemActionForegroundColor(palette.accent)
+    }
+}
+
+private struct BoundedCountdownText: View {
+    let interval: ClosedRange<Date>
+    let font: Font
+    let color: Color
+    let alignment: Alignment
+
+    private var sizingTemplate: String {
+        let duration = max(0, interval.upperBound.timeIntervalSince(interval.lowerBound))
+        if duration >= 3600 { return "0:00:00" }
+        if duration >= 600 { return "00:00" }
+        return "0:00"
+    }
+
+    var body: some View {
+        Text(sizingTemplate)
+            .font(font)
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .hidden()
+            .overlay(alignment: alignment) {
+                Text(timerInterval: interval, countsDown: true)
+                    .font(font)
+                    .monospacedDigit()
+                    .contentTransition(.numericText(countsDown: true))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(alignment == .leading ? .leading : .center)
+            }
     }
 }
 

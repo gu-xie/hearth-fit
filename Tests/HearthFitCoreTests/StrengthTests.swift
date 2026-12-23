@@ -93,10 +93,10 @@ private func logLift(
     for _ in 0..<2 { try logLift(.curl, load: 15, log: &log, effort: 4) }
     #expect(log.suggestion(for: .curl, in: gym)?.load == 15)
     for _ in 0..<2 { try logLift(.backSquat, load: 95, log: &log, effort: 4, limit: 6) }
-    #expect(log.suggestion(for: .backSquat, in: gym)?.load == 90)
+    #expect(log.suggestion(for: .backSquat, in: gym)?.load == 85)
     let future = Date().addingTimeInterval(60 * 86400)
     let returning = log.suggestion(for: .backSquat, in: gym, at: future)
-    #expect(returning?.change == .returning && returning?.load == 80)
+    #expect(returning?.change == .returning && returning?.load == 75)
 }
 
 @Test func oneRepReferenceIsNotTreatedAsATenRepWorkingWeight() throws {

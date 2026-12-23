@@ -18,7 +18,9 @@ final class WorkoutStore {
     private(set) var activeRoutineName: String?
     private var replaySourceID: UUID?
     private var routineSets: [Exercise: [SetTarget]] = [:]
+    private var routineUnconfirmed: Set<Exercise> = []
     private(set) var draftSupersets: [Exercise: UUID] = [:]
+    private(set) var completedSummarySessionID: UUID?
     private(set) var minutes = 30
     private(set) var held: Set<Exercise> = []
     private(set) var exercises: [Exercise] = []
@@ -58,11 +60,20 @@ final class WorkoutStore {
         )
     }
 
+    var completedSummarySession: TrainingSession? {
+        completedSummarySessionID.flatMap { id in log.history.first { $0.id == id } }
+    }
+
+    func dismissCompletedSummary() {
+        completedSummarySessionID = nil
+    }
+
     func reload() {
         do {
             log = try file.load()
             loadFailed = false
             message = nil
+            completedSummarySessionID = nil
             resetDraft()
             syncRestActivity()
         } catch {
@@ -248,6 +259,15 @@ final class WorkoutStore {
         return true
     }
 
+    @discardableResult
+    func setAnchorHeavyBarbellFirst(_ enabled: Bool) -> Bool {
+        guard save({ $0.anchorHeavyBarbellFirst = enabled ? nil : false }) else { return false }
+        if log.active == nil && !isReplay && !draftCustomized {
+            refresh()
+        }
+        return true
+    }
+
     /// Show this session and the days that will follow it if it's saved.
     /// A replay or a lighter day sits in front of the regular rotation.
     var upcomingDays: [Split] {
@@ -282,23 +302,32 @@ final class WorkoutStore {
     }
 
     func preview(_ exercise: Exercise) -> PlannedLift? {
+        preview(exercise, includeHeroWarmup: true)
+    }
+
+    private func preview(_ exercise: Exercise, includeHeroWarmup: Bool) -> PlannedLift? {
         guard let gym = log.gym else { return nil }
+        let heroWarmup = includeHeroWarmup && Planner.usesDumbbellHeroWarmup(exercise, in: exercises, split: split)
         if let custom = routineSets[exercise] {
             guard gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
+            let requestedScheme = routineUnconfirmed.contains(exercise) ? log.loadingScheme(for: exercise) : nil
             if let range = gym.range(for: exercise) {
                 guard let top = loads[exercise], range.contains(top) else { return nil }
                 return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
-                    custom, for: exercise, to: top, in: gym, scheme: log.loadingScheme(for: exercise)
+                    custom, for: exercise, to: top, in: gym, scheme: requestedScheme,
+                    heroWarmup: heroWarmup
                 ))
             }
             let top = loads[exercise] ?? (custom.filter { !$0.isWarmup }.map(\.load).max() ?? 0)
             return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
-                custom, for: exercise, to: top, in: gym, scheme: log.loadingScheme(for: exercise)
+                custom, for: exercise, to: top, in: gym, scheme: requestedScheme,
+                heroWarmup: heroWarmup
             ))
         }
         return try? PlannedLift.build(
             exercise, in: gym, topLoad: proposedLoad(for: exercise), light: split == .light,
-            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal,
+            heroWarmup: heroWarmup
         )
     }
 
@@ -306,13 +335,16 @@ final class WorkoutStore {
         guard let gym = log.gym, gym.supports(exercise), split != .light || !exercise.heavy else { return nil }
         if let custom = routineSets[exercise] {
             if !gym.allowsLoad(topLoad, for: exercise) { return nil }
+            let requestedScheme = routineUnconfirmed.contains(exercise) ? log.loadingScheme(for: exercise) : nil
             return PlannedLift(exercise: exercise, sets: PlannedLift.retarget(
-                custom, for: exercise, to: topLoad, in: gym, scheme: log.loadingScheme(for: exercise)
+                custom, for: exercise, to: topLoad, in: gym, scheme: requestedScheme,
+                heroWarmup: Planner.usesDumbbellHeroWarmup(exercise, in: exercises, split: split)
             ))
         }
         return try? PlannedLift.build(
             exercise, in: gym, topLoad: topLoad, light: split == .light,
-            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal,
+            heroWarmup: Planner.usesDumbbellHeroWarmup(exercise, in: exercises, split: split)
         )
     }
 
@@ -325,13 +357,16 @@ final class WorkoutStore {
             // used for time only and is never a suggested or confirmed load.
             let estimate = suggestions[lift]?.load ?? range.load(at: range.lastIndex)
             if let custom = routineSets[lift] {
+                let requestedScheme = routineUnconfirmed.contains(lift) ? log.loadingScheme(for: lift) : nil
                 return PlannedLift(exercise: lift, sets: PlannedLift.retarget(
-                    custom, for: lift, to: estimate, in: gym, scheme: log.loadingScheme(for: lift)
+                    custom, for: lift, to: estimate, in: gym, scheme: requestedScheme,
+                    heroWarmup: Planner.usesDumbbellHeroWarmup(lift, in: exercises, split: split)
                 ))
             }
             return try? PlannedLift.build(
                 lift, in: gym, topLoad: estimate, light: split == .light,
-                scheme: log.loadingScheme(for: lift), history: log.history, goal: log.effectiveGoal
+                scheme: log.loadingScheme(for: lift), history: log.history, goal: log.effectiveGoal,
+                heroWarmup: Planner.usesDumbbellHeroWarmup(lift, in: exercises, split: split)
             )
         }
     }
@@ -414,6 +449,7 @@ final class WorkoutStore {
     }
 
     func switchTo(_ value: Split) {
+        completedSummarySessionID = nil
         followsRotation = false
         if isReplay { minutes = log.minutes }
         if isReplay || (value == .light) != (split == .light) { loads = [:] }
@@ -421,6 +457,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        routineUnconfirmed = []
         draftSupersets = [:]
         draftCustomized = false
         split = value
@@ -444,6 +481,7 @@ final class WorkoutStore {
     func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) -> Bool {
         guard save({ $0.setLoadingScheme(scheme, for: exercise) }) else { return false }
         routineSets[exercise] = nil
+        routineUnconfirmed.remove(exercise)
         updateSuggestions()
         return true
     }
@@ -477,6 +515,7 @@ final class WorkoutStore {
         else { return }
         exercises[index] = alternative
         routineSets[old] = nil
+        routineUnconfirmed.remove(old)
         if let id = draftSupersets.removeValue(forKey: old) {
             draftSupersets = draftSupersets.filter { $0.value != id }
         }
@@ -504,6 +543,7 @@ final class WorkoutStore {
             let candidates = planner.exercises(variation: variation, keeping: fixed)
             if candidates != exercises {
                 exercises = candidates
+                held.formIntersection(exercises)
                 draftSupersets = [:]
                 draftCustomized = true
                 updateSuggestions()
@@ -527,6 +567,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        routineUnconfirmed = []
         draftSupersets = [:]
         pendingHealthReplan = false
         exercises = planner?.exercises(keeping: keptSlots) ?? []
@@ -539,6 +580,7 @@ final class WorkoutStore {
         activeRoutineName = nil
         replaySourceID = nil
         routineSets = [:]
+        routineUnconfirmed = []
         draftSupersets = [:]
         draftCustomized = false
         pendingHealthReplan = false
@@ -574,12 +616,14 @@ final class WorkoutStore {
               log.history.contains(where: { $0.id == session.id }) else { return false }
         let draft = SessionReplay(session: session, gym: gym, preferences: log.preferences)
         guard !draft.exercises.isEmpty else { return false }
+        completedSummarySessionID = nil
         exercises = draft.exercises
         loads = draft.loads
         isReplay = true
         activeRoutineName = nil
         replaySourceID = session.id
         routineSets = [:]
+        routineUnconfirmed = []
         draftSupersets = draft.supersetIDs
         draftCustomized = true
         split = session.plan.split
@@ -600,7 +644,10 @@ final class WorkoutStore {
         var unconfirmed: Set<Exercise> = []
         var lifts: [PlannedLift] = exercises.compactMap { exercise in
             var lift: PlannedLift?
-            if let exact = preview(exercise) {
+            // Omit automatically generated dumbbell hero warm-ups when saving base
+            // routine sets (preserving intentionally authored warm-ups in routineSets);
+            // hero warm-ups are regenerated during adaptation/preview based on Slot 1.
+            if let exact = preview(exercise, includeHeroWarmup: false) {
                 lift = exact
             } else if let range = gym.range(for: exercise) {
                 unconfirmed.insert(exercise)
@@ -609,7 +656,8 @@ final class WorkoutStore {
                 } else {
                     let fallback = try? PlannedLift.build(
                         exercise, in: gym, topLoad: range.minimum, light: split == .light,
-                        scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+                        scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal,
+                        heroWarmup: false
                     )
                     let template = fallback?.sets ?? [SetTarget(load: 0, reps: split == .light ? 6 : 10)]
                     lift = PlannedLift(exercise: exercise, sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) })
@@ -699,6 +747,8 @@ final class WorkoutStore {
         var seen: Set<Exercise> = []
         var planned: [PlannedLift] = []
         var confirmedLoads: [Exercise: Double] = [:]
+        var unconfirmed: Set<Exercise> = []
+        var baseRoutineSets: [Exercise: [SetTarget]] = [:]
         for lift in adaptation.lifts {
             guard let exercise = lift.exercise else {
                 guard lift.sets.isEmpty && lift.topLoad == nil else { return false }
@@ -718,14 +768,27 @@ final class WorkoutStore {
             if let load = lift.topLoad {
                 guard gym.allowsLoad(load, for: exercise) else { return false }
                 confirmedLoads[exercise] = load
+            } else if lift.original.weightUnconfirmed == true {
+                unconfirmed.insert(exercise)
             }
+            // Keep base sets without an auto-generated dumbbell hero warm-up so
+            // hero warm-ups reconcile cleanly in both directions on reorder, while
+            // preserving intentionally saved warm-ups verbatim.
+            let wasGeneratedHeroWarmup = exercise.isDumbbellHero
+                && lift.original.sets.allSatisfy { !$0.isWarmup }
+                && lift.sets.contains(where: \.isWarmup)
+            baseRoutineSets[exercise] = wasGeneratedHeroWarmup
+                ? lift.sets.filter { !$0.isWarmup }
+                : lift.sets
             planned.append(PlannedLift(exercise: exercise, sets: lift.sets, supersetID: lift.original.supersetID))
         }
         guard !planned.isEmpty else { return false }
         planned.clearInvalidSupersets()
+        completedSummarySessionID = nil
         exercises = planned.map(\.exercise)
         loads = confirmedLoads
-        routineSets = Dictionary(uniqueKeysWithValues: planned.map { ($0.exercise, $0.sets) })
+        routineSets = baseRoutineSets
+        routineUnconfirmed = unconfirmed
         draftSupersets = Dictionary(uniqueKeysWithValues: planned.compactMap { lift in
             lift.supersetID.map { (lift.exercise, $0) }
         })
@@ -741,11 +804,129 @@ final class WorkoutStore {
         return true
     }
 
+    var eligibleDraftAdditions: [Exercise] {
+        guard let gym = log.gym else { return [] }
+        let existing = Set(exercises)
+        return Exercise.allCases.filter { lift in
+            !existing.contains(lift)
+                && gym.supports(lift)
+                && log.preferences[lift] != .excluded
+                && !(split == .light && lift.heavy)
+        }
+    }
+
+    @discardableResult
+    func addDraftExercise(_ exercise: Exercise, topLoad: Double? = nil) -> Bool {
+        guard log.active == nil, let gym = log.gym, eligibleDraftAdditions.contains(exercise) else {
+            return false
+        }
+        if let topLoad {
+            guard gym.allowsLoad(topLoad, for: exercise) else {
+                message = TrainingError.invalidLoad.errorDescription
+                return false
+            }
+            loads[exercise] = topLoad
+        }
+        exercises.append(exercise)
+        draftCustomized = true
+        updateSuggestions()
+        return true
+    }
+
+    @discardableResult
+    func removeDraftExercise(_ exercise: Exercise) -> Bool {
+        guard log.active == nil, exercises.count > 1, let index = exercises.firstIndex(of: exercise) else {
+            return false
+        }
+        exercises.remove(at: index)
+        routineSets.removeValue(forKey: exercise)
+        routineUnconfirmed.remove(exercise)
+        loads.removeValue(forKey: exercise)
+        held.remove(exercise)
+        if let id = draftSupersets.removeValue(forKey: exercise) {
+            draftSupersets = draftSupersets.filter { $0.value != id }
+        }
+        draftCustomized = true
+        updateSuggestions()
+        return true
+    }
+
+    @discardableResult
+    func moveDraftExercise(from source: Int, to destination: Int) -> Bool {
+        guard log.active == nil,
+              exercises.indices.contains(source),
+              exercises.indices.contains(destination),
+              source != destination
+        else { return false }
+        let item = exercises.remove(at: source)
+        exercises.insert(item, at: destination)
+        // Clear any superset pair separated by reordering.
+        var ordered = exercises.map { PlannedLift(exercise: $0, sets: [SetTarget(load: 0, reps: 1)], supersetID: draftSupersets[$0]) }
+        ordered.clearInvalidSupersets()
+        draftSupersets = Dictionary(uniqueKeysWithValues: ordered.compactMap { lift in
+            lift.supersetID.map { (lift.exercise, $0) }
+        })
+        draftCustomized = true
+        return true
+    }
+
+    @discardableResult
+    func saveCustomRoutine(
+        name: String,
+        split: Split,
+        minutes: Int,
+        exercises chosen: [Exercise],
+        pinned: Set<Exercise> = [],
+        defaultMode: RoutineReloadMode = .adapt
+    ) -> SavedRoutine? {
+        guard let gym = log.gym,
+              !chosen.isEmpty,
+              Set(chosen).count == chosen.count,
+              chosen.allSatisfy({ gym.supports($0) && !(split == .light && $0.heavy) })
+        else { return nil }
+        let light = split == .light
+        var unconfirmed: Set<Exercise> = []
+        let lifts: [PlannedLift] = chosen.compactMap { exercise in
+            if let range = gym.range(for: exercise) {
+                unconfirmed.insert(exercise)
+                let fallback = try? PlannedLift.build(
+                    exercise, in: gym, topLoad: range.minimum, light: light,
+                    scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal,
+                    heroWarmup: Planner.usesDumbbellHeroWarmup(exercise, in: chosen, split: split)
+                )
+                let template = fallback?.sets ?? [SetTarget(load: 0, reps: light ? 6 : 10)]
+                return PlannedLift(
+                    exercise: exercise,
+                    sets: template.map { SetTarget(load: 0, reps: $0.reps, isWarmup: $0.isWarmup) }
+                )
+            }
+            return try? PlannedLift.build(
+                exercise, in: gym, topLoad: nil, light: light,
+                scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+            )
+        }
+        guard lifts.count == chosen.count else { return nil }
+        let routine = SavedRoutine.from(
+            name: name,
+            lifts: lifts,
+            gym: gym,
+            split: split,
+            minutes: minutes,
+            pinned: pinned.intersection(Set(chosen)),
+            unconfirmedWeights: unconfirmed,
+            defaultMode: defaultMode,
+            updatedAt: now()
+        )
+        guard routine.isValid, save({ try $0.saveRoutine(routine) }) else { return nil }
+        return routine
+    }
+
     func start() {
         guard let planner, let gym = log.gym else { return }
         do {
-            var plan: WorkoutPlan
-            if routineSets.isEmpty && !isReplay {
+            let hasOutOfSplit = !Set(exercises).isSubset(of: Set(planner.candidates))
+            let plan: WorkoutPlan
+            if routineSets.isEmpty && !isReplay && !hasOutOfSplit && draftSupersets.isEmpty {
                 plan = try planner.makePlan(
                     exercises: exercises,
                     loads: Dictionary(uniqueKeysWithValues: exercises.compactMap { lift in
@@ -767,7 +948,8 @@ final class WorkoutStore {
                     } else {
                         lift = try PlannedLift.build(
                             exercise, in: gym, topLoad: proposedLoad(for: exercise), light: split == .light,
-                            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal
+                            scheme: log.loadingScheme(for: exercise), history: log.history, goal: log.effectiveGoal,
+                            heroWarmup: Planner.usesDumbbellHeroWarmup(exercise, in: exercises, split: split)
                         )
                     }
                     lift.supersetID = draftSupersets[exercise]
@@ -775,11 +957,19 @@ final class WorkoutStore {
                 }
                 guard !lifts.isEmpty else { throw TrainingError.emptyPlan }
                 lifts.clearInvalidSupersets()
-                plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts, isReplay: true)
+                let isCustom = !isReplay && (hasOutOfSplit || !routineSets.isEmpty || !draftSupersets.isEmpty)
+                plan = WorkoutPlan(
+                    gym: gym,
+                    split: split,
+                    minutes: minutes,
+                    lifts: lifts,
+                    isReplay: isReplay ? true : nil,
+                    isCustom: isCustom ? true : nil
+                )
             }
-            if isReplay { plan.isReplay = true }
             if save({ try $0.begin(plan, at: now()) }) {
                 // Starting from a guide can remove Today and its sheet together.
+                completedSummarySessionID = nil
                 draftSheetCount = 0
                 pendingHealthReplan = false
             }
@@ -788,8 +978,15 @@ final class WorkoutStore {
         }
     }
 
-    func end() {
-        if save({ try $0.end(at: now()) }) { resetDraft() }
+    func end(showSummary: Bool = false) {
+        let activeID = log.active?.id
+        let hasLogged = !(log.active?.completed.isEmpty ?? true)
+        if save({ try $0.end(at: now()) }) {
+            resetDraft()
+            if showSummary, hasLogged, let activeID, log.history.contains(where: { $0.id == activeID }) {
+                completedSummarySessionID = activeID
+            }
+        }
     }
 
     var eligibleActiveAdditions: [Exercise] {
@@ -877,6 +1074,7 @@ final class WorkoutStore {
         var imported = preview.log
         imported.health = nil
         guard save({ $0 = imported }) else { return false }
+        completedSummarySessionID = nil
         clearHealthData()
         resetDraft()
         return true
@@ -889,6 +1087,7 @@ final class WorkoutStore {
             return false
         }
         guard save({ try $0.beginSetup() }) else { return false }
+        completedSummarySessionID = nil
         resetDraft()
         return true
     }
@@ -909,6 +1108,7 @@ final class WorkoutStore {
             return false
         }
         guard save({ $0 = TrainingLog() }) else { return false }
+        completedSummarySessionID = nil
         clearHealthData()
         resetDraft()
         return true

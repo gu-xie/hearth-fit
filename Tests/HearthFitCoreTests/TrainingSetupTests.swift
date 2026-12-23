@@ -249,7 +249,7 @@ private let familiarSets: [Exercise: StrengthReference] = [
     var log = TrainingLog()
     try log.saveGym(gym)
     log.setGoal(.strength)
-    let press = try PlannedLift.build(.floorPress, in: gym, topLoad: 50, light: false, goal: .strength)
+    let press = try PlannedLift.build(.floorPress, in: gym, topLoad: 50, light: false, scheme: .topSetBackOff, goal: .strength)
     #expect(press.sets.map(\.reps) == [6, 8, 8])
     for day in [2, 1] {
         let start = Date.now.addingTimeInterval(-86400 * Double(day))
@@ -264,18 +264,19 @@ private let familiarSets: [Exercise: StrengthReference] = [
     let lift = SavedRoutineLift(exercise: .floorPress, sets: Array(repeating: SetTarget(load: 40, reps: 10), count: 3))
     let routine = SavedRoutine(name: "Ten reps", split: .push, minutes: 20, unit: .lb, lifts: [lift])
     let exact = RoutineAdapter.adapt(routine, to: gym, log: log, mode: .exact)
-    #expect(exact.lifts.first?.sets == lift.sets)
+    #expect(exact.lifts.first?.sets == [SetTarget(load: 25, reps: 8, isWarmup: true)] + lift.sets)
     for mode in [RoutineReloadMode.adapt, .updateWeights] {
         let updated = RoutineAdapter.adapt(routine, to: gym, log: log, mode: mode)
         #expect(updated.lifts.first?.topLoad == 45)
-        #expect(updated.lifts.first?.sets == Array(repeating: SetTarget(load: 45, reps: 10), count: 3))
+        #expect(updated.lifts.first?.sets == [SetTarget(load: 25, reps: 8, isWarmup: true)] + Array(repeating: SetTarget(load: 45, reps: 10), count: 3))
     }
     var swap = routine
     swap.lifts[0].exercise = .machineChestPress
     let swapped = RoutineAdapter.adapt(swap, to: gym, log: log, mode: .adapt, overrides: [lift.id: .floorPress])
     #expect(swapped.lifts.first?.exercise == .floorPress)
     #expect(swapped.lifts.first?.topLoad == 45)
-    #expect(swapped.lifts.first?.sets.map(\.reps) == [10, 10, 10])
+    #expect(swapped.lifts.first?.sets.filter { !$0.isWarmup }.map(\.reps) == [10, 10, 10])
+    #expect(swapped.lifts.first?.sets.filter(\.isWarmup) == [SetTarget(load: 25, reps: 8, isWarmup: true)])
     #expect(routine.lifts == [lift])
 }
 

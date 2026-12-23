@@ -5,17 +5,25 @@ struct InventoryEditor: View {
     @Environment(\.dynamicTypeSize) private var type
     let item: Equipment
     let unit: WeightUnit
-    let apply: (LoadRange, Bool) -> Void
+    let apply: (LoadRange, Bool, [Double]?) -> Void
     @State private var single: Bool
     @State private var exact: Bool
     @State private var minimum: String
     @State private var step: String
     @State private var maximum: String
     @State private var values: [Double]
+    @State private var selectedPlates: Set<Double>
     @State private var addition = ""
     @FocusState private var adding: Bool
 
-    init(item: Equipment, range: LoadRange, unit: WeightUnit, single: Bool, apply: @escaping (LoadRange, Bool) -> Void) {
+    init(
+        item: Equipment,
+        range: LoadRange,
+        unit: WeightUnit,
+        single: Bool,
+        barPlates: [Double]? = nil,
+        apply: @escaping (LoadRange, Bool, [Double]?) -> Void
+    ) {
         self.item = item
         self.unit = unit
         self.apply = apply
@@ -25,6 +33,8 @@ struct InventoryEditor: View {
         _maximum = State(initialValue: range.maximum.loadLabel)
         _step = State(initialValue: (range.available == nil ? range.increment : (unit == .lb ? 5.0 : 2.5)).loadLabel)
         _values = State(initialValue: range.available ?? [])
+        let initialPlates = (barPlates?.isEmpty == false ? barPlates : nil) ?? Gym.defaultBarPlates(unit)
+        _selectedPlates = State(initialValue: Set(initialPlates))
     }
 
     private var pendingEntry: String {
@@ -84,6 +94,15 @@ struct InventoryEditor: View {
                 } footer: {
                     Text(explanation)
                 }
+                if item == .barbell {
+                    Section {
+                        plateSelector
+                    } header: {
+                        Text("Plates per side")
+                    } footer: {
+                        Text("Warm-ups and ramp sets use these plates to pick practical jumps between sets.")
+                    }
+                }
                 if let result {
                     Section {
                         LabeledContent("Available weights", value: "\(result.lastIndex + 1)")
@@ -106,10 +125,13 @@ struct InventoryEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
                         guard let result else { return }
-                        apply(result, single)
+                        let normalizedPlates = item == .barbell
+                            ? Gym.normalizeBarPlates(Array(selectedPlates))
+                            : nil
+                        apply(result, single, normalizedPlates)
                         dismiss()
                     }
-                    .disabled(result == nil)
+                    .disabled(result == nil || (item == .barbell && selectedPlates.isEmpty))
                     .accessibilityIdentifier("applyInventory")
                 }
             }
@@ -146,6 +168,55 @@ struct InventoryEditor: View {
                 }
             }
             Button("Clear list", role: .destructive) { values = []; addition = "" }.font(.footnote)
+        }
+    }
+
+    private var plateSelector: some View {
+        let options = Gym.selectableBarPlates(unit)
+        return LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 130 : 72), spacing: 8)],
+            alignment: .leading,
+            spacing: 8
+        ) {
+            ForEach(options, id: \.self) { plate in
+                let isSelected = selectedPlates.contains(plate)
+                Button {
+                    togglePlate(plate)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(plate.loadLabel)
+                            .monospacedDigit()
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.caption2.bold())
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isSelected ? Brand.onAccent : Brand.text)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(isSelected ? Brand.accent : Brand.raised, in: Plate(cut: 6))
+                    .overlay {
+                        Plate(cut: 6)
+                            .stroke(isSelected ? Brand.accent : Brand.separator, lineWidth: 0.8)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("\(plate.loadLabel) \(unit.rawValue) plate")
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityIdentifier("barPlate.\(plate.loadLabel)")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func togglePlate(_ plate: Double) {
+        if selectedPlates.contains(plate) {
+            guard selectedPlates.count > 1 else { return }
+            selectedPlates.remove(plate)
+        } else {
+            selectedPlates.insert(plate)
         }
     }
 

@@ -165,6 +165,8 @@ struct RootView: View {
                     Group {
                         if let session = store.log.active {
                             ActiveWorkoutView(session: session)
+                        } else if let summary = store.completedSummarySession {
+                            WorkoutSummarySheet(session: summary)
                         } else {
                             WorkoutView(gym: gym)
                         }

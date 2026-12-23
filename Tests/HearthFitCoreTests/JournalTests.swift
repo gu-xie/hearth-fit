@@ -106,7 +106,7 @@ private func examplePlan(
     try session.finish(at: .now)
     let all = SessionReplay(session: session, gym: gym, preferences: [:])
     #expect(all.exercises == [.benchPress, .shoulderPress, .pushUp])
-    #expect(all.loads == [.benchPress: 180, .shoulderPress: 25])
+    #expect(all.loads == [.benchPress: 175, .shoulderPress: 25])
     let metric = Gym(name: "Hotel", equipment: [.dumbbells], unit: .kg)
     let away = SessionReplay(session: session, gym: metric, preferences: [.pushUp: .excluded])
     #expect(away.exercises == [.shoulderPress] && away.loads.isEmpty)
@@ -127,6 +127,9 @@ private func examplePlan(
     let plan = try examplePlan(in: gym, lifts: [.floorPress, .pushUp], weights: [.floorPress: 25])
     #expect(store.save { log in
         try log.begin(plan)
+        if let first = log.active?.next, first.target.isWarmup {
+            try log.record(first, load: first.target.load, reps: first.target.reps)
+        }
         guard let position = log.active?.next else { throw TrainingError.emptyPlan }
         try log.record(position, load: 20, reps: 9)
         try log.end()

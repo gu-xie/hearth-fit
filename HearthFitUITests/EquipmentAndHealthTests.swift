@@ -374,6 +374,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["fitnessReminder"].exists)
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
         XCTAssertFalse(app.staticTexts["healthDelivered"].exists)

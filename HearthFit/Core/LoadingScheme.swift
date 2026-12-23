@@ -64,6 +64,9 @@ extension Exercise {
 
     func defaultScheme(for goal: TrainingGoal) -> LoadingScheme {
         if isCore { return goal == .hypertrophy ? .doubleProgression : .straight }
+        if gear.contains(.dumbbells) {
+            return goal == .hypertrophy ? .doubleProgression : .straight
+        }
         return switch (goal, tier) {
         case (.balanced, .heavyCompound): .rampPyramid
         case (.balanced, .secondaryCompound), (.balanced, .isolation): .straight
@@ -160,7 +163,9 @@ enum LoadingSchemeBuilder {
         history: [TrainingSession],
         before: Date? = nil,
         unit: WeightUnit? = nil,
-        goal: TrainingGoal = .balanced
+        goal: TrainingGoal = .balanced,
+        plates: [Double]? = nil,
+        strictPlates: Bool = false
     ) -> [SetTarget] {
         if light {
             let load = range.map { $0.load(at: $0.index(atOrBelow: topLoad)) } ?? topLoad
@@ -228,9 +233,19 @@ enum LoadingSchemeBuilder {
 
         case .rampPyramid:
             if exercise.tier == .heavyCompound {
-                let first = end - min(2, max(0, end - 3))
-                return (0...2).map { offset in
-                    SetTarget(load: range.load(at: min(end, first + offset)), reps: 5 - offset, isWarmup: false)
+                let effectiveUnit = unit ?? .lb
+                let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
+                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top)
+                let indices = heavyRampWorkingIndices(
+                    end: end,
+                    top: top,
+                    in: range,
+                    plates: effectivePlates,
+                    solver: solver,
+                    strictPlates: strictPlates
+                )
+                return zip(indices, [5, 4, 3]).map { idx, reps in
+                    SetTarget(load: range.load(at: idx), reps: reps, isWarmup: false)
                 }
             }
             let indices: [Int]
@@ -259,10 +274,26 @@ enum LoadingSchemeBuilder {
                 topReps = 8
                 backOffReps = 10
             }
-            let backOffIndex = end == 0
-                ? 0
-                : min(end - 1, range.index(atOrBelow: top * 0.85))
-            let backOffLoad = range.load(at: backOffIndex)
+            let backOffLoad: Double
+            if exercise.tier == .heavyCompound {
+                let effectiveUnit = unit ?? .lb
+                let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
+                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top)
+                backOffLoad = heavyBackOffLoad(
+                    end: end,
+                    top: top,
+                    in: range,
+                    plates: effectivePlates,
+                    unit: effectiveUnit,
+                    solver: solver,
+                    strictPlates: strictPlates
+                )
+            } else {
+                let backOffIndex = end == 0
+                    ? 0
+                    : min(end - 1, range.index(atOrBelow: top * 0.85))
+                backOffLoad = range.load(at: backOffIndex)
+            }
             return [
                 SetTarget(load: top, reps: topReps, isWarmup: false),
                 SetTarget(load: backOffLoad, reps: backOffReps, isWarmup: false),
@@ -281,24 +312,308 @@ enum LoadingSchemeBuilder {
         }
     }
 
+    static func heavyBackOffLoad(
+        end: Int,
+        top: Double,
+        in range: LoadRange,
+        plates: [Double],
+        unit: WeightUnit,
+        strictPlates: Bool = false
+    ) -> Double {
+        guard end >= 1 else { return range.load(at: 0) }
+        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: plates, maxTotal: top)
+        return heavyBackOffLoad(
+            end: end,
+            top: top,
+            in: range,
+            plates: plates,
+            unit: unit,
+            solver: solver,
+            strictPlates: strictPlates
+        )
+    }
+
+    private static func heavyBackOffLoad(
+        end: Int,
+        top: Double,
+        in range: LoadRange,
+        plates: [Double],
+        unit: WeightUnit,
+        solver: BarbellPlateMath.Solver,
+        strictPlates: Bool
+    ) -> Double {
+        guard end >= 1 else { return range.load(at: 0) }
+        let target = top * 0.85
+        let poolIndices: [Int]
+        if strictPlates && !plates.isEmpty {
+            poolIndices = (0..<end).filter { solver.canBuild(range.load(at: $0)) }
+            guard !poolIndices.isEmpty else { return range.load(at: end) }
+        } else {
+            poolIndices = Array(0..<end)
+        }
+        let baseline = poolIndices.last { range.load(at: $0) <= target + 1e-7 } ?? poolIndices[0]
+        guard !plates.isEmpty else { return range.load(at: baseline) }
+        let smallestPlate = plates.last ?? (unit == .kg ? 1.25 : 2.5)
+        let microThreshold = unit == .kg ? 1.25 : 2.5
+        let window = max(smallestPlate * 2.0, top * 0.05)
+
+        var candidates: Set<Int> = [baseline]
+        if let basePos = poolIndices.firstIndex(of: baseline) {
+            if basePos + 1 < poolIndices.count { candidates.insert(poolIndices[basePos + 1]) }
+            if basePos - 1 >= 0 { candidates.insert(poolIndices[basePos - 1]) }
+        }
+        for idx in poolIndices where abs(range.load(at: idx) - target) <= window + 1e-7 {
+            candidates.insert(idx)
+        }
+
+        func score(_ idx: Int) -> (Int, Int, Int, Double, Int) {
+            let load = range.load(at: idx)
+            let dist = abs(load - target)
+            let relDist = top > 0 ? dist / top : dist
+            let above = load > target + 1e-7 ? 1 : 0
+            if let breakdown = solver.platesPerSide(for: load) {
+                let usesMicro = breakdown.contains { $0 <= microThreshold + 1e-7 } && relDist <= 0.03 + 1e-7
+                let microPenalty = usesMicro ? 1 : 0
+                return (0, microPenalty, breakdown.count, relDist, above)
+            }
+            return (1, 1, 999, relDist, above)
+        }
+
+        let best = candidates.min { score($0) < score($1) } ?? baseline
+        return range.load(at: best)
+    }
+
+    private static func heavyRampWorkingIndices(
+        end: Int,
+        top: Double,
+        in range: LoadRange,
+        plates: [Double],
+        solver: BarbellPlateMath.Solver,
+        strictPlates: Bool
+    ) -> [Int] {
+        if strictPlates && !plates.isEmpty {
+            let buildable = (0...end).filter { solver.canBuild(range.load(at: $0)) }
+            let strictlyLower = buildable.filter { $0 < end }
+            guard strictlyLower.count >= 5 else {
+                if strictlyLower.count == 4 {
+                    return [strictlyLower[3], end, end]
+                }
+                return [end, end, end]
+            }
+            let allowedLower = Array(strictlyLower[3...])
+            let allowedSet = Set(allowedLower)
+            let pairSteps = plates.map { $0 * 2.0 }.sorted()
+            let maxIdealStep = top * 0.106 + 1e-7
+            let preferredSteps = pairSteps.filter { $0 <= maxIdealStep }.reversed()
+            let fallbackSteps = pairSteps.filter { $0 > maxIdealStep }
+            let orderedSteps = Array(preferredSteps) + Array(fallbackSteps)
+
+            for step in orderedSteps {
+                let mid = top - step
+                let first = top - 2.0 * step
+                if range.contains(mid), range.contains(first) {
+                    let i1 = range.index(atOrBelow: mid)
+                    let i0 = range.index(atOrBelow: first)
+                    if allowedSet.contains(i0), allowedSet.contains(i1), i0 < i1, i1 < end {
+                        return [i0, i1, end]
+                    }
+                }
+            }
+
+            for step in orderedSteps {
+                let midTarget = top - step
+                let firstTarget = top - 2.0 * step
+                let tol = max(step * 0.6, 1e-6)
+                let midCandidates = allowedLower.filter { abs(range.load(at: $0) - midTarget) <= tol + 1e-7 }
+                var best: (indices: [Int], plates: Int, distance: Double)?
+                for i1 in midCandidates {
+                    let firstCandidates = allowedLower.filter { $0 < i1 && abs(range.load(at: $0) - firstTarget) <= tol + 1e-7 }
+                    let mLoad = range.load(at: i1)
+                    let mCount = solver.plateCount(for: mLoad) ?? 99
+                    for i0 in firstCandidates {
+                        let fLoad = range.load(at: i0)
+                        let fCount = solver.plateCount(for: fLoad) ?? 99
+                        let dist = abs(mLoad - midTarget) + abs(fLoad - firstTarget)
+                        let candidate = (indices: [i0, i1, end], plates: mCount + fCount, distance: dist)
+                        if let current = best {
+                            if (candidate.plates, candidate.distance) < (current.plates, current.distance) {
+                                best = candidate
+                            }
+                        } else {
+                            best = candidate
+                        }
+                    }
+                }
+                if let best { return best.indices }
+            }
+
+            let count = allowedLower.count
+            return [allowedLower[count - 2], allowedLower[count - 1], end]
+        }
+
+        guard end >= 5 else {
+            let first = end - min(2, max(0, end - 3))
+            return (0...2).map { min(end, first + $0) }
+        }
+        let pairSteps = plates.map { $0 * 2.0 }.sorted()
+        guard !pairSteps.isEmpty else {
+            return [max(3, end - 2), end - 1, end]
+        }
+
+        // 0.106 puts 95 lb -> 10 lb jump (75/85/95), 185 lb -> 10 lb jump (165/175/185),
+        // 205 lb -> 20 lb jump (165/185/205), 100 kg -> 10 kg jump (80/90/100).
+        let maxIdealStep = top * 0.106 + 1e-7
+        let preferredSteps = pairSteps.filter { $0 <= maxIdealStep }.reversed()
+        let fallbackSteps = pairSteps.filter { $0 > maxIdealStep }
+        let orderedSteps = Array(preferredSteps) + Array(fallbackSteps)
+
+        func exactMatch(for step: Double) -> [Int]? {
+            let mid = top - step
+            let first = top - 2.0 * step
+            guard range.contains(mid), range.contains(first) else { return nil }
+            let i1 = range.index(atOrBelow: mid)
+            let i0 = range.index(atOrBelow: first)
+            guard i0 >= 3, i0 < i1, i1 < end else { return nil }
+            return [i0, i1, end]
+        }
+
+        func snappedMatch(for step: Double) -> (indices: [Int], unbuildable: Int, plates: Int, distance: Double)? {
+            let midTarget = top - step
+            let firstTarget = top - 2.0 * step
+            let tol = max(step * 0.6, 1e-6)
+
+            let midCandidates = (4..<end).filter { abs(range.load(at: $0) - midTarget) <= tol + 1e-7 }
+            var best: (indices: [Int], unbuildable: Int, plates: Int, distance: Double)?
+            for i1 in midCandidates {
+                let firstCandidates = (3..<i1).filter { abs(range.load(at: $0) - firstTarget) <= tol + 1e-7 }
+                let mLoad = range.load(at: i1)
+                let mCount = solver.plateCount(for: mLoad)
+                for i0 in firstCandidates {
+                    let fLoad = range.load(at: i0)
+                    let fCount = solver.plateCount(for: fLoad)
+                    let unbuildable = (mCount == nil ? 1 : 0) + (fCount == nil ? 1 : 0)
+                    let plateCount = (mCount ?? 99) + (fCount ?? 99)
+                    let dist = abs(mLoad - midTarget) + abs(fLoad - firstTarget)
+                    let candidate = (indices: [i0, i1, end], unbuildable: unbuildable, plates: plateCount, distance: dist)
+                    if let current = best {
+                        if (candidate.unbuildable, candidate.plates, candidate.distance)
+                            < (current.unbuildable, current.plates, current.distance) {
+                            best = candidate
+                        }
+                    } else {
+                        best = candidate
+                    }
+                }
+            }
+            return best
+        }
+
+        for step in orderedSteps {
+            if let exact = exactMatch(for: step) {
+                let midOk = solver.canBuild(range.load(at: exact[1]))
+                let firstOk = solver.canBuild(range.load(at: exact[0]))
+                if midOk && firstOk { return exact }
+            }
+        }
+        for step in orderedSteps {
+            if let exact = exactMatch(for: step) {
+                return exact
+            }
+        }
+        for step in orderedSteps {
+            if let snapped = snappedMatch(for: step) {
+                return snapped.indices
+            }
+        }
+        return [max(3, end - 2), end - 1, end]
+    }
+
+    static func dumbbellHeroWarmups(
+        firstWorkingLoad: Double,
+        in range: LoadRange
+    ) -> [SetTarget] {
+        let first = range.index(atOrBelow: firstWorkingLoad)
+        guard first > 0 else { return [] }
+        let work = range.load(at: first)
+        let warmupIndex = min(first - 1, range.index(atOrBelow: work * 0.65))
+        return [SetTarget(load: range.load(at: warmupIndex), reps: 8, isWarmup: true)]
+    }
+
     static func warmups(
         for exercise: Exercise,
         firstWorkingLoad: Double,
-        in range: LoadRange
+        in range: LoadRange,
+        plates: [Double]? = nil,
+        unit: WeightUnit? = nil,
+        strictPlates: Bool = false
     ) -> [SetTarget] {
         guard exercise.tier == .heavyCompound else { return [] }
         let first = range.index(atOrBelow: firstWorkingLoad)
         let work = range.load(at: first)
-        let warmupCount = min(4, first)
+        let effectiveUnit = unit ?? .lb
+        let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
+        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: work)
+        let smallestPlate = effectivePlates.last ?? (effectiveUnit == .kg ? 1.25 : 2.5)
+        let microThreshold = effectiveUnit == .kg ? 1.25 : 2.5
+        let maxDist = max(smallestPlate * 2.0, work * 0.09)
+
+        let poolIndices: [Int]
+        if strictPlates && !effectivePlates.isEmpty {
+            poolIndices = (0..<first).filter { solver.canBuild(range.load(at: $0)) }
+        } else {
+            poolIndices = Array(0..<first)
+        }
+        let warmupCount = min(4, poolIndices.count)
         let reps = [10, 6, 4, 2]
         let ratios = [0.0, 0.40, 0.60, 0.80]
-        var previous = -1
+
+        var previousPos = -1
         var sets: [SetTarget] = []
         for index in 0..<warmupCount {
-            let proposed = range.index(atOrBelow: work * ratios[index])
-            let next = min(max(proposed, previous + 1), first - (warmupCount - index))
-            sets.append(SetTarget(load: range.load(at: next), reps: reps[index], isWarmup: true))
-            previous = next
+            let loPos = previousPos + 1
+            let hiPos = poolIndices.count - (warmupCount - index)
+            if index == 0 {
+                sets.append(SetTarget(load: range.load(at: poolIndices[loPos]), reps: reps[0], isWarmup: true))
+                previousPos = loPos
+                continue
+            }
+            let target = work * ratios[index]
+            let proposedPos = poolIndices[loPos...hiPos].last { range.load(at: $0) <= target + 1e-7 }
+                .flatMap { idx in poolIndices.firstIndex(of: idx) } ?? loPos
+            let baselinePos = min(max(proposedPos, loPos), hiPos)
+
+            var candidatePositions: Set<Int> = [baselinePos]
+            for pos in loPos...hiPos where abs(range.load(at: poolIndices[pos]) - target) <= maxDist + 1e-7 {
+                candidatePositions.insert(pos)
+            }
+            if !effectivePlates.isEmpty && !strictPlates {
+                let anyBuildableInWindow = candidatePositions.contains {
+                    solver.canBuild(range.load(at: poolIndices[$0]))
+                }
+                if !anyBuildableInWindow {
+                    for pos in loPos...hiPos {
+                        if solver.canBuild(range.load(at: poolIndices[pos])) {
+                            candidatePositions.insert(pos)
+                        }
+                    }
+                }
+            }
+
+            func score(_ pos: Int) -> (Int, Int, Int, Double, Int) {
+                let load = range.load(at: poolIndices[pos])
+                let dist = abs(load - target)
+                let relDist = work > 0 ? dist / work : dist
+                let above = load > target + 1e-7 ? 1 : 0
+                if let breakdown = solver.platesPerSide(for: load) {
+                    let microPenalty = breakdown.contains { $0 <= microThreshold + 1e-7 } ? 1 : 0
+                    return (0, microPenalty, breakdown.count, relDist, above)
+                }
+                return (1, 1, 999, relDist, above)
+            }
+
+            let nextPos = effectivePlates.isEmpty ? baselinePos : (candidatePositions.min { score($0) < score($1) } ?? baselinePos)
+            sets.append(SetTarget(load: range.load(at: poolIndices[nextPos]), reps: reps[index], isWarmup: true))
+            previousPos = nextPos
         }
         if first == 0 {
             sets.append(SetTarget(load: work, reps: 6, isWarmup: true))

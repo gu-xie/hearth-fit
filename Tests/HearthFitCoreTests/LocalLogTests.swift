@@ -103,10 +103,10 @@ private func recordNext(_ log: inout TrainingLog, at date: Date) throws {
     #expect(log.history[0].completed.count == 5)
     #expect(log.week(at: now)[.push] == 1 && log.week(at: now.addingTimeInterval(604800)).isEmpty)
     var gym = try #require(log.gym)
-    #expect(log.suggestion(for: .benchPress, in: gym, at: now)?.load == 175)
+    #expect(log.suggestion(for: .benchPress, in: gym, at: now)?.load == 165)
     gym.bar.maximum = 165
     #expect(log.suggestion(for: .benchPress, in: gym, at: now)?.load == 165)
     let other = Gym(name: "Other", equipment: gym.equipment, unit: .kg)
-    #expect(log.suggestion(for: .benchPress, in: other, at: now)?.load == 77.5)
+    #expect(log.suggestion(for: .benchPress, in: other, at: now)?.load == 72.5)
     #expect(log.history[0].plan.gym.unit == .lb)
 }

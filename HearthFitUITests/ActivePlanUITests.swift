@@ -138,6 +138,7 @@ final class ActivePlanUITests: XCTestCase {
         tap(closePlan)
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         tap(app.buttons["Journal"])
         XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 8),

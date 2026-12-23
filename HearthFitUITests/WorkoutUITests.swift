@@ -62,6 +62,7 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["skipRest"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
         XCTAssertTrue(app.buttons["split.Pull"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["split.Pull"].isSelected)
         tap(app.buttons["Muscles"])
@@ -95,6 +96,7 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
         tap(app.buttons["Journal"])
         tap(app.buttons["Search journal"])
         let field = app.textFields["journalSearch"]
@@ -177,7 +179,7 @@ final class WorkoutUITests: XCTestCase {
         }
         tap(plate)
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 10 sets")
-        let steps = ["70 lb × 6", "105 lb × 4", "140 lb × 2", "175 lb × 5"]
+        let steps = ["65 lb × 6", "95 lb × 4", "135 lb × 2", "165 lb × 5"]
         for (index, value) in steps.enumerated() {
             tap(app.buttons["logSet"])
             tap(app.buttons["skipRest"])
@@ -204,23 +206,33 @@ final class WorkoutUITests: XCTestCase {
                 let sideBySide = firstPlate.frame.minX > app.buttons["previewActive"].frame.maxX
                 XCTAssertEqual(sideBySide, angle == .pi)
                 XCTAssertTrue(app.buttons["logSet"].isHittable)
-                XCTAssertEqual(app.buttons["logSet"].value as? String, "180 lb × 4")
+                XCTAssertEqual(app.buttons["logSet"].value as? String, "175 lb × 4")
                 XCTAssertEqual(app.staticTexts["sessionProgress"].label, "5 of 10 sets")
                 XCTAssertTrue(app.buttons["skipRest"].exists)
                 capture(name)
             }
         }
         #endif
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 5 lb per side")
+        let decreaseWeight = app.buttons["decrease.weight"]
+        let restingBanner = app.otherElements["restingBanner"]
+        for _ in 0..<5 {
+            if decreaseWeight.isHittable && (!restingBanner.exists || decreaseWeight.frame.maxY <= restingBanner.frame.minY) {
+                break
+            }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        tap(decreaseWeight)
         XCTAssertEqual(app.staticTexts["barChange"].label, "Add 2.5 lb per side")
-        tap(app.buttons["decrease.weight"])
+        tap(decreaseWeight)
         XCTAssertEqual(app.staticTexts["barChange"].label, "Keep the same weight")
-        tap(app.buttons["decrease.weight"])
-        XCTAssertEqual(app.staticTexts["barChange"].label, "Remove 2.5 lb per side")
         tap(app.buttons["Undo last set"])
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "4 of 10 sets")
-        XCTAssertEqual(app.buttons["logSet"].value as? String, "175 lb × 5")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "165 lb × 5")
         tap(app.buttons["logSet"])
-        XCTAssertEqual(app.buttons["logSet"].value as? String, "180 lb × 4")
+        XCTAssertEqual(app.buttons["logSet"].value as? String, "175 lb × 4")
         tap(app.buttons["logSet"])
         XCTAssertEqual(app.buttons["logSet"].value as? String, "185 lb × 3")
         capture("TopSet")
@@ -241,6 +253,11 @@ final class WorkoutUITests: XCTestCase {
         for _ in 0..<8 { tap(app.buttons["logSet"]) }
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "8 of 8 sets")
         let reaction = app.buttons["rate.pikePushUp.Preferred"]
+        XCTAssertTrue(reaction.waitForExistence(timeout: 5))
+        let finishButton = app.buttons["finish"]
+        for _ in 0..<6 where !reaction.isHittable || (finishButton.exists && reaction.frame.maxY > finishButton.frame.minY) {
+            app.swipeUp()
+        }
         tap(reaction)
         XCTAssertTrue(reaction.isSelected)
         capture("FinishRatings")
@@ -286,7 +303,9 @@ final class WorkoutUITests: XCTestCase {
         app.finishSetup("Full gym")
         XCTAssertTrue(app.buttons["exercise.benchPress"].exists)
         tap(app.buttons["settings"])
-        tap(app.buttons["Add gym"])
+        let addGym = app.buttons["Add gym"]
+        for _ in 0..<4 where !addGym.exists || !addGym.isHittable { app.swipeUp() }
+        tap(addGym)
         let name = app.textFields["Gym name"]
         tap(name)
         name.typeText("Hotel")
@@ -321,11 +340,14 @@ final class WorkoutUITests: XCTestCase {
         let increaseReps = app.buttons["increase.reps"]
         let restingBanner = app.otherElements["restingBanner"]
         XCTAssertTrue(increaseReps.waitForExistence(timeout: 6))
-        for _ in 0..<3 {
+        for _ in 0..<5 {
             if increaseReps.isHittable && (!restingBanner.exists || increaseReps.frame.maxY <= restingBanner.frame.minY) {
                 break
             }
-            app.swipeUp()
+            // Drag strictly inside the visible ScrollView area above the half-page RestingCard.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06))
+            start.press(forDuration: 0.05, thenDragTo: end)
         }
         tap(increaseReps)
         XCTAssertEqual(app.buttons["logSet"].value as? String, "Bodyweight × 11")

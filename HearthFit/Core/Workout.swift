@@ -35,13 +35,15 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         scheme: LoadingScheme? = nil,
         history: [TrainingSession] = [],
         before: Date? = nil,
-        goal: TrainingGoal = .balanced
+        goal: TrainingGoal = .balanced,
+        heroWarmup: Bool = false
     ) throws -> Self {
         guard gym.supports(exercise), !light || !exercise.heavy else { throw TrainingError.unsupported }
         let range = gym.range(for: exercise)
         let load = (exercise.isCore && topLoad == nil) ? 0 : (topLoad ?? 0)
         guard gym.allowsLoad(load, for: exercise) else { throw TrainingError.invalidLoad }
         let effectiveScheme = scheme ?? exercise.defaultScheme(for: goal)
+        let strictPlates = exercise.tier == .heavyCompound && gym.barPlates != nil
         let working = LoadingSchemeBuilder.workingSets(
             for: exercise,
             topLoad: load,
@@ -51,11 +53,22 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             history: history,
             before: before,
             unit: gym.unit,
-            goal: goal
+            goal: goal,
+            plates: exercise.tier == .heavyCompound ? gym.effectiveBarPlates : nil,
+            strictPlates: strictPlates
         )
         let warmups: [SetTarget]
         if exercise.tier == .heavyCompound, !light, let range, let firstWork = working.first?.load {
-            warmups = LoadingSchemeBuilder.warmups(for: exercise, firstWorkingLoad: firstWork, in: range)
+            warmups = LoadingSchemeBuilder.warmups(
+                for: exercise,
+                firstWorkingLoad: firstWork,
+                in: range,
+                plates: gym.effectiveBarPlates,
+                unit: gym.unit,
+                strictPlates: strictPlates
+            )
+        } else if heroWarmup, exercise.isDumbbellHero, !light, let range, let firstWork = working.first?.load {
+            warmups = LoadingSchemeBuilder.dumbbellHeroWarmups(firstWorkingLoad: firstWork, in: range)
         } else {
             warmups = []
         }
@@ -91,6 +104,18 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         return sets
     }
 
+    /// Inserts a single dumbbell hero warm-up derived from the first working set
+    /// without altering any existing working-set loads or reps.
+    static func withHeroWarmup(_ sets: [SetTarget], for exercise: Exercise, in gym: Gym) -> [SetTarget] {
+        guard exercise.isDumbbellHero,
+              !sets.contains(where: \.isWarmup),
+              let range = gym.range(for: exercise),
+              let firstWork = sets.first(where: { !$0.isWarmup })?.load
+        else { return sets }
+        let warmups = LoadingSchemeBuilder.dumbbellHeroWarmups(firstWorkingLoad: firstWork, in: range)
+        return warmups + sets
+    }
+
     /// Canonical set-retargeting used by RoutineAdapter, WorkoutStore, and ExerciseView.
     /// Rebuilds ascending heavy barbell ramps whenever a heavy lift's top load changes,
     /// preserves scheme patterns (e.g. top set + back-off) and added bodyweight loads,
@@ -100,7 +125,8 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         for exercise: Exercise,
         to topLoad: Double,
         in gym: Gym,
-        scheme: LoadingScheme? = nil
+        scheme: LoadingScheme? = nil,
+        heroWarmup: Bool = false
     ) -> [SetTarget] {
         let working = sets.filter { !$0.isWarmup }
         let warmups = sets.filter(\.isWarmup)
@@ -115,10 +141,23 @@ struct PlannedLift: Codable, Equatable, Identifiable {
                     let clamped = min(topLoad, gym.addedWeightMaximum)
                     snapped = ((clamped / step).rounded(.down) * step * 100).rounded() / 100
                 }
+                let addedSchemeMatches: Bool
+                switch scheme {
+                case .topSetBackOff:
+                    addedSchemeMatches = snapped <= 0 || working.count < 2
+                        || (working[0].load > working[1].load + 1e-6
+                            && working.dropFirst().allSatisfy { abs($0.load - working[1].load) < 1e-6 })
+                case .rampPyramid:
+                    addedSchemeMatches = snapped <= 0 || working.count < 2
+                        || zip(working, working.dropFirst()).allSatisfy { $0.load < $1.load }
+                default:
+                    addedSchemeMatches = true
+                }
                 let existingTop = working.map(\.load).max() ?? 0
                 if !working.isEmpty
                     && abs(existingTop - snapped) < 1e-6
-                    && sets.allSatisfy({ gym.allowsLoad($0.load, for: exercise) }) {
+                    && sets.allSatisfy({ gym.allowsLoad($0.load, for: exercise) })
+                    && addedSchemeMatches {
                     return sets
                 }
                 let looksLikeAddedBackOff = scheme == .topSetBackOff
@@ -151,12 +190,31 @@ struct PlannedLift: Codable, Equatable, Identifiable {
         let end = range.index(atOrBelow: topLoad)
         let snappedTop = range.load(at: end)
 
+        let strictPlates = exercise.tier == .heavyCompound && gym.barPlates != nil
+        let platesOK = !exercise.heavy || gym.barPlates == nil || sets.allSatisfy {
+            gym.platesPerSide(for: $0.load) != nil
+        }
+        let schemeMatches: Bool
+        switch scheme {
+        case .topSetBackOff:
+            schemeMatches = end == 0 || working.count < 2
+                || (working[0].load > working[1].load + 1e-6
+                    && working.dropFirst().allSatisfy { abs($0.load - working[1].load) < 1e-6 })
+        case .rampPyramid where exercise.heavy:
+            schemeMatches = end < 5 || working.count < 2
+                || working.map(\.reps) != [5, 4, 3]
+                || zip(working, working.dropFirst()).allSatisfy { $0.load < $1.load }
+        default:
+            schemeMatches = true
+        }
         let existingTop = working.map(\.load).max() ?? 0
         if !working.isEmpty
             && abs(existingTop - snappedTop) < 1e-6
             && sets.allSatisfy({ range.contains($0.load) })
-            && warmups.allSatisfy({ $0.load <= snappedTop }) {
-            return sets
+            && warmups.allSatisfy({ $0.load <= snappedTop })
+            && platesOK
+            && schemeMatches {
+            return heroWarmup ? Self.withHeroWarmup(sets, for: exercise, in: gym) : sets
         }
 
         // Preserve top-set + back-off load drop pattern if present in saved sets or requested scheme.
@@ -164,24 +222,48 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             || (working.count >= 2 && working[0].load > working[1].load + 1e-6
                 && working.dropFirst().allSatisfy { abs($0.load - working[1].load) < 1e-6 })
         if looksLikeBackOff {
-            let backOffIndex = end == 0 ? 0 : min(end - 1, range.index(atOrBelow: snappedTop * 0.85))
-            let backOffLoad = range.load(at: backOffIndex)
+            let backOffLoad: Double
+            if exercise.tier == .heavyCompound {
+                backOffLoad = LoadingSchemeBuilder.heavyBackOffLoad(
+                    end: end,
+                    top: snappedTop,
+                    in: range,
+                    plates: gym.effectiveBarPlates,
+                    unit: gym.unit,
+                    strictPlates: strictPlates
+                )
+            } else {
+                let backOffIndex = end == 0 ? 0 : min(end - 1, range.index(atOrBelow: snappedTop * 0.85))
+                backOffLoad = range.load(at: backOffIndex)
+            }
             let newWork: [SetTarget] = working.enumerated().map { idx, set in
                 SetTarget(load: idx == 0 ? snappedTop : backOffLoad, reps: set.reps, isWarmup: false)
             }
             let newWarmups: [SetTarget] = exercise.heavy
-                ? LoadingSchemeBuilder.warmups(for: exercise, firstWorkingLoad: snappedTop, in: range)
-                : scaledWarmups(warmups, topLoad: snappedTop, end: end, in: range)
-            return newWarmups + newWork
+                ? LoadingSchemeBuilder.warmups(
+                    for: exercise,
+                    firstWorkingLoad: snappedTop,
+                    in: range,
+                    plates: gym.effectiveBarPlates,
+                    unit: gym.unit,
+                    strictPlates: strictPlates
+                )
+                : scaledWarmups(warmups, for: exercise, topLoad: snappedTop, end: end, in: range)
+            let combined = newWarmups + newWork
+            return heroWarmup ? Self.withHeroWarmup(combined, for: exercise, in: gym) : combined
         }
 
         if exercise.heavy {
             let standard = LoadingSchemeBuilder.workingSets(
                 for: exercise, topLoad: snappedTop, in: range,
-                scheme: scheme ?? .rampPyramid, light: false, history: [], unit: gym.unit
+                scheme: scheme ?? .rampPyramid, light: false, history: [], unit: gym.unit,
+                plates: gym.effectiveBarPlates,
+                strictPlates: strictPlates
             )
             let rampWarmups = LoadingSchemeBuilder.warmups(
-                for: exercise, firstWorkingLoad: standard.first?.load ?? snappedTop, in: range
+                for: exercise, firstWorkingLoad: standard.first?.load ?? snappedTop, in: range,
+                plates: gym.effectiveBarPlates, unit: gym.unit,
+                strictPlates: strictPlates
             )
             if working.isEmpty || working.map(\.reps) == [5, 4, 3] {
                 return rampWarmups + standard
@@ -190,13 +272,25 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             return rampWarmups + customWork
         }
 
-        let newWarmups = scaledWarmups(warmups, topLoad: snappedTop, end: end, in: range)
+        let newWarmups = scaledWarmups(warmups, for: exercise, topLoad: snappedTop, end: end, in: range)
         let newWork = working.map { SetTarget(load: snappedTop, reps: $0.reps, isWarmup: false) }
-        return newWarmups + newWork
+        let combined = newWarmups + newWork
+        return heroWarmup ? Self.withHeroWarmup(combined, for: exercise, in: gym) : combined
     }
 
-    private static func scaledWarmups(_ warmups: [SetTarget], topLoad: Double, end: Int, in range: LoadRange) -> [SetTarget] {
+    private static func scaledWarmups(
+        _ warmups: [SetTarget],
+        for exercise: Exercise,
+        topLoad: Double,
+        end: Int,
+        in range: LoadRange
+    ) -> [SetTarget] {
         guard !warmups.isEmpty else { return [] }
+        if !exercise.heavy && warmups.count == 1 {
+            guard end > 0 else { return [] }
+            let index = min(end - 1, range.index(atOrBelow: topLoad * 0.65))
+            return [SetTarget(load: range.load(at: index), reps: warmups[0].reps, isWarmup: true)]
+        }
         let ratios = [0.0, 0.40, 0.60, 0.80]
         var previous = -1
         let cap = max(0, end - 1)
@@ -224,6 +318,7 @@ struct WorkoutPlan: Codable, Equatable {
     let minutes: Int
     var lifts: [PlannedLift]
     var isReplay: Bool?
+    var isCustom: Bool? = nil
     var totalSets: Int { lifts.reduce(0) { $0 + $1.sets.count } }
 
     /// Every non-nil supersetID must appear on an exact pair of two adjacent lifts
@@ -402,9 +497,9 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         } else if abs(planned.load - prevPrescribed.load) < 1e-7 {
             load = prevActual.load
         } else if let range = plan.gym.range(for: lift.exercise) {
-            let deltaSteps = range.index(atOrBelow: planned.load) - range.index(atOrBelow: prevPrescribed.load)
-            let shifted = min(range.lastIndex, max(0, range.index(atOrBelow: prevActual.load) + deltaSteps))
-            load = range.load(at: shifted)
+            let desired = prevActual.load + (planned.load - prevPrescribed.load)
+            let clamped = min(range.maximum, max(range.minimum, desired))
+            load = range.load(at: range.index(atOrBelow: clamped))
         } else if lift.exercise.allowsAddedWeight {
             let step = plan.gym.addedWeightStep
             let delta = planned.load - prevPrescribed.load

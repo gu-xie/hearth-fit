@@ -29,6 +29,7 @@ final class AnalyticsAndRecoveryUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         // 2. Open Muscles: verify strengthScoresCard, set & clear a manual recovery override.
         tap(app.buttons["Muscles"])

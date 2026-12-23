@@ -228,6 +228,7 @@ final class MovementPreviewTests: XCTestCase {
         tap(app, "logSet")
         tap(app, "end")
         tap(app, "Save logged sets")
+        tap(app, "dismissWorkoutSummary")
         func watchPushUp() {
             tap(app, "watch.pushUp")
             XCTAssertTrue(app.buttons["restartPreview"].waitForExistence(timeout: 5))

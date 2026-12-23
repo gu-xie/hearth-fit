@@ -44,6 +44,14 @@ final class WorkoutErgonomicsUITests: XCTestCase {
             tap(app.buttons["start"])
         }
 
+        // Slot 1 dumbbell hero starts with 1 warm-up set (which never carries forward to work sets).
+        if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Warm-up'")).firstMatch.waitForExistence(timeout: 2) {
+            tap(app.buttons["logSet"])
+            if app.buttons["skipRest"].waitForExistence(timeout: 3) {
+                tap(app.buttons["skipRest"])
+            }
+        }
+
         let weightPicker = app.pickers["wheel.weight"]
         let repsPicker = app.pickers["wheel.reps"]
         let weightWheel = weightPicker.pickerWheels.firstMatch.exists
@@ -76,7 +84,7 @@ final class WorkoutErgonomicsUITests: XCTestCase {
         XCTAssertTrue(currentTarget.label.contains("25 lb × 12"), "Unexpected currentTarget: \(currentTarget.label)")
 
         tap(app.buttons["Undo last set"])
-        XCTAssertTrue(app.staticTexts["sessionProgress"].wait(for: \.label, toEqual: "0 of 15 sets", timeout: 5))
+        XCTAssertTrue(app.staticTexts["sessionProgress"].wait(for: \.label, toEqual: "1 of 16 sets", timeout: 5))
         XCTAssertEqual(app.buttons["logSet"].value as? String, initialValue)
         XCTAssertFalse(restTime.exists)
 
@@ -86,12 +94,19 @@ final class WorkoutErgonomicsUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         tap(app.buttons["Journal"])
         tap(app.buttons["history.0"])
         tap(app.buttons["useAgain"])
         tap(app.buttons["start"])
         XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Warm-up'")).firstMatch.waitForExistence(timeout: 2) {
+            tap(app.buttons["logSet"])
+            if app.buttons["skipRest"].waitForExistence(timeout: 3) {
+                tap(app.buttons["skipRest"])
+            }
+        }
         XCTAssertEqual(app.buttons["logSet"].value as? String, "25 lb × 12")
     }
 

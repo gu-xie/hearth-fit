@@ -65,6 +65,35 @@ struct WorkoutReview: Codable, Equatable, Sendable {
             }
         }
     }
+
+    static func prefill(for session: TrainingSession) -> WorkoutReview {
+        var review = WorkoutReview()
+        let logged = session.workingSets.isEmpty ? session.completed : session.workingSets
+        let nonCoreGroups = Set(logged.map(\.exercise).filter { !$0.isCore }.map(\.muscle.group))
+        let loggedMuscles = Set(logged.map(\.exercise.muscle))
+        let reviewSplits: Set<Split> = [.push, .pull, .legs, .upper, .lower, .full]
+
+        if reviewSplits.contains(session.plan.split)
+            && (nonCoreGroups.isEmpty || nonCoreGroups.isSubset(of: Set(session.plan.split.groups))) {
+            review.split = session.plan.split
+        } else {
+            switch nonCoreGroups {
+            case [.push]: review.split = .push
+            case [.pull]: review.split = .pull
+            case [.legs]: review.split = .legs
+            case [.push, .pull]: review.split = .upper
+            case [.push, .pull, .legs]: review.split = .full
+            default: review.customMuscles = loggedMuscles
+            }
+        }
+
+        let rirs = session.workingSets.compactMap(\.repsInReserve)
+        if !rirs.isEmpty {
+            let avgRPE = Double(rirs.reduce(0) { $0 + (10 - $1) }) / Double(rirs.count)
+            review.effort = min(10, max(1, Int(avgRPE.rounded())))
+        }
+        return review
+    }
 }
 
 /// Imported workout reviews live in a protected device-only directory alongside

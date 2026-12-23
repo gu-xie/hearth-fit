@@ -8,6 +8,7 @@ struct Planner {
     let recovery: [Muscle: Int]
     var variability: GenerationVariability = .balanced
     var recentCounts: [Exercise: Int] = [:]
+    var anchorHeavyBarbellFirst: Bool = false
 
     var candidates: [Exercise] {
         Exercise.allCases.filter { lift in
@@ -57,14 +58,23 @@ struct Planner {
             WorkoutTiming.capacity(minutes: minutes, heavy: heavy, light: split == .light)
         }
         var pool = candidates
-        let size = min(capacity(0), pool.count)
         // Reserve the exact slot before ranking. A reroll must not use a held
         // lift twice, or bring it back after an exclusion or equipment change.
         var fixed: [Int: Exercise] = [:]
-        for index in 0..<size {
-            if let lift = requested[index], let i = pool.firstIndex(of: lift) {
-                fixed[index] = pool.remove(at: i)
+        var usedFixed: Set<Exercise> = []
+        for index in requested.keys.sorted() {
+            guard index >= 0,
+                  let lift = requested[index],
+                  !usedFixed.contains(lift),
+                  gym.supports(lift),
+                  preferences[lift] != .excluded,
+                  !(split == .light && lift.heavy)
+            else { continue }
+            if let i = pool.firstIndex(of: lift) {
+                pool.remove(at: i)
             }
+            fixed[index] = lift
+            usedFixed.insert(lift)
         }
         var mainPool = pool.filter { !$0.isCore }
         var corePool = pool.filter(\.isCore)
@@ -80,8 +90,12 @@ struct Planner {
         var result: [Exercise] = []
         var bars = fixed.values.filter(\.heavy).count
         let reserved = (fixed.keys.max() ?? -1) + 1
-        while result.count < min(size, max(reserved, capacity(bars))) {
-            let currentLimit = min(size, max(reserved, capacity(bars)))
+        let totalEligible = pool.count + fixed.count
+        func limit(for heavyCount: Int) -> Int {
+            min(totalEligible, max(reserved, capacity(heavyCount)))
+        }
+        while result.count < limit(for: bars) {
+            let currentLimit = limit(for: bars)
             let minLimitForCore = split == .light ? 2 : max(2, split.groups.count + 1)
             let hasCoreAlready = hasFixedCore || result.contains(where: \.isCore)
             let wantsEndCore = !hasCoreAlready && !corePool.isEmpty && currentLimit >= minLimitForCore && fixed[currentLimit - 1] == nil
@@ -101,16 +115,46 @@ struct Planner {
                 continue
             }
             let groups = split.groups
-            let desired = groups[result.count % groups.count]
-            let nextLimit = min(size, max(reserved, capacity(bars + 1)))
+            let plannedNonCore = result.filter { !$0.isCore }
+                + fixed.filter { $0.key >= result.count }.values.filter { !$0.isCore }
+            let nextLimit = limit(for: bars + 1)
             let reserveCoreOnNext = !hasCoreAlready && !corePool.isEmpty && nextLimit >= minLimitForCore && fixed[nextLimit - 1] == nil
             let minAfterRamp = result.count + 1 + (reserveCoreOnNext ? 1 : 0)
             let canFitRamp = capacity(bars + 1) >= max(minAfterRamp, reserved, groups.count)
                 && (bars + 1) * WorkoutTiming.rampSeconds <= minutes * 60
             let fittingMain = canFitRamp ? mainPool : mainPool.filter { !$0.heavy }
+            let feasibleGroups = groups.filter { g in fittingMain.contains { $0.muscle.group == g } }
+            let desired = (feasibleGroups.isEmpty ? groups : feasibleGroups).min { lhs, rhs in
+                let leftCount = plannedNonCore.filter { $0.muscle.group == lhs }.count
+                let rightCount = plannedNonCore.filter { $0.muscle.group == rhs }.count
+                return leftCount < rightCount
+            } ?? groups[result.count % groups.count]
             if !fittingMain.isEmpty {
                 let matching = fittingMain.filter { split == .fresh || $0.muscle.group == desired }
                 let available = matching.isEmpty ? fittingMain : matching
+                let selectionPool: [Exercise]
+                if anchorHeavyBarbellFirst && split != .light && result.isEmpty && fixed[0] == nil && bars == 0 && canFitRamp {
+                    let matchingHeavy = available.filter(\.heavy)
+                    let anyHeavy = fittingMain.filter(\.heavy)
+                    let uncoveredGroups = Set(feasibleGroups.filter { g in
+                        !plannedNonCore.contains { $0.muscle.group == g }
+                    })
+                    let futureFixedNonCore = fixed.filter { $0.key > result.count && !$0.value.isCore }.count
+                    let openNonCoreSlots = max(0, (nextLimit - (reserveCoreOnNext ? 1 : 0)) - result.count - futureFixedNonCore)
+                    let coveringHeavy = anyHeavy.filter { lift in
+                        let remainingUncovered = uncoveredGroups.subtracting([lift.muscle.group]).count
+                        return openNonCoreSlots - 1 >= remainingUncovered
+                    }
+                    if !matchingHeavy.isEmpty {
+                        selectionPool = matchingHeavy
+                    } else if !coveringHeavy.isEmpty {
+                        selectionPool = coveringHeavy
+                    } else {
+                        selectionPool = available
+                    }
+                } else {
+                    selectionPool = available
+                }
                 func priority(_ lift: Exercise) -> Int {
                     let repetitions = result.filter { $0.muscle == lift.muscle }.count
                     let extraHeavy = lift.heavy && bars > 0
@@ -118,7 +162,7 @@ struct Planner {
                     return rank(lift) + min(repetitions, 3) * 110
                         + (repeatPattern ? 150 : 0) + (extraHeavy ? 1_500 : 0)
                 }
-                guard let pick = available.min(by: { priority($0) < priority($1) }) else { break }
+                guard let pick = selectionPool.min(by: { priority($0) < priority($1) }) else { break }
                 result.append(pick)
                 if pick.heavy { bars += 1 }
                 mainPool.removeAll { $0 == pick }
@@ -130,7 +174,16 @@ struct Planner {
                 break
             }
         }
+        for index in fixed.keys.sorted() where index >= result.count {
+            if let lift = fixed[index], !result.contains(lift) {
+                result.append(lift)
+            }
+        }
         return result
+    }
+
+    static func usesDumbbellHeroWarmup(_ exercise: Exercise, in exercises: [Exercise], split: Split) -> Bool {
+        split != .light && !exercises.contains(where: \.heavy) && exercises.first == exercise && exercise.isDumbbellHero
     }
 
     func makePlan(
@@ -149,7 +202,8 @@ struct Planner {
         let lifts = try exercises.map {
             try PlannedLift.build(
                 $0, in: gym, topLoad: loads[$0], light: split == .light,
-                scheme: schemes[$0], history: history, goal: goal
+                scheme: schemes[$0], history: history, goal: goal,
+                heroWarmup: Self.usesDumbbellHeroWarmup($0, in: exercises, split: split)
             )
         }
         return WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: lifts)

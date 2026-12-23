@@ -66,7 +66,7 @@ extension TrainingSession {
     func changePerSide(to load: Double) -> Double? {
         guard let next else { return nil }
         let lift = plan.lifts[next.lift].exercise
-        guard lift.gear.contains(.barbell), plan.gym.bar.contains(load) else { return nil }
+        guard lift.gear.contains(.barbell), plan.gym.range(for: lift)?.contains(load) == true else { return nil }
         let previous = completed.last(where: { $0.exercise == lift })?.actual.load ?? plan.gym.bar.minimum
         return (load - previous) / 2
     }

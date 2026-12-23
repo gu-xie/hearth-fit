@@ -29,6 +29,7 @@ final class DataTransferUITests: XCTestCase {
         tap(app.buttons["logSet"])
         tap(app.buttons["end"])
         tap(app.buttons["Save logged sets"])
+        tap(app.buttons["dismissWorkoutSummary"])
 
         // Open Training settings and audit the top of SettingsView before scrolling.
         // Only exempt verified iOS 27 Liquid Glass toolbar pills ("Done" / "Cancel").

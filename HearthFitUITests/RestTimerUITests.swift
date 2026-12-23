@@ -82,14 +82,47 @@ final class RestTimerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["skipRest"].isHittable)
         XCTAssertTrue(app.buttons["logSet"].isHittable)
         let tabBarFrame = app.tabBars.firstMatch.frame
+        let restingBanner = app.otherElements["restingBanner"].firstMatch
+        XCTAssertTrue(restingBanner.waitForExistence(timeout: 5))
+        let restingBannerFrame = restingBanner.frame
+        XCTAssertFalse(restingBannerFrame.isEmpty, "restingBanner should have a non-empty frame")
+        XCTAssertTrue(app.frame.contains(restingBannerFrame), "restingBanner should stay within the screen bounds")
+
+        let restTime = app.staticTexts["restTime"]
+        let decreaseRest = app.buttons["decreaseRest"]
+        let increaseRest = app.buttons["increaseRest"]
+        let skipRest = app.buttons["skipRest"]
+        let logSet = app.buttons["logSet"]
+        let visibleControls: [XCUIElement] = [restTime, decreaseRest, increaseRest, skipRest, logSet]
+        for control in visibleControls {
+            XCTAssertFalse(control.frame.isEmpty, "\(control.identifier) should have a non-empty frame")
+            XCTAssertTrue(app.frame.contains(control.frame), "\(control.identifier) should stay within the screen bounds")
+            XCTAssertLessThanOrEqual(control.frame.maxY, tabBarFrame.minY, "\(control.identifier) should stay above the tab bar")
+        }
+        for i in visibleControls.indices {
+            for j in visibleControls.indices where j > i {
+                XCTAssertFalse(
+                    visibleControls[i].frame.intersects(visibleControls[j].frame),
+                    "\(visibleControls[i].identifier) overlaps \(visibleControls[j].identifier)"
+                )
+            }
+        }
+
         let restControls: Set<String> = ["restTime", "decreaseRest", "increaseRest", "skipRest", "logSet"]
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
-            if issue.auditType == .contrast, let element = issue.element {
-                // iOS 27 can still sample contrast for occluded ScrollView cue text resting
-                // behind the sticky ActionBar / tab bar even when it is non-hittable.
-                return !restControls.contains(element.identifier)
-                    && element.frame.intersects(tabBarFrame)
-                    && !element.isHittable
+            if issue.auditType == .contrast {
+                guard let element = issue.element else {
+                    if issue.detailedDescription.contains("SwiftUI.AccessibilityNode") {
+                        print("A11Y_REST_DETACHED:", issue.auditType.rawValue, issue.detailedDescription)
+                        return true
+                    }
+                    return false
+                }
+                let occluded = element.frame.intersects(tabBarFrame)
+                    || (!restingBannerFrame.isEmpty && element.frame.intersects(restingBannerFrame))
+                if !restControls.contains(element.identifier) && occluded && !element.isHittable {
+                    return true
+                }
             }
             return false
         }

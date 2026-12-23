@@ -76,10 +76,18 @@ struct SettingsView: View {
                         set: { value in store.save { $0.startWithSuggestions = value } }
                     ))
                     .accessibilityIdentifier("startWithSuggestions")
+                    Toggle("Anchor heavy barbell first", isOn: Binding(
+                        get: { store.log.effectiveAnchorHeavyBarbellFirst },
+                        set: { store.setAnchorHeavyBarbellFirst($0) }
+                    ))
+                    .accessibilityIdentifier("anchorHeavyBarbellFirst")
                 } header: {
                     Text("Training").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary).")
+                    let anchorNote = store.log.effectiveAnchorHeavyBarbellFirst
+                        ? "Regular sessions start with a heavy barbell lift when your gym, exclusions and time allow."
+                        : "Barbell anchor is off — plans order lifts by preferences and muscle recovery."
+                    Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary). \(anchorNote)")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

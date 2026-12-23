@@ -432,7 +432,7 @@ enum RoutineAdapter {
         }
 
         // Pass 3: Populate non-duplicate eligible alternatives for every row.
-        let finalized: [AdaptedLift] = routine.lifts.indices.compactMap { index in
+        var finalized: [AdaptedLift] = routine.lifts.indices.compactMap { index in
             guard let lift = resolved[index] else { return nil }
             let occupied = used.subtracting([lift.exercise].compactMap { $0 })
             let candidates = Exercise.allCases
@@ -455,6 +455,31 @@ enum RoutineAdapter {
                 alternatives: candidates,
                 needsWeightReview: lift.needsWeightReview
             )
+        }
+
+        // Ensure Slot 1 dumbbell hero warm-up applies across all reload modes
+        // without altering any existing working-set loads or reps.
+        let finalExercises = finalized.compactMap(\.exercise)
+        if let firstIndex = finalized.firstIndex(where: { $0.exercise != nil }),
+           let firstExercise = finalized[firstIndex].exercise,
+           Planner.usesDumbbellHeroWarmup(firstExercise, in: finalExercises, split: routine.split),
+           finalized[firstIndex].topLoad != nil {
+            let first = finalized[firstIndex]
+            let updatedSets = PlannedLift.withHeroWarmup(first.sets, for: firstExercise, in: gym)
+            if updatedSets != first.sets {
+                let updatedChange: AdaptationChange = first.change == .kept
+                    ? .keptWeightUpdated(reason: "Added a warm-up set for the first dumbbell lift.")
+                    : first.change
+                finalized[firstIndex] = AdaptedLift(
+                    original: first.original,
+                    exercise: first.exercise,
+                    sets: updatedSets,
+                    topLoad: first.topLoad,
+                    change: updatedChange,
+                    alternatives: first.alternatives,
+                    needsWeightReview: first.needsWeightReview
+                )
+            }
         }
 
         return RoutineAdaptation(
@@ -653,7 +678,13 @@ enum RoutineAdapter {
         }
 
         // H2: Always use canonical PlannedLift.retarget so heavy lifts rebuild ascending barbell ramps.
-        let sets = PlannedLift.retarget(original.sets, for: exercise, to: targetTop ?? range.minimum, in: gym)
+        let sets = PlannedLift.retarget(
+            original.sets,
+            for: exercise,
+            to: targetTop ?? range.minimum,
+            in: gym,
+            scheme: original.weightUnconfirmed == true ? log.loadingScheme(for: exercise) : nil
+        )
         let setsAdjusted = sets != original.sets || routine.unit != gym.unit
         let change: AdaptationChange = reason.map { .keptWeightUpdated(reason: $0) }
             ?? (setsAdjusted ? .keptWeightUpdated(reason: "Adjusted to fit \(gym.name)’s available weights.") : .kept)

@@ -28,6 +28,8 @@ struct TrainingLog: Codable, Equatable {
     var startWithSuggestions: Bool?
     // Optional so earlier v1 snapshots default to rest completion alerts enabled.
     var restAlertsEnabled: Bool?
+    // Optional so earlier v1 snapshots default to anchoring a heavy barbell lift first.
+    var anchorHeavyBarbellFirst: Bool?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -37,6 +39,7 @@ struct TrainingLog: Codable, Equatable {
     var savedRoutines: [SavedRoutine] { routines ?? [] }
     var effectiveGoal: TrainingGoal { goal ?? .balanced }
     var effectiveRestAlertsEnabled: Bool { restAlertsEnabled ?? true }
+    var effectiveAnchorHeavyBarbellFirst: Bool { anchorHeavyBarbellFirst ?? true }
     var method: TrainingMethod { defaultSplit.method ?? .fullBody }
     var nextDay: Split { defaultSplit.method == nil ? .full : defaultSplit }
 
@@ -123,7 +126,7 @@ struct TrainingLog: Codable, Equatable {
     mutating func begin(_ plan: WorkoutPlan, at date: Date = .now) throws {
         guard active == nil else { throw TrainingError.active }
         guard plan.gym == gym else { throw TrainingError.invalidGym }
-        if plan.isReplay == true {
+        if plan.isReplay == true || plan.isCustom == true {
             guard plan.lifts.allSatisfy({
                 plan.gym.supports($0.exercise)
                     && preferences[$0.exercise] != .excluded

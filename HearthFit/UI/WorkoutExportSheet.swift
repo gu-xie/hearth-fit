@@ -102,12 +102,12 @@ struct WorkoutExportActions: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                copyButton
-                exportButton
+                copyButton(fixedLabel: true)
+                exportButton(fixedLabel: true)
             }
             VStack(spacing: 8) {
-                copyButton
-                exportButton
+                copyButton(fixedLabel: false)
+                exportButton(fixedLabel: false)
             }
         }
         .sheet(isPresented: $showSheet) {
@@ -119,7 +119,7 @@ struct WorkoutExportActions: View {
         }
     }
 
-    private var copyButton: some View {
+    private func copyButton(fixedLabel: Bool) -> some View {
         Button {
             let document = source.document(options: .init())
             copyToClipboard(document.plainText)
@@ -135,8 +135,10 @@ struct WorkoutExportActions: View {
             Label(copied ? "Copied" : "Copy for Bevel", systemImage: copied ? "checkmark" : "doc.on.doc")
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .minimumScaleFactor(fixedLabel ? 1.0 : 0.85)
+                .fixedSize(horizontal: fixedLabel, vertical: false)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(Brand.onAccent)
                 .background(copied ? Brand.success : Brand.accent, in: Plate(cut: 7))
                 .contentShape(Rectangle())
@@ -146,15 +148,17 @@ struct WorkoutExportActions: View {
         .accessibilityIdentifier("copyForBevel")
     }
 
-    private var exportButton: some View {
+    private func exportButton(fixedLabel: Bool) -> some View {
         Button {
             showSheet = true
         } label: {
             Label("Export / Image", systemImage: "square.and.arrow.up")
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, minHeight: 40)
+                .minimumScaleFactor(fixedLabel ? 1.0 : 0.85)
+                .fixedSize(horizontal: fixedLabel, vertical: false)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .foregroundStyle(Brand.text)
                 .background(Brand.raised, in: Plate(cut: 7))
                 .overlay {

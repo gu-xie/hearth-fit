@@ -262,6 +262,8 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.buttons["logSet"].tap()
         app.buttons["end"].tap()
         app.buttons["Save logged sets"].tap()
+        XCTAssertTrue(app.buttons["dismissWorkoutSummary"].waitForExistence(timeout: 6))
+        app.buttons["dismissWorkoutSummary"].tap()
 
         // Log a second distinct workout (Light day) so Journal has two entries for filtered-fold continuity.
         XCTAssertTrue(app.buttons["sessionMode"].waitForExistence(timeout: 6))
@@ -274,6 +276,8 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.buttons["logSet"].tap()
         app.buttons["end"].tap()
         app.buttons["Save logged sets"].tap()
+        XCTAssertTrue(app.buttons["dismissWorkoutSummary"].waitForExistence(timeout: 6))
+        app.buttons["dismissWorkoutSummary"].tap()
 
         app.buttons["Journal"].tap()
         let secondHistory = app.buttons["history.1"]
