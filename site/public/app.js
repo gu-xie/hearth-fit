@@ -509,7 +509,7 @@
   renderRamp();
 
   /* -------------------------------------------------------------------------
-   * Load Showcase Videos + Exact Motion Paths + 60-Exercise Catalog
+   * Load Showcase Videos + Exact Motion Paths + 100-Exercise Catalog
    * ----------------------------------------------------------------------- */
   function syncHeroPlaybackFallback() {
     const video = document.getElementById("heroVideo");
@@ -526,7 +526,7 @@
     try {
       const [showcaseRes, catalogRes] = await Promise.all([
         fetch("assets/data/showcase.json?v=6"),
-        fetch("assets/data/catalog.json?v=6"),
+        fetch("assets/data/catalog.json?v=12"),
       ]);
       const showcase = await showcaseRes.json();
       const catalog = await catalogRes.json();
@@ -777,7 +777,7 @@
   }
 
   /* -------------------------------------------------------------------------
-   * Interactive 16-Equipment & Single-Dumbbell Filter Preview (exact 60 lifts)
+   * Interactive 16-Equipment & Single-Dumbbell Filter Preview (exact 100 lifts)
    * ----------------------------------------------------------------------- */
   function initEquipmentFilter(catalog) {
     const panel = document.getElementById("equipChipsPanel");

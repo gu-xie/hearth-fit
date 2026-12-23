@@ -97,7 +97,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Exercise library | Built-in library with muscles, equipment, movement pattern, text cues. Size target in PRD. License of any third-party dataset must be checked before use. | v1 |
 | Custom exercises | User-defined, with muscles and equipment. | v1 |
 | Exercise history | Per-exercise log, charts, PRs. | v1 |
-| Exercise demonstrations | Guide the entire plan or loop one lift. All 60 movements have two offline angles, timed cues and a motion path. Support scrubbing, half speed and starting a ready workout directly from its guide. | v1 |
+| Exercise demonstrations | Guide the entire plan or loop one lift. All 100 movements have two offline angles, timed cues and a motion path. Support scrubbing, half speed and starting a ready workout directly from its guide. | v1 |
 | Apple Watch app | Deferred by the owner: not needed on day one. Start, log, edit, swap, rest timer, finish from the wrist; works without the iPhone nearby; heart rate. | P2 (Future) |
 | Widgets | Today's suggested workout, recovery summary, streak. | P2 |
 | iPhone Duo layouts | First-class layouts for iPhone Duo, including open, closed, and fold postures. Owner requirement. | v1 |

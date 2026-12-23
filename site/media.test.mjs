@@ -75,7 +75,7 @@ test("dip bar unlocks the two Push dips and each preview matches the offline gui
   const catalog = JSON.parse(await readFile(new URL("assets/data/catalog.json", root), "utf8"));
   const previews = JSON.parse(await readFile(new URL("assets/data/showcase.json", root), "utf8"));
   assert.equal(new Set(catalog.equipment.map(e => e.id)).size, 16);
-  assert.equal(new Set(catalog.exercises.map(e => e.id)).size, 60);
+  assert.equal(new Set(catalog.exercises.map(e => e.id)).size, 100);
   const bar = catalog.equipment.find(e => e.id === "dipBar");
   assert.equal(bar.label, "Dip bar");
   assert.equal(bar.weighted, false);

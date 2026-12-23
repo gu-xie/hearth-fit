@@ -188,6 +188,7 @@ struct SettingsView: View {
                         confirmResetAll = true
                     } label: {
                         Label("Reset app & clear local data", systemImage: "trash")
+                            .foregroundStyle(Brand.danger)
                     }
                     .disabled(store.log.active != nil)
                     .accessibilityIdentifier("resetAllData")

@@ -241,6 +241,6 @@ final class PlanningUITests: XCTestCase {
         tap(swap)
         tap(app.buttons["reviewWeights"])
         XCTAssertFalse(app.buttons["exercise.benchPress"].exists)
-        XCTAssertTrue(app.buttons["exercise.pushUp"].exists)
+        XCTAssertTrue(app.buttons["exercise.bandChestPress"].exists)
     }
 }

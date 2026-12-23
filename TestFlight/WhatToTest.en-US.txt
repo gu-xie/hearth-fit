@@ -1,13 +1,13 @@
-Hearth Fit 0.1.0 (11) · Internal testing
+Hearth Fit 0.1.0 (12) · Internal testing
 
-Half-page Resting Focus Console & Dynamic Island polish
-Log a set during any workout and confirm the new elevated Blue Steel Resting Console fills roughly half the screen with a large monospaced countdown, thick recovery progress bar, Up Next / barbell plate-prep strip, chunky -15s / +15s / Skip rest controls (and Dismiss when Ready), and a softened Log set CTA so your focus stays on recovery. Switch away from Hearth Fit while resting (including on an unfolded Duo vertical Dynamic Island) and confirm the countdown stays crisp, centered, unclipped, and Blue Steel-matched.
+100-exercise catalog (+40 new movements across Core, Push, Pull, Legs & Stations)
+Explore the expanded 100-exercise catalog (up from 60) across generated workouts, Today -> + Add, and Training settings -> Exercise preferences: +11 Core finishers (14 total, including Hanging knee raise and Band Pallof press), +7 Push, +7 Pull, +7 Legs, and +8 Stations (kettlebell, band, cable, and machine). Test barbell routines across all 9 heavy barbell compounds (including Front squat, Barbell Romanian deadlift, Barbell hip thrust, and Close-grip bench press), and toggle "One dumbbell only" in Equipment to confirm all 7 single-dumbbell lifts (including Single-arm dumbbell row, Concentration curl, and Dumbbell single-leg RDL) stay available while pair-only lifts remain filtered out.
 
-Plate-aware barbell ramps, gym plate inventory & heavy barbell hero anchor
-Open Equipment -> Barbell and plates to select the exact plates your gym owns per side (for example 45, 25, 10, 5, 2.5 lb). Check a heavy lift such as a 205 lb Back squat: warm-ups and working sets now use practical plate-friendly jumps (45 -> 65 -> 95 -> 135 | 165 -> 185 -> 205) with per-side plate breakdowns at the rack and zero impossible loads even when small plates are unchecked. Open Training settings and confirm "Anchor heavy barbell first" keeps a heavy barbell compound in Slot 01 when your gym, exclusions, and time allow.
+40 new Blue Steel dual-angle offline 3D demos (200 angles total)
+Open the new exercises in Today's Guide, the Exercise Studio, + Add previews, and active workouts (including in Airplane Mode). Confirm every movement has two smooth camera angles, synchronized Blue Steel movement paths, 2-part timed cues, and new abdominal/oblique muscle highlights across all 14 Core demonstrations.
 
-Dumbbell straight sets + Slot 01 dumbbell hero warm-up
-Check dumbbell exercises across Balanced, Strength, and Hypertrophy goals: working sets stay at a consistent single weight (no drop-set dumbbell swaps mid-exercise). On a dumbbell-only gym (or routine with no barbell), confirm the primary Slot 01 dumbbell compound gets a single lighter warm-up set (~65% x 8) followed by straight target-weight working sets.
+Core polish & gym-aware routine adaptation
+Check equipment-backed Core finishers during active workouts and confirm accurate equipment labels (Pull-up bar · Core for Hanging knee raise, Resistance band · Core for Band Pallof press). Open Training settings -> Exercise preferences and verify clean Core badges across all 14 Core movements. Open Today -> + Add and verify Core rows hide unrelated muscle-recovery buckets while filtering cleanly under Core. Save a routine with Core finishers and reload it with Adapt to gym on another gym profile (such as Bodyweight or Home) to verify Core swaps stay isolated to Core alternatives.
 
-Pre-workout + Add, custom routine builder, post-workout summary & auto-filled Classify & rate
-Tap + Add on Today to search, filter (All / Push / Pull / Legs / Core), preview 3D animations, and add exercises to today's draft, or open Routines -> + New routine to build and save a custom routine from scratch. Tap End -> Save logged sets after logging one or more sets and confirm the Workout Summary screen appears immediately with your Session Progress recap, 1-tap Copy for Bevel, performed-lift ratings, and Classify & rate pre-filled with the split you just tracked (such as Legs) ready to adjust or save.
+Quick regression checks
+Log a session end-to-end and verify active workout Weight & Reps controls, the half-page Resting Focus Console and Dynamic Island countdown, Workout Summary + Copy for Bevel, and optional read-only Apple Health history and Classify & rate reviews.
