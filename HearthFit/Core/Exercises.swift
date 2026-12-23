@@ -103,6 +103,14 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     case kettlebellSquat, kettlebellDeadlift, bandPullApart, bandCurl, cableCurl, cablePushdown
     case machineChestPress, latPulldown, seatedRow, legExtension, legCurl, legPress
 
+    case crunch, bicycleCrunch, deadBug, lyingLegRaise, vUp, russianTwist
+    case plankShoulderTap, sidePlankDip, mountainClimber, hangingKneeRaise, bandPallofPress
+    case dumbbellBenchPress, floorFly, closeGripBenchPress, skullCrusher, arnoldPress, frontRaise, uprightRow
+    case chinUp, singleArmRow, rearDeltRow, superman, concentrationCurl, reverseCurl, crossBodyCurl
+    case frontSquat, barbellRDL, barbellHipThrust, bulgarianSplitSquat, dumbbellLunge, dumbbellSingleLegRDL, seatedCalfRaise
+    case kettlebellSwing, kettlebellPress, kettlebellRow, bandChestPress, bandSquat
+    case facePull, cableLateralRaise, legPressCalfRaise
+
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -166,53 +174,109 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         case .legExtension: "Leg extension"
         case .legCurl: "Seated leg curl"
         case .legPress: "Seated leg press"
+        case .crunch: "Crunch"
+        case .bicycleCrunch: "Bicycle crunch"
+        case .deadBug: "Dead bug"
+        case .lyingLegRaise: "Lying leg raise"
+        case .vUp: "V-up"
+        case .russianTwist: "Russian twist"
+        case .plankShoulderTap: "Plank shoulder tap"
+        case .sidePlankDip: "Side plank hip dip"
+        case .mountainClimber: "Mountain climber"
+        case .hangingKneeRaise: "Hanging knee raise"
+        case .bandPallofPress: "Band Pallof press"
+        case .dumbbellBenchPress: "Dumbbell bench press"
+        case .floorFly: "Dumbbell floor fly"
+        case .closeGripBenchPress: "Close-grip bench press"
+        case .skullCrusher: "Dumbbell skull crusher"
+        case .arnoldPress: "Arnold press"
+        case .frontRaise: "Dumbbell front raise"
+        case .uprightRow: "Dumbbell upright row"
+        case .chinUp: "Chin-up"
+        case .singleArmRow: "Single-arm dumbbell row"
+        case .rearDeltRow: "Wide-elbow dumbbell row"
+        case .superman: "Superman"
+        case .concentrationCurl: "Concentration curl"
+        case .reverseCurl: "Dumbbell reverse curl"
+        case .crossBodyCurl: "Cross-body hammer curl"
+        case .frontSquat: "Front squat"
+        case .barbellRDL: "Barbell Romanian deadlift"
+        case .barbellHipThrust: "Barbell hip thrust"
+        case .bulgarianSplitSquat: "Bulgarian split squat"
+        case .dumbbellLunge: "Dumbbell reverse lunge"
+        case .dumbbellSingleLegRDL: "Dumbbell single-leg RDL"
+        case .seatedCalfRaise: "Seated dumbbell calf raise"
+        case .kettlebellSwing: "Kettlebell swing"
+        case .kettlebellPress: "Kettlebell overhead press"
+        case .kettlebellRow: "Kettlebell row"
+        case .bandChestPress: "Resistance band chest press"
+        case .bandSquat: "Resistance band squat"
+        case .facePull: "Cable face pull"
+        case .cableLateralRaise: "Cable lateral raise"
+        case .legPressCalfRaise: "Leg press calf raise"
         }
     }
 
     var muscle: Muscle {
         switch self {
-        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .chestDip, .machineChestPress: .chest
-        case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .plankUpDown, .scapularPushUp: .shoulders
-        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .tricepsDip, .cablePushdown: .triceps
+        case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .chestDip,
+             .machineChestPress, .dumbbellBenchPress, .floorFly, .bandChestPress: .chest
+        case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .plankUpDown, .scapularPushUp,
+             .plankShoulderTap, .sidePlankDip, .bandPallofPress, .arnoldPress, .frontRaise, .uprightRow,
+             .kettlebellPress, .cableLateralRaise: .shoulders
+        case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .tricepsDip,
+             .cablePushdown, .closeGripBenchPress, .skullCrusher: .triceps
         case .barbellRow, .pullUp, .dumbbellRow, .reverseFly, .pronePull, .reverseSnowAngel, .proneT,
-             .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY, .latPulldown, .seatedRow, .bandPullApart: .back
-        case .curl, .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl: .biceps
-        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge, .kettlebellSquat, .legPress, .legExtension: .quads
-        case .deadlift, .dumbbellHinge, .hamstringWalkout, .singleLegHinge, .kettlebellDeadlift, .legCurl: .hamstrings
-        case .gluteBridge, .dumbbellBridge, .donkeyKick: .glutes
-        case .calfRaise, .weightedCalfRaise: .calves
+             .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY, .latPulldown, .seatedRow,
+             .bandPullApart, .crunch, .deadBug, .russianTwist, .hangingKneeRaise, .singleArmRow,
+             .rearDeltRow, .superman, .kettlebellRow, .facePull: .back
+        case .curl, .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl,
+             .chinUp, .concentrationCurl, .reverseCurl, .crossBodyCurl: .biceps
+        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge, .kettlebellSquat, .legPress,
+             .legExtension, .bicycleCrunch, .lyingLegRaise, .vUp, .mountainClimber,
+             .frontSquat, .bulgarianSplitSquat, .dumbbellLunge, .bandSquat: .quads
+        case .deadlift, .dumbbellHinge, .hamstringWalkout, .singleLegHinge, .kettlebellDeadlift, .legCurl,
+             .barbellRDL, .dumbbellSingleLegRDL: .hamstrings
+        case .gluteBridge, .dumbbellBridge, .donkeyKick, .barbellHipThrust, .kettlebellSwing: .glutes
+        case .calfRaise, .weightedCalfRaise, .seatedCalfRaise, .legPressCalfRaise: .calves
         }
     }
 
     var gear: Set<Equipment> {
         switch self {
-        case .benchPress: [.barbell, .bench, .rack]
-        case .backSquat, .overheadPress: [.barbell, .rack]
-        case .deadlift, .barbellRow: [.barbell]
-        case .pullUp: [.pullUpBar]
+        case .benchPress, .closeGripBenchPress: [.barbell, .bench, .rack]
+        case .backSquat, .overheadPress, .frontSquat: [.barbell, .rack]
+        case .barbellHipThrust: [.barbell, .bench]
+        case .deadlift, .barbellRow, .barbellRDL: [.barbell]
+        case .pullUp, .chinUp, .hangingKneeRaise: [.pullUpBar]
         case .chestDip, .tricepsDip: [.dipBar]
-        case .kettlebellSquat, .kettlebellDeadlift: [.kettlebell]
-        case .bandCurl, .bandPullApart: [.resistanceBand]
-        case .cableCurl: [.lowCable]
-        case .cablePushdown: [.highCable]
+        case .kettlebellSquat, .kettlebellDeadlift, .kettlebellSwing, .kettlebellPress, .kettlebellRow: [.kettlebell]
+        case .bandCurl, .bandPullApart, .bandPallofPress, .bandChestPress, .bandSquat: [.resistanceBand]
+        case .cableCurl, .cableLateralRaise: [.lowCable]
+        case .cablePushdown, .facePull: [.highCable]
         case .machineChestPress: [.chestPressMachine]
         case .latPulldown: [.latPulldownMachine]
         case .seatedRow: [.rowMachine]
-        case .legPress: [.legPressMachine]
+        case .legPress, .legPressCalfRaise: [.legPressMachine]
         case .legCurl: [.legCurlMachine]
         case .legExtension: [.legExtensionMachine]
-        case .chestFly, .pullover: [.dumbbells, .bench]
+        case .chestFly, .pullover, .dumbbellBenchPress, .skullCrusher, .concentrationCurl,
+             .bulgarianSplitSquat, .seatedCalfRaise: [.dumbbells, .bench]
         case .floorPress, .shoulderPress, .lateralRaise, .tricepsExtension, .tricepsKickback,
              .dumbbellRow, .reverseFly, .curl, .hammerCurl, .shrug, .gobletSquat,
-             .dumbbellHinge, .dumbbellBridge, .weightedCalfRaise: [.dumbbells]
+             .dumbbellHinge, .dumbbellBridge, .weightedCalfRaise,
+             .floorFly, .arnoldPress, .frontRaise, .uprightRow, .singleArmRow, .rearDeltRow,
+             .reverseCurl, .crossBodyCurl, .dumbbellLunge, .dumbbellSingleLegRDL: [.dumbbells]
         default: []
         }
     }
 
-    /// Bodyweight high-rep core finisher woven into the end of each workout.
+    /// Non-weighted high-rep core finisher woven into the end of each workout.
     var isCore: Bool {
         switch self {
-        case .plankUpDown, .birdDog, .swimmer: true
+        case .plankUpDown, .birdDog, .swimmer,
+             .crunch, .bicycleCrunch, .deadBug, .lyingLegRaise, .vUp, .russianTwist,
+             .plankShoulderTap, .sidePlankDip, .mountainClimber, .hangingKneeRaise, .bandPallofPress: true
         default: false
         }
     }
@@ -234,23 +298,29 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     /// another movement when there's room for only a handful of exercises.
     var movement: Exercise {
         switch self {
-        case .floorPress, .pushUp, .kneePushUp, .wallPushUp, .machineChestPress: .benchPress
-        case .shoulderPress, .pikePushUp: .overheadPress
-        case .dumbbellRow, .floorRow, .seatedRow: .barbellRow
-        case .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl: .curl
-        case .gobletSquat, .squat, .kettlebellSquat, .legPress: .backSquat
-        case .dumbbellHinge, .singleLegHinge, .kettlebellDeadlift: .deadlift
-        case .bandPullApart: .reverseFly
-        case .latPulldown: .pullUp
-        case .cablePushdown: .tricepsExtension
+        case .floorPress, .pushUp, .kneePushUp, .wallPushUp, .machineChestPress,
+             .dumbbellBenchPress, .bandChestPress: .benchPress
+        case .floorFly: .chestFly
+        case .shoulderPress, .pikePushUp, .arnoldPress, .kettlebellPress: .overheadPress
+        case .cableLateralRaise: .lateralRaise
+        case .dumbbellRow, .floorRow, .seatedRow, .singleArmRow, .kettlebellRow: .barbellRow
+        case .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl,
+             .concentrationCurl, .reverseCurl, .crossBodyCurl: .curl
+        case .gobletSquat, .squat, .kettlebellSquat, .legPress, .frontSquat, .bandSquat: .backSquat
+        case .bulgarianSplitSquat, .dumbbellLunge: .lunge
+        case .dumbbellHinge, .singleLegHinge, .kettlebellDeadlift,
+             .barbellRDL, .dumbbellSingleLegRDL, .kettlebellSwing: .deadlift
+        case .bandPullApart, .rearDeltRow, .facePull: .reverseFly
+        case .latPulldown, .chinUp: .pullUp
+        case .cablePushdown, .skullCrusher: .tricepsExtension
         case .tricepsDip: .chestDip
-        case .dumbbellBridge: .gluteBridge
-        case .weightedCalfRaise: .calfRaise
+        case .dumbbellBridge, .barbellHipThrust: .gluteBridge
+        case .weightedCalfRaise, .seatedCalfRaise, .legPressCalfRaise: .calfRaise
         default: self
         }
     }
     var perHand: Bool {
-        gear.contains(.dumbbells) && ![.gobletSquat, .tricepsExtension, .pullover, .dumbbellBridge].contains(self)
+        gear.contains(.dumbbells) && ![.gobletSquat, .tricepsExtension, .pullover, .dumbbellBridge, .singleArmRow, .concentrationCurl, .dumbbellSingleLegRDL].contains(self)
     }
 
     var equipmentLabel: String {
@@ -292,6 +362,49 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         if gear.contains(.dipBar) {
             fields += [title + "s", "Dip bars", "Parallel bars", "Weighted dips"]
             if self == .tricepsDip { fields.append("Tricep dips") }
+        }
+        switch self {
+        case .crunch: fields += ["Crunches", "Sit-up"]
+        case .bicycleCrunch: fields += ["Crunches", "Obliques"]
+        case .deadBug: fields += ["Anti-extension"]
+        case .lyingLegRaise: fields += ["Leg raises", "Lower abs"]
+        case .vUp: fields += ["V-ups", "Jackknife"]
+        case .russianTwist: fields += ["Obliques", "Rotation"]
+        case .plankShoulderTap: fields += ["Plank", "Anti-rotation"]
+        case .sidePlankDip: fields += ["Side plank", "Plank", "Obliques"]
+        case .mountainClimber: fields += ["Mountain climbers", "Plank"]
+        case .hangingKneeRaise: fields += ["Hanging leg raise", "Knee raises", "Lower abs"]
+        case .bandPallofPress: fields += ["Pallof", "Anti-rotation", "Obliques"]
+        case .dumbbellBenchPress: fields += ["DB bench"]
+        case .floorFly: fields += ["Chest fly"]
+        case .closeGripBenchPress: fields += ["CGBP", "Tricep bench"]
+        case .skullCrusher: fields += ["Lying triceps extension", "Skull crushers"]
+        case .arnoldPress: fields += ["Shoulder press", "Dumbbell press"]
+        case .frontRaise: fields += ["Anterior delt"]
+        case .uprightRow: fields += ["Traps", "Delts"]
+        case .chinUp: fields += ["Chin-ups", "Underhand pull-up"]
+        case .singleArmRow: fields += ["One-arm row", "Unilateral row"]
+        case .rearDeltRow: fields += ["Rear delt row", "Upper back row"]
+        case .superman: fields += ["Back extension", "Lower back"]
+        case .concentrationCurl: fields += ["Seated curl", "Bicep curl"]
+        case .reverseCurl: fields += ["Forearms", "Overhand curl"]
+        case .crossBodyCurl: fields += ["Pinwheel curl", "Brachialis"]
+        case .frontSquat: fields += ["Barbell front squat"]
+        case .barbellRDL: fields += ["RDL", "Barbell RDL", "Hinge"]
+        case .barbellHipThrust: fields += ["Hip thrusts", "Glute bridge"]
+        case .bulgarianSplitSquat: fields += ["Split squat", "Rear foot elevated", "RFESS"]
+        case .dumbbellLunge: fields += ["Lunges", "Walking lunge"]
+        case .dumbbellSingleLegRDL: fields += ["Single-leg Romanian deadlift", "Single-leg hinge"]
+        case .seatedCalfRaise: fields += ["Soleus", "Calf raises"]
+        case .kettlebellSwing: fields += ["KB swing", "Russian swing", "Hinge"]
+        case .kettlebellPress: fields += ["KB press", "Shoulder press"]
+        case .kettlebellRow: fields += ["KB row", "One-arm row"]
+        case .bandChestPress: fields += ["Band press"]
+        case .bandSquat: fields += ["Banded squat"]
+        case .facePull: fields += ["Face pulls", "Rear delt", "Rear delts"]
+        case .cableLateralRaise: fields += ["Side raise", "Side delt"]
+        case .legPressCalfRaise: fields += ["Machine calf raise", "Calf press"]
+        default: break
         }
         return fields.contains { normalized($0).contains(term) }
             || gear.contains { normalized($0.label).hasSuffix(term) }

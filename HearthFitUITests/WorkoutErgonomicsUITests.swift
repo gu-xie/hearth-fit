@@ -131,7 +131,13 @@ final class WorkoutErgonomicsUITests: XCTestCase {
         let count = rows.count
         XCTAssertGreaterThanOrEqual(count, 3)
         let lastRow = rows.element(boundBy: count - 1)
-        let coreIDs: Set<String> = ["exercise.plankUpDown", "exercise.birdDog", "exercise.swimmer"]
+        let coreIDs: Set<String> = [
+            "exercise.plankUpDown", "exercise.birdDog", "exercise.swimmer",
+            "exercise.crunch", "exercise.bicycleCrunch", "exercise.deadBug",
+            "exercise.lyingLegRaise", "exercise.vUp", "exercise.russianTwist",
+            "exercise.plankShoulderTap", "exercise.sidePlankDip", "exercise.mountainClimber",
+            "exercise.hangingKneeRaise", "exercise.bandPallofPress"
+        ]
         XCTAssertTrue(coreIDs.contains(lastRow.identifier), "Expected core finisher last, got \(lastRow.identifier)")
         XCTAssertTrue(lastRow.label.contains("Core · 3 × 20"), "Unexpected core label: \(lastRow.label)")
 

@@ -110,6 +110,56 @@ extension Exercise {
         case .plankUpDown: "Plank Up-Down"
         case .birdDog: "Bird Dog"
         case .swimmer: "Prone Swimmer"
+
+        // Expanded Core
+        case .crunch: "Crunch"
+        case .bicycleCrunch: "Bicycle Crunch"
+        case .deadBug: "Dead Bug"
+        case .lyingLegRaise: "Lying Leg Raise"
+        case .vUp: "V-Up"
+        case .russianTwist: "Russian Twist"
+        case .plankShoulderTap: "Plank Shoulder Tap"
+        case .sidePlankDip: "Side Plank Hip Dip"
+        case .mountainClimber: "Mountain Climber"
+        case .hangingKneeRaise: "Hanging Knee Raise"
+        case .bandPallofPress: "Resistance Band Pallof Press"
+
+        // Expanded Push
+        case .dumbbellBenchPress: "Dumbbell Bench Press"
+        case .floorFly: "Dumbbell Floor Fly"
+        case .closeGripBenchPress: "Close-Grip Barbell Bench Press"
+        case .skullCrusher: "Dumbbell Skull Crusher"
+        case .arnoldPress: "Arnold Press"
+        case .frontRaise: "Dumbbell Front Raise"
+        case .uprightRow: "Dumbbell Upright Row"
+
+        // Expanded Pull
+        case .chinUp: "Chin-Up"
+        case .singleArmRow: "Single-Arm Dumbbell Row"
+        case .rearDeltRow: "Wide-Elbow Dumbbell Row"
+        case .superman: "Superman"
+        case .concentrationCurl: "Dumbbell Concentration Curl"
+        case .reverseCurl: "Dumbbell Reverse Curl"
+        case .crossBodyCurl: "Cross-Body Hammer Curl"
+
+        // Expanded Legs
+        case .frontSquat: "Barbell Front Squat"
+        case .barbellRDL: "Barbell Romanian Deadlift"
+        case .barbellHipThrust: "Barbell Hip Thrust"
+        case .bulgarianSplitSquat: "Bulgarian Split Squat"
+        case .dumbbellLunge: "Dumbbell Reverse Lunge"
+        case .dumbbellSingleLegRDL: "Dumbbell Single-Leg Romanian Deadlift"
+        case .seatedCalfRaise: "Seated Dumbbell Calf Raise"
+
+        // Expanded Stations
+        case .kettlebellSwing: "Kettlebell Swing"
+        case .kettlebellPress: "Kettlebell Overhead Press"
+        case .kettlebellRow: "Single-Arm Kettlebell Row"
+        case .bandChestPress: "Resistance Band Chest Press"
+        case .bandSquat: "Resistance Band Squat"
+        case .facePull: "Cable Face Pull"
+        case .cableLateralRaise: "Cable Lateral Raise"
+        case .legPressCalfRaise: "Leg Press Calf Raise"
         }
     }
 }

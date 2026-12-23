@@ -38,14 +38,20 @@ enum ExerciseTier: String, Codable, CaseIterable, Identifiable {
 extension Exercise {
     var tier: ExerciseTier {
         switch self {
-        case .benchPress, .overheadPress, .barbellRow, .backSquat, .deadlift:
+        case .benchPress, .overheadPress, .barbellRow, .backSquat, .deadlift,
+             .closeGripBenchPress, .frontSquat, .barbellRDL, .barbellHipThrust:
             .heavyCompound
         case .floorPress, .shoulderPress, .pushUp, .pikePushUp, .closeGripPushUp,
              .plankUpDown, .kneePushUp, .wallPushUp, .chestDip, .tricepsDip, .machineChestPress,
              .dumbbellRow, .pullUp, .floorRow, .latPulldown, .seatedRow,
              .gobletSquat, .dumbbellHinge, .dumbbellBridge, .squat, .lunge,
              .gluteBridge, .lateralLunge, .singleLegHinge, .kettlebellSquat,
-             .kettlebellDeadlift, .legPress:
+             .kettlebellDeadlift, .legPress,
+             .vUp, .plankShoulderTap, .mountainClimber, .hangingKneeRaise,
+             .dumbbellBenchPress, .arnoldPress, .uprightRow,
+             .chinUp, .singleArmRow, .rearDeltRow,
+             .bulgarianSplitSquat, .dumbbellLunge, .dumbbellSingleLegRDL,
+             .kettlebellSwing, .kettlebellPress, .kettlebellRow, .bandChestPress, .bandSquat:
             .secondaryCompound
         case .tricepsExtension, .lateralRaise, .chestFly, .tricepsKickback,
              .scapularPushUp, .wallTricepsExtension, .cablePushdown,
@@ -53,7 +59,12 @@ extension Exercise {
              .reverseSnowAngel, .proneT, .selfResistedCurl, .swimmer, .birdDog,
              .proneY, .bandPullApart, .bandCurl, .cableCurl,
              .weightedCalfRaise, .calfRaise, .hamstringWalkout, .donkeyKick,
-             .legExtension, .legCurl:
+             .legExtension, .legCurl,
+             .crunch, .bicycleCrunch, .deadBug, .lyingLegRaise, .russianTwist,
+             .sidePlankDip, .bandPallofPress,
+             .floorFly, .skullCrusher, .frontRaise,
+             .superman, .concentrationCurl, .reverseCurl, .crossBodyCurl,
+             .seatedCalfRaise, .facePull, .cableLateralRaise, .legPressCalfRaise:
             .isolation
         }
     }

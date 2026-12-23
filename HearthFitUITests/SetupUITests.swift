@@ -88,7 +88,7 @@ final class SetupUITests: XCTestCase {
         next.tap()
         app.buttons["setup.Full gym"].tap()
         photo("Gym")
-        XCTAssertTrue(app.staticTexts["setup.available"].label.contains("60"))
+        XCTAssertTrue(app.staticTexts["setup.available"].label.contains("100"))
         next.tap()
         for (lift, weight, reps) in [("benchPress", "165", "5"), ("backSquat", "205", "6"), ("deadlift", "255", "4")] {
             enter(weight, in: app.textFields["setup.weight.\(lift)"], app: app)

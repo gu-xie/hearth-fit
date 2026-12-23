@@ -396,7 +396,18 @@ struct PreferencesView: View {
             }
             Button { selected = lift } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(lift.title).font(.subheadline.weight(.medium))
+                    HStack(spacing: 6) {
+                        Text(lift.title).font(.subheadline.weight(.medium))
+                        if lift.isCore {
+                            let tint = Brand.color(for: lift.muscle.group)
+                            Text("Core")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.14), in: Plate(cut: 3))
+                        }
+                    }
                     if let note = store.log.preferenceNotes?[lift] {
                         Text(note).font(.footnote).foregroundStyle(.secondary)
                     }

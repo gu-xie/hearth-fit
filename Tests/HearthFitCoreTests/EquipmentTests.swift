@@ -5,12 +5,12 @@ import Testing
 @Test func individualStationsAndToolsUnlockExactlyTheirExercises() throws {
     let mappings: [(Equipment, Set<Exercise>)] = [
         (.dipBar, [.chestDip, .tricepsDip]),
-        (.kettlebell, [.kettlebellSquat, .kettlebellDeadlift]),
-        (.resistanceBand, [.bandPullApart, .bandCurl]),
-        (.lowCable, [.cableCurl]), (.highCable, [.cablePushdown]),
+        (.kettlebell, [.kettlebellSquat, .kettlebellDeadlift, .kettlebellSwing, .kettlebellPress, .kettlebellRow]),
+        (.resistanceBand, [.bandPullApart, .bandCurl, .bandPallofPress, .bandChestPress, .bandSquat]),
+        (.lowCable, [.cableCurl, .cableLateralRaise]), (.highCable, [.cablePushdown, .facePull]),
         (.rowMachine, [.seatedRow]), (.latPulldownMachine, [.latPulldown]),
         (.chestPressMachine, [.machineChestPress]), (.legCurlMachine, [.legCurl]),
-        (.legExtensionMachine, [.legExtension]), (.legPressMachine, [.legPress])
+        (.legExtensionMachine, [.legExtension]), (.legPressMachine, [.legPress, .legPressCalfRaise])
     ]
     let baseline = Set(Exercise.allCases.filter { $0.gear.isEmpty })
     for (item, moves) in mappings {
@@ -71,8 +71,9 @@ import Testing
     let draft: [Exercise] = [.benchPress, .barbellRow]
     #expect(planner.replacements(for: .benchPress, in: draft).contains(.chestDip))
     #expect(planner.replacements(for: .barbellRow, in: draft).contains(.pullUp))
-    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft) == .pushUp)
-    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft + [.pushUp]) == .kneePushUp)
+    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft) == .bandChestPress)
+    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft + [.bandChestPress]) == .pushUp)
+    #expect(planner.weightReviewReplacement(for: .benchPress, in: draft + [.bandChestPress, .pushUp]) == .kneePushUp)
     #expect(planner.weightReviewReplacement(for: .curl, in: [.curl]) == .bandCurl)
     let excluded = Dictionary(uniqueKeysWithValues: Exercise.allCases.filter {
         $0.gear.isEmpty || $0.gear == [.resistanceBand]
@@ -177,7 +178,7 @@ import Testing
 
 @Test func catalogCountsUnitRestoreAndEquipmentSummariesMatchShippedInventory() throws {
     #expect(Equipment.allCases.count == 16)
-    #expect(Exercise.allCases.count == 60)
+    #expect(Exercise.allCases.count == 100)
     for exercise in Exercise.allCases {
         let weighted = exercise.gear.contains(where: \.isWeighted)
         #expect((exercise.trialWeight(in: .lb) != nil) == weighted)

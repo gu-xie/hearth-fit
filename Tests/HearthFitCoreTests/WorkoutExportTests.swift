@@ -50,7 +50,7 @@ private func buildCompletedSession(
 }
 
 @Test func allExercisesHaveNonEmptyBevelCanonicalNames() {
-    #expect(Exercise.allCases.count == 60)
+    #expect(Exercise.allCases.count == 100)
     for exercise in Exercise.allCases {
         let name = exercise.bevelCanonicalName.trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(!name.isEmpty, "Missing Bevel canonical name for \(exercise.rawValue)")
@@ -66,6 +66,14 @@ private func buildCompletedSession(
     #expect(Exercise.cablePushdown.bevelCanonicalName == "Cable Triceps Pushdown")
     #expect(Exercise.bandPullApart.bevelCanonicalName == "Resistance Band Pull-Apart")
     #expect(Exercise.plankUpDown.bevelCanonicalName == "Plank Up-Down")
+    #expect(Exercise.closeGripBenchPress.bevelCanonicalName == "Close-Grip Barbell Bench Press")
+    #expect(Exercise.frontSquat.bevelCanonicalName == "Barbell Front Squat")
+    #expect(Exercise.barbellRDL.bevelCanonicalName == "Barbell Romanian Deadlift")
+    #expect(Exercise.barbellHipThrust.bevelCanonicalName == "Barbell Hip Thrust")
+    #expect(Exercise.bandPallofPress.bevelCanonicalName == "Resistance Band Pallof Press")
+    #expect(Exercise.hangingKneeRaise.bevelCanonicalName == "Hanging Knee Raise")
+    #expect(Exercise.facePull.bevelCanonicalName == "Cable Face Pull")
+    #expect(Exercise.kettlebellRow.bevelCanonicalName == "Single-Arm Kettlebell Row")
 }
 
 @Test func sessionExportFormatsWarmupsRPEPerHandSupersetsWeightedBWCoreAndVolume() throws {

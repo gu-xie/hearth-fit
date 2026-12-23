@@ -143,7 +143,9 @@ struct AddExerciseSheet: View {
                             .background(tint.opacity(0.14), in: Plate(cut: 3))
                     }
                 }
-                Text("\(lift.muscle.rawValue) · \(lift.equipmentLabel) · \(lift.tier.rawValue)")
+                Text(lift.isCore
+                    ? "\(lift.equipmentLabel) · \(lift.tier.rawValue)"
+                    : "\(lift.muscle.rawValue) · \(lift.equipmentLabel) · \(lift.tier.rawValue)")
                     .font(.caption)
                     .foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)

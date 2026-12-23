@@ -170,10 +170,13 @@ private func makeFullGym(unit: WeightUnit = .lb) -> Gym {
         #expect(moves.filter(\.isCore).count == 1, "Split \(split.rawValue) should include exactly 1 core finisher")
     }
 
-    // Check prescriptions across all goals, light day, and double progression.
-    for core in [Exercise.plankUpDown, .birdDog, .swimmer] {
+    // Check prescriptions across all goals, light day, and double progression for every core finisher.
+    let allCore = Exercise.allCases.filter(\.isCore)
+    #expect(allCore.count == 14)
+    for core in allCore {
         #expect(core.isCore)
-        #expect(core.allowsAddedWeight)
+        #expect(!core.gear.contains { $0.isWeighted })
+        #expect(core.allowsAddedWeight == (core.gear.isEmpty || core.gear == [.pullUpBar] || core.gear == [.dipBar]))
         #expect(!core.offersAddedWeight)
         #expect(log.suggestion(for: core, in: gym) == nil)
         #expect(LoadingSchemeBuilder.repRange(for: core) == 15...25)
@@ -224,11 +227,13 @@ private func makeFullGym(unit: WeightUnit = .lb) -> Gym {
 
 @Test func coreRotationExclusionReplacementsAndSearchWorkCleanly() throws {
     let gym = makeFullGym(unit: .lb)
+    let allCore = Exercise.allCases.filter(\.isCore)
+    #expect(allCore.count == 14)
 
-    // recentCounts rotates across all three core movements.
+    // recentCounts rotates across all 14 core movements.
     var recent: [Exercise: Int] = [:]
     var picked: Set<Exercise> = []
-    for _ in 0..<3 {
+    for _ in 0..<allCore.count {
         let planner = Planner(
             gym: gym, split: .push, minutes: 30,
             preferences: [:], recovery: [:], recentCounts: recent
@@ -238,12 +243,10 @@ private func makeFullGym(unit: WeightUnit = .lb) -> Gym {
         picked.insert(last)
         recent[last, default: 0] += 1
     }
-    #expect(picked == Set([.plankUpDown, .birdDog, .swimmer]))
+    #expect(picked == Set(allCore))
 
     // Excluding all core exercises omits core cleanly without error.
-    let noCorePrefs: [Exercise: Preference] = [
-        .plankUpDown: .excluded, .birdDog: .excluded, .swimmer: .excluded
-    ]
+    let noCorePrefs = Dictionary(uniqueKeysWithValues: allCore.map { ($0, Preference.excluded) })
     let noCorePlanner = Planner(gym: gym, split: .push, minutes: 30, preferences: noCorePrefs, recovery: [:])
     let noCoreMoves = noCorePlanner.exercises()
     #expect(!noCoreMoves.isEmpty && noCoreMoves.allSatisfy { !$0.isCore })
@@ -254,14 +257,53 @@ private func makeFullGym(unit: WeightUnit = .lb) -> Gym {
     let coreLift = try #require(draft.last)
     #expect(coreLift.isCore)
     let swaps = normalPlanner.replacements(for: coreLift, in: draft)
-    #expect(swaps.count == 2 && swaps.allSatisfy { $0.isCore && $0 != coreLift })
+    #expect(swaps.count == allCore.count - 1 && swaps.allSatisfy { $0.isCore && $0 != coreLift })
 
     // Library search matches "core" and "abs" for all core exercises.
-    for core in [Exercise.plankUpDown, .birdDog, .swimmer] {
+    for core in allCore {
         #expect(core.matchesLibrarySearch("core"))
         #expect(core.matchesLibrarySearch("abs"))
     }
     #expect(!Exercise.benchPress.matchesLibrarySearch("core"))
+}
+
+@Test func routineAdapterKeepsCoreSubstitutionsAndAlternativesIsolatedFromNonCoreLifts() throws {
+    let bw = Gym(name: "Bodyweight", equipment: [], unit: .lb)
+    let log = TrainingLog()
+
+    // Saved routine using pull-up bar core, resistance band core, and a non-core weighted press.
+    let routine = SavedRoutine(
+        name: "Equipment Core Mix",
+        split: .full,
+        minutes: 30,
+        unit: .lb,
+        lifts: [
+            SavedRoutineLift(exercise: .benchPress, sets: Array(repeating: SetTarget(load: 135, reps: 5), count: 3)),
+            SavedRoutineLift(exercise: .hangingKneeRaise, sets: Array(repeating: SetTarget(load: 0, reps: 20), count: 3)),
+            SavedRoutineLift(exercise: .bandPallofPress, sets: Array(repeating: SetTarget(load: 0, reps: 20), count: 3))
+        ]
+    )
+    #expect(routine.isValid)
+
+    let adapted = RoutineAdapter.adapt(routine, to: bw, log: log, mode: .adapt)
+    #expect(adapted.lifts.count == 3)
+
+    // Non-core press swaps to a non-core push lift, and its alternatives stay strictly non-core.
+    let pressSwap = try #require(adapted.lifts[0].exercise)
+    #expect(!pressSwap.isCore && pressSwap.muscle.group == .push)
+    #expect(!adapted.lifts[0].alternatives.isEmpty)
+    #expect(adapted.lifts[0].alternatives.allSatisfy { !$0.isCore && $0.muscle.group == .push })
+
+    // Both equipment-assisted core lifts swap strictly to bodyweight core lifts with core-only alternatives.
+    for idx in [1, 2] {
+        let replacement = try #require(adapted.lifts[idx].exercise)
+        #expect(replacement.isCore, "Expected core replacement for \(routine.lifts[idx].exercise.rawValue), got \(replacement.rawValue)")
+        #expect(bw.supports(replacement))
+        #expect(adapted.lifts[idx].sets.allSatisfy { $0.load == 0 })
+        #expect(!adapted.lifts[idx].alternatives.isEmpty)
+        #expect(adapted.lifts[idx].alternatives.allSatisfy { $0.isCore })
+    }
+    #expect(adapted.lifts[1].exercise != adapted.lifts[2].exercise)
 }
 
 @Test func legacyV1LogWithAddedWeightOnCoreExercisesRemainsValidAndDecodable() throws {

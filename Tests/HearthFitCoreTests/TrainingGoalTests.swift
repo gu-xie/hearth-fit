@@ -32,9 +32,9 @@ import Testing
     #expect(LoadingSchemeBuilder.straightReps(for: .floorPress, goal: .hypertrophy) == 10)
     #expect(LoadingSchemeBuilder.straightReps(for: .curl, goal: .hypertrophy) == 12)
 
-    // All 60 combinations (5 heavy compounds x 3 goals x 4 schemes) retain canonical warm-ups at 135 lb.
+    // All 108 combinations (9 heavy compounds x 3 goals x 4 schemes) retain canonical warm-ups at 135 lb.
     let heavyExercises = Exercise.allCases.filter(\.heavy)
-    #expect(heavyExercises.count == 5)
+    #expect(heavyExercises.count == 9)
     var comboCount = 0
     for exercise in heavyExercises {
         for goal in TrainingGoal.allCases {
@@ -48,7 +48,7 @@ import Testing
             }
         }
     }
-    #expect(comboCount == 60)
+    #expect(comboCount == 108)
 
     // Explicit loadingSchemes overrides survive goal changes; active workouts and saved routines are untouched.
     let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

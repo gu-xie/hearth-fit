@@ -435,10 +435,13 @@ enum RoutineAdapter {
         var finalized: [AdaptedLift] = routine.lifts.indices.compactMap { index in
             guard let lift = resolved[index] else { return nil }
             let occupied = used.subtracting([lift.exercise].compactMap { $0 })
+            let original = lift.original.exercise
             let candidates = Exercise.allCases
                 .filter { candidate in
                     candidate != lift.exercise
-                        && candidate.muscle.group == lift.original.exercise.muscle.group
+                        && (original.isCore
+                            ? candidate.isCore
+                            : (!candidate.isCore && candidate.muscle.group == original.muscle.group))
                         && isEligible(candidate)
                         && !occupied.contains(candidate)
                 }
@@ -954,7 +957,9 @@ enum RoutineAdapter {
         Exercise.allCases
             .filter { candidate in
                 candidate != exercise
-                    && candidate.muscle.group == exercise.muscle.group
+                    && (exercise.isCore
+                        ? candidate.isCore
+                        : (!candidate.isCore && candidate.muscle.group == exercise.muscle.group))
                     && gym.supports(candidate)
                     && log.preferences[candidate] != .excluded
                     && !(split == .light && candidate.heavy)

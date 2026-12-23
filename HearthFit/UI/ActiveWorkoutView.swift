@@ -177,7 +177,7 @@ struct ActiveWorkoutView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
                         .accessibilityAddTraits(.isHeader)
-                    Text(lift.exercise.isCore ? "Bodyweight · Core" : lift.exercise.equipmentLabel + " · " + lift.exercise.muscle.rawValue)
+                    Text(lift.exercise.equipmentLabel + " · " + (lift.exercise.isCore ? "Core" : lift.exercise.muscle.rawValue))
                         .font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
                 }
                 Spacer(minLength: 0)
