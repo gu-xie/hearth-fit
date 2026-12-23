@@ -5,14 +5,17 @@ from math import asin, atan2, cos, pi, sin, sqrt
 from studio import V, X, Y, Z, ik, rad, rotate_pair, unit
 
 
-def movement(muscle, phases, cues, camera1, camera2):
-    return {
+def movement(muscle, phases, cues, camera1, camera2, radius=None):
+    spec = {
         "muscle": muscle,
         "angles": [camera1[0], camera2[0]],
         "phase": list(phases),
         "cues": list(cues),
         "shots": [camera1[1:], camera2[1:]],
     }
+    if radius is not None:
+        spec["radius"] = radius
+    return spec
 
 
 def shot(name, yaw, elevation, span, y, z):
@@ -136,6 +139,62 @@ MOVES = {
         shot("Side", -106, 9, 2.99, -0.04, 1.12),
         shot("Angled", 32, 11, 3.02, -0.02, 1.10),
     ),
+    "dumbbellBenchPress": movement(
+        "Chest",
+        ("Lower", "Press"),
+        ("Lower both dumbbells with elbows slightly tucked.", "Press straight up above your chest with feet planted."),
+        shot("Angled", 46, 20, 2.40, 0.02, 0.63),
+        shot("Overhead", 0, 66, 2.48, 0.10, 0.63),
+        radius=0.917,
+    ),
+    "floorFly": movement(
+        "Chest",
+        ("Open", "Close"),
+        ("Open your arms wide until your upper arms touch the floor.", "Squeeze the weights back together over your chest."),
+        shot("Angled", 54, 24, 2.25, 0.08, 0.32),
+        shot("Overhead", 0, 68, 2.52, 0.08, 0.30),
+        radius=0.917,
+    ),
+    "closeGripBenchPress": movement(
+        "Triceps",
+        ("Lower", "Press"),
+        ("Lower the bar to your lower chest with elbows tucked.", "Press straight up and lock out through your triceps."),
+        shot("Angled", 42, 18, 2.46, 0.02, 0.64),
+        shot("Side", -76, 16, 2.38, 0.02, 0.64),
+        radius=0.917,
+    ),
+    "skullCrusher": movement(
+        "Triceps",
+        ("Lower", "Extend"),
+        ("Keep your upper arms still as you bend at the elbows.", "Straighten your arms to press the weights back up."),
+        shot("Side", 76, 15, 2.30, -0.02, 0.68),
+        shot("Angled", -42, 22, 2.35, -0.02, 0.68),
+        radius=0.917,
+    ),
+    "arnoldPress": movement(
+        "Shoulders",
+        ("Press", "Lower"),
+        ("Open your elbows and rotate your palms as you press overhead.", "Lower and rotate your palms back in front of your chest."),
+        shot("Front", 16, 10, 3.18, 0.02, 1.16),
+        shot("Angled", -52, 11, 3.18, 0.02, 1.16),
+        radius=0.678,
+    ),
+    "frontRaise": movement(
+        "Shoulders",
+        ("Raise", "Lower"),
+        ("Lift both weights forward to shoulder height with soft elbows.", "Lower slowly without swinging your torso."),
+        shot("Side", 76, 10, 2.58, 0.18, 0.94),
+        shot("Angled", -36, 12, 2.58, 0.16, 0.94),
+        radius=0.58,
+    ),
+    "uprightRow": movement(
+        "Shoulders",
+        ("Pull", "Lower"),
+        ("Lead with your elbows and pull the weights to chest height.", "Lower smoothly while keeping the weights close."),
+        shot("Front", 14, 10, 2.52, 0.05, 0.92),
+        shot("Angled", -52, 12, 2.52, 0.05, 0.92),
+        radius=0.58,
+    ),
 }
 
 UPPER = 0.325
@@ -190,6 +249,28 @@ def _weights(st, lift, t):
             E = S + UPPER * unit(lift_axis + 0.097 * Y)
             G = E + FOREARM * unit(lift_axis + 0.341 * Y)
             axis = unit(Y - 0.24 * lift_axis)
+        elif lift == "arnoldPress":
+            # Front-racked supinated start swings open while rotating 180° into overhead lockout.
+            S = _shoulder(r, s, rise=0.026 * t)
+            open_u = 0.55 * t + 0.45 * (1 - (1 - t) ** 2)
+            phi = rad(10 + 60 * open_u)
+            elev = rad(-56 + 138 * t)
+            horiz = sin(phi) * s * X + cos(phi) * Y
+            E = S + UPPER * (cos(elev) * horiz + sin(elev) * Z)
+            G = E + FOREARM * unit((-0.10 - 0.05 * t) * s * X + (0.24 * (1 - t) - 0.02 * t) * Y + Z)
+            rot = rad(165 * open_u)
+            axis = -cos(rot) * X - s * sin(rot) * Y
+        elif lift == "frontRaise":
+            angle_u = rad(15 + 69 * t)
+            angle_f = angle_u + rad(14)
+            E = S + UPPER * unit(0.06 * s * X + sin(angle_u) * Y - cos(angle_u) * Z)
+            G = E + FOREARM * unit(-0.04 * s * X + sin(angle_f) * Y - cos(angle_f) * Z)
+            axis = X
+        elif lift == "uprightRow":
+            S = _shoulder(r, s, rise=0.025 * t)
+            G = V((0.195 - 0.005 * t) * s, 0.220 + 0.015 * t, 0.925 + 0.465 * t)
+            E = ik(S, G, UPPER, FOREARM, s * X + (0.40 * t - 0.25 * (1 - t)) * Z - 0.35 * (1 - t) * Y)
+            axis = unit(X - 0.20 * t * s * Z)
         else:
             # A fixed upper arm and a neutral grip rotating with the forearm.
             E = S + UPPER * unit(0.225 * s * X - Y + 0.166 * Z)
@@ -201,7 +282,7 @@ def _weights(st, lift, t):
 
 
 def _supine(st, lift, t):
-    if lift == "floorPress":
+    if lift in ("floorPress", "floorFly"):
         r = _pose(V(0, 0.096, 0.12), -Y, Z)
         for s in SIDES:
             h = r["hip"] + 0.1 * s * X
@@ -211,6 +292,8 @@ def _supine(st, lift, t):
     else:
         r = st.rig("bench", 0)
         r["arms"] = []
+    if lift == "closeGripBenchPress":
+        r["bar"] = V(0, -0.205 + 0.185 * t, 1.210 - 0.490 * t)
     for s in SIDES:
         S = _shoulder(r, s)
         if lift == "floorPress":
@@ -219,6 +302,27 @@ def _supine(st, lift, t):
             angle = rad(7 + t * 98.3)
             E = S + UPPER * (sin(angle) * outward + cos(angle) * Z)
             G = E + FOREARM * unit(Z - (0.221 - 0.147 * t) * outward)
+        elif lift == "floorFly":
+            outward = unit(s * X + 0.18 * Y)
+            a = rad(5 + 96 * t)
+            b = rad(-15 + 84 * t)
+            E = S + UPPER * (sin(a) * outward + cos(a) * Z)
+            G = E + FOREARM * (sin(b) * outward + cos(b) * Z)
+            axis = unit(Y - 0.18 * s * X)
+        elif lift == "dumbbellBenchPress":
+            G = V((0.215 + 0.210 * t) * s, -0.185 + 0.095 * t, 1.205 - 0.505 * t)
+            E = ik(S, G, UPPER, FOREARM, 0.85 * s * X + 0.65 * Y - Z)
+            axis = unit(X + 0.28 * s * Y)
+        elif lift == "closeGripBenchPress":
+            G = r["bar"] + 0.215 * s * X
+            E = ik(S, G, UPPER, FOREARM, 0.30 * s * X + 0.70 * Y - Z)
+            axis = X
+        elif lift == "skullCrusher":
+            # Fixed upper arm angled slightly back past vertical; strict elbow hinge beside temples.
+            E = S + UPPER * unit(0.14 * s * X - sin(rad(12)) * Y + cos(rad(12)) * Z)
+            theta = rad(18 + 106 * t)
+            G = E + FOREARM * unit(0.06 * s * X - sin(theta) * Y + cos(theta) * Z)
+            axis = cos(theta) * Y + sin(theta) * Z
         else:
             # A nearly constant elbow angle makes a wide arc over the bench.
             outward = unit(s * X + 0.208 * Y)
@@ -365,9 +469,9 @@ def _parallel_bars(st):
 
 
 def pose(st, lift, t):
-    if lift in ("floorPress", "chestFly"):
+    if lift in ("floorPress", "chestFly", "dumbbellBenchPress", "floorFly", "closeGripBenchPress", "skullCrusher"):
         r = _supine(st, lift, t)
-    elif lift in ("overheadPress", "tricepsExtension", "tricepsKickback", "lateralRaise"):
+    elif lift in ("overheadPress", "tricepsExtension", "tricepsKickback", "lateralRaise", "arnoldPress", "frontRaise", "uprightRow"):
         r = _weights(st, lift, t)
     elif lift in ("wallPushUp", "wallTricepsExtension"):
         r = _wall(lift, t)
@@ -381,15 +485,27 @@ def pose(st, lift, t):
 
 def equipment(st, r):
     lift = r["lift"]
-    if lift == "chestFly":
+    if lift in ("chestFly", "dumbbellBenchPress", "closeGripBenchPress", "skullCrusher"):
         st.bench()
-    if lift == "overheadPress":
+    if lift in ("overheadPress", "closeGripBenchPress"):
         st.barbell(r["bar"])
     elif lift == "tricepsExtension":
         st.dumbbell(r["single"], Z, 0.087)
-    elif lift in ("floorPress", "chestFly", "tricepsKickback", "lateralRaise"):
+    elif lift in (
+        "floorPress",
+        "chestFly",
+        "tricepsKickback",
+        "lateralRaise",
+        "dumbbellBenchPress",
+        "floorFly",
+        "skullCrusher",
+        "arnoldPress",
+        "frontRaise",
+        "uprightRow",
+    ):
+        radius = 0.084 if lift == "dumbbellBenchPress" else 0.081 if lift == "arnoldPress" else 0.078
         for s, S, E, G, axis in r["arms"]:
-            st.dumbbell(G, axis, 0.078, side=X if lift == "tricepsKickback" else None)
+            st.dumbbell(G, axis, radius, side=X if lift in ("tricepsKickback", "skullCrusher") else None)
     elif lift in ("chestDip", "tricepsDip"):
         _parallel_bars(st)
     elif lift in ("wallPushUp", "wallTricepsExtension"):
@@ -404,16 +520,24 @@ def points(r, view):
     lift = r["lift"]
     if lift == "overheadPress":
         return [r["bar"] + s * 1.058 * X for s in SIDES]
+    if lift == "closeGripBenchPress":
+        return [r["bar"] + s * 1.057 * X for s in SIDES]
     if lift == "tricepsExtension":
         return [r["single"] - 0.142 * Z]
-    if lift in ("chestFly", "lateralRaise"):
+    if lift in ("chestFly", "lateralRaise", "floorFly"):
         return [G + 0.15 * axis for s, S, E, G, axis in r["arms"]]
-    if lift == "floorPress":
+    if lift in ("floorPress", "dumbbellBenchPress", "arnoldPress", "uprightRow"):
         return [G + 0.15 * s * axis for s, S, E, G, axis in r["arms"]]
     side = 1 if MOVES[lift]["shots"][view][0] >= 0 else -1
     _s, S, E, G, axis = r["arms"][1 if side == 1 else 0]
     if lift == "tricepsKickback":
         return [G + (0.15 if not view else -0.15) * axis]
+    if lift == "skullCrusher":
+        if view == 1:
+            return [g + 0.15 * ax for _, _, _, g, ax in r["arms"]]
+        return [G + 0.15 * axis]
+    if lift == "frontRaise":
+        return [G + 0.15 * side * axis]
     if lift == "scapularPushUp":
         return [r["hip"] + 0.447 * r["w"] - 0.11 * r["f"] + side * 0.09 * X]
     if lift == "pikePushUp":
