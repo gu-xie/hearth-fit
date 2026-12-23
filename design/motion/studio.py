@@ -33,7 +33,7 @@ TINTS = {"push": "23A8F9", "pull": "965AFA", "legs": "FF882D"}
 @cache
 def extensions():
     registry = {}
-    for family in (*TINTS, "stations"):
+    for family in (*TINTS, "stations", "core"):
         module = import_module(family)
         for key in module.MOVES:
             if key in BASE_MUSCLES or key in registry:
@@ -469,6 +469,7 @@ def head(r):
     up = r["w"]
     f = r["hf"]
     w = r["hw"]
+    lat = r.get("hlat", r.get("lat", X))
     base = r.get("headBase", p + 0.619 * up + 0.025 * fw)
     # C7 to jaw. The face is a blank cast, with a small nose ridge and ears for orientation.
     a = p + 0.52 * up + 0.003 * fw
@@ -485,6 +486,7 @@ def head(r):
             (0.207, 0.049, 0.052),
         ],
         SKIN,
+        side=lat,
         front=f,
     )
 
@@ -516,6 +518,7 @@ def head(r):
             (0.235, 0.003, 0.004, -0.013),
         ],
         SKIN,
+        side=lat,
         n=64,
         sub=3,
         front=f,
@@ -523,11 +526,24 @@ def head(r):
         pow=0.94,
     )
     for s in (-1, 1):
-        oval(o + 0.076 * s * X - 0.016 * f + 0.102 * w, 0.013, 0.016, 0.031, SKIN, w=w, front=f, n=18, st=10)
+        oval(
+            o + 0.076 * s * lat - 0.016 * f + 0.102 * w,
+            0.013,
+            0.016,
+            0.031,
+            SKIN,
+            w=w,
+            side=lat,
+            front=f,
+            n=18,
+            st=10,
+        )
 
 
 def torso(r):
     p, f, w = r["hip"], r["f"], r["w"]
+    lat = r.get("lat", X)
+    seam_ref = f if "lat" in r else Y
     lift = r["lift"]
 
     # Contoured shirt with a slight hollow at the spine, two pecs and an oblique panel.
@@ -573,6 +589,7 @@ def torso(r):
             (0.602, 0.064, 0.054, 0.004),
         ],
         shirtColor,
+        side=lat,
         front=f,
         n=56,
         sub=3,
@@ -580,26 +597,34 @@ def torso(r):
         pow=0.94,
     )
     for s in (-1, 1):
-        path = shirt[3:31, 3 if s == 1 else 25] + s * 0.0007 * X + 0.0008 * f
-        pipe(path, 0.00155, SEAM, n=6, ref=Y)
-        path = shirt[6:28, -3 if s == 1 else 31] + s * 0.0007 * X - 0.0006 * f
-        pipe(path, 0.00135, SEAM, n=6, ref=Y)
+        path = shirt[3:31, 3 if s == 1 else 25] + s * 0.0007 * lat + 0.0008 * f
+        pipe(path, 0.00155, SEAM, n=6, ref=seam_ref)
+        path = shirt[6:28, -3 if s == 1 else 31] + s * 0.0007 * lat - 0.0006 * f
+        pipe(path, 0.00135, SEAM, n=6, ref=seam_ref)
     loft(
         p + 0.005 * f,
         w,
         [(0.584, 0.105, 0.078), (0.599, 0.088, 0.07), (0.604, 0.076, 0.065), (0.606, 0.064, 0.061)],
         CORE,
+        side=lat,
         front=f,
     )
     # Color insets along the trained muscle groups and an understated seam.
-    if muscle(lift) in ("Chest", "Back"):
+    if muscle(lift) in ("Chest", "Back", "Core"):
         from scipy.ndimage import map_coordinates
 
+        primary_muscle = muscle(lift)
         # Round, skin-following zones on the shirt, sampled from its actual contours.
         for side in (-1, 1):
-            if muscle(lift) == "Chest":
+            if primary_muscle == "Chest":
                 z0, rz = 26.5, 4.65
                 uc, ru = 8.3, 5.21
+                sign = 1
+            elif primary_muscle == "Core":
+                # Paired rectus abdominis + anterior oblique panels (z ≈ 0.085..0.35 m),
+                # cleanly between waistband and pecs with a crisp center linea alba gap.
+                z0, rz = 13.0, 7.2
+                uc, ru = 10.2, 3.5
                 sign = 1
             else:
                 z0, rz = 25.2, 8.4
@@ -608,9 +633,14 @@ def torso(r):
             a = np.linspace(-1.535, 1.535, 22)[:, None]
             b = np.linspace(-1, 1, 32)[None, :]
             h = np.sin(a)
-            width = (np.cos(a) ** 0.7) * (1 if sign == 1 else (0.7 + 0.35 * h))
-            cols = uc + ru * width * b + (0 if sign == 1 else 0.8 * h)
-            rows = z0 + rz * h + (-1.05 * b + 0.58 * b * b if sign == 1 else 2.4 * b)
+            if primary_muscle == "Core":
+                width = np.cos(a) ** 0.65
+                cols = uc + ru * width * b
+                rows = np.broadcast_to(z0 + rz * h, cols.shape)
+            else:
+                width = (np.cos(a) ** 0.7) * (1 if sign == 1 else (0.7 + 0.35 * h))
+                cols = uc + ru * width * b + (0 if sign == 1 else 0.8 * h)
+                rows = z0 + rz * h + (-1.05 * b + 0.58 * b * b if sign == 1 else 2.4 * b)
             if side < 0:
                 cols = 28 - cols
             if sign < 0:
@@ -619,7 +649,7 @@ def torso(r):
                 [map_coordinates(shirt[..., c], [rows, cols], order=3, mode="nearest") for c in range(3)],
                 axis=-1,
             )
-            panel += 0.0022 * side * X + 0.0026 * f * sign
+            panel += 0.0022 * side * lat + 0.0026 * f * sign
             mesh.rings(panel, ACTIVE, closed=False, cyclic=False, reverse=(side * sign < 0))
 
     # Shorts and waistband.
@@ -635,6 +665,7 @@ def torso(r):
         0.132,
         seat if muscle(lift) == "Glutes" else SHORT,
         w=w,
+        side=lat,
         n=44,
         front=f,
         expo=0.82,
@@ -644,6 +675,7 @@ def torso(r):
         w,
         [(0.014, 0.18, 0.129), (0.023, 0.178, 0.13), (0.057, 0.17, 0.124), (0.064, 0.163, 0.122)],
         TIGHT,
+        side=lat,
         front=f,
         pow=0.89,
     )
@@ -652,12 +684,13 @@ def torso(r):
         x = -0.105 + i * 0.011
         col = MARK if i != 1 else HOT
         rect(
-            p + x * X + 0.505 * w + (0.111 + i * 0.002) * f,
+            p + x * lat + 0.505 * w + (0.111 + i * 0.002) * f,
             w,
             0.007,
             0.002,
             0.021 - (i == 1) * -0.007,
             col,
+            side=lat,
             be=0.0007,
         )
 
@@ -974,15 +1007,16 @@ def arm(r, arm):
     if s < 0:
         side = -side
     fore = across(c, -b)
+    lat = r.get("lat", X)
     # Short raglan sleeve over the shoulder, fitted to the upper arm.
     oval(
-        S - 0.006 * X * s,
+        S - 0.006 * lat * s,
         0.084,
         0.09,
         0.091,
         ACTIVE if primary == "Shoulders" else TEE,
         w=r["w"],
-        side=X,
+        side=lat,
         front=r["f"],
         n=36,
         st=20,
@@ -1176,6 +1210,23 @@ def dumbbell(center, axis, radius=0.087, side=None):
         part(0.149, 0.152, radius * 0.285, ACTIVE, 0.001)
 
 
+def pull_up_bar(height=2.35):
+    # Freestanding steel uprights and a fixed overhead bar with grip bands.
+    for s in (-1, 1):
+        x = 0.708 * s
+        rect(V(x, 0.08, 0.041), Y, 0.078, 0.070, 1.06, IRON, be=0.008)
+        for y in (-0.422, 0.582):
+            rect(V(x, y, 0.041), Y, 0.095, 0.082, 0.082, GRIP, be=0.006)
+        rect(V(x, 0.155, height / 2 + 0.024), Z, 0.063, 0.071, height, FRAME)
+        rect(V(x, 0.155, 0.168), Z, 0.064, 0.072, 0.018, ACTIVE)
+        rect(V(x, 0.07, height), Y, 0.068, 0.072, 0.249, IRON)
+        band(V(x, 0, height), X, 0.025, 0.074, STEEL, side=Y)
+        band(V(s * 0.354, 0, height), X, 0.019, 0.288, GRIP, side=Y)
+        for d in (0.207, 0.501):
+            band(V(s * d, 0, height), X, 0.020, 0.012, ACTIVE, side=Y)
+    band(height * Z, X, 0.016, 1.42, CHROME, side=Y)
+
+
 def actor(lift, t):
     mesh.begin()
     r = rig(lift, t)
@@ -1290,13 +1341,15 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     ring = mat("Inlaid steel", "324860", 0.56, 0.22, glow=0.14, spec=0.14)
     mesh = Sculpture()
     mesh.begin()
-    radius = (
-        0.917
-        if lift in ("bench", "chestFly", "pullover", "floorPress")
-        else 0.678
-        if lift in ("press", "overheadPress", "pullUp")
-        else 0.58
-    )
+    radius = extensions()[lift].MOVES[lift].get("radius") if lift not in BASE_MUSCLES else None
+    if radius is None:
+        radius = (
+            0.917
+            if lift in ("bench", "chestFly", "pullover", "floorPress")
+            else 0.678
+            if lift in ("press", "overheadPress", "pullUp")
+            else 0.58
+        )
     for i in range(96):
         ang = i * 2 * pi / 96
         d = X * cos(ang) + Y * sin(ang)
