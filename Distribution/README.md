@@ -2,22 +2,46 @@
 
 The [App Store Connect record](https://appstoreconnect.apple.com/apps/6849721158/testflight/ios) is **Hearth Fit: Strength Training**. The iPhone label is **Hearth Fit**. Use the existing record for `app.hearthfit.ios` and choose **TestFlight Internal Only**.
 
-## Build while the Mac is locked
+## Default release route: Xcode Cloud via `asc-ci`
 
-[Xcode Cloud](https://developer.apple.com/documentation/xcode/getting-started-with-xcode-cloud) builds from Git on Apple’s servers. Once the source is pushed and the workflow starts, the Mac can be locked, asleep or off. Local changes stay on the Mac until pushed.
+**Always ship Hearth Fit TestFlight releases via [Xcode Cloud](https://developer.apple.com/documentation/xcode/getting-started-with-xcode-cloud) using `asc-ci` going forward.** Local Mac archiving and uploading are fallback-only (for when Xcode Cloud is unavailable).
 
-The configured **Internal TestFlight** workflow runs manually on the `main` branch of `gu-xie/hearth-fit`. It archives the shared **HearthFit** scheme for iOS using **TestFlight Internal Testing Only**. Its only distribution group is **Hearth Fit Pilot Group**. A push alone does not start a cloud build.
+Xcode Cloud builds from Git on Apple’s servers. Once verified changes are pushed to `origin/main` and the workflow starts, the Mac can be locked, asleep, or off. Local uncommitted changes stay on the Mac until pushed.
 
-1. Run the tests, push the verified changes and check the new commit on `origin/main`. Keep the [shared workflow identity](../HearthFit.xcodeproj/xcshareddata/xcodecloud/manifest.json) in Git. Signing credentials and `Config.local.xcconfig` stay local.
-2. In Xcode, open **Reports (⌘9) → Cloud** and start a new build for **Internal TestFlight**. Select **main** and verify its latest commit. You can also start it from the app’s Xcode Cloud tab in App Store Connect. Rebuilding an older run uses the older source.
-3. Check the archive, upload and [internal distribution](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight) results. Verify that the processed build appears under the pilot group in [TestFlight](https://appstoreconnect.apple.com/apps/6849721158/testflight/ios). A successful compile alone doesn’t establish distribution.
-4. Install the build from TestFlight on an iPhone. Use [What to Test](../TestFlight/WhatToTest.en-US.txt) for the device checks. Xcode Cloud [reads this file](https://developer.apple.com/documentation/xcode/including-notes-for-testers-with-a-beta-release-of-your-app) from the TestFlight directory next to the project. A manual upload may require entering those notes in App Store Connect.
+The configured **Internal TestFlight** workflow targets `main` on `gu-xie/hearth-fit`, archives the shared **HearthFit** scheme for iOS using **TestFlight Internal Testing Only**, and distributes only to **Hearth Fit Pilot Group**. Its start conditions are manual branch runs (`manual-branch`) and `testflight-*` tags (`tag-changes(testflight-*)`), so a normal push to `main` does not trigger a Cloud build.
 
-When alternating cloud and local uploads, [check the next build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). The app target requires the [HealthKit capability](https://developer.apple.com/documentation/xcode/configuring-healthkit-access) and [entitlement](HearthFit.entitlements).
+Run from the repository root (with `~/.local/bin` on `PATH`):
+
+```sh
+# 1. Start an Xcode Cloud build from the latest pushed main commit
+asc-ci cloud start --workflow "Internal TestFlight" --branch main
+
+# 2. Check recent runs, inspect a specific build, or extract failure logs
+asc-ci cloud status --limit 5
+asc-ci cloud inspect <BUILD_NUMBER>
+asc-ci cloud logs <BUILD_NUMBER> --extract-errors
+
+# 3. Verify TestFlight processing and Hearth Fit Pilot Group availability
+asc-ci testflight status <BUILD_NUMBER> --version <X.Y.Z>
+
+# 4. Publish tester notes from TestFlight/WhatToTest.en-US.txt if not already populated
+asc-ci testflight notes <BUILD_NUMBER> --version <X.Y.Z> --file TestFlight/WhatToTest.en-US.txt --publish
+```
+
+### Standard release steps
+
+1. Run tests, bump the build number, update [What to Test](../TestFlight/WhatToTest.en-US.txt), push the verified commit to `origin/main`, and confirm `origin/main` is at the intended SHA. Keep the [shared workflow identity](../HearthFit.xcodeproj/xcshareddata/xcodecloud/manifest.json) in Git. Signing credentials and `Config.local.xcconfig` stay local.
+2. Trigger the **Internal TestFlight** workflow on `main` with `asc-ci cloud start --workflow "Internal TestFlight" --branch main` (or via Xcode **Reports (⌘9) → Cloud** / App Store Connect as a UI alternative). Rebuilding an older run uses the older source.
+3. Monitor the build with `asc-ci cloud status` / `asc-ci cloud inspect <BUILD_NUMBER>` until complete, then confirm the processed build is `VALID` and `IN_BETA_TESTING` under **Hearth Fit Pilot Group** using `asc-ci testflight status <BUILD_NUMBER> --version <X.Y.Z>` (and in [TestFlight](https://appstoreconnect.apple.com/apps/6849721158/testflight/ios)). A successful compile alone doesn’t establish [internal distribution](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight).
+4. Confirm tester notes match [What to Test](../TestFlight/WhatToTest.en-US.txt). Xcode Cloud [reads this file](https://developer.apple.com/documentation/xcode/including-notes-for-testers-with-a-beta-release-of-your-app) from the `TestFlight` directory next to the project; if `en-US` notes are still empty after processing, publish them with `asc-ci testflight notes <BUILD_NUMBER> --version <X.Y.Z> --file TestFlight/WhatToTest.en-US.txt --publish`. Install the build from TestFlight on an iPhone and run the device checks.
+
+If you ever need to alternate between cloud and fallback local uploads, [check the next build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds). The app target requires the [HealthKit capability](https://developer.apple.com/documentation/xcode/configuring-healthkit-access) and [entitlement](HearthFit.entitlements).
 
 Keep both [HealthKit purpose strings](https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data) in the built app. App Store Connect rejected the read-only archive when `NSHealthUpdateUsageDescription` was missing. `NSHealthShareUsageDescription` explains the read features. The update message states that Hearth Fit makes no changes to Health. Check that [AppleHealthClient](../HearthFit/AppleHealthClient.swift) requests only reads with `toShare: []` and that the native prompt offers no writes. No background delivery or clinical-records access is used.
 
-## Archive on this Mac
+## Fallback only: Archive on this Mac
+
+> Use local archiving and upload only as a fallback when Xcode Cloud is unavailable. Routine releases should always use `asc-ci cloud start` above.
 
 For device builds, sign in to Xcode with a developer team and set `DEVELOPMENT_TEAM = YOUR_TEAM_ID` in the repository root’s ignored `Config.local.xcconfig`. Simulator builds can omit that file.
 
@@ -36,7 +60,7 @@ xcodebuild -project HearthFit.xcodeproj -scheme HearthFit \
 
 If the team has no registered development devices, the development signing step can fail. A TestFlight distribution profile doesn't require device registration. You can archive separately with `CODE_SIGNING_ALLOWED=NO`, embed [HearthFit.entitlements](HearthFit.entitlements) into the archived app before export (`codesign --force --sign - --entitlements Distribution/HearthFit.entitlements "$PWD/build/TestFlight/HearthFit.xcarchive/Products/Applications/HearthFit.app"`), and supply the owning team’s `teamID` in a **local copy** of the export options. Embedding the entitlements before `-exportArchive` is required so Xcode provisions HealthKit (`com.apple.developer.healthkit`) into the Store profile and final signed IPA. Never install or distribute the unsigned archive as a beta.
 
-## Upload and verify
+### Fallback upload and verify
 
 Open the signed archive in Xcode Organizer and choose **Distribute App → TestFlight Internal Only**. If Xcode asks to create a record, check the team and bundle ID against the existing record before proceeding.
 
