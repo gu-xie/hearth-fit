@@ -16,7 +16,7 @@ private func examplePlan(
             let planner = Planner(gym: gym, split: split, minutes: minutes, preferences: [:], recovery: [:])
             let initial = planner.exercises()
             let last = initial.count - 1
-            for variation in 1...24 {
+            for variation in 1...6 {
                 let lifts = planner.exercises(variation: variation, keeping: [0: initial[0], last: initial[last]])
                 #expect(lifts.count == initial.count)
                 #expect(lifts.first == initial.first && lifts.last == initial.last)

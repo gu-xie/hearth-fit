@@ -390,19 +390,50 @@ private struct ScheduleFailureError: Error {}
     let token1 = try #require(store.log.active?.currentRestToken)
     let initialUntil = try #require(store.log.active?.restUntil)
 
-    // Inject deliberate delays on both clients to verify intent awaits full completion.
+    // Gate both clients deterministically to verify intent awaits full completion of both flushes.
     var activityUpdateFinished = false
     var alertScheduleFinished = false
+    var activityGate: CheckedContinuation<Void, Never>?
+    var alertGate: CheckedContinuation<Void, Never>?
+    var activityEntered = false
+    var alertEntered = false
+    var onActivityEntered: CheckedContinuation<Void, Never>?
+    var onAlertEntered: CheckedContinuation<Void, Never>?
     activityClient.onUpdate = { _, _ in
-        try? await Task.sleep(for: .milliseconds(25))
+        activityEntered = true
+        onActivityEntered?.resume()
+        onActivityEntered = nil
+        await withCheckedContinuation { activityGate = $0 }
         activityUpdateFinished = true
     }
     alertClient.onSchedule = { _ in
-        try? await Task.sleep(for: .milliseconds(35))
+        alertEntered = true
+        onAlertEntered?.resume()
+        onAlertEntered = nil
+        await withCheckedContinuation { alertGate = $0 }
         alertScheduleFinished = true
     }
 
-    await store.adjustRestFromIntent(by: 15, sessionID: sessionID, restToken: token1)
+    var intentDone = false
+    let initialAdjustTask = Task {
+        await store.adjustRestFromIntent(by: 15, sessionID: sessionID, restToken: token1)
+        intentDone = true
+    }
+    await withCheckedContinuation { continuation in
+        if activityEntered { continuation.resume() } else { onActivityEntered = continuation }
+    }
+    await withCheckedContinuation { continuation in
+        if alertEntered { continuation.resume() } else { onAlertEntered = continuation }
+    }
+    #expect(!intentDone)
+    activityGate?.resume()
+    activityGate = nil
+    await Task.yield()
+    #expect(!intentDone)
+    alertGate?.resume()
+    alertGate = nil
+    await initialAdjustTask.value
+    #expect(intentDone)
     #expect(activityUpdateFinished)
     #expect(alertScheduleFinished)
     #expect(store.log.active?.restUntil == initialUntil.addingTimeInterval(15))

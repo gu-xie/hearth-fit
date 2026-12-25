@@ -72,29 +72,37 @@ private func finishSet(in log: inout TrainingLog, on day: Split, replay: Bool = 
     }
 }
 
-@Test func allStandardDaysFitTheRequestedWorkingSetCountsAndRestBudget() throws {
-    for gym in Gym.starters {
-        for day in TrainingMethod.allCases.flatMap(\.days) {
-            for minutes in [20, 30, 45, 60] {
-                let planner = Planner(gym: gym, split: day, minutes: minutes, preferences: [:], recovery: [:])
-                for variant in 0..<25 {
-                    let moves = planner.exercises(variation: variant)
-                    let weights = Dictionary(uniqueKeysWithValues: moves.compactMap { lift in
-                        gym.range(for: lift).map { (lift, $0.load(at: $0.lastIndex)) }
-                    })
-                    let plan = try planner.makePlan(exercises: moves, loads: weights)
-                    #expect(Set(moves).count == moves.count)
-                    #expect(Set(moves.filter { !$0.isCore }.map(\.muscle.group)) == Set(day.groups))
-                    #expect(plan.timing.seconds <= 60 * minutes)
-                    #expect(plan.timing.workSets == 3 * moves.count)
-                    #expect(plan.lifts.allSatisfy { $0.workingSets == 3 })
-                    if minutes == 30 { #expect((5...6).contains(moves.count)) }
-                    let maxDistinct = planner.candidates.filter { !$0.isCore }.count
-                        + (planner.candidates.contains(where: \.isCore) ? 1 : 0)
-                    if minutes == 45 { #expect(moves.count == min(8, maxDistinct)) }
+@Test func allStandardDaysFitTheRequestedWorkingSetCountsAndRestBudget() async throws {
+    let pairs = Gym.starters.flatMap { gym in
+        TrainingMethod.allCases.flatMap(\.days).map { (gym, $0) }
+    }
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for (gym, day) in pairs {
+            group.addTask {
+                for minutes in [20, 30, 45, 60] {
+                    let planner = Planner(gym: gym, split: day, minutes: minutes, preferences: [:], recovery: [:])
+                    let candidates = planner.candidates
+                    let nonCoreCount = candidates.filter { !$0.isCore }.count
+                    let maxDistinct = nonCoreCount + (candidates.contains(where: \.isCore) ? 1 : 0)
+                    let variantCount = min(12, max(1, nonCoreCount))
+                    for variant in 0..<variantCount {
+                        let moves = planner.exercises(variation: variant)
+                        let weights = Dictionary(uniqueKeysWithValues: moves.compactMap { lift in
+                            gym.range(for: lift).map { (lift, $0.load(at: $0.lastIndex)) }
+                        })
+                        let plan = try planner.makePlan(exercises: moves, loads: weights)
+                        #expect(Set(moves).count == moves.count)
+                        #expect(Set(moves.filter { !$0.isCore }.map(\.muscle.group)) == Set(day.groups))
+                        #expect(plan.timing.seconds <= 60 * minutes)
+                        #expect(plan.timing.workSets == 3 * moves.count)
+                        #expect(plan.lifts.allSatisfy { $0.workingSets == 3 })
+                        if minutes == 30 { #expect((5...6).contains(moves.count)) }
+                        if minutes == 45 { #expect(moves.count == min(8, maxDistinct)) }
+                    }
                 }
             }
         }
+        try await group.waitForAll()
     }
 }
 

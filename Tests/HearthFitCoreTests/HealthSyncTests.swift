@@ -57,9 +57,9 @@ private struct HealthContext {
     let store: WorkoutStore
     let file: LocalLog
 
-    init() {
+    init(now: @escaping () -> Date = { .now }) {
         file = LocalLog(url: folder.appending(path: "training.json"))
-        store = WorkoutStore(file: file, healthClient: client)
+        store = WorkoutStore(file: file, healthClient: client, now: now)
         #expect(store.choose(store.log.gyms[2]))
     }
     func cleanup() { try? FileManager.default.removeItem(at: folder) }
@@ -290,7 +290,7 @@ private struct HealthContext {
     #expect(store.health.earliestReadDate == nil && store.health.workouts.isEmpty)
 
     // Recovery opt-out preserves local weekly set counts
-    try ctx.finish(at: now)
+    try ctx.finish(at: now.addingTimeInterval(-60))
     let localWeek = store.log.week(at: now)
     ctx.client.samples = [historySample(activity: .run, date: now), historySample(activity: .swim, date: now)]
     await store.health.set(.read, enabled: true, in: store)
@@ -442,9 +442,9 @@ private struct HealthContext {
 }
 
 @MainActor @Test func importedReviewSurvivesRelaunchReclassifiesAndStaysOutOfBackups() async throws {
-    let ctx = HealthContext()
-    defer { ctx.cleanup() }
     let now = Date.now
+    let ctx = HealthContext(now: { now })
+    defer { ctx.cleanup() }
     let strength = HealthWorkout(id: UUID(), title: "Strength training", activity: .strength, source: "Fixture Watch",
                                  startedAt: now.addingTimeInterval(-3600), endedAt: now, duration: 3600,
                                  kilocalories: 417, averageHeartRate: 132, maximumHeartRate: 165, effortScore: 7)
@@ -471,7 +471,7 @@ private struct HealthContext {
     for value in [strength.id.uuidString, strength.source, strength.title, "averageHeartRate", "effortScore", "kilocalories"] {
         #expect(!local.contains(value) && !privateFile.contains(value) && !store.csvExport.contains(value))
     }
-    let second = WorkoutStore(file: ctx.file, healthClient: ctx.client)
+    let second = WorkoutStore(file: ctx.file, healthClient: ctx.client, now: { now })
     #expect(second.health.workouts.isEmpty)
     await second.health.refresh(in: second)
     #expect(second.health.workouts.first?.review == entry)
