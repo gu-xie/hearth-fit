@@ -1,4 +1,4 @@
-Hearth Fit 0.1.0 (12) · Internal testing
+Hearth Fit 0.1.0 (13) · Internal testing
 
 100-exercise catalog (+40 new movements across Core, Push, Pull, Legs & Stations)
 Explore the expanded 100-exercise catalog (up from 60) across generated workouts, Today -> + Add, and Training settings -> Exercise preferences: +11 Core finishers (14 total, including Hanging knee raise and Band Pallof press), +7 Push, +7 Pull, +7 Legs, and +8 Stations (kettlebell, band, cable, and machine). Test barbell routines across all 9 heavy barbell compounds (including Front squat, Barbell Romanian deadlift, Barbell hip thrust, and Close-grip bench press), and toggle "One dumbbell only" in Equipment to confirm all 7 single-dumbbell lifts (including Single-arm dumbbell row, Concentration curl, and Dumbbell single-leg RDL) stay available while pair-only lifts remain filtered out.
