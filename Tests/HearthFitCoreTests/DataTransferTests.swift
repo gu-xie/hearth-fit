@@ -372,7 +372,10 @@ private final class ImportTestHealthClient: WorkoutHealthClient {
         try storeB.inspectImport(from: corruptURL)
     }
     let oversizedURL = dir.appending(path: "oversized.json")
-    try Data(repeating: 0x20, count: LogImportPreview.maxImportBytes + 1).write(to: oversizedURL)
+    #expect(FileManager.default.createFile(atPath: oversizedURL.path, contents: nil))
+    let oversizedHandle = try FileHandle(forWritingTo: oversizedURL)
+    try oversizedHandle.truncate(atOffset: UInt64(LogImportPreview.maxImportBytes + 1))
+    try oversizedHandle.close()
     #expect(throws: TrainingError.incompatibleFile) {
         try storeB.inspectImport(from: oversizedURL)
     }

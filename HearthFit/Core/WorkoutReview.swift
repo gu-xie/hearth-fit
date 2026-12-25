@@ -133,7 +133,14 @@ struct ImportedReviews {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try destination.setResourceValues(values)
-        try JSONEncoder().encode(entries).write(to: url, options: [.atomic, .completeFileProtection])
+#if os(iOS)
+        let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtection]
+#else
+        // HearthFit ships on iOS only; macOS compiles HearthFitCore for `swift test`,
+        // where APFS rejects NSFileProtectionComplete with EPERM on locked/headless hosts.
+        let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+#endif
+        try JSONEncoder().encode(entries).write(to: url, options: writeOptions)
     }
 
     static func erase(for logURL: URL) throws {

@@ -1,6 +1,7 @@
 """Decode every bundled demo and validate its timing, mirroring, coverage and motion."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -14,14 +15,14 @@ FFMPEG = os.environ.get("FF", "ffmpeg")
 SAMPLES = [0] * 5 + list(range(55)) + [54] * 5 + list(reversed(range(55)))
 
 
-def decode(path):
+def decode(path, threads="1"):
     cmd = [
         FFMPEG,
         "-hide_banner",
         "-xerror",
         "-nostdin",
         "-threads",
-        "3",
+        threads,
         "-i",
         str(path),
         "-vf",
@@ -59,6 +60,21 @@ def validate_movie(file, source):
     return frames[30]
 
 
+def verify_exercise(folder, frames_dir, poses, key):
+    jpg = folder / f"demo-{key}.jpg"
+    cover, _ = decode(jpg)
+    assert len(cover) == 1 and cover.std() > 9, jpg
+    size = jpg.stat().st_size
+    angle_signatures = []
+    for view in (0, 1):
+        movie = folder / f"demo-{key}-{view}.mp4"
+        source = frames_dir / f"{poses.get(key, key)}-{view}-%03d.png" if frames_dir else None
+        signature = validate_movie(movie, source)
+        angle_signatures.append((movie.name, signature))
+        size += movie.stat().st_size
+    return key, angle_signatures, size
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--folder", type=Path, default=DESTINATION)
@@ -66,6 +82,7 @@ def main():
         "--frames", type=Path, help="Also compare every decoded frame to a folder of PNG renders"
     )
     parser.add_argument("--only", nargs="+", help="Exercise IDs to check while rendering")
+    parser.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4), help="Parallel ffmpeg workers")
     args = parser.parse_args()
     poses = {v: k for k, v in POSE_IDS.items()}
     manifest = json.loads((args.folder / "ExerciseGuides.json").read_text())
@@ -76,21 +93,20 @@ def main():
         ids = args.only
 
     fingerprints = []
+    seen = {}
     total = 0
-    for key in ids:
-        jpg = args.folder / f"demo-{key}.jpg"
-        cover, _ = decode(jpg)
-        assert len(cover) == 1 and cover.std() > 9, jpg
-        total += jpg.stat().st_size
-        for view in (0, 1):
-            movie = args.folder / f"demo-{key}-{view}.mp4"
-            source = args.frames / f"{poses.get(key, key)}-{view}-%03d.png" if args.frames else None
-            signature = validate_movie(movie, source)
-            for other, previous in fingerprints:
-                assert not np.array_equal(signature, previous), f"Repeated shot in {movie.name} and {other}"
-            fingerprints.append((movie.name, signature))
-            total += movie.stat().st_size
-        print("Verified", key, flush=True)
+    workers = max(1, min(args.jobs, len(ids)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = pool.map(lambda key: verify_exercise(args.folder, args.frames, poses, key), ids)
+        for key, angle_signatures, size in results:
+            for name, signature in angle_signatures:
+                digest = signature.tobytes()
+                if digest in seen:
+                    raise AssertionError(f"Repeated shot in {name} and {seen[digest]}")
+                seen[digest] = name
+                fingerprints.append(name)
+            total += size
+            print("Verified", key, flush=True)
     print(f"Verified {len(ids)} exercises, {len(fingerprints)} unique angles, {total / 1024**2:.1f} MiB")
 
 

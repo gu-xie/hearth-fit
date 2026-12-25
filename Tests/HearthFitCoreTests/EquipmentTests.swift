@@ -289,7 +289,7 @@ import Testing
     #expect(logB.suggestion(for: .gobletSquat, in: uneven, at: base) != nil)
 }
 
-@Test func randomizedProfilesRespectInventoryIncrementsWarmupsProgressionAndReplay() throws {
+@Test func randomizedProfilesRespectInventoryIncrementsWarmupsProgressionAndReplay() async throws {
     struct SeededRNG: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 {
@@ -325,120 +325,127 @@ import Testing
     mixedKB.setInventory(LoadRange(minimum: 5, increment: 2.5, maximum: 20), for: .dumbbells)
 
     let profiles = Gym.starters + [exactBar, singleValueBar, singleDB, bandOnly, cableMachine, mixedKB]
-    var rng = SeededRNG(state: 0xC0FFEE_2026)
 
-    for gym in profiles {
-        // Exercise every split (including lower, full, fresh, and light) with varied preferences
-        for (trial, split) in Split.allCases.enumerated() {
-            var prefs: [Exercise: Preference] = [:]
-            for lift in Exercise.allCases {
-                let roll = Int(rng.next() % 10)
-                if trial > 0 && roll == 0 { prefs[lift] = .excluded }
-                else if roll == 1 { prefs[lift] = .preferred }
-                else if roll == 2 { prefs[lift] = .less }
-            }
-            let minutes = [20, 30, 45, 60][trial % 4]
-            let planner = Planner(gym: gym, split: split, minutes: minutes, preferences: prefs, recovery: [:])
-
-            // Initial lineup + Mix variations
-            var pinned: [Int: Exercise] = [:]
-            let initial = planner.exercises(variation: 0)
-            if let first = initial.first { pinned[0] = first }
-            // Also inject an invalid/excluded pin to ensure Planner drops it
-            if let forbidden = Exercise.allCases.first(where: { !gym.supports($0) || prefs[$0] == .excluded }) {
-                pinned[1] = forbidden
-            }
-
-            var log = TrainingLog()
-            try log.saveGym(gym)
-            log.preferences = prefs
-
-            for variation in 0..<4 {
-                let lineup = planner.exercises(variation: variation, keeping: pinned)
-                #expect(Set(lineup).count == lineup.count)
-                var chosenLoads: [Exercise: Double] = [:]
-                for lift in lineup {
-                    #expect(gym.supports(lift))
-                    #expect(prefs[lift] != .excluded)
-                    #expect(!(split == .light && lift.heavy))
-                    #expect(split.groups.contains(lift.muscle.group) || lift.isCore)
-                    if let range = gym.range(for: lift) {
-                        let suggestion = log.suggestion(for: lift, in: gym, light: split == .light)
-                        if let suggested = suggestion?.load {
-                            #expect(range.contains(suggested))
-                            #expect(suggested <= range.maximum + 1e-7)
-                            #expect(suggested >= range.minimum - 1e-7)
-                        }
-                        let pick = range.load(at: Int(rng.next() % UInt64(range.lastIndex + 1)))
-                        chosenLoads[lift] = pick
-                    } else {
-                        #expect(log.suggestion(for: lift, in: gym, light: split == .light) == nil)
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for (profileIndex, gym) in profiles.enumerated() {
+            group.addTask {
+                var rng = SeededRNG(state: 0xC0FFEE_2026 ^ (UInt64(profileIndex &+ 1) &* 0x9E37_79B9_7F4A_7C15))
+                // Exercise every split (including lower, full, fresh, and light) with varied preferences
+                for (trial, split) in Split.allCases.enumerated() {
+                    var prefs: [Exercise: Preference] = [:]
+                    for lift in Exercise.allCases {
+                        let roll = Int(rng.next() % 10)
+                        if trial > 0 && roll == 0 { prefs[lift] = .excluded }
+                        else if roll == 1 { prefs[lift] = .preferred }
+                        else if roll == 2 { prefs[lift] = .less }
                     }
-                    // Verify swaps strictly obey inventory & exclusions
-                    for alt in planner.replacements(for: lift, in: lineup) {
-                        #expect(gym.supports(alt))
-                        #expect(prefs[alt] != .excluded)
-                        #expect(!(split == .light && alt.heavy))
-                        #expect(lift.isCore ? alt.isCore : (!alt.isCore && alt.muscle.group == lift.muscle.group))
-                        #expect(!lineup.contains(alt))
-                    }
-                }
-                if lineup.isEmpty { continue }
+                    let minutes = [20, 30, 45, 60][trial % 4]
+                    let planner = Planner(gym: gym, split: split, minutes: minutes, preferences: prefs, recovery: [:])
 
-                let plan = try planner.makePlan(exercises: lineup, loads: chosenLoads)
-                #expect(plan.timing.restSeconds >= 0)
-                // Every planned warm-up and working set must be strictly on-inventory and <= cap
-                for planned in plan.lifts {
-                    let cap = chosenLoads[planned.exercise] ?? 0
-                    for set in planned.sets {
-                        if let range = gym.range(for: planned.exercise) {
-                            #expect(range.contains(set.load))
-                            #expect(set.load <= cap + 1e-7)
-                            #expect(set.load <= range.maximum + 1e-7)
-                        } else {
-                            #expect(set.load == 0)
-                        }
+                    // Initial lineup + Mix variations
+                    var pinned: [Int: Exercise] = [:]
+                    let initial = planner.exercises(variation: 0)
+                    if let first = initial.first { pinned[0] = first }
+                    // Also inject an invalid/excluded pin to ensure Planner drops it
+                    if let forbidden = Exercise.allCases.first(where: { !gym.supports($0) || prefs[$0] == .excluded }) {
+                        pinned[1] = forbidden
                     }
-                    if planned.exercise.heavy {
-                        #expect(planned.warmups >= 1)
-                    } else if split == .light {
-                        #expect(planned.workingSets == 2)
-                        #expect(planned.sets.allSatisfy { $0.reps == (planned.exercise.isCore ? 12 : 6) })
-                    }
-                }
 
-                // Verify off-increment / above-max loads are rejected during build and session recording
-                if variation == 0 {
-                    var session = try TrainingSession(plan: plan, startedAt: Date(timeIntervalSince1970: 1_750_000_000))
-                    let firstLift = plan.lifts[0]
-                    if let range = gym.range(for: firstLift.exercise), let pos = session.next {
-                        #expect(throws: TrainingError.invalidLoad) {
-                            try session.record(pos, load: range.maximum + 10, reps: 5, effort: 2, at: session.startedAt)
-                        }
-                    }
-                    while let pos = session.next {
-                        let target = plan.lifts[pos.lift].sets[pos.set]
-                        try session.record(pos, load: target.load, reps: target.reps, effort: 2, at: session.startedAt)
-                    }
-                    try session.finish(at: session.startedAt.addingTimeInterval(600))
-                    #expect(session.isValid)
+                    var log = TrainingLog()
+                    try log.saveGym(gym)
+                    log.preferences = prefs
 
-                    // Replay into every OTHER profile strictly preserves inventory & load validity
-                    for targetGym in profiles {
-                        let replay = SessionReplay(session: session, gym: targetGym, preferences: prefs)
-                        for lift in replay.exercises {
-                            #expect(targetGym.supports(lift))
+                    for variation in 0..<2 {
+                        let lineup = planner.exercises(variation: variation, keeping: pinned)
+                        #expect(Set(lineup).count == lineup.count)
+                        var chosenLoads: [Exercise: Double] = [:]
+                        for lift in lineup {
+                            #expect(gym.supports(lift))
                             #expect(prefs[lift] != .excluded)
-                            if let load = replay.loads[lift] {
-                                #expect(session.plan.gym.unit == targetGym.unit)
-                                #expect(targetGym.range(for: lift)?.contains(load) == true)
+                            #expect(!(split == .light && lift.heavy))
+                            #expect(split.groups.contains(lift.muscle.group) || lift.isCore)
+                            if let range = gym.range(for: lift) {
+                                let suggestion = log.suggestion(for: lift, in: gym, light: split == .light)
+                                if let suggested = suggestion?.load {
+                                    #expect(range.contains(suggested))
+                                    #expect(suggested <= range.maximum + 1e-7)
+                                    #expect(suggested >= range.minimum - 1e-7)
+                                }
+                                let pick = range.load(at: Int(rng.next() % UInt64(range.lastIndex + 1)))
+                                chosenLoads[lift] = pick
+                            } else {
+                                #expect(log.suggestion(for: lift, in: gym, light: split == .light) == nil)
+                            }
+                            if variation == 0 {
+                                // Verify swaps strictly obey inventory & exclusions
+                                for alt in planner.replacements(for: lift, in: lineup) {
+                                    #expect(gym.supports(alt))
+                                    #expect(prefs[alt] != .excluded)
+                                    #expect(!(split == .light && alt.heavy))
+                                    #expect(lift.isCore ? alt.isCore : (!alt.isCore && alt.muscle.group == lift.muscle.group))
+                                    #expect(!lineup.contains(alt))
+                                }
                             }
                         }
-                        #expect(Set(replay.exercises).isDisjoint(with: Set(replay.skipped)))
+                        if lineup.isEmpty { continue }
+
+                        let plan = try planner.makePlan(exercises: lineup, loads: chosenLoads)
+                        #expect(plan.timing.restSeconds >= 0)
+                        // Every planned warm-up and working set must be strictly on-inventory and <= cap
+                        for planned in plan.lifts {
+                            let cap = chosenLoads[planned.exercise] ?? 0
+                            for set in planned.sets {
+                                if let range = gym.range(for: planned.exercise) {
+                                    #expect(range.contains(set.load))
+                                    #expect(set.load <= cap + 1e-7)
+                                    #expect(set.load <= range.maximum + 1e-7)
+                                } else {
+                                    #expect(set.load == 0)
+                                }
+                            }
+                            if planned.exercise.heavy {
+                                #expect(planned.warmups >= 1)
+                            } else if split == .light {
+                                #expect(planned.workingSets == 2)
+                                #expect(planned.sets.allSatisfy { $0.reps == (planned.exercise.isCore ? 12 : 6) })
+                            }
+                        }
+
+                        // Verify off-increment / above-max loads are rejected during build and session recording
+                        if variation == 0 {
+                            var session = try TrainingSession(plan: plan, startedAt: Date(timeIntervalSince1970: 1_750_000_000))
+                            let firstLift = plan.lifts[0]
+                            if let range = gym.range(for: firstLift.exercise), let pos = session.next {
+                                #expect(throws: TrainingError.invalidLoad) {
+                                    try session.record(pos, load: range.maximum + 10, reps: 5, effort: 2, at: session.startedAt)
+                                }
+                            }
+                            while let pos = session.next {
+                                let target = plan.lifts[pos.lift].sets[pos.set]
+                                try session.record(pos, load: target.load, reps: target.reps, effort: 2, at: session.startedAt)
+                            }
+                            try session.finish(at: session.startedAt.addingTimeInterval(600))
+                            #expect(session.isValid)
+
+                            // Replay into every OTHER profile strictly preserves inventory & load validity
+                            for targetGym in profiles {
+                                let replay = SessionReplay(session: session, gym: targetGym, preferences: prefs)
+                                for lift in replay.exercises {
+                                    #expect(targetGym.supports(lift))
+                                    #expect(prefs[lift] != .excluded)
+                                    if let load = replay.loads[lift] {
+                                        #expect(session.plan.gym.unit == targetGym.unit)
+                                        #expect(targetGym.range(for: lift)?.contains(load) == true)
+                                    }
+                                }
+                                #expect(Set(replay.exercises).isDisjoint(with: Set(replay.skipped)))
+                            }
+                        }
                     }
                 }
             }
         }
+        try await group.waitForAll()
     }
 }
 

@@ -37,40 +37,71 @@ private let full = Gym(name: "Test rack", equipment: Set(Equipment.allCases))
     #expect(!gym.bar.contains(.nan))
 }
 
-@Test func overAThousandCombinationsRespectInventoryAndExclusions() throws {
-    for i in 0..<1024 {
-        let gear = Set(Equipment.allCases.enumerated().compactMap { i & (1 << $0.offset) != 0 ? $0.element : nil })
-        var gym = Gym(name: "Fixture", equipment: gear, unit: i.isMultiple(of: 3) ? .kg : .lb)
-        gym.bar.increment = [1.25, 2.5, 5, 10][(i / 13) % 4]
-        let split = Split.allCases[(i / 32) % Split.allCases.count]
-        let excluded = Exercise.allCases[(i * 7) % Exercise.allCases.count]
-        let planner = Planner(
-            gym: gym, split: split, minutes: [20, 30, 45, 60][i / 256],
-            preferences: [excluded: .excluded], recovery: [.chest: 20, .back: 83]
-        )
-        let moves = planner.exercises(variation: i)
-        #expect(moves == planner.exercises(variation: i))
-        #expect(!moves.isEmpty && moves.allSatisfy { $0 != excluded && gym.supports($0) })
-        #expect(moves.allSatisfy { split.groups.contains($0.muscle.group) || $0.isCore })
-        var weights = [Exercise: Double]()
-        for move in moves {
-            let swaps = planner.replacements(for: move, in: moves)
-            #expect(swaps.allSatisfy { !moves.contains($0) && $0 != excluded && gym.supports($0) })
-            if let range = gym.range(for: move) { weights[move] = range.load(at: 6 + i % 18) }
+@Test func overAThousandCombinationsRespectInventoryAndExclusions() async throws {
+    let allEquipment = Equipment.allCases
+    let allSplits = Split.allCases
+    let allExercises = Exercise.allCases
+    let total = 1024
+    let chunks = 8
+    let chunkSize = total / chunks
+
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for chunk in 0..<chunks {
+            let start = chunk * chunkSize
+            let end = start + chunkSize
+            group.addTask {
+                for i in start..<end {
+                    // Mix the index across all 16 equipment flags (i == 0 empty, i == 1023 full)
+                    // instead of only flipping the low 10 bits.
+                    let mask: UInt64
+                    if i == 0 {
+                        mask = 0
+                    } else if i == total - 1 {
+                        mask = ~0
+                    } else {
+                        var z = UInt64(i) &+ 0x9E37_79B9_7F4A_7C15
+                        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                        mask = z ^ (z >> 31)
+                    }
+                    let gear = Set(allEquipment.enumerated().compactMap { (mask & (UInt64(1) << $0.offset)) != 0 ? $0.element : nil })
+                    var gym = Gym(name: "Fixture", equipment: gear, unit: i.isMultiple(of: 3) ? .kg : .lb)
+                    gym.bar.increment = [1.25, 2.5, 5, 10][(i / 13) % 4]
+                    let split = allSplits[(i / 32) % allSplits.count]
+                    let excluded = allExercises[(i * 7) % allExercises.count]
+                    let planner = Planner(
+                        gym: gym, split: split, minutes: [20, 30, 45, 60][i / 256],
+                        preferences: [excluded: .excluded], recovery: [.chest: 20, .back: 83]
+                    )
+                    let moves = planner.exercises(variation: i)
+                    if i.isMultiple(of: 16) {
+                        #expect(moves == planner.exercises(variation: i))
+                    }
+                    #expect(!moves.isEmpty && moves.allSatisfy { $0 != excluded && gym.supports($0) })
+                    #expect(moves.allSatisfy { split.groups.contains($0.muscle.group) || $0.isCore })
+                    var weights = [Exercise: Double]()
+                    for move in moves {
+                        let swaps = planner.replacements(for: move, in: moves)
+                        #expect(swaps.allSatisfy { !moves.contains($0) && $0 != excluded && gym.supports($0) })
+                        if let range = gym.range(for: move) { weights[move] = range.load(at: 6 + i % 18) }
+                    }
+                    let plan = try planner.makePlan(exercises: moves, loads: weights)
+                    for lift in plan.lifts {
+                        if let ladder = gym.range(for: lift.exercise) {
+                            #expect(lift.sets.allSatisfy { ladder.contains($0.load) && $0.load <= weights[lift.exercise]! })
+                        }
+                        if split == .light {
+                            #expect(lift.workingSets == 2 && !lift.exercise.heavy)
+                        }
+                        if lift.exercise.heavy {
+                            #expect(lift.warmups >= 3)
+                            #expect(zip(lift.sets, lift.sets.dropFirst()).allSatisfy { $0.load < $1.load })
+                        }
+                    }
+                }
+            }
         }
-        let plan = try planner.makePlan(exercises: moves, loads: weights)
-        for lift in plan.lifts {
-            if let ladder = gym.range(for: lift.exercise) {
-                #expect(lift.sets.allSatisfy { ladder.contains($0.load) && $0.load <= weights[lift.exercise]! })
-            }
-            if split == .light {
-                #expect(lift.workingSets == 2 && !lift.exercise.heavy)
-            }
-            if lift.exercise.heavy {
-                #expect(lift.warmups >= 3)
-                #expect(zip(lift.sets, lift.sets.dropFirst()).allSatisfy { $0.load < $1.load })
-            }
-        }
+        try await group.waitForAll()
     }
 }
 

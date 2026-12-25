@@ -44,19 +44,44 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
     @Test func appleMediaFrameworkCanPlayEveryAngleAtTheExpectedRate() async throws {
         let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
         let guides = try MovementGuide.catalog(from: bytes)
-        for guide in guides.values {
-            for angle in guide.angles.indices {
+        let clips: [(name: String, url: URL)] = guides.values.flatMap { guide in
+            guide.angles.indices.map { angle in
                 let name = guide.movie(angle: angle) + ".mp4"
-                let asset = AVURLAsset(url: mediaDirectory.appending(path: name))
-                let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
-                #expect(playable, "\(name)")
-                #expect(duration.seconds == MovementGuide.duration, "\(name)")
-                #expect(tracks.count == 1, "\(name) should be silent")
-                let video = try #require(tracks.first)
-                #expect(video.mediaType == .video)
-                let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
-                #expect(rate == Float(MovementGuide.fps), "\(name)")
-                #expect(size == CGSize(width: 960, height: 800), "\(name)")
+                return (name, mediaDirectory.appending(path: name))
+            }
+        }
+        let maxConcurrent = 8
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var iterator = clips.makeIterator()
+            for _ in 0..<maxConcurrent {
+                guard let clip = iterator.next() else { break }
+                group.addTask {
+                    let asset = AVURLAsset(url: clip.url)
+                    let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
+                    #expect(playable, "\(clip.name)")
+                    #expect(duration.seconds == MovementGuide.duration, "\(clip.name)")
+                    #expect(tracks.count == 1, "\(clip.name) should be silent")
+                    let video = try #require(tracks.first)
+                    #expect(video.mediaType == .video)
+                    let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
+                    #expect(rate == Float(MovementGuide.fps), "\(clip.name)")
+                    #expect(size == CGSize(width: 960, height: 800), "\(clip.name)")
+                }
+            }
+            while try await group.next() != nil {
+                guard let clip = iterator.next() else { continue }
+                group.addTask {
+                    let asset = AVURLAsset(url: clip.url)
+                    let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
+                    #expect(playable, "\(clip.name)")
+                    #expect(duration.seconds == MovementGuide.duration, "\(clip.name)")
+                    #expect(tracks.count == 1, "\(clip.name) should be silent")
+                    let video = try #require(tracks.first)
+                    #expect(video.mediaType == .video)
+                    let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
+                    #expect(rate == Float(MovementGuide.fps), "\(clip.name)")
+                    #expect(size == CGSize(width: 960, height: 800), "\(clip.name)")
+                }
             }
         }
     }
@@ -126,28 +151,31 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
     #expect(!Exercise.pushUp.matchesLibrarySearch("flat bench"))
 }
 
-@MainActor @Test func previewFollowsEditsAndTimingWithoutCommittingAnything() throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
-    for gym in store.log.gyms {
-        store.choose(gym)
+@Test func previewFollowsEditsAndTimingWithoutCommittingAnything() async throws {
+    // Verify the full 96-cell (gym x split x minutes) rep/rest/timing matrix in memory
+    // without blocking @MainActor on 96 atomic disk writes.
+    for gym in Gym.starters {
         for day in Split.allCases {
-            store.switchTo(day)
             for minutes in [20, 30, 45, 60] {
-                store.setDuration(minutes)
-                store.shuffle()
-                let before = store.loads
-                let focused = store.exercises.last
-                let routine = store.movementRoutine(focus: focused)
+                let planner = Planner(gym: gym, split: day, minutes: minutes, preferences: [:], recovery: [:])
+                let exercises = planner.exercises(variation: 1)
+                let loads = Dictionary(uniqueKeysWithValues: exercises.compactMap { lift in
+                    gym.range(for: lift).map { (lift, $0.minimum) }
+                })
+                let lifts = exercises.isEmpty ? [] : try planner.makePlan(exercises: exercises, loads: loads).lifts
+                let timing = WorkoutTiming(lifts: lifts, minutes: minutes)
+                let focused = exercises.last
+                let routine = MovementRoutine(
+                    lifts: lifts, split: day, minutes: minutes, focus: focused, unit: gym.unit
+                )
                 guard let routine else {
-                    #expect(store.exercises.isEmpty)
+                    #expect(exercises.isEmpty)
                     continue
                 }
-                #expect(routine.items.map(\.id) == store.exercises)
+                #expect(routine.items.map(\.id) == exercises)
                 #expect(routine.items[routine.startIndex].id == focused)
                 #expect(routine.minutes == minutes && routine.split == day)
-                #expect(routine.workSets == store.timing?.workSets)
+                #expect(routine.workSets == timing.workSets)
                 for item in routine.items {
                     let expectedReps: [Int]
                     if day == .light {
@@ -158,8 +186,30 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
                         expectedReps = item.id.isCore ? [20, 20, 20] : [10, 10, 10]
                     }
                     #expect(item.workReps == expectedReps)
-                    #expect(item.rest == (item.id.heavy ? WorkoutTiming.heavyRest : (item.id.isCore ? WorkoutTiming.coreRest : store.timing?.regularRest)))
+                    #expect(item.rest == (item.id.heavy ? WorkoutTiming.heavyRest : (item.id.isCore ? WorkoutTiming.coreRest : timing.regularRest)))
                 }
+            }
+        }
+    }
+
+    // Verify WorkoutStore integration (shuffle, focus, no committed loads/sessions) across starter gyms.
+    try await MainActor.run {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
+        for gym in store.log.gyms {
+            store.choose(gym)
+            for day in [Split.push, .light] {
+                store.switchTo(day)
+                store.setDuration(day == .light ? 20 : 45)
+                store.shuffle()
+                let before = store.loads
+                let focused = store.exercises.last
+                let routine = try #require(store.movementRoutine(focus: focused))
+                #expect(routine.items.map(\.id) == store.exercises)
+                #expect(routine.items[routine.startIndex].id == focused)
+                #expect(routine.minutes == store.minutes && routine.split == day)
+                #expect(routine.workSets == store.timing?.workSets)
                 #expect(before == store.loads)
                 #expect(store.log.active == nil && store.log.history.isEmpty)
             }

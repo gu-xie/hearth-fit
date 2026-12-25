@@ -380,26 +380,27 @@ private func makeFullGym(unit: WeightUnit = .lb) -> Gym {
 
     for split in Split.allCases {
         for minutes in [20, 30, 45, 60] {
+            let planner = Planner(gym: gym, split: split, minutes: minutes, preferences: [:], recovery: [:])
+            let moves = planner.exercises()
+            #expect(!moves.isEmpty, "\(split.rawValue) \(minutes)m")
+
+            let coreMoves = moves.filter(\.isCore)
+            let expectsCore = !(split == .upper && minutes == 20 && moves.count == 2)
+            if expectsCore {
+                #expect(coreMoves.count == 1, "\(split.rawValue) \(minutes)m should have 1 core finisher, got \(moves)")
+                #expect(moves.last?.isCore == true, "\(split.rawValue) \(minutes)m should end with core, got \(moves)")
+            } else {
+                #expect(coreMoves.isEmpty, "20m barbell Upper should keep Push+Pull slots")
+            }
+
+            var loads: [Exercise: Double] = [:]
+            for move in moves {
+                if let range = gym.range(for: move) {
+                    loads[move] = range.minimum
+                }
+            }
+
             for goal in TrainingGoal.allCases {
-                let planner = Planner(gym: gym, split: split, minutes: minutes, preferences: [:], recovery: [:])
-                let moves = planner.exercises()
-                #expect(!moves.isEmpty, "\(split.rawValue) \(minutes)m \(goal.rawValue)")
-
-                let coreMoves = moves.filter(\.isCore)
-                let expectsCore = !(split == .upper && minutes == 20 && moves.count == 2)
-                if expectsCore {
-                    #expect(coreMoves.count == 1, "\(split.rawValue) \(minutes)m \(goal.rawValue) should have 1 core finisher, got \(moves)")
-                    #expect(moves.last?.isCore == true, "\(split.rawValue) \(minutes)m \(goal.rawValue) should end with core, got \(moves)")
-                } else {
-                    #expect(coreMoves.isEmpty, "20m barbell Upper should keep Push+Pull slots")
-                }
-
-                var loads: [Exercise: Double] = [:]
-                for move in moves {
-                    if let range = gym.range(for: move) {
-                        loads[move] = range.minimum
-                    }
-                }
                 let plan = try planner.makePlan(exercises: moves, loads: loads, goal: goal)
                 for lift in plan.lifts where lift.exercise.isCore {
                     let work = lift.sets.filter { !$0.isWarmup }
