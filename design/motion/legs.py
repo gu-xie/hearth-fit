@@ -9,12 +9,34 @@ from math import acos, asin, atan2, cos, degrees, pi, sin, sqrt
 from studio import V, X, Y, Z, cap, ik, rad, rotate_pair, unit
 
 
-def _move(muscle, phases, cues, angles, first, second, radius=None):
+def _move(
+    muscle,
+    phases,
+    cues,
+    angles,
+    first,
+    second,
+    radius=None,
+    *,
+    primary,
+    secondary=(),
+    peak_t=1.0,
+    sides=None,
+):
     data = dict(
-        muscle=muscle, angles=list(angles), phase=list(phases), cues=list(cues), shots=[first, second]
+        muscle=muscle,
+        primary=tuple(primary),
+        secondary=tuple(secondary),
+        peak_t=peak_t,
+        angles=list(angles),
+        phase=list(phases),
+        cues=list(cues),
+        shots=[first, second],
     )
     if radius is not None:
         data["radius"] = radius
+    if sides is not None:
+        data["sides"] = sides
     return data
 
 
@@ -26,6 +48,9 @@ MOVES = {
         ("Angled", "Rear"),
         (36, 13, V(0, 0, 0.92), 2.59),
         (-130, 17, V(0, 0, 0.93), 2.61),
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "lower_back", "abs"),
+        peak_t=0.85,
     ),
     "deadlift": _move(
         "Hamstrings",
@@ -34,6 +59,9 @@ MOVES = {
         ("Angled", "Rear"),
         (44, 13, V(0, 0.01, 0.85), 2.60),
         (-121, 13, V(0, 0, 0.865), 2.69),
+        primary=("hamstrings", "glutes", "lower_back"),
+        secondary=("quads", "traps", "lats", "forearms"),
+        peak_t=0.65,
     ),
     "dumbbellHinge": _move(
         "Hamstrings",
@@ -42,6 +70,9 @@ MOVES = {
         ("Side", "Rear"),
         (66, 11, V(0, 0, 0.90), 2.50),
         (-142, 13, V(0, 0, 0.90), 2.54),
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "adductors", "forearms"),
+        peak_t=0.9,
     ),
     "dumbbellBridge": _move(
         "Glutes",
@@ -49,7 +80,10 @@ MOVES = {
         ("Steady the weight as your hips rise.", "Lower your hips under control."),
         ("Side", "Angled"),
         (75, 16, V(0, -0.047, 0.31), 1.80),
-        (-127, 24, V(0, -0.052, 0.32), 1.80),
+        (-127, 22, V(0, -0.052, 0.32), 1.80),
+        primary=("glutes",),
+        secondary=("hamstrings", "lower_back", "abs"),
+        peak_t=1.0,
     ),
     "weightedCalfRaise": _move(
         "Calves",
@@ -58,6 +92,9 @@ MOVES = {
         ("Rear", "Side"),
         (148, 9, V(0, 0.07, 0.97), 2.64),
         (-69, 10, V(0, 0.07, 0.95), 2.59),
+        primary=("calves",),
+        secondary=("forearms",),
+        peak_t=1.0,
     ),
     "bodySquat": _move(
         "Quads",
@@ -66,6 +103,9 @@ MOVES = {
         ("Angled", "Side"),
         (36, 14, V(0, 0.105, 0.90), 2.52),
         (-83, 10, V(0, 0.14, 0.89), 2.48),
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "abs"),
+        peak_t=0.85,
     ),
     "lunge": _move(
         "Quads",
@@ -74,6 +114,17 @@ MOVES = {
         ("Side", "Front"),
         (62, 12, V(0, -0.32, 0.86), 2.56),
         (-18, 13, V(0, -0.26, 0.87), 2.53),
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "calves", "abs"),
+        peak_t=0.9,
+        sides={
+            "quads": "right",
+            "glutes": "right",
+            "hamstrings": "right",
+            "adductors": "right",
+            "calves": "both",
+            "abs": "both",
+        },
     ),
     "gluteBridge": _move(
         "Glutes",
@@ -81,7 +132,10 @@ MOVES = {
         ("Press through your heels to lift.", "Ease down without arching your back."),
         ("Side", "Angled"),
         (78, 15, V(0, -0.055, 0.31), 1.82),
-        (-119, 32, V(0, -0.05, 0.30), 1.87),
+        (-124, 21, V(0, -0.05, 0.30), 1.85),
+        primary=("glutes",),
+        secondary=("hamstrings", "lower_back", "abs"),
+        peak_t=1.0,
     ),
     "calfRaise": _move(
         "Calves",
@@ -90,6 +144,9 @@ MOVES = {
         ("Rear", "Side"),
         (155, 8, V(0, 0.07, 0.97), 2.64),
         (-78, 9, V(0, 0.07, 0.95), 2.59),
+        primary=("calves",),
+        secondary=(),
+        peak_t=1.0,
     ),
     "lateralLunge": _move(
         "Quads",
@@ -98,6 +155,16 @@ MOVES = {
         ("Front", "Angled"),
         (9, 11, V(0.39, 0, 0.89), 2.49),
         (53, 14, V(0.40, 0, 0.90), 2.68),
+        primary=("quads", "glutes", "adductors"),
+        secondary=("hamstrings", "abs"),
+        peak_t=0.9,
+        sides={
+            "quads": "right",
+            "glutes": "right",
+            "adductors": "both",
+            "hamstrings": "right",
+            "abs": "both",
+        },
     ),
     "hamstringWalkout": _move(
         "Hamstrings",
@@ -106,6 +173,9 @@ MOVES = {
         ("Side", "Overhead"),
         (72, 21, V(0, 0.135, 0.29), 2.33),
         (-63, 53, V(0, 0.12, 0.25), 2.24),
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "abs", "calves"),
+        peak_t=1.0,
     ),
     "singleLegHinge": _move(
         "Hamstrings",
@@ -114,14 +184,33 @@ MOVES = {
         ("Side", "Rear"),
         (75, 12, V(0, -0.09, 0.89), 2.54),
         (-130, 12, V(0, -0.09, 0.90), 2.56),
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "adductors", "abs"),
+        peak_t=0.9,
+        sides={
+            "hamstrings": "right",
+            "glutes": "right",
+            "adductors": "right",
+            "lower_back": "both",
+            "abs": "both",
+        },
     ),
     "donkeyKick": _move(
         "Glutes",
         ("Lift", "Return"),
         ("Lift one bent leg, keeping hips level.", "Bring the knee down. Switch sides."),
         ("Side", "Rear"),
-        (76, 14, V(0, -0.206, 0.50), 1.99),
-        (132, 22, V(0, -0.142, 0.45), 1.92),
+        (76, 14, V(0, -0.206, 0.54), 2.08),
+        (132, 22, V(0, -0.142, 0.49), 2.02),
+        primary=("glutes",),
+        secondary=("hamstrings", "lower_back", "abs"),
+        peak_t=1.0,
+        sides={
+            "glutes": "right",
+            "hamstrings": "right",
+            "lower_back": "both",
+            "abs": "both",
+        },
     ),
     "frontSquat": _move(
         "Quads",
@@ -131,15 +220,21 @@ MOVES = {
         (38, 12, V(0, 0.04, 0.92), 2.60),
         (-76, 11, V(0, 0.04, 0.92), 2.60),
         radius=0.64,
+        primary=("quads", "glutes"),
+        secondary=("adductors", "upper_back", "abs", "lower_back"),
+        peak_t=0.85,
     ),
     "barbellRDL": _move(
         "Hamstrings",
         ("Hinge", "Stand"),
         ("Push your hips back and slide the bar close along your legs.", "Drive your hips forward to stand tall."),
-        ("Side", "Angled"),
+        ("Side", "Rear"),
         (72, 11, V(0, 0.0, 0.88), 2.62),
-        (-42, 13, V(0, 0.0, 0.88), 2.62),
+        (-136, 13, V(0, 0.0, 0.89), 2.66),
         radius=0.64,
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "lats", "forearms", "adductors"),
+        peak_t=0.9,
     ),
     "barbellHipThrust": _move(
         "Glutes",
@@ -148,10 +243,13 @@ MOVES = {
             "Drive through your heels to lift your hips level with your knees.",
             "Lower your hips smoothly while keeping your ribs tucked.",
         ),
-        ("Side", "Angled"),
-        (78, 14, V(0, 0.45, 0.46), 2.75),
-        (-46, 20, V(0, 0.45, 0.46), 2.85),
+        ("Rear", "Angled"),
+        (116, 15, V(0, 0.45, 0.46), 2.84),
+        (-48, 19, V(0, 0.45, 0.46), 2.85),
         radius=0.95,
+        primary=("glutes",),
+        secondary=("hamstrings", "quads", "abs"),
+        peak_t=1.0,
     ),
     "bulgarianSplitSquat": _move(
         "Quads",
@@ -164,6 +262,17 @@ MOVES = {
         (76, 12, V(0, 0.44, 0.86), 2.75),
         (-36, 14, V(0, 0.44, 0.86), 2.75),
         radius=0.92,
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "forearms", "abs"),
+        peak_t=0.9,
+        sides={
+            "quads": "right",
+            "glutes": "right",
+            "hamstrings": "right",
+            "adductors": "right",
+            "forearms": "both",
+            "abs": "both",
+        },
     ),
     "dumbbellLunge": _move(
         "Quads",
@@ -176,6 +285,17 @@ MOVES = {
         (64, 12, V(0, -0.30, 0.86), 2.58),
         (-20, 13, V(0, -0.24, 0.87), 2.55),
         radius=0.78,
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "forearms", "abs"),
+        peak_t=0.9,
+        sides={
+            "quads": "right",
+            "glutes": "right",
+            "hamstrings": "right",
+            "adductors": "right",
+            "forearms": "both",
+            "abs": "both",
+        },
     ),
     "dumbbellSingleLegRDL": _move(
         "Hamstrings",
@@ -184,10 +304,21 @@ MOVES = {
             "Hinge with the weight in the opposite hand as your back leg lifts.",
             "Drive your hip forward to stand. Switch sides.",
         ),
-        ("Side", "Angled"),
+        ("Side", "Rear"),
         (-76, 12, V(0, -0.09, 0.89), 2.56),
-        (38, 13, V(0, -0.09, 0.89), 2.56),
+        (138, 13, V(0, -0.09, 0.90), 2.60),
         radius=0.72,
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "adductors", "abs", "forearms"),
+        peak_t=0.9,
+        sides={
+            "hamstrings": "right",
+            "glutes": "right",
+            "adductors": "right",
+            "lower_back": "both",
+            "abs": "both",
+            "forearms": "left",
+        },
     ),
     "seatedCalfRaise": _move(
         "Calves",
@@ -196,10 +327,13 @@ MOVES = {
             "Press onto the balls of your feet, lifting the weights on your knees.",
             "Lower your heels slowly under control.",
         ),
-        ("Side", "Angled"),
+        ("Side", "Rear"),
         (78, 11, V(0, 0.20, 0.58), 2.25),
-        (-36, 15, V(0, 0.20, 0.58), 2.25),
+        (-124, 15, V(0, 0.22, 0.56), 2.30),
         radius=0.85,
+        primary=("calves",),
+        secondary=(),
+        peak_t=1.0,
     ),
 }
 
@@ -234,7 +368,7 @@ def _leg(r, s, ankle, toe, pole, sole=Z):
 def _stance(r, width=0.16, turnout=9):
     for s in SIDES:
         direction = Y * cos(rad(turnout)) + s * X * sin(rad(turnout))
-        _leg(r, s, V(s * width, 0, 0.104), direction, direction)
+        _leg(r, s, V(s * width, 0, 0.104), direction, direction + 0.05 * s * X)
 
 
 def _shoulder(r, s):
@@ -266,18 +400,20 @@ def _hang(r, weighted=False):
 
 
 def _squat(st, lift, t):
-    base = st.rig("squat", t)
-    hip = base["hip"]
+    drop = sqrt(t * (1.72 - 0.72 * t))
     if lift == "backSquat":
-        # Keep the bar on the upper traps over midfoot throughout the squat.
-        up, back = 0.555, 0.093
-        tilt = degrees(asin((0.033 - hip[1]) / sqrt(up * up + back * back)) + atan2(back, up))
-        r = _frame(lift, t, hip, tilt, tilt * 0.58)
+        # Keep the bar on the upper traps over midfoot throughout the squat
+        # with an upright starting stance and below-parallel depth.
+        hip = V(0, 0.032 - 0.272 * drop, 0.988 - 0.488 * t)
+        up, back = 0.555, 0.090
+        tilt = degrees(asin((0.025 - hip[1]) / sqrt(up * up + back * back)) + atan2(back, up))
+        r = _frame(lift, t, hip, tilt, tilt * 0.55)
         r["bar"] = hip + up * r["w"] - back * r["f"]
         for s in SIDES:
             _reach(r, s, r["bar"] + s * 0.389 * X, X, -r["w"] - 0.55 * r["f"])
     else:
-        r = _frame(lift, t, hip, 3 + 29 * t, 3 + 15 * t)
+        hip = V(0, -0.008 - 0.236 * drop, 0.988 - 0.486 * t)
+        r = _frame(lift, t, hip, 3 + 27 * t, 3 + 14 * t)
         for s in SIDES:
             # Raise the arms gradually as a counterbalance.
             angle = rad(5 + 79 * t)
@@ -288,19 +424,21 @@ def _squat(st, lift, t):
             grip = elbow + FORE * lower
             r["arms"].append((s, shoulder, elbow, grip, X))
             r["palms"][s] = (lower, -s * X * (1 - t) - Z * t)
-    r["legs"] = base["legs"]
+    for s in SIDES:
+        direction = Y * cos(rad(18)) + s * X * sin(rad(18))
+        _leg(r, s, V(s * 0.225, 0, 0.104), direction, direction + 0.10 * s * X)
     return r
 
 
 def _deadlift(lift, t):
     # Solve the trunk from a continuous two-handed bar path. The knees
-    # extend first on ascent and clear the shaft before the hips open.
+    # extend first on ascent and clear the shaft before the hips lock out tall.
     u = 1 - t
     angle = rad(68.7) * sin(pi * u * 0.5) ** 0.73
-    bar = V(0, 0.155 - 0.054 * _ease(u / 0.66), 0.893 - 0.686 * u)
-    y = -0.008 - 0.355 * sin(angle) / sin(rad(68.7))
+    bar = V(0, 0.150 - 0.049 * _ease(u / 0.66), 0.900 - 0.693 * u)
+    y = -0.006 - 0.357 * sin(angle) / sin(rad(68.7))
     shoulderY = y + 0.528 * sin(angle) + 0.012 * cos(angle)
-    deltaZ = sqrt(0.6456**2 - 0.09**2 - (bar[1] - shoulderY) ** 2)
+    deltaZ = sqrt(0.642**2 - 0.09**2 - (bar[1] - shoulderY) ** 2)
     z = bar[2] + deltaZ - 0.528 * cos(angle) + 0.012 * sin(angle)
     r = _frame(lift, t, V(0, y, z), degrees(angle), degrees(angle) * 0.84)
     _stance(r)
@@ -311,14 +449,15 @@ def _deadlift(lift, t):
 
 
 def _romanian(lift, t):
-    angle = rad(68 * t)
-    hip = V(0, -0.008 - 0.337 * (sin(angle) / sin(rad(68))) ** 1.32, 0.99 - 0.119 * t)
+    # Pure hip hinge with soft knees (~16-26 deg) and weights skimming the legs.
+    angle = rad(73 * t)
+    hip = V(0, -0.006 - 0.285 * (sin(angle) / sin(rad(73))) ** 1.28, 0.996 - 0.072 * t)
     r = _frame(lift, t, hip, degrees(angle), degrees(angle) * 0.90)
     _stance(r)
     for s in SIDES:
         shoulder = _shoulder(r, s)
-        grip = V(s * 0.240, 0.184 - 0.055 * t, 0)
-        grip[2] = shoulder[2] - sqrt(0.645**2 - 0.045**2 - (grip[1] - shoulder[1]) ** 2)
+        grip = V(s * 0.238, 0.176 - 0.068 * t, 0)
+        grip[2] = shoulder[2] - sqrt(0.642**2 - 0.043**2 - (grip[1] - shoulder[1]) ** 2)
         _reach(r, s, grip, unit(X - 0.36 * s * Y), -Y)
     return r
 
@@ -345,16 +484,16 @@ def _toe_roll(angle):
 
 def _calves(lift, t):
     f, n, h, dy = _toe_roll(40 * t)
-    r = _frame(lift, t, V(0, dy + 0.050 * t - 0.004, 0.894 + h), 0)
+    r = _frame(lift, t, V(0, dy + 0.050 * t - 0.004, 0.898 + h), 0)
     for s in SIDES:
-        _leg(r, s, V(s * 0.141, dy, h), f, Y, n)
+        _leg(r, s, V(s * 0.141, dy, h), f, Y + 0.08 * s * X, n)
     _hang(r, weighted=lift == "weightedCalfRaise")
     return r
 
 
 def _stride(t):
     """A short acceleration and deceleration separated by steady travel."""
-    ramp = 0.16
+    ramp = 0.20
     t = cap(t, 0, 1)
 
     def start(z):
@@ -368,40 +507,64 @@ def _stride(t):
     return (t - 0.5 * ramp) / (1 - ramp)
 
 
-def _reverse_lunge(lift, t):
+def _reverse_lunge_base(lift, t):
     u = _clock(t)
-    hip = V(0.048 * sin(pi * t), -0.433 * t, 0.99 - 0.466 * t)
+    hip = V(0.036 * sin(pi * t) + 0.020 * t, -0.433 * t, 0.992 - 0.468 * t)
     r = _frame(lift, t, hip, 2 + 13 * t, 2 + 7 * t)
-    _leg(r, 1, V(0.136, 0, 0.104), Y, Y)
-    stride = _stride(u / 0.64)
-    f, n, h, roll = _toe_roll(54 * stride + 24 * _ease((u - 0.64) / 0.36))
+    _leg(r, 1, V(0.136, 0, 0.104), Y, Y + 0.02 * X)
+    stride = _stride(u / 0.70)
+    f, n, h, roll = _toe_roll(54 * stride + 24 * _ease((u - 0.70) / 0.30))
     travel = 0.87 + _toe_roll(78)[3]
-    ankle = V(-0.136, roll - travel * stride, h + 0.052 * sin(pi * stride))
-    _leg(r, -1, ankle, f, Y, n)
+    ankle = V(-0.136, roll - travel * stride, h + 0.050 * sin(pi * stride))
+    _leg(r, -1, ankle, f, Y - 0.04 * X, n)
+    return r
+
+
+def _reverse_lunge(lift, t):
+    r = _reverse_lunge_base(lift, t)
     _balance(r)
     return r
 
 
 def _lateral_lunge(lift, t):
-    stride = _ease(_clock(t) / 0.60)
-    hip = V(0.651 * t, -0.204 * t, 0.99 - 0.364 * t)
-    r = _frame(lift, t, hip, 3 + 29 * t, 3 + 13 * t)
+    # Couple vertical descent to the lateral shift so the trailing left leg
+    # stays straight (~17-20 deg) throughout the step and recovery.
+    stride = _ease(_clock(t) / 0.68)
+    hx = 0.651 * (0.25 * stride + 0.75 * t)
+    hy = -0.204 * (t ** 1.15)
+    target_d = 0.890 + 0.004 * t
+    hz = 0.104 + sqrt(max(0.25, target_d**2 - (hx + 0.045) ** 2 - hy**2))
+    hip = V(hx, hy, hz)
+    r = _frame(lift, t, hip, 3 + 28 * t, 3 + 13 * t)
     _leg(r, -1, V(-0.145, 0, 0.104), Y, Y - 0.14 * X)
-    _leg(r, 1, V(0.145 + 0.767 * stride, 0, 0.104 + 0.066 * sin(pi * stride)), Y, Y + 0.31 * X)
+    step_turn = rad(8 * stride)
+    step_dir = Y * cos(step_turn) + X * sin(step_turn)
+    _leg(
+        r,
+        1,
+        V(0.145 + 0.767 * stride, 0, 0.104 + 0.062 * sin(pi * stride)),
+        step_dir,
+        step_dir + 0.32 * X,
+    )
     _balance(r)
     return r
 
 
-def _single_hinge(lift, t):
-    hip = V(0.034, -0.014 - 0.133 * t, 0.988 - 0.048 * t)
-    r = _frame(lift, t, hip, 4 + 69 * t, 3 + 62 * t)
-    _leg(r, 1, V(0.134, 0, 0.104), Y, Y)
+def _single_hinge_base(lift, t):
+    hip = V(0.034, -0.010 - 0.155 * t, 0.996 - 0.028 * t)
+    r = _frame(lift, t, hip, 4 + 70 * t, 3 + 62 * t)
+    _leg(r, 1, V(0.134, 0, 0.104), Y, Y + 0.05 * X)
     h = hip - 0.10 * X
-    k = h - THIGH * rotate_pair(Y, Z, -(2 + 66 * t))[1]
-    a = k - SHIN * rotate_pair(Y, Z, -(32 + 54 * t))[1]
+    k = h - THIGH * rotate_pair(Y, Z, -(3 + 70 * t))[1]
+    a = k - SHIN * rotate_pair(Y, Z, -(28 + 58 * t))[1]
     direction, normal = rotate_pair(Y, Z, -(10 + 78 * t))
     r["legs"].append((-1, h, k, a, direction))
     r["soles"][-1] = normal
+    return r
+
+
+def _single_hinge(lift, t):
+    r = _single_hinge_base(lift, t)
     _hang(r)
     return r
 
@@ -458,15 +621,15 @@ def _donkey(lift, t):
     r["kneePoles"] = {}
     for s in SIDES:
         moving = t if s == 1 else 0
-        angle = 73 * moving
+        angle = 82 * moving
         h = hip + 0.10 * s * X
         k = h - THIGH * rotate_pair(Y, Z, -angle)[1]
         a = k - SHIN * rotate_pair(Y, Z, -(8.2 + angle))[0]
-        d, n = rotate_pair(Y, Z, -(132 + 49 * moving))
+        d, n = rotate_pair(Y, Z, -(132 + 52 * moving))
         r["legs"].append((s, h, k, a, d))
         r["soles"][s] = n
         r["kneePoles"][s] = rotate_pair(Y, Z, -angle)[0]
-        grip = V(s * 0.202, 0.390, 0.027)
+        grip = V(s * 0.202, 0.315, 0.027)
         _reach(r, s, grip, X, -Y + 0.28 * s * X, (Y, -Z))
     return r
 
@@ -481,28 +644,29 @@ def _side_bells(r, flare=0.195):
 
 def _front_squat(lift, t):
     # Keep the barbell squarely over midfoot on the anterior-delt shelf with high parallel elbows.
-    tilt = 2 + 13 * t
+    tilt = 2 + 12 * t
     f, w = rotate_pair(Y, Z, -tilt)
     up, front = 0.572, 0.106
-    hip = V(0, 0.075 - up * w[1] - front * f[1], 0.980 - 0.474 * t)
+    hip = V(0, 0.075 - up * w[1] - front * f[1], 0.986 - 0.504 * t)
     r = _frame(lift, t, hip, tilt, tilt * 0.35)
     for s in SIDES:
-        direction = Y * cos(rad(20)) + s * X * sin(rad(20))
-        _leg(r, s, V(s * 0.215, 0, 0.104), direction, direction + 0.18 * s * X)
+        direction = Y * cos(rad(18)) + s * X * sin(rad(18))
+        _leg(r, s, V(s * 0.215, 0, 0.104), direction, direction + 0.14 * s * X)
     r["bar"] = hip + up * r["w"] + front * r["f"]
     for s in SIDES:
-        _reach(r, s, r["bar"] + s * 0.39 * X, X, Y - 0.16 * Z)
+        _reach(r, s, r["bar"] + s * 0.275 * X, X, Y + 0.16 * Z)
     return r
 
 
 def _barbell_rdl(lift, t):
-    angle = rad(71 * t)
-    hip = V(0, -0.008 - 0.345 * (sin(angle) / sin(rad(71))) ** 1.32, 0.99 - 0.132 * t)
+    # Soft-knee hip hinge with bar tracking close along thighs and shins.
+    angle = rad(75 * t)
+    hip = V(0, -0.006 - 0.295 * (sin(angle) / sin(rad(75))) ** 1.28, 0.996 - 0.080 * t)
     r = _frame(lift, t, hip, degrees(angle), degrees(angle) * 0.90)
     _stance(r)
     shoulder = _shoulder(r, 1)
-    bar_y = 0.148 - 0.036 * t
-    bar_z = shoulder[2] - sqrt(0.645**2 - 0.090**2 - (bar_y - shoulder[1]) ** 2)
+    bar_y = 0.142 - 0.052 * t
+    bar_z = shoulder[2] - sqrt(0.642**2 - 0.090**2 - (bar_y - shoulder[1]) ** 2)
     r["bar"] = V(0, bar_y, bar_z)
     for s in SIDES:
         _reach(r, s, r["bar"] + s * 0.285 * X, X, -Y)
@@ -520,14 +684,14 @@ def _barbell_hip_thrust(lift, t):
     for s in SIDES:
         direction = Y * cos(rad(10)) + s * X * sin(rad(10))
         _leg(r, s, V(s * 0.185, 1.427, 0.104), direction, Z + 0.08 * s * X)
-    r["bar"] = hip + V(0, 0.070, 0.140 - 0.015 * t)
+    r["bar"] = hip + V(0, 0.070, 0.152 - 0.012 * t)
     for s in SIDES:
         _reach(r, s, r["bar"] + s * 0.32 * X, X, 0.55 * s * X - Z)
     return r
 
 
 def _bulgarian_split_squat(lift, t):
-    hip = V(0.04, 1.07 - 0.11 * t, 0.96 - 0.385 * t)
+    hip = V(0.04, 1.07 - 0.11 * t, 0.974 - 0.414 * t)
     r = _frame(lift, t, hip, 4 + 12 * t, 3 + 6 * t)
     r["kneePoles"] = {-1: Y}
     pitch = rad(19 + 3 * t)
@@ -541,29 +705,13 @@ def _bulgarian_split_squat(lift, t):
 
 
 def _dumbbell_lunge(lift, t):
-    u = _clock(t)
-    hip = V(0.048 * sin(pi * t), -0.433 * t, 0.99 - 0.466 * t)
-    r = _frame(lift, t, hip, 2 + 13 * t, 2 + 7 * t)
-    _leg(r, 1, V(0.136, 0, 0.104), Y, Y)
-    stride = _stride(u / 0.64)
-    f, n, h, roll = _toe_roll(54 * stride + 24 * _ease((u - 0.64) / 0.36))
-    travel = 0.87 + _toe_roll(78)[3]
-    ankle = V(-0.136, roll - travel * stride, h + 0.052 * sin(pi * stride))
-    _leg(r, -1, ankle, f, Y, n)
+    r = _reverse_lunge_base(lift, t)
     _side_bells(r, flare=0.21)
     return r
 
 
 def _dumbbell_single_leg_rdl(lift, t):
-    hip = V(0.034, -0.014 - 0.133 * t, 0.988 - 0.048 * t)
-    r = _frame(lift, t, hip, 4 + 69 * t, 3 + 62 * t)
-    _leg(r, 1, V(0.134, 0, 0.104), Y, Y)
-    h = hip - 0.10 * X
-    k = h - THIGH * rotate_pair(Y, Z, -(2 + 66 * t))[1]
-    a = k - SHIN * rotate_pair(Y, Z, -(32 + 54 * t))[1]
-    direction, normal = rotate_pair(Y, Z, -(10 + 78 * t))
-    r["legs"].append((-1, h, k, a, direction))
-    r["soles"][-1] = normal
+    r = _single_hinge_base(lift, t)
     left_s = _shoulder(r, -1)
     left_dir = unit(V(0.05 + 0.04 * t, 0.15 - 0.23 * t, -1))
     _reach(r, -1, left_s + 0.643 * left_dir, unit(X + 0.24 * Y), -Y)
