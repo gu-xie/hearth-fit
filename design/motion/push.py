@@ -5,9 +5,11 @@ from math import asin, atan2, cos, pi, sin, sqrt
 from studio import V, X, Y, Z, ik, rad, rotate_pair, unit
 
 
-def movement(muscle, phases, cues, camera1, camera2, radius=None):
+def movement(muscle, primary, secondary, phases, cues, camera1, camera2, radius=None, peak_t=1.0):
     spec = {
         "muscle": muscle,
+        "primary": tuple(primary),
+        "secondary": tuple(secondary),
         "angles": [camera1[0], camera2[0]],
         "phase": list(phases),
         "cues": list(cues),
@@ -15,6 +17,8 @@ def movement(muscle, phases, cues, camera1, camera2, radius=None):
     }
     if radius is not None:
         spec["radius"] = radius
+    if peak_t != 1.0:
+        spec["peak_t"] = peak_t
     return spec
 
 
@@ -29,6 +33,8 @@ WALL_REAR = shot("Rear", -136, 11, 2.7, 0.183, 0.923)
 MOVES = {
     "overheadPress": movement(
         "Shoulders",
+        ("front_delts", "side_delts"),
+        ("triceps", "traps", "abs"),
         ("Press", "Lower"),
         ("Brace and press the bar overhead.", "Guide the bar back to your upper chest."),
         shot("Front", 26, 8, 3.25, 0.025, 1.18),
@@ -36,6 +42,8 @@ MOVES = {
     ),
     "floorPress": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts"),
         ("Lower", "Press"),
         ("Let your upper arms gently meet the floor.", "Press both weights above your chest."),
         shot("Angled", 64, 24, 2.10, 0.099, 0.335),
@@ -43,6 +51,8 @@ MOVES = {
     ),
     "tricepsExtension": movement(
         "Triceps",
+        ("triceps",),
+        ("front_delts", "abs"),
         ("Lower", "Extend"),
         ("Lower the weight behind your head.", "Steady your upper arms as you extend."),
         shot("Side", 72, 9, 3.04, -0.084, 1.096),
@@ -50,13 +60,17 @@ MOVES = {
     ),
     "lateralRaise": movement(
         "Shoulders",
+        ("side_delts",),
+        ("front_delts", "traps"),
         ("Raise", "Lower"),
         ("Lift out to shoulder height.", "Lower slowly with a soft elbow bend."),
-        shot("Front", 12, 10, 2.55, 0.046, 0.90),
+        shot("Front", 16, 10, 2.55, 0.046, 0.90),
         shot("Angled", -51, 13, 2.55, 0.06, 0.90),
     ),
     "pushUp": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts", "abs"),
         ("Lower", "Press"),
         ("Bring your chest toward the floor.", "Lift your chest and hips together."),
         PLANK_SIDE,
@@ -64,6 +78,8 @@ MOVES = {
     ),
     "chestFly": movement(
         "Chest",
+        ("pectorals",),
+        ("front_delts", "biceps"),
         ("Open", "Close"),
         ("Open in an arc with softly bent elbows.", "Bring the weights together over your chest."),
         shot("Angled", 35, 19, 2.37, -0.061, 0.61),
@@ -71,6 +87,8 @@ MOVES = {
     ),
     "tricepsKickback": movement(
         "Triceps",
+        ("triceps",),
+        ("rear_delts", "upper_back", "lower_back"),
         ("Extend", "Bend"),
         ("Keep your elbows still as you reach back.", "Bend your elbows with control."),
         shot("Side", 72, 11, 2.105, -0.022, 0.704),
@@ -78,6 +96,8 @@ MOVES = {
     ),
     "pikePushUp": movement(
         "Shoulders",
+        ("front_delts", "side_delts"),
+        ("triceps", "pectorals", "traps"),
         ("Lower", "Press"),
         ("Keep hips high as you bend your elbows.", "Press the floor away to return to a pike."),
         shot("Side", 72, 12, 1.88, -0.027, 0.52),
@@ -85,6 +105,8 @@ MOVES = {
     ),
     "closeGripPushUp": movement(
         "Triceps",
+        ("triceps",),
+        ("pectorals", "front_delts", "abs"),
         ("Lower", "Press"),
         ("Keep your elbows close to your ribs.", "Press up with your body in one line."),
         shot("Front", 29, 25, 1.63, 0.01, 0.245),
@@ -92,13 +114,18 @@ MOVES = {
     ),
     "plankUpDown": movement(
         "Shoulders",
+        ("front_delts", "triceps", "abs"),
+        ("pectorals", "obliques"),
         ("Lower", "Press"),
         ("Lower one forearm at a time.", "Press up one hand at a time. Keep hips level."),
         shot("Angled", 49, 18, 2.01, 0.088, 0.247),
         shot("Side", -73, 17, 2.22, 0.082, 0.307),
+        peak_t=0.5,
     ),
     "scapularPushUp": movement(
         "Shoulders",
+        ("front_delts", "upper_back"),
+        ("obliques", "pectorals", "abs"),
         ("Retract", "Reach"),
         ("Keep arms long as shoulder blades draw in.", "Push the floor away to spread them apart."),
         shot("Rear", 134, 31, 2.00, -0.045, 0.418),
@@ -106,6 +133,8 @@ MOVES = {
     ),
     "wallTricepsExtension": movement(
         "Triceps",
+        ("triceps",),
+        ("front_delts", "abs"),
         ("Bend", "Extend"),
         ("Bend your elbows toward the wall.", "Straighten your arms to press away."),
         WALL_SIDE,
@@ -113,6 +142,8 @@ MOVES = {
     ),
     "kneePushUp": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts", "abs"),
         ("Lower", "Press"),
         ("Keep a line from knees to shoulders.", "Press up without letting your hips drop."),
         shot("Side", 65, 12, 1.936, -0.054, 0.395),
@@ -120,6 +151,8 @@ MOVES = {
     ),
     "wallPushUp": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts", "abs"),
         ("Lower", "Press"),
         ("Bring your chest toward the wall.", "Press away with your body in one line."),
         WALL_SIDE,
@@ -127,6 +160,8 @@ MOVES = {
     ),
     "chestDip": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts"),
         ("Lower", "Press"),
         ("Lean slightly forward as you bend your elbows.", "Press into both bars to rise without swinging."),
         shot("Angled", 56, 10, 2.97, -0.03, 1.095),
@@ -134,6 +169,8 @@ MOVES = {
     ),
     "tricepsDip": movement(
         "Triceps",
+        ("triceps",),
+        ("pectorals", "front_delts"),
         ("Lower", "Press"),
         ("Stay tall and bend your elbows back.", "Push down on the bars and straighten your arms."),
         shot("Side", -106, 9, 2.99, -0.04, 1.12),
@@ -141,6 +178,8 @@ MOVES = {
     ),
     "dumbbellBenchPress": movement(
         "Chest",
+        ("pectorals",),
+        ("triceps", "front_delts"),
         ("Lower", "Press"),
         ("Lower both dumbbells with elbows slightly tucked.", "Press straight up above your chest with feet planted."),
         shot("Angled", 46, 20, 2.40, 0.02, 0.63),
@@ -149,6 +188,8 @@ MOVES = {
     ),
     "floorFly": movement(
         "Chest",
+        ("pectorals",),
+        ("front_delts", "biceps"),
         ("Open", "Close"),
         ("Open your arms wide until your upper arms touch the floor.", "Squeeze the weights back together over your chest."),
         shot("Angled", 54, 24, 2.25, 0.08, 0.32),
@@ -157,6 +198,8 @@ MOVES = {
     ),
     "closeGripBenchPress": movement(
         "Triceps",
+        ("triceps",),
+        ("pectorals", "front_delts"),
         ("Lower", "Press"),
         ("Lower the bar to your lower chest with elbows tucked.", "Press straight up and lock out through your triceps."),
         shot("Angled", 42, 18, 2.46, 0.02, 0.64),
@@ -165,6 +208,8 @@ MOVES = {
     ),
     "skullCrusher": movement(
         "Triceps",
+        ("triceps",),
+        ("front_delts", "forearms"),
         ("Lower", "Extend"),
         ("Keep your upper arms still as you bend at the elbows.", "Straighten your arms to press the weights back up."),
         shot("Side", 76, 15, 2.30, -0.02, 0.68),
@@ -173,6 +218,8 @@ MOVES = {
     ),
     "arnoldPress": movement(
         "Shoulders",
+        ("front_delts", "side_delts"),
+        ("triceps", "traps", "pectorals"),
         ("Press", "Lower"),
         ("Open your elbows and rotate your palms as you press overhead.", "Lower and rotate your palms back in front of your chest."),
         shot("Front", 16, 10, 3.18, 0.02, 1.16),
@@ -181,6 +228,8 @@ MOVES = {
     ),
     "frontRaise": movement(
         "Shoulders",
+        ("front_delts",),
+        ("side_delts", "pectorals", "traps"),
         ("Raise", "Lower"),
         ("Lift both weights forward to shoulder height with soft elbows.", "Lower slowly without swinging your torso."),
         shot("Side", 76, 10, 2.58, 0.18, 0.94),
@@ -189,6 +238,8 @@ MOVES = {
     ),
     "uprightRow": movement(
         "Shoulders",
+        ("side_delts", "traps"),
+        ("front_delts", "biceps", "forearms"),
         ("Pull", "Lower"),
         ("Lead with your elbows and pull the weights to chest height.", "Lower smoothly while keeping the weights close."),
         shot("Front", 14, 10, 2.52, 0.05, 0.92),
@@ -227,27 +278,30 @@ def _weights(st, lift, t):
     if lift == "overheadPress":
         # Move the head out of the bar's way, then move back under the bar.
         r["hf"], r["hw"] = rotate_pair(r["f"], r["w"], 10 * (1 - _ease((t - 0.4) / 0.43)))
-        r["bar"] = V(0, 0.164 - 0.168 * _ease((t - 0.39) / 0.51), 1.554 + 0.619 * t)
+        r["bar"] = V(0, 0.164 - 0.168 * _ease((t - 0.39) / 0.51), 1.554 + 0.625 * t)
     for s in SIDES:
         S = _shoulder(r, s)
         if lift == "overheadPress":
             S = _shoulder(r, s, rise=0.028 * t)
             G = r["bar"] + 0.303 * s * X
-            E = ik(S, G, UPPER, FOREARM, -Z + 0.10 * Y + 0.13 * s * X)
+            mid = sin(pi * t)
+            pole = -Z + (0.16 * (1 - t) - 0.10 * mid) * Y + (0.16 + 0.18 * mid) * s * X
+            E = ik(S, G, UPPER, FOREARM, pole)
             axis = X
         elif lift == "tricepsExtension":
             # Wrists meet under the top plate of one vertical dumbbell.
             E = S + UPPER * unit(-0.132 * s * X - 0.145 * Y + Z)
-            theta = rad(-11 + 133 * t)
+            theta = rad(-10 + 144 * t)
             dx = 0.053 * s - E[0]
             G = E + dx * X + sqrt(FOREARM**2 - dx**2) * (cos(theta) * Z - sin(theta) * Y)
             axis = Z
             r["single"] = G * V(0, 1, 1) - 0.045 * Z
         elif lift == "lateralRaise":
+            S = _shoulder(r, s, rise=0.014 * t)
             angle = rad(9 + t * 80)
             lift_axis = s * X * sin(angle) - Z * cos(angle)
             E = S + UPPER * unit(lift_axis + 0.097 * Y)
-            G = E + FOREARM * unit(lift_axis + 0.341 * Y)
+            G = E + FOREARM * unit(lift_axis + 0.38 * Y)
             axis = unit(Y - 0.24 * lift_axis)
         elif lift == "arnoldPress":
             # Front-racked supinated start swings open while rotating 180° into overhead lockout.
@@ -261,6 +315,7 @@ def _weights(st, lift, t):
             rot = rad(165 * open_u)
             axis = -cos(rot) * X - s * sin(rot) * Y
         elif lift == "frontRaise":
+            S = _shoulder(r, s, rise=0.014 * t)
             angle_u = rad(15 + 69 * t)
             angle_f = angle_u + rad(14)
             E = S + UPPER * unit(0.06 * s * X + sin(angle_u) * Y - cos(angle_u) * Z)
@@ -270,11 +325,11 @@ def _weights(st, lift, t):
             S = _shoulder(r, s, rise=0.025 * t)
             G = V((0.195 - 0.005 * t) * s, 0.220 + 0.015 * t, 0.925 + 0.465 * t)
             E = ik(S, G, UPPER, FOREARM, s * X + (0.40 * t - 0.25 * (1 - t)) * Z - 0.35 * (1 - t) * Y)
-            axis = unit(X - 0.20 * t * s * Z)
+            axis = unit(X - 0.25 * t * s * Z)
         else:
             # A fixed upper arm and a neutral grip rotating with the forearm.
             E = S + UPPER * unit(0.225 * s * X - Y + 0.166 * Z)
-            theta = rad(6 + 87 * t)
+            theta = rad(5 + 91 * t)
             G = E + FOREARM * unit(0.098 * s * X - cos(theta) * Z - sin(theta) * Y)
             axis = cos(theta) * Y - sin(theta) * Z
         r["arms"].append((s, S, E, G, axis))
@@ -293,7 +348,7 @@ def _supine(st, lift, t):
         r = st.rig("bench", 0)
         r["arms"] = []
     if lift == "closeGripBenchPress":
-        r["bar"] = V(0, -0.205 + 0.185 * t, 1.210 - 0.490 * t)
+        r["bar"] = V(0, -0.205 + 0.170 * t, 1.215 - 0.470 * t)
     for s in SIDES:
         S = _shoulder(r, s)
         if lift == "floorPress":
@@ -301,16 +356,16 @@ def _supine(st, lift, t):
             outward = unit(0.98 * s * X + 0.77 * Y)
             angle = rad(7 + t * 98.3)
             E = S + UPPER * (sin(angle) * outward + cos(angle) * Z)
-            G = E + FOREARM * unit(Z - (0.221 - 0.147 * t) * outward)
+            G = E + FOREARM * unit(Z - (0.175 - 0.120 * t) * outward)
         elif lift == "floorFly":
             outward = unit(s * X + 0.18 * Y)
-            a = rad(5 + 96 * t)
-            b = rad(-15 + 84 * t)
+            a = rad(7 + 98 * t)
+            b = rad(-17 + 92 * t)
             E = S + UPPER * (sin(a) * outward + cos(a) * Z)
             G = E + FOREARM * (sin(b) * outward + cos(b) * Z)
             axis = unit(Y - 0.18 * s * X)
         elif lift == "dumbbellBenchPress":
-            G = V((0.215 + 0.210 * t) * s, -0.185 + 0.095 * t, 1.205 - 0.505 * t)
+            G = V((0.205 + 0.195 * t) * s, -0.185 + 0.095 * t, 1.210 - 0.465 * t)
             E = ik(S, G, UPPER, FOREARM, 0.85 * s * X + 0.65 * Y - Z)
             axis = unit(X + 0.28 * s * Y)
         elif lift == "closeGripBenchPress":
@@ -320,14 +375,14 @@ def _supine(st, lift, t):
         elif lift == "skullCrusher":
             # Fixed upper arm angled slightly back past vertical; strict elbow hinge beside temples.
             E = S + UPPER * unit(0.14 * s * X - sin(rad(12)) * Y + cos(rad(12)) * Z)
-            theta = rad(18 + 106 * t)
+            theta = rad(18 + 114 * t)
             G = E + FOREARM * unit(0.06 * s * X - sin(theta) * Y + cos(theta) * Z)
             axis = cos(theta) * Y + sin(theta) * Z
         else:
-            # A nearly constant elbow angle makes a wide arc over the bench.
+            # A softly bent elbow arc opens wide to shoulder level for a full pec stretch.
             outward = unit(s * X + 0.208 * Y)
-            a = rad(0.35 + 86.65 * t)
-            b = a - rad(15)
+            a = rad(9 + 85 * t)
+            b = rad(-17 + 84 * t)
             E = S + UPPER * (sin(a) * outward + cos(a) * Z)
             G = E + FOREARM * (sin(b) * outward + cos(b) * Z)
             axis = unit(Y - 0.208 * s * X)
@@ -364,14 +419,14 @@ def _plank(lift, t):
         # Maintain a straight shoulder-hip-pivot line. The scapular variant
         # changes shoulder protraction while keeping the elbows extended.
         if scapular:
-            reach = 0.056 - 0.089 * t
-            height = 0.66
+            reach = 0.064 - 0.106 * t
+            height = 0.662
         elif stepping:
-            height = 0.659 - 0.295 * _ease(t / 0.555)
+            height = 0.659 - 0.295 * _ease(t / 0.62)
         elif kneel:
             height = 0.663 - 0.435 * t
         else:
-            height = (0.655 if close else 0.654) - 0.425 * t
+            height = (0.655 if close else 0.654) - (0.425 if close else 0.440) * t
         d = length + 0.528
         a = asin((height - pivot[2]) / sqrt(d**2 + reach**2)) + atan2(reach, d)
         w, f = cos(a) * Y + sin(a) * Z, sin(a) * Y - cos(a) * Z
@@ -389,12 +444,12 @@ def _plank(lift, t):
         r["legs"].append((s, h, k, a, direction))
         S = _shoulder(r, s, reach)
         G = V(width * s, hand_y, HAND)
-        flare = 0.387 if close else 0.89 if pike else 0.739
+        flare = 0.30 if close else 0.72 if pike else 0.739
         if stepping:
-            # Place each forearm in turn. The other hand stays on the mat.
-            u = max(0, min(1, (t - (0.0 if s == 1 else 0.48)) / 0.52))
-            step = 0.78 * _ease(u) + 0.22 * u
-            G = G + step * 0.422 * Y + 0.074 * sin(pi * step) * Z
+            # Place each forearm in turn; one arm stays solidly planted while the other moves.
+            u = max(0.0, min(1.0, (t - (0.0 if s == 1 else 0.49)) / 0.51))
+            step = 0.65 * _ease(u) + 0.35 * u
+            G = G + step * 0.422 * Y + 0.064 * sin(pi * step) * Z
             flare = 0.39 - 0.303 * step
         E = ik(S, G, UPPER, FOREARM, flare * s * X - Y)
         r["arms"].append((s, S, E, G, X))
@@ -404,8 +459,8 @@ def _plank(lift, t):
 
 def _wall(lift, t):
     extend = lift == "wallTricepsExtension"
-    distance = 0.969 if extend else 0.901
-    lean = rad(13.42 + 10.67 * t if extend else 9.5 + 15.9 * t)
+    distance = 0.969 if extend else 0.922
+    lean = rad(13.42 + 10.67 * t if extend else 10.0 + 16.5 * t)
     w, f = sin(lean) * Y + cos(lean) * Z, cos(lean) * Y - sin(lean) * Z
     foot = V(0, WALL - distance, 0.104)
     hip = foot + 0.898 * w
@@ -426,10 +481,10 @@ def _wall(lift, t):
 def _dip(chest, t):
     # Solve up from the two fixed rails. The chest variation tilts farther
     # forward and lets the elbows travel slightly wider than the handles.
-    tilt = rad(10 + 18 * t if chest else 2 + 7 * t)
-    upper = rad(11 + 63 * t if chest else 6 + 55 * t)
-    fore = rad(-7 + 17 * t if chest else -2 + 31 * t)
-    flare = (0.04 if chest else 0.006) * t
+    tilt = rad(11 + 20 * t if chest else 2 + 8 * t)
+    upper = rad(11 + 78 * t if chest else 6 + 74 * t)
+    fore = rad(-6 + 16 * t if chest else -2 + 24 * t)
+    flare = (0.045 if chest else 0.008) * t
     fore_length = sqrt(FOREARM**2 - flare**2)
     upper_length = sqrt(UPPER**2 - (DIP_WIDTH + flare - 0.195) ** 2)
     elbow = DIP_HEIGHT * Z + fore_length * (cos(fore) * Z - sin(fore) * Y)
@@ -439,7 +494,7 @@ def _dip(chest, t):
     r = _pose(shoulder - 0.528 * w - 0.012 * f, w, f, head=-5 * t if chest else 0)
     # Keep the knees softly bent with both feet suspended behind the grips.
     thigh = rad(4 if chest else 2 - 6 * t)
-    shin = rad(47 if chest else 28)
+    shin = rad(52 if chest else 44)
     for s in SIDES:
         grip = V(s * DIP_WIDTH, 0, DIP_HEIGHT)
         r["arms"].append((s, _shoulder(r, s), elbow + (DIP_WIDTH + flare) * s * X, grip, -s * Y))
