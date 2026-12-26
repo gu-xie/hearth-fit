@@ -17,120 +17,186 @@ THIGH, SHIN = 0.451, 0.453
 BAR_HEIGHT = 2.35
 
 
-def _move(angles, phase, cues, shots, muscle="Back", radius=None):
-    move = {"muscle": muscle, "angles": angles, "phase": phase, "cues": cues, "shots": shots}
+def _move(angles, phase, cues, shots, primary, secondary=(), muscle="Back", radius=None, sides=None):
+    move = {
+        "muscle": muscle,
+        "primary": primary,
+        "secondary": secondary,
+        "angles": angles,
+        "phase": phase,
+        "cues": cues,
+        "shots": shots,
+    }
     if radius is not None:
         move["radius"] = radius
+    if sides is not None:
+        move["sides"] = sides
     return move
 
 
 MOVES = {
     "barbellRow": _move(
-        ["Angled", "Front"],
+        ["Angled", "Side"],
         ["Row", "Lower"],
         ["Pull the bar toward your lower ribs.", "Keep your back steady as you lower."],
-        [(57, 15, V(0, 0.136, 0.676), 2.091), (-26, 14, V(0, 0.159, 0.657), 2.43)],
+        [(122, 20, V(0, 0.12, 0.68), 2.22), (-58, 14, V(0, 0.14, 0.67), 2.25)],
+        primary=("lats", "upper_back"),
+        secondary=("rear_delts", "biceps", "lower_back", "forearms"),
     ),
     "pullUp": _move(
         ["Rear", "Angled"],
         ["Pull", "Lower"],
         ["Draw your elbows down to your sides.", "Lower with control to a full hang."],
         [(154, 9, V(0, 0.035, 1.237), 3.58), (-41, 9, V(0, 0.035, 1.243), 3.6)],
+        primary=("lats", "upper_back"),
+        secondary=("biceps", "rear_delts", "forearms"),
     ),
     "reverseFly": _move(
         ["Rear", "Front"],
         ["Open", "Lower"],
         ["Open your arms with a soft elbow bend.", "Lower slowly and keep your torso still."],
         [(151, 27, V(0, 0.162, 0.653), 2.34), (-23, 20, V(0, 0.208, 0.62), 2.25)],
+        primary=("rear_delts", "upper_back"),
+        secondary=("traps",),
     ),
     "hammerCurl": _move(
         ["Angled", "Side"],
         ["Curl", "Lower"],
         ["Curl with your palms facing each other.", "Keep your elbows close as you lower."],
         [(30, 11, V(0, 0.06, 0.9), 2.49), (-72, 10, V(0, 0.08, 0.91), 2.49)],
-        "Biceps",
+        primary=("biceps",),
+        secondary=("forearms",),
+        muscle="Biceps",
     ),
     "shrug": _move(
         ["Front", "Rear"],
         ["Lift", "Lower"],
         ["Lift your shoulders straight up.", "Let them settle without rolling."],
         [(19, 10, V(0, 0.04, 0.9), 2.47), (-145, 13, V(0, 0.02, 0.9), 2.48)],
+        primary=("traps",),
+        secondary=("upper_back", "forearms"),
     ),
     "pullover": _move(
         ["Side", "Overhead"],
         ["Reach", "Return"],
         ["Ease the weight back with soft elbows.", "Bring it back above your chest."],
         [(71, 16, V(0, -0.015, 0.568), 2.17), (-17, 61, V(0.045, 0.08, 0.58), 2.72)],
+        primary=("lats", "pectorals"),
+        secondary=("triceps", "abs"),
     ),
     "pronePull": _move(
         ["Overhead", "Angled"],
         ["Pull", "Reach"],
         ["Draw your elbows toward your ribs.", "Reach forward with your neck relaxed."],
         [(180, 68, V(0, -0.075, 0.135), 3.00), (62, 31, V(0, -0.003, 0.124), 2.68)],
+        primary=("lats", "upper_back"),
+        secondary=("traps", "rear_delts", "lower_back"),
     ),
     "reverseSnowAngel": _move(
         ["Overhead", "Angled"],
         ["Sweep", "Return"],
         ["Sweep your arms toward your hips.", "Reach overhead with your ribs down."],
         [(180, 69, V(0, -0.077, 0.147), 3.00), (64, 38, V(0, 0.01, 0.10), 2.77)],
+        primary=("upper_back", "rear_delts"),
+        secondary=("traps", "lats", "lower_back"),
     ),
     "proneT": _move(
         ["Angled", "Overhead"],
         ["Lift", "Lower"],
         ["Raise your arms in a T, thumbs up.", "Lower gently and keep your gaze down."],
         [(128, 23, V(0, -0.111, 0.199), 2.42), (180, 69, V(0, -0.28, 0.15), 2.53)],
+        primary=("rear_delts", "upper_back"),
+        secondary=("traps", "lower_back"),
     ),
     "selfResistedCurl": _move(
         ["Front", "Side"],
         ["Curl", "Lower"],
         ["Curl against gentle hand pressure.", "Lower slowly, then switch arms."],
         [(-24, 11, V(0, 0.047, 0.90), 2.49), (-72, 9, V(0, 0.072, 0.90), 2.49)],
-        "Biceps",
+        primary=("biceps",),
+        secondary=("forearms",),
+        muscle="Biceps",
+        sides="left",
     ),
     "floorRow": _move(
         ["Side", "Angled"],
         ["Lift", "Lower"],
         ["Press your elbows down to lift your chest.", "Ease your upper back to the floor."],
         [(69, 18, V(0, 0.055, 0.257), 1.95), (-34, 39, V(0, 0.055, 0.252), 2.0)],
+        primary=("upper_back", "lats"),
+        secondary=("rear_delts", "biceps"),
     ),
     "swimmer": _move(
         ["Side", "Overhead"],
         ["Lift", "Lower"],
         ["Lift one arm and the opposite leg.", "Lower with control, then switch sides."],
         [(-66, 16, V(0, -0.06, 0.168), 2.76), (180, 63, V(0, -0.071, 0.16), 2.96)],
+        primary=("lower_back", "glutes"),
+        secondary=("upper_back", "rear_delts", "hamstrings"),
+        sides={
+            "lower_back": "both",
+            "glutes": "left",
+            "hamstrings": "left",
+            "upper_back": "right",
+            "rear_delts": "right",
+        },
     ),
     "birdDog": _move(
         ["Side", "Angled"],
         ["Reach", "Return"],
         ["Extend one arm and the opposite leg.", "Keep hips level. Return and switch sides."],
-        [(82, 15, V(0, -0.094, 0.39), 2.65), (-54, 20, V(0, -0.072, 0.38), 2.47)],
+        [(82, 15, V(0, -0.094, 0.39), 2.65), (-54, 24, V(0, -0.072, 0.38), 2.50)],
+        primary=("lower_back", "glutes"),
+        secondary=("abs", "upper_back", "rear_delts", "hamstrings"),
+        sides={
+            "lower_back": "both",
+            "abs": "both",
+            "glutes": "left",
+            "hamstrings": "left",
+            "upper_back": "right",
+            "rear_delts": "right",
+        },
     ),
     "proneY": _move(
         ["Angled", "Overhead"],
         ["Lift", "Lower"],
         ["Reach into a wide Y with thumbs up.", "Lower without shrugging your shoulders."],
         [(128, 24, V(0, 0.035, 0.185), 2.69), (180, 69, V(0, -0.149, 0.15), 2.85)],
+        primary=("traps", "upper_back"),
+        secondary=("rear_delts", "lower_back"),
     ),
     "chinUp": _move(
-        ["Front", "Side"],
+        ["Front", "Rear"],
         ["Pull", "Lower"],
         [
             "Pull with palms facing you, driving elbows down in front.",
             "Lower under control to a full straight-arm hang.",
         ],
-        [(22, 9, V(0, 0.04, 1.24), 3.56), (-72, 10, V(0, 0.04, 1.24), 3.56)],
-        "Biceps",
+        [(24, 9, V(0, 0.04, 1.24), 3.56), (-134, 10, V(0, 0.04, 1.24), 3.58)],
+        primary=("lats", "biceps"),
+        secondary=("upper_back", "rear_delts", "forearms"),
+        muscle="Biceps",
         radius=0.678,
     ),
     "singleArmRow": _move(
-        ["Side", "Angled"],
+        ["Side", "Rear"],
         ["Row", "Lower"],
         [
             "Brace on your front thigh and row the weight to your hip.",
             "Lower with a steady back, then switch arms.",
         ],
-        [(78, 13, V(0, 0.04, 0.72), 2.25), (32, 16, V(0, 0.04, 0.72), 2.25)],
+        [(78, 13, V(0, 0.04, 0.72), 2.25), (132, 20, V(0, 0.04, 0.72), 2.28)],
+        primary=("lats", "upper_back"),
+        secondary=("rear_delts", "biceps", "forearms", "lower_back"),
         radius=0.68,
+        sides={
+            "lats": "right",
+            "upper_back": "right",
+            "rear_delts": "right",
+            "biceps": "right",
+            "forearms": "right",
+            "lower_back": "both",
+        },
     ),
     "rearDeltRow": _move(
         ["Rear", "Side"],
@@ -140,16 +206,20 @@ MOVES = {
             "Lower smoothly while keeping your torso still.",
         ],
         [(148, 22, V(0, 0.12, 0.68), 2.30), (-68, 15, V(0, 0.10, 0.68), 2.25)],
+        primary=("rear_delts", "upper_back"),
+        secondary=("traps", "biceps", "forearms"),
         radius=0.64,
     ),
     "superman": _move(
-        ["Side", "Angled"],
+        ["Side", "Rear"],
         ["Lift", "Lower"],
         [
             "Lift your chest, arms and legs together off the floor.",
             "Lower smoothly and keep your neck neutral.",
         ],
-        [(76, 14, V(0, -0.02, 0.22), 2.75), (-48, 26, V(0, -0.02, 0.22), 2.75)],
+        [(76, 14, V(0, -0.02, 0.22), 2.75), (-132, 26, V(0, -0.02, 0.22), 2.75)],
+        primary=("lower_back", "glutes"),
+        secondary=("hamstrings", "upper_back", "rear_delts"),
         radius=0.82,
     ),
     "concentrationCurl": _move(
@@ -160,8 +230,11 @@ MOVES = {
             "Lower to full extension, then switch arms.",
         ],
         [(16, 15, V(0, 0.36, 0.62), 2.15), (62, 16, V(0, 0.36, 0.62), 2.20)],
-        "Biceps",
+        primary=("biceps",),
+        secondary=("forearms",),
+        muscle="Biceps",
         radius=0.85,
+        sides="right",
     ),
     "reverseCurl": _move(
         ["Angled", "Side"],
@@ -171,7 +244,9 @@ MOVES = {
             "Lower slowly while keeping your elbows tucked.",
         ],
         [(32, 11, V(0, 0.06, 0.90), 2.49), (-74, 10, V(0, 0.08, 0.90), 2.49)],
-        "Biceps",
+        primary=("forearms", "biceps"),
+        secondary=(),
+        muscle="Biceps",
         radius=0.58,
     ),
     "crossBodyCurl": _move(
@@ -182,8 +257,11 @@ MOVES = {
             "Lower with control, then switch arms.",
         ],
         [(12, 11, V(0, 0.05, 0.90), 2.49), (52, 12, V(0, 0.06, 0.90), 2.49)],
-        "Biceps",
+        primary=("biceps",),
+        secondary=("forearms",),
+        muscle="Biceps",
         radius=0.58,
+        sides="right",
     ),
 }
 
@@ -215,9 +293,11 @@ def _hinge(st, lift, t):
         r["hf"], r["hw"] = rotate_pair(r["f"], r["w"], 6)
     r["arms"] = []
     for s in SIDES:
-        shoulder = r["hip"] + 0.195 * s * X + 0.528 * r["w"] + (0.026 - 0.035 * t) * r["f"]
+        retract_x = -0.008 * t * s * X
+        depress = -0.012 * t * r["w"] if lift == "barbellRow" else 0
+        shoulder = r["hip"] + 0.195 * s * X + retract_x + 0.528 * r["w"] + depress + (0.026 - 0.038 * t) * r["f"]
         if lift == "barbellRow":
-            start = r["hip"] + 0.528 * r["w"] + 0.026 * r["f"] + 0.034 * Y - 0.620 * Z
+            start = r["hip"] + 0.528 * r["w"] + 0.026 * r["f"] + 0.020 * Y - 0.634 * Z
             finish = r["hip"] + 0.327 * r["w"] + 0.148 * r["f"]
             r["bar"] = mix(start, finish, t)
             grip = r["bar"] + s * 0.308 * X
@@ -243,12 +323,13 @@ def _hinge(st, lift, t):
 def _pull_up(t, chin=False):
     # The frame and grips stay fixed as the torso moves up and behind the bar.
     if chin:
-        shoulder_line = V(0, -0.023 - 0.122 * t, BAR_HEIGHT - 0.620 + 0.530 * t)
+        shoulder_line = V(0, -0.023 - 0.122 * t, BAR_HEIGHT - 0.642 + 0.542 * t)
         r = _floor_pose(V(0, 0, 0), -2 - 6 * t, 1)
+        r["hip"] = shoulder_line - (0.558 - 0.042 * t) * r["w"] - 0.009 * r["f"]
     else:
-        shoulder_line = V(0, -0.023 - 0.127 * t, BAR_HEIGHT - 0.615 + 0.522 * t)
+        shoulder_line = V(0, -0.023 - 0.127 * t, BAR_HEIGHT - 0.624 + 0.531 * t)
         r = _floor_pose(V(0, 0, 0), -2 - 9 * t, 1)
-    r["hip"] = shoulder_line - (0.553 - 0.036 * t) * r["w"] - 0.009 * r["f"]
+        r["hip"] = shoulder_line - (0.558 - 0.044 * t) * r["w"] - 0.009 * r["f"]
     for s in SIDES:
         shoulder = shoulder_line + 0.195 * s * X
         grip = V((0.215 if chin else 0.354) * s, 0, BAR_HEIGHT)
@@ -290,9 +371,10 @@ def _single_arm_row(t):
     r["arms"].append((-1, s_l, e_l, brace, X))
     r["palms"][-1] = (unit(u_l + 0.35 * X), -thigh_up)
 
-    # Right working arm hangs under the shoulder and rows back to the hip.
-    s_r = r["hip"] + 0.195 * X + 0.528 * r["w"] + (0.026 - 0.036 * t) * r["f"]
-    grip = s_r + 0.088 * X + (0.025 - 0.195 * t) * Y + (-0.630 + 0.455 * t) * Z
+    # Right working arm hangs straight under the shoulder and rows back to the hip
+    # with scapular retraction and depression.
+    s_r = r["hip"] + (0.195 - 0.008 * t) * X + (0.528 - 0.012 * t) * r["w"] + (0.026 - 0.040 * t) * r["f"]
+    grip = s_r + 0.088 * X + (0.022 - 0.192 * t) * Y + (-0.638 + 0.463 * t) * Z
     e_r = ik(s_r, grip, UPPER, FORE, (0.16 + 0.24 * t**2) * X - 0.12 * Z - Y)
     r["arms"].append((1, s_r, e_r, grip, unit(Y - 0.05 * X)))
     return r
@@ -329,8 +411,8 @@ def _concentration_curl(t):
     s_r = r["hip"] + 0.195 * X + 0.528 * r["w"] + 0.012 * r["f"]
     target_e = mix(h_r, k_r, 0.78) + 0.108 * in_r + 0.015 * up_r
     e_r = s_r + UPPER * unit(target_e - s_r)
-    a = rad(10 + 130 * t)
-    fore = unit((-0.34 + 0.26 * t) * X + sin(a) * Y - cos(a) * Z)
+    a = rad(4 + 128 * t)
+    fore = unit((-0.26 + 0.18 * t) * X + sin(a) * Y - cos(a) * Z)
     grip = e_r + FORE * fore
     axis = across(fore, unit(X + 0.20 * Y))
     r["arms"].append((1, s_r, e_r, grip, axis))
@@ -346,7 +428,7 @@ def _standing(st, lift, t):
         working = shoulder - 0.195 * X
         elbow = working + UPPER * unit(-0.086 * X + 0.193 * Y - Z)
         horizontal = unit(0.58 * X + Y)
-        angle = rad(53 + 60 * t)
+        angle = rad(46 + 76 * t)
         forward = sin(angle) * horizontal - cos(angle) * Z
         normal = cos(angle) * horizontal + sin(angle) * Z
         hand = elbow + FORE * forward
@@ -362,15 +444,16 @@ def _standing(st, lift, t):
     for s in SIDES:
         shoulder = r["hip"] + 0.195 * s * X + 0.528 * r["w"] + 0.012 * r["f"]
         if lift == "shrug":
-            shoulder += (0.075 * t - 0.014) * Z
+            shoulder += (0.084 * t - 0.016) * Z - 0.008 * t * s * X - 0.010 * t * Y
             elbow = shoulder + UPPER * unit(0.165 * s * X - Z)
             grip = elbow + FORE * unit(0.145 * s * X + 0.056 * Y - Z)
             axis = Y
         elif lift == "reverseCurl":
-            elbow = shoulder + UPPER * unit(0.185 * s * X + 0.12 * Y - Z)
-            a = rad(19 + 111 * t)
+            elbow = shoulder + UPPER * unit(0.185 * s * X + (0.10 + 0.03 * t) * Y - Z)
+            a = rad(12 + 120 * t)
             grip = elbow + FORE * unit(0.085 * s * X + sin(a) * Y - cos(a) * Z)
-            axis = unit(X + 0.14 * s * Y)
+            # Pronated grip: palms face down and knuckles face up through the curl.
+            axis = unit(-X - 0.14 * s * Y)
         elif lift == "crossBodyCurl":
             if s < 0:
                 elbow = shoulder + UPPER * unit(-0.199 * X + 0.044 * Y - Z)
@@ -379,14 +462,14 @@ def _standing(st, lift, t):
                 axis = cos(a) * Y + sin(a) * Z
             else:
                 elbow = shoulder + UPPER * unit((0.199 - 0.095 * t) * X + (0.044 + 0.29 * t) * Y - Z)
-                a = rad(9 + 106 * t)
-                phi = rad(54 * t)
+                a = rad(9 + 122 * t)
+                phi = rad(50 * t)
                 horiz = -sin(phi) * X + cos(phi) * Y
                 grip = elbow + FORE * unit(0.072 * (1 - t) * X + sin(a) * horiz - cos(a) * Z)
                 axis = unit(cos(a) * horiz + sin(a) * Z)
         else:
-            elbow = shoulder + UPPER * unit(0.199 * s * X + 0.044 * Y - Z)
-            a = rad(9 + 119 * t)
+            elbow = shoulder + UPPER * unit(0.199 * s * X + (0.044 + 0.024 * t) * Y - Z)
+            a = rad(8 + 126 * t)
             grip = elbow + FORE * unit(0.072 * s * X + sin(a) * Y - cos(a) * Z)
             # Thumb end of the handle turns with the forearm.
             axis = cos(a) * Y + sin(a) * Z
@@ -397,7 +480,7 @@ def _standing(st, lift, t):
 def _pullover(st, t):
     r = st.rig("bench", 0)
     r["arms"] = []
-    shoulder_line = r["hip"] + 0.528 * r["w"] + 0.012 * r["f"]
+    shoulder_line = r["hip"] + (0.528 + 0.016 * t) * r["w"] + 0.012 * r["f"]
     angle = rad(-8 + 86 * t)
     grip_center = shoulder_line + 0.61 * (cos(angle) * Z - sin(angle) * Y)
     axis = cos(0.50 * angle) * Z - sin(0.50 * angle) * Y
@@ -411,7 +494,7 @@ def _pullover(st, t):
 
 
 def _supine_row(t):
-    r = _floor_pose(V(0, 0.11, 0.136 + 0.007 * t), -90 + 11 * t, 0)
+    r = _floor_pose(V(0, 0.11 + 0.024 * t, 0.136 + 0.007 * t), -90 + 11.5 * t, 0)
     for s in SIDES:
         hip = r["hip"] + 0.10 * s * X
         ankle = V(s * 0.169, 0.604, 0.104)
@@ -420,8 +503,8 @@ def _supine_row(t):
 
         # The elbow is the point of support. Follow the humerus through a
         # short arc to move the shoulder while the hips and elbows stay down.
-        elbow = V(s * 0.434, -0.221, 0.047)
-        shoulder = r["hip"] + 0.528 * r["w"] + s * (0.195 + 0.026 * t) * X
+        elbow = V(s * 0.405, -0.188, 0.047)
+        shoulder = r["hip"] + 0.528 * r["w"] + s * (0.195 + 0.024 * t) * X
         rise = shoulder[2] - elbow[2]
         reach = shoulder[0] - elbow[0]
         shoulder[1] = elbow[1] - sqrt(UPPER**2 - rise**2 - reach**2)
@@ -432,11 +515,11 @@ def _supine_row(t):
 
 def _prone_leg(r, s, lift):
     hip = r["hip"] + s * 0.10 * X
-    a = rad(-6.6 + 11.9 * lift)
-    b = rad(1.28 + 8.12 * lift)
+    a = rad(-6.6 + 15.5 * lift)
+    b = rad(1.28 + 10.5 * lift)
     knee = hip + THIGH * (sin(a) * Z - cos(a) * Y)
     ankle = knee + SHIN * (sin(b) * Z - cos(b) * Y)
-    toe, r["soles"][s] = rotate_pair(Y, Z, -143 - 4 * lift)
+    toe, r["soles"][s] = rotate_pair(Y, Z, -143 - 6 * lift)
     r["legs"].append((s, hip, knee, ankle, toe))
 
 
@@ -458,27 +541,36 @@ def _sweep(t):
 
 
 def _prone(lift, t):
-    r = _floor_pose(V(0, -0.126, 0.135), 89.5)
+    chest_lift = (
+        3.5 * t
+        if lift == "pronePull"
+        else 3.0 * sin(pi * t)
+        if lift == "reverseSnowAngel"
+        else 2.5 * t
+        if lift in ("proneT", "proneY")
+        else 0.0
+    )
+    r = _floor_pose(V(0, -0.126, 0.135), 89.5 - chest_lift, -0.5 * chest_lift)
     for s in SIDES:
         swimmer = lift == "swimmer"
         _prone_leg(r, s, t if swimmer and s < 0 else 0)
         active = 0 if swimmer and s < 0 else t
-        shoulder = r["hip"] + 0.195 * s * X + 0.528 * Y + (0.018 * active - 0.008) * Z
+        shoulder = r["hip"] + 0.195 * s * X + 0.528 * r["w"] + (0.022 * active - 0.008) * Z
         if lift == "pronePull":
-            upper = _reach(s, 79 - 118 * t, -3 + 12 * t)
-            fore = _reach(s, 88 - 12 * t, -3)
+            upper = _reach(s, 79 - 118 * t, -3 + 14 * t)
+            fore = _reach(s, 88 - 12 * t, -2 + 3 * t)
             face = -Z
         else:
             if lift == "reverseSnowAngel":
                 # Maintain the hover as both hands sweep from head to hips.
                 yaw = 78 - 153 * _sweep(t)
-                height = -2.5 + 2 * sin(pi * t)
+                height = -2.5 + 2.5 * sin(pi * t)
             elif swimmer:
                 yaw = 82
-                height = -6.5 + 14.2 * active
+                height = -6.0 + 18.0 * active
             else:
                 yaw = 0 if lift == "proneT" else 45
-                height = -4.2 + 13.0 * t
+                height = -4.2 + 18.0 * t
             upper = _reach(s, yaw - 5, height)
             fore = _reach(s, yaw + 5, height)
             face = _reach(s, yaw + 95, 0) if lift in ("proneT", "proneY") else -Z
@@ -585,7 +677,7 @@ def points(r, view):
         return [g + 0.15 * s * axis for s, _, _, g, axis in selected]
     if lift == "reverseCurl":
         selected = arms[:1] if view == 1 else arms
-        return [g + 0.152 * s * axis for s, _, _, g, axis in selected]
+        return [g - 0.152 * s * axis for s, _, _, g, axis in selected]
     if lift in ("singleArmRow", "concentrationCurl", "crossBodyCurl"):
         _, _, _, g, axis = arms[1]
         end = 0.152 if lift == "singleArmRow" else 0.15
