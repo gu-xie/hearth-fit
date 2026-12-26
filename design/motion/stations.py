@@ -6,8 +6,34 @@ from legs import FORE, SIDES, UPPER, _frame, _leg, _reach, _shoulder, _stance, _
 from studio import V, X, Y, Z, across, cap, ik, mix, rad, rotate_pair, unit
 
 
-def _move(group, muscle, phase, cues, shots, angles=("Angled", "Side"), radius=None):
-    info = dict(group=group, muscle=muscle, angles=angles, phase=phase, cues=cues, shots=shots)
+def _move(
+    group,
+    muscle,
+    phase,
+    cues,
+    shots,
+    angles=("Angled", "Side"),
+    radius=None,
+    *,
+    primary,
+    secondary=(),
+    peak_t=None,
+    sides=None,
+):
+    info = dict(
+        group=group,
+        muscle=muscle,
+        primary=tuple(primary),
+        secondary=tuple(secondary),
+        angles=angles,
+        phase=phase,
+        cues=cues,
+        shots=shots,
+    )
+    if peak_t is not None:
+        info["peak_t"] = peak_t
+    if sides is not None:
+        info["sides"] = sides
     if radius is not None:
         info["radius"] = radius
     return info
@@ -27,40 +53,55 @@ MOVES = {
         "legs", "Quads", ("Lower", "Stand"),
         ("Keep the bell close as you sit down.", "Push through your feet to stand."),
         [(35, 13, V(0, 0.05, 0.88), 2.51), (-81, 11, V(0, 0, 0.89), 2.49)],
+        primary=("quads", "glutes"),
+        secondary=("adductors", "abs", "lower_back", "upper_back"),
     ),
     "kettlebellDeadlift": _move(
         "legs", "Hamstrings", ("Lift", "Lower"),
         ("Stand tall with the bell between your feet.", "Hinge back and lower the bell to the floor."),
-        [(57, 11, V(0, 0, 0.88), 2.49), (-15, 13, V(0, 0, 0.88), 2.55)],
-        ("Angled", "Front"),
+        [(57, 11, V(0, 0, 0.88), 2.52), (-126, 13, V(0, 0, 0.88), 2.58)],
+        ("Angled", "Rear"),
+        primary=("hamstrings", "glutes"),
+        secondary=("lower_back", "quads", "traps", "forearms"),
     ),
     "bandPullApart": _move(
         "pull", "Back", ("Open", "Return"),
         ("Spread the band at chest height.", "Bring your hands forward under control."),
-        [(-17, 13, V(0, 0.06, 0.92), 2.55), (129, 24, V(0, 0.07, 0.89), 2.59)],
-        ("Front", "Rear"),
+        [(136, 16, V(0, 0.06, 0.91), 2.58), (-24, 12, V(0, 0.06, 0.92), 2.55)],
+        ("Rear", "Front"),
+        primary=("rear_delts", "upper_back"),
+        secondary=("traps", "side_delts"),
     ),
     "bandCurl": _move(
         "pull", "Biceps", ("Curl", "Lower"),
         ("Stand on the band and bend both elbows.", "Lower slowly, keeping your elbows close."),
         [(25, 10, V(0, 0.06, 0.90), 2.50), (-67, 13, V(0, 0.07, 0.89), 2.51)],
+        primary=("biceps",),
+        secondary=("forearms",),
     ),
     "cableCurl": _move(
         "pull", "Biceps", ("Curl", "Lower"),
         ("Curl the low bar without leaning back.", "Lower without letting the stack drop."),
-        [(46, 16, V(0, 0.37, 0.96), 2.92), (-83, 11, V(0, 0.41, 0.97), 2.90)],
+        [(46, 16, V(0, 0.37, 0.96), 2.98), (-83, 11, V(0, 0.41, 0.97), 2.94)],
+        primary=("biceps",),
+        secondary=("forearms",),
     ),
     "cablePushdown": _move(
         "push", "Triceps", ("Press", "Return"),
         ("Keep your elbows tucked as you press down.", "Bend at the elbows to return."),
-        [(-53, 12, V(0, 0.40, 1.0), 2.91), (82, 11, V(0, 0.43, 0.98), 2.88)],
+        [(-108, 12, V(0, 0.38, 0.99), 2.98), (78, 11, V(0, 0.42, 0.98), 2.92)],
+        ("Angled", "Side"),
+        primary=("triceps",),
+        secondary=("forearms", "abs"),
     ),
     "kettlebellSwing": _move(
         "legs", "Glutes", ("Drive", "Hinge"),
         ("Snap your hips forward to float the bell to chest height.", "Wait for the bell, then hinge your hips back cleanly."),
-        [(76, 11, V(0, 0.16, 0.94), 2.75), (-42, 13, V(0, 0.14, 0.94), 2.75)],
-        ("Side", "Angled"),
+        [(76, 11, V(0, 0.16, 0.94), 2.75), (-126, 13, V(0, 0.14, 0.94), 2.78)],
+        ("Side", "Rear"),
         radius=0.78,
+        primary=("glutes", "hamstrings"),
+        secondary=("lower_back", "abs", "forearms", "front_delts"),
     ),
     "kettlebellPress": _move(
         "push", "Shoulders", ("Press", "Lower"),
@@ -68,13 +109,33 @@ MOVES = {
         [(16, 9, V(0, 0.02, 1.14), 3.12), (58, 10, V(0, 0.02, 1.14), 3.12)],
         ("Front", "Angled"),
         radius=0.678,
+        primary=("front_delts", "side_delts"),
+        secondary=("triceps", "traps", "abs", "obliques"),
+        sides={
+            "front_delts": "right",
+            "side_delts": "right",
+            "triceps": "right",
+            "traps": "right",
+            "abs": "both",
+            "obliques": "left",
+        },
     ),
     "kettlebellRow": _move(
         "pull", "Back", ("Row", "Lower"),
         ("Brace on your front leg and draw the bell toward your hip.", "Lower straight down under control, then switch arms."),
-        [(78, 12, V(0, 0.04, 0.72), 2.28), (32, 15, V(0, 0.04, 0.72), 2.28)],
-        ("Side", "Angled"),
+        [(80, 12, V(0, 0.04, 0.72), 2.30), (126, 17, V(0, 0.02, 0.72), 2.34)],
+        ("Side", "Rear"),
         radius=0.68,
+        primary=("lats", "upper_back"),
+        secondary=("rear_delts", "biceps", "forearms", "lower_back"),
+        sides={
+            "lats": "right",
+            "upper_back": "right",
+            "rear_delts": "right",
+            "biceps": "right",
+            "forearms": "right",
+            "lower_back": "both",
+        },
     ),
     "bandChestPress": _move(
         "push", "Chest", ("Press", "Return"),
@@ -82,6 +143,8 @@ MOVES = {
         [(42, 13, V(0, 0.14, 0.94), 2.55), (-78, 12, V(0, 0.14, 0.94), 2.55)],
         ("Angled", "Side"),
         radius=0.70,
+        primary=("pectorals",),
+        secondary=("front_delts", "triceps", "abs"),
     ),
     "bandSquat": _move(
         "legs", "Quads", ("Lower", "Stand"),
@@ -89,20 +152,27 @@ MOVES = {
         [(38, 13, V(0, 0.04, 0.90), 2.52), (-78, 11, V(0, 0.04, 0.90), 2.52)],
         ("Angled", "Side"),
         radius=0.62,
+        primary=("quads", "glutes"),
+        secondary=("adductors", "hamstrings", "abs", "lower_back"),
     ),
     "facePull": _move(
         "pull", "Back", ("Pull", "Return"),
         ("Pull the rope toward your forehead with elbows high and wide.", "Extend your arms forward slowly without letting the stack drop."),
-        [(48, 14, V(0, 0.36, 0.98), 2.94), (-82, 11, V(0, 0.40, 0.98), 2.90)],
-        ("Angled", "Side"),
+        [(130, 15, V(0, 0.40, 0.98), 3.12), (-82, 11, V(0, 0.44, 0.98), 3.06)],
+        ("Rear", "Side"),
         radius=0.78,
+        primary=("rear_delts", "upper_back"),
+        secondary=("traps", "biceps", "forearms"),
     ),
     "cableLateralRaise": _move(
         "push", "Shoulders", ("Raise", "Lower"),
         ("Sweep your arm out to shoulder height with a soft elbow.", "Lower across your front under control, then switch sides."),
-        [(12, 11, V(-0.14, 0.10, 0.96), 2.98), (-42, 14, V(-0.14, 0.10, 0.96), 2.98)],
+        [(12, 11, V(-0.14, 0.10, 0.96), 3.02), (48, 13, V(-0.14, 0.10, 0.96), 3.14)],
         ("Front", "Angled"),
         radius=0.85,
+        primary=("side_delts",),
+        secondary=("front_delts", "traps", "forearms"),
+        sides="right",
     ),
 }
 
@@ -136,10 +206,10 @@ def _bell_pose(st, lift, t):
     elif lift == "kettlebellPress":
         r = _frame(lift, t, V(0, -0.008, 0.991), 0, 2)
         _stance(r, 0.18, 10)
-        # Left arm stays slightly abducted with an open hand for balance.
+        # Left arm stays slightly abducted with a relaxed elbow and open hand for balance.
         s_left = _shoulder(r, -1)
-        upper_l = unit(V(-0.37, 0.04, -0.93))
-        fore_l = unit(V(-0.33, 0.12, -0.94))
+        upper_l = unit(V(-0.42, 0.04, -0.91))
+        fore_l = unit(V(-0.24, 0.22, -0.94))
         e_left = s_left + UPPER * upper_l
         g_left = e_left + FORE * fore_l
         r["arms"].append((-1, s_left, e_left, g_left, Y))
@@ -178,8 +248,8 @@ def _bell_pose(st, lift, t):
         _reach(r, -1, brace, X, -0.38 * X - Y + 0.2 * Z, (thigh_dir, -thigh_up))
 
         # Right arm rows the kettlebell straight up toward the right hip.
-        s_right = _shoulder(r, 1) + (0.024 * (1 - t) - 0.010) * r["f"]
-        grip = mix(V(0.265, 0.30, 0.475), V(0.30, 0.03, 0.80), t)
+        s_right = _shoulder(r, 1) + (0.024 * (1 - t) - 0.012) * r["f"]
+        grip = mix(V(0.265, 0.30, 0.475), V(0.285, 0.01, 0.835), t)
         elbow = ik(s_right, grip, UPPER, FORE, 0.24 * X - Y + 0.25 * Z)
         r["arms"].append((1, s_right, elbow, grip, Y))
         r["bellHandle"] = Y
@@ -189,7 +259,7 @@ def _bell_pose(st, lift, t):
         # the floor at t=0. A wider stance keeps the knees outside the arms.
         a = rad(62.5 * (1 - t**1.6))
         y = -0.027 - 0.32 * sin(a)
-        handle = V(0, 0.11 + 0.043 * t, 0.261 + 0.629 * t)
+        handle = V(0, 0.11 + 0.025 * t, 0.261 + 0.646 * t)
         dy = handle[1] - (y + 0.528 * sin(a) + 0.012 * cos(a))
         z = handle[2] + sqrt(0.644**2 - 0.14**2 - dy**2) - 0.528 * cos(a) + 0.012 * sin(a)
         r = _frame(lift, t, V(0, y, z), 62.5 * (1 - t**1.6), 54 * (1 - t**1.6))
@@ -225,17 +295,20 @@ def _band_squat(st, t):
 def _face_pull(t):
     r = _frame("facePull", t, V(0, -0.06, 0.985), -5, -3)
     _stance(r, 0.17, 10)
-    pulley = V(0, 0.808, 1.68)
+    pulley = V(0, 0.928, 1.68)
     rope_len = 0.295
     mid = mix(V(0, 0.45, 1.58), V(0, 0.06, 1.72), t)
     hx = mix(0.085, 0.265, t)
     pull_dir = unit(pulley - mid)
     r["join"] = mid + sqrt(rope_len**2 - hx**2) * pull_dir
+    sh_shift = (0.022 * (1 - t) - 0.018 * t) * Y
     for s in SIDES:
+        shoulder = _shoulder(r, s) + sh_shift
         grip = mid + s * hx * X
         axis = unit(r["join"] - grip)
         pole = s * X - 0.24 * Z - 0.45 * Y
-        _reach(r, s, grip, axis, pole)
+        elbow = ik(shoulder, grip, UPPER, FORE, pole)
+        r["arms"].append((s, shoulder, elbow, grip, axis))
     return r
 
 
@@ -245,7 +318,7 @@ def _cable_lateral_raise(t):
     # Left hand rests calmly on the outer left hip, cleanly behind the cable line.
     _reach(r, -1, V(-0.204, 0.01, 0.99), Y, -0.8 * X - 0.4 * Y - 0.1 * Z, (-Z + 0.25 * X, X))
     # Right arm sweeps in a scaption plane cleanly in front of the thighs.
-    s_right = _shoulder(r, 1)
+    s_right = _shoulder(r, 1) + 0.018 * t * Z
     theta = rad(-21 + 107 * t)
     reach = 0.630
     target = s_right + reach * unit(sin(theta) * X - cos(theta) * Z + (0.38 - 0.11 * t) * Y)
@@ -264,15 +337,17 @@ def _standing(lift, t):
     for s in SIDES:
         shoulder = _shoulder(r, s)
         if lift == "bandPullApart":
-            a = rad(12 + 69 * t)
-            upper = unit(V(s * sin(a), cos(a), -0.11))
+            shoulder = shoulder - 0.016 * t * Y
+            a = rad(12 + 64 * t)
+            upper = unit(V(s * sin(a), cos(a), -0.10))
             forearm = unit(V(s * sin(a - 0.145), cos(a - 0.145), 0.012))
             elbow = shoulder + 0.325 * upper
             grip = elbow + 0.321 * forearm
             axis = unit(V(cos(a), -s * sin(a), 0))
         else:
-            a = rad(99 - 92 * t if push else 22 + 111 * t)
-            elbow = shoulder + 0.325 * unit(V(s * 0.115, 0.10, -1))
+            a = rad(100 - 93 * t if push else 20 + 116 * t)
+            elbow_fwd = 0.10 if push else 0.08 + 0.07 * t**2
+            elbow = shoulder + 0.325 * unit(V(s * 0.115, elbow_fwd, -1))
             hand_offset = 0.045 if lift == "bandCurl" else -0.067
             grip = elbow + 0.321 * unit(V(s * hand_offset, sin(a), -cos(a)))
             axis = X
@@ -316,7 +391,7 @@ def points(r, view):
     if lift == "cableLateralRaise":
         return [r["arms"][1][3]]
     if lift in ("legPress", "legPressCalfRaise", "legCurl", "legExtension"):
-        return [r["legs"][view][3]]
+        return [r["legs"][int(MOVES[lift]["shots"][view][0] > 0)][3]]
     if lift in ("cablePushdown", "cableCurl", "latPulldown"):
         length = 0.608 if lift == "latPulldown" else 0.302
         return [_midpoint(r) + (1 if MOVES[lift]["shots"][view][0] > 0 else -1) * length * X]
@@ -400,15 +475,15 @@ def equipment(st, r):
         st.rect((a + b) / 2, X, 0.024, 0.005, b[0] - a[0], st.HOT, side=Z, be=0.001)
     elif lift == "bandCurl":
         for s, _, _, grip, _ in r["arms"]:
-            floor = V(s * 0.229, 0.057, 0.012)
+            floor = V(s * 0.229, 0.057, 0.006)
             st.rod(floor, grip, 0.009, st.ACTIVE, side=X)
-            st.rod(floor, floor - s * 0.078 * X, 0.008, st.HOT, side=Y)
+            st.rod(floor, floor - s * 0.078 * X, 0.006, st.HOT, side=Y)
             st.band(grip, X, 0.015, 0.145, st.GRIP, side=Z)
     elif lift == "bandChestPress":
         back = r["hip"] + 0.38 * r["w"]
         left_hand, right_hand = r["arms"][0][3], r["arms"][1][3]
         arc = [
-            back + (-0.205 * cos(a)) * X + (-0.123 * sin(a) + 0.014 * cos(a) ** 2) * r["f"]
+            back + (-0.218 * cos(a)) * X + (-0.128 * sin(a) + 0.014 * cos(a) ** 2) * r["f"]
             for a in (rad(i) for i in range(0, 181, 10))
         ]
         st.pipe([left_hand, *arc, right_hand], 0.010, st.HOT, n=14, ref=Z)
@@ -424,11 +499,11 @@ def equipment(st, r):
             st.rod(floor, anchor, 0.009, st.ACTIVE, side=X)
             st.band(grip, X, 0.015, 0.145, st.GRIP, side=Z)
     elif lift == "facePull":
-        pulley = V(0, 0.808, 1.68)
+        pulley = V(0, 0.928, 1.68)
         join = r["join"]
         start_join = _face_pull(0)["join"]
         r["travel"] = st.np.linalg.norm(pulley - join) - st.np.linalg.norm(pulley - start_join)
-        _tower(st, r, 1.00, 2.044, pulley, join)
+        _tower(st, r, 1.12, 2.044, pulley, join)
         st.oval(join, 0.022, 0.022, 0.022, st.CHROME, n=18, st=10)
         for _, _, _, grip, _ in r["arms"]:
             tail_dir = unit(grip - join)
@@ -465,34 +540,50 @@ MOVES.update({
     "machineChestPress": _move(
         "push", "Chest", ("Press", "Return"),
         ("Press forward with your back against the pad.", "Bring the handles back to chest height."),
-        [(39, 16, V(0, -0.14, 0.71), 2.16), (-78, 13, V(0, -0.12, 0.72), 2.18)],
+        [(39, 16, V(0, -0.14, 0.71), 2.24), (-78, 13, V(0, -0.12, 0.72), 2.24)],
+        primary=("pectorals",),
+        secondary=("front_delts", "triceps"),
     ),
     "latPulldown": _move(
         "pull", "Back", ("Pull", "Return"),
         ("Draw your elbows down toward your ribs.", "Reach up slowly while keeping your hips down."),
-        [(53, 12, V(0, 0.08, 1.08), 3.03), (-113, 14, V(0, 0.07, 1.09), 3.11)],
-        ("Angled", "Rear"),
+        [(-124, 15, V(0, 0.07, 1.09), 3.16), (53, 12, V(0, 0.08, 1.08), 3.12)],
+        ("Rear", "Angled"),
+        primary=("lats",),
+        secondary=("upper_back", "biceps", "rear_delts", "forearms"),
     ),
     "seatedRow": _move(
         "pull", "Back", ("Row", "Return"),
         ("Draw the handles toward your lower ribs.", "Keep your torso still as you reach forward."),
-        [(54, 17, V(0, 0.14, 0.77), 2.36), (-93, 11, V(0, 0.13, 0.77), 2.28)],
+        [(-126, 16, V(0, 0.14, 0.77), 2.48), (56, 15, V(0, 0.14, 0.77), 2.48)],
+        ("Rear", "Angled"),
+        primary=("upper_back", "lats"),
+        secondary=("rear_delts", "biceps", "forearms", "lower_back"),
     ),
     "legExtension": _move(
         "legs", "Quads", ("Extend", "Lower"),
         ("Lift the roller by straightening both knees.", "Lower slowly, keeping your hips on the seat."),
-        [(-67, 13, V(0, 0.07, 0.71), 2.15), (28, 18, V(0, 0.06, 0.69), 2.21)],
+        [(34, 17, V(0, 0.06, 0.69), 2.24), (-72, 12, V(0, 0.07, 0.71), 2.20)],
+        ("Angled", "Side"),
+        primary=("quads",),
+        secondary=(),
     ),
     "legCurl": _move(
         "legs", "Hamstrings", ("Curl", "Return"),
         ("Pull the roller down with your heels.", "Let your legs straighten under control."),
-        [(-72, 14, V(0, 0.06, 0.72), 2.16), (39, 16, V(0, 0.05, 0.7), 2.20)],
+        [(-84, 8, V(0, 0.06, 0.72), 2.20), (52, 9, V(0, 0.06, 0.71), 2.22)],
+        ("Side", "Angled"),
+        primary=("hamstrings",),
+        secondary=("calves",),
     ),
     "legPress": _move(
         "legs", "Quads", ("Press", "Return"),
         ("Push the platform away with both feet.", "Bend your knees with your back on the pad."),
-        [(-71, 15, V(0, 0.04, 0.66), 2.28), (126, 26, V(0, 0.07, 0.66), 2.34)],
-        ("Side", "Rear"),
+        [(-72, 14, V(0, 0.04, 0.66), 2.30), (36, 17, V(0, 0.06, 0.66), 2.34)],
+        ("Side", "Angled"),
+        primary=("quads", "glutes"),
+        secondary=("hamstrings", "adductors", "calves"),
+        peak_t=0.35,
     ),
     "legPressCalfRaise": _move(
         "legs", "Calves", ("Press", "Lower"),
@@ -500,6 +591,8 @@ MOVES.update({
         [(-74, 14, V(0, 0.14, 0.66), 2.40), (116, 20, V(0, 0.14, 0.66), 2.48)],
         ("Side", "Angled"),
         radius=0.78,
+        primary=("calves",),
+        secondary=(),
     ),
 })
 
@@ -530,7 +623,14 @@ def _calf_sled(t):
 def _seated(lift, t):
     press = lift == "legPress"
     calf = lift == "legPressCalfRaise"
-    tilt = -24 if (press or calf) else -4 if lift == "seatedRow" else -9
+    if press or calf:
+        tilt = -24
+    elif lift == "seatedRow":
+        tilt = 3 - 9 * t
+    elif lift == "latPulldown":
+        tilt = -5 - 8 * t
+    else:
+        tilt = -9
     r = _frame(lift, t, V(0, -0.27, 0.60), tilt, tilt * 0.45)
     if calf:
         ankle_y, ankle_z, toe, sole, plat_y = _calf_sled(t)
@@ -539,7 +639,7 @@ def _seated(lift, t):
         hip = r["hip"] + s * 0.1 * X
         if lift in ("legCurl", "legExtension"):
             # A fixed knee pivot keeps the mechanism and the ankle pad aligned.
-            a = rad(4 + 77 * (t if lift == "legExtension" else 1 - t))
+            a = rad(-4 + 88 * t if lift == "legExtension" else -12 + 94 * (1 - t))
             sole = cos(a) * Z - sin(a) * Y
             toe = cos(a) * Y + sin(a) * Z
             knee = hip + 0.451 * Y
@@ -547,7 +647,7 @@ def _seated(lift, t):
             r["soles"][s] = sole
             r["kneePoles"] = {s: Z for s in SIDES}
         elif press:
-            _leg(r, s, V(s * 0.151, 0.328 + 0.276 * t, 0.634), Z, Z + 0.12 * s * X, -Y)
+            _leg(r, s, V(s * 0.151, 0.272 + 0.340 * t, 0.638), Z, Z + 0.12 * s * X, -Y)
         elif calf:
             _leg(r, s, V(s * 0.151, ankle_y, ankle_z), toe, Z + 0.10 * s * X, sole)
         else:
@@ -555,14 +655,20 @@ def _seated(lift, t):
 
         shoulder = _shoulder(r, s)
         if lift == "machineChestPress":
+            sh = shoulder + 0.012 * t * Y
             grip = shoulder + s * 0.13 * X + (0.203 + 0.401 * t) * Y - 0.103 * Z
-            _reach(r, s, grip, X, s * X - 0.70 * Z - 0.21 * Y)
+            elbow = ik(sh, grip, UPPER, FORE, s * 0.85 * X - 0.92 * Z - 0.22 * Y)
+            r["arms"].append((s, sh, elbow, grip, X))
         elif lift == "latPulldown":
-            grip = shoulder + s * 0.266 * X + (0.215 - 0.03 * t) * Y + (0.53 - 0.617 * t) * Z
-            _reach(r, s, grip, X, s * X - Z - 0.46 * Y)
+            sh = shoulder + (0.022 * (1 - t) - 0.012 * t) * Z
+            grip = V(s * 0.461, -0.132 - 0.022 * t, 1.695 - 0.667 * t)
+            elbow = ik(sh, grip, UPPER, FORE, s * X - Z - 0.46 * Y)
+            r["arms"].append((s, sh, elbow, grip, X))
         elif lift == "seatedRow":
-            grip = shoulder + s * 0.018 * X + (0.615 - 0.427 * t) * Y - (0.123 + 0.047 * t) * Z
-            _reach(r, s, grip, Z, -Y - 0.67 * Z + s * 0.24 * X)
+            sh = shoulder + (0.026 * (1 - t) - 0.016 * t) * r["f"]
+            grip = V(s * 0.175, 0.420 - 0.520 * t, 1.005 - 0.050 * t)
+            elbow = ik(sh, grip, UPPER, FORE, -Y - 0.67 * Z + s * 0.24 * X)
+            r["arms"].append((s, sh, elbow, grip, Z))
         else:
             grip = r["hip"] + s * 0.276 * X + 0.104 * Y + 0.026 * Z
             _reach(r, s, grip, Y, -Y + s * 0.18 * X)
@@ -605,15 +711,15 @@ def _machine(st, r):
     lift, hip = r["lift"], r["hip"]
     _chair(st, r)
     if lift == "machineChestPress":
-        # Sliding arms keep the handles on a horizontal track.
+        # Sliding arms keep the handles on a horizontal track clear of the elbows.
         for s, _, _, grip, _ in r["arms"]:
-            rail = V(s * 0.459, -0.578, grip[2])
+            rail = V(s * 0.528, -0.578, grip[2])
             bottom = V(rail[0], -0.512, 0.074)
-            st.rod(bottom, bottom - s * 0.207 * X, 0.032, st.FRAME, side=Y)
+            st.rod(bottom, bottom - s * 0.276 * X, 0.032, st.FRAME, side=Y)
             st.rod(bottom, rail, 0.034, st.FRAME)
             st.rod(rail, rail + 0.382 * Y, 0.043, st.IRON)
-            st.rod(rail + 0.37 * Y, grip + s * 0.134 * X, 0.026, st.CHROME)
-            st.band(grip + s * 0.058 * X, X, 0.020, 0.247, st.GRIP, side=Z)
+            st.rod(rail + 0.37 * Y, grip + s * 0.203 * X, 0.026, st.CHROME)
+            st.band(grip + s * 0.072 * X, X, 0.020, 0.270, st.GRIP, side=Z)
             st.band(grip - s * 0.059 * X, X, 0.021, 0.014, st.HOT, side=Z)
     elif lift in ("latPulldown", "seatedRow"):
         lat = lift == "latPulldown"
@@ -668,7 +774,7 @@ def _machine(st, r):
             st.band(pivot, X, 0.059, 0.067, st.GRIP, side=Z)
             st.band(pivot + s * 0.034 * X, X, 0.035, 0.012, st.LOW, side=Z)
     if lift in ("legCurl", "latPulldown"):
-        pad = hip + 0.281 * Y + 0.132 * Z
+        pad = hip + 0.281 * Y + (0.118 if lift == "latPulldown" else 0.132) * Z
         _roller(st, pad, 0.395)
         for s in SIDES:
             st.rod(pad + s * 0.22 * X, pad + s * 0.22 * X - 0.287 * Z, 0.02, st.FRAME)
