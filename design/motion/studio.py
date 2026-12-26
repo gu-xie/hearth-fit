@@ -132,10 +132,12 @@ def mat(name, col, rough=0.5, metal=0, glow=0, coat=0, sheen=0, spec=0.45):
     return m
 
 
-# Mesh builder. Every frame uses the same topology. Only vertex positions change.
+# Mesh builder. Every frame uses the same topology. Only vertex positions and color attributes change.
 class Sculpture:
     def __init__(self):
         self.verts = []
+        self.m_attrs = []
+        self.f_attrs = []
         self.faces = []
         self.idx = []
         self.uvs = []
@@ -146,14 +148,35 @@ class Sculpture:
 
     def begin(self):
         self.verts = []
+        self.m_attrs = []
+        self.f_attrs = []
         self.count = 0
         self.init = self.obj is None
 
-    def points(self, p):
+    def points(self, p, m_attr=None, f_attr=None):
         start = self.count
         arr = np.reshape(p, (-1, 3))
+        n = len(arr)
         self.verts.append(arr)
-        self.count += len(arr)
+        if m_attr is None:
+            ma = np.empty((n, 4), dtype="f")
+            ma[:, 0] = 0.0
+            ma[:, 1] = 0.0
+            ma[:, 2] = 0.0
+            ma[:, 3] = 1.0
+        else:
+            ma = np.reshape(m_attr, (n, 4)).astype("f", copy=False)
+        if f_attr is None:
+            fa = np.empty((n, 4), dtype="f")
+            fa[:, 0] = 0.0
+            fa[:, 1] = 0.0
+            fa[:, 2] = 0.0
+            fa[:, 3] = 0.5
+        else:
+            fa = np.reshape(f_attr, (n, 4)).astype("f", copy=False)
+        self.m_attrs.append(ma)
+        self.f_attrs.append(fa)
+        self.count += n
         return start
 
     def face(self, f, m, uv=None):
@@ -168,9 +191,9 @@ class Sculpture:
         else:
             self.uvs.extend(uv)
 
-    def rings(self, pts, m, closed=True, cyclic=True, reverse=False, uvs=None):
+    def rings(self, pts, m, closed=True, cyclic=True, reverse=False, uvs=None, m_attr=None, f_attr=None):
         rows, n = pts.shape[:2]
-        base = self.points(pts)
+        base = self.points(pts, m_attr=m_attr, f_attr=f_attr)
         if not self.init:
             return
         if uvs is None:
@@ -205,6 +228,8 @@ class Sculpture:
 
     def finish(self):
         positions = np.concatenate(self.verts).astype("f")
+        m_data = np.concatenate(self.m_attrs).astype("f")
+        f_data = np.concatenate(self.f_attrs).astype("f")
         if self.init:
             mesh = bpy.data.meshes.new("Form")
             mesh.from_pydata(positions.tolist(), [], self.faces)
@@ -217,6 +242,10 @@ class Sculpture:
             flat_uv = np.array(self.uvs, dtype="f").ravel()
             assert len(flat_uv) == 2 * len(mesh.loops), (len(flat_uv), 2 * len(mesh.loops))
             uv_layer.data.foreach_set("uv", flat_uv)
+            ca_m = mesh.color_attributes.new(name="MuscleAttr", type="FLOAT_COLOR", domain="POINT")
+            ca_m.data.foreach_set("color", m_data.ravel())
+            ca_f = mesh.color_attributes.new(name="FiberAttr", type="FLOAT_COLOR", domain="POINT")
+            ca_f.data.foreach_set("color", f_data.ravel())
             self.obj = bpy.data.objects.new("Motion study", mesh)
             bpy.context.collection.objects.link(self.obj)
             print("Rig |", len(positions), "vertices,", len(self.faces), "surfaces", flush=True)
@@ -224,6 +253,8 @@ class Sculpture:
             mesh = self.obj.data
             assert len(positions) == len(mesh.vertices), (len(positions), len(mesh.vertices))
             mesh.vertices.foreach_set("co", positions.ravel())
+            mesh.color_attributes["MuscleAttr"].data.foreach_set("color", m_data.ravel())
+            mesh.color_attributes["FiberAttr"].data.foreach_set("color", f_data.ravel())
             mesh.update()
         self.obj.update_tag()
 
@@ -233,7 +264,19 @@ mesh = Sculpture()
 
 # A profile is a sequence of [height, lateral radius, depth, forward shift, lateral shift].
 def loft(
-    origin, axis, profile, m, side=X, n=36, sub=3, pow=1, front=None, modifier=None, arc=None, caps=True
+    origin,
+    axis,
+    profile,
+    m,
+    side=X,
+    n=36,
+    sub=3,
+    pow=1,
+    front=None,
+    modifier=None,
+    arc=None,
+    caps=True,
+    attrs_fn=None,
 ):
     arr = np.array([list(r) + [0] * (5 - len(r)) for r in profile], float)
     if sub > 1:
@@ -256,7 +299,18 @@ def loft(
     if modifier:
         a, b, c = modifier(a, b, c, ang)
     pts = origin + a[..., None] * u + b[..., None] * v + c[..., None] * w
-    mesh.rings(pts, m, closed=caps and not arc, cyclic=not arc, reverse=np.dot(np.cross(u, v), w) < 0)
+    m_attr = f_attr = None
+    if attrs_fn is not None:
+        m_attr, f_attr = attrs_fn(pts, a, b, c, ang)
+    mesh.rings(
+        pts,
+        m,
+        closed=caps and not arc,
+        cyclic=not arc,
+        reverse=np.dot(np.cross(u, v), w) < 0,
+        m_attr=m_attr,
+        f_attr=f_attr,
+    )
     return pts
 
 
@@ -380,32 +434,32 @@ def pallet(lift):
     anatomy.init_materials()
     SKIN = anatomy.ANAT_HEAD
     HAIR = anatomy.ANAT_HEAD
-    TEE = anatomy.ANAT_CORE
-    CORE = mat("Matte pewter", "666C75", 0.50, 0.16, spec=0.38)
-    SEAM = mat("Pewter seam", "565C64", 0.48, 0.20, spec=0.38)
-    EDGE = mat("Satin edge", "858B94", 0.38, 0.34, spec=0.45)
-    SHORT = anatomy.ANAT_CORE
-    TIGHT = anatomy.ANAT_CORE
+    TEE = anatomy.ANAT_ECORCHE
+    CORE = mat("Matte pewter", "5D636C", 0.50, 0.16, spec=0.38)
+    SEAM = mat("Pewter seam", "4E545C", 0.48, 0.20, spec=0.38)
+    EDGE = mat("Satin edge", "7B818A", 0.38, 0.34, spec=0.45)
+    SHORT = anatomy.ANAT_ECORCHE
+    TIGHT = anatomy.ANAT_ECORCHE
     SHOE = anatomy.ANAT_HEAD
-    SOLE = anatomy.ANAT_TENDON
-    SOCK = anatomy.ANAT_TENDON
-    LACE = anatomy.ANAT_TENDON
+    SOLE = anatomy.ANAT_HEAD
+    SOCK = anatomy.ANAT_HEAD
+    LACE = anatomy.ANAT_HEAD
     # Understated monochrome MoveKit matte gray / brushed pewter equipment palette (zero neon glow).
-    STEEL = mat("Satin steel", "8C929B", 0.32, 0.56, spec=0.48)
-    CHROME = mat("Brushed chrome", "A2A8B0", 0.26, 0.68, spec=0.52)
-    BAR = mat("Knurled bar", "6C727B", 0.42, 0.48, spec=0.42)
-    DARK = mat("Matte charcoal", "3B4048", 0.52, 0.12, spec=0.30)
-    IRON = mat("Cast iron gray", "636972", 0.46, 0.32, spec=0.38)
-    BELL = mat("Matte plate", "727881", 0.44, 0.24, spec=0.38)
-    GRIP = mat("Rubber grip", "464C54", 0.58, 0.06, spec=0.28)
-    FELT = mat("Matte bench pad", "686E77", 0.66, 0.02, sheen=0.05, spec=0.26)
-    FRAME = mat("Architectural frame", "7B818A", 0.42, 0.26, spec=0.40)
-    ACTIVE = mat("Pewter trim", "585E66", 0.46, 0.18, spec=0.36)
-    HOT = mat("Graphite band", "444A52", 0.50, 0.08, spec=0.32)
-    LOW = mat("Muted pewter", "6D737C", 0.46, 0.20, spec=0.36)
-    INK = mat("Charcoal stitch", "383E46", 0.56, 0.0, spec=0.24)
-    MARK = mat("Satin mark", "949AA3", 0.40, 0.26, spec=0.42)
-    TREAD = mat("Matte tread", "4A5058", 0.58, 0.02, spec=0.26)
+    STEEL = mat("Satin steel", "848A93", 0.32, 0.56, spec=0.48)
+    CHROME = mat("Brushed chrome", "9A9FA8", 0.26, 0.68, spec=0.52)
+    BAR = mat("Knurled bar", "646A73", 0.42, 0.48, spec=0.42)
+    DARK = mat("Matte charcoal", "363B42", 0.52, 0.12, spec=0.30)
+    IRON = mat("Cast iron gray", "5C626B", 0.46, 0.32, spec=0.38)
+    BELL = mat("Matte plate", "6B717A", 0.44, 0.24, spec=0.38)
+    GRIP = mat("Rubber grip", "40464E", 0.58, 0.06, spec=0.28)
+    FELT = mat("Matte bench pad", "626871", 0.66, 0.02, sheen=0.05, spec=0.26)
+    FRAME = mat("Architectural frame", "747A83", 0.42, 0.26, spec=0.40)
+    ACTIVE = mat("Pewter trim", "535961", 0.46, 0.18, spec=0.36)
+    HOT = mat("Graphite band", "40464E", 0.50, 0.08, spec=0.32)
+    LOW = mat("Muted pewter", "666C75", 0.46, 0.20, spec=0.36)
+    INK = mat("Charcoal stitch", "343940", 0.56, 0.0, spec=0.24)
+    MARK = mat("Satin mark", "8B919A", 0.40, 0.26, spec=0.42)
+    TREAD = mat("Matte tread", "444A52", 0.58, 0.02, spec=0.26)
 
 
 # A solved pose attaches the load to the palms and the shoes to the floor.
@@ -682,8 +736,8 @@ def pull_up_bar(height=2.35):
 
 def actor(lift, t):
     mesh.begin()
-    anatomy.update_activation_materials(sys.modules[__name__], lift, t)
     r = rig(lift, t)
+    r["active_muscles"] = muscle_activation(lift, t)
     if lift == "bench":
         bench()
     for legInfo in r["legs"]:
@@ -762,11 +816,11 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     w_out = wnodes.new("ShaderNodeOutputWorld")
     lp = wnodes.new("ShaderNodeLightPath")
     bg_env = wnodes.new("ShaderNodeBackground")
-    bg_env.inputs["Color"].default_value = (*rgb("EDF0F5"), 1.0)
-    bg_env.inputs["Strength"].default_value = 0.36
+    bg_env.inputs["Color"].default_value = (*rgb("EDF0F4"), 1.0)
+    bg_env.inputs["Strength"].default_value = 0.16
     bg_cam = wnodes.new("ShaderNodeBackground")
     # Calibrated linear alabaster radiance under AgX Medium High Contrast (~#F2F2F0 sRGB).
-    bg_cam.inputs["Color"].default_value = (1.0, 1.0, 0.968, 1.0)
+    bg_cam.inputs["Color"].default_value = (1.0, 1.0, 0.962, 1.0)
     bg_cam.inputs["Strength"].default_value = 3.60
     w_mix = wnodes.new("ShaderNodeMixShader")
     wlinks.new(lp.outputs["Is Camera Ray"], w_mix.inputs["Fac"])
@@ -801,15 +855,19 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     cam.location = vec(eye)
     cam.rotation_euler = vec(-direction).to_track_quat("-Z", "Y").to_euler()
 
-    # Soft wrap-around neutral MoveKit studio softboxes + crisp top & rim sculpting.
-    light("Key", target + towards * 2.55 - right * 2.25 + Z * 2.75, target, "FFFDFB", 230, 2.2, 2.6)
-    light("Fill", target + towards * 1.45 + right * 2.95 + Z * 1.65, target, "F0F4FA", 85, 2.4, 2.8)
-    light("Top", target + Z * 3.55 - towards * 0.15, target, "FFFFFF", 130, 2.1)
-    light("Rim", target - towards * 2.2 + right * 1.45 + Z * 1.85, target, "F7FAFF", 135, 1.0, 2.4)
-    light("BackFill", target - towards * 2.1 - right * 1.75 + Z * 1.15, target, "F2F5F8", 55, 1.4, 2.2)
+    # Directional MoveKit studio lighting: crisp overhead + front-left key for grounded contact shadows,
+    # with gentle shadowless wrap fill and clean rim sculpting so feet, bench, and rack sit firmly grounded!
+    light("Key", target + towards * 2.35 - right * 2.00 + Z * 3.15, target, "FFFDFB", 330, 1.25, 1.50)
+    light("Top", target + Z * 3.40 - towards * 0.10, target, "FFFFFF", 250, 1.05)
+    fill_ob = light("Fill", target + towards * 1.65 + right * 2.85 + Z * 1.75, target, "EFF3F9", 74, 2.4, 2.6)
+    fill_ob.data.use_shadow = False
+    rim_ob = light("Rim", target - towards * 2.15 + right * 1.45 + Z * 1.95, target, "F7FAFF", 130, 1.1, 2.2)
+    rim_ob.data.use_shadow = False
+    back_ob = light("BackFill", target - towards * 2.0 - right * 1.75 + Z * 1.25, target, "F2F5F8", 52, 1.5, 2.2)
+    back_ob.data.use_shadow = False
 
-    # Seamless shadow-catcher studio floor at z=-0.003 for soft realistic ground contact shadows.
-    floor_mat = mat("StudioFloor", "EAEAE7", 0.90, 0.0, spec=0.04)
+    # Seamless shadow-catcher studio floor at z=-0.003 for crisp, grounded soft contact shadows.
+    floor_mat = mat("StudioFloor", "EAEAE7", 0.92, 0.0, spec=0.03)
     bpy.ops.mesh.primitive_plane_add(size=140, location=(0, 0, -0.003))
     floor_obj = bpy.context.object
     floor_obj.data.materials.append(floor_mat)
