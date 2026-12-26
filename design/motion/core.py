@@ -16,16 +16,22 @@ HAND = 0.027
 BAR_HEIGHT = 2.35
 
 
-def _move(group, radius, angles, phase, cues, shots):
-    return {
+def _move(group, radius, angles, phase, cues, shots, primary, secondary=(), peak_t=1.0, sides=None):
+    entry = {
         "group": group,
         "muscle": "Core",
+        "primary": tuple(primary),
+        "secondary": tuple(secondary),
+        "peak_t": peak_t,
         "radius": radius,
         "angles": list(angles),
         "phase": list(phase),
         "cues": list(cues),
         "shots": list(shots),
     }
+    if sides is not None:
+        entry["sides"] = sides
+    return entry
 
 
 MOVES = {
@@ -39,9 +45,12 @@ MOVES = {
             "Lower your upper back smoothly to the floor.",
         ),
         [
-            (74, 15, V(0, 0.00, 0.30), 2.14),
-            (-36, 26, V(0, 0.06, 0.28), 2.04),
+            (64, 22, V(0, 0.02, 0.30), 2.16),
+            (-48, 30, V(0, 0.06, 0.28), 2.10),
         ],
+        primary=("abs",),
+        secondary=("obliques",),
+        peak_t=1.0,
     ),
     "bicycleCrunch": _move(
         "legs",
@@ -53,9 +62,12 @@ MOVES = {
             "Return to center with control, then switch sides.",
         ),
         [
-            (48, 22, V(0, 0.12, 0.31), 2.30),
-            (-18, 58, V(0, 0.16, 0.26), 2.50),
+            (54, 26, V(0, 0.12, 0.31), 2.34),
+            (-18, 58, V(0, 0.16, 0.26), 2.52),
         ],
+        primary=("abs", "obliques"),
+        secondary=("quads",),
+        peak_t=1.0,
     ),
     "deadBug": _move(
         "pull",
@@ -67,9 +79,12 @@ MOVES = {
             "Return to tabletop, then switch sides.",
         ),
         [
-            (76, 16, V(0, -0.02, 0.38), 2.64),
-            (-42, 26, V(0, -0.02, 0.38), 2.54),
+            (66, 22, V(0, -0.02, 0.36), 2.78),
+            (-44, 28, V(0, -0.02, 0.36), 2.66),
         ],
+        primary=("abs",),
+        secondary=("obliques", "quads", "front_delts"),
+        peak_t=1.0,
     ),
     "lyingLegRaise": _move(
         "legs",
@@ -81,9 +96,12 @@ MOVES = {
             "Lower slowly without arching your lower back.",
         ),
         [
-            (78, 14, V(0, 0.04, 0.50), 2.64),
-            (-38, 22, V(0, 0.04, 0.48), 2.58),
+            (66, 20, V(0, 0.04, 0.48), 2.68),
+            (-42, 24, V(0, 0.04, 0.48), 2.62),
         ],
+        primary=("abs",),
+        secondary=("quads", "obliques"),
+        peak_t=1.0,
     ),
     "vUp": _move(
         "legs",
@@ -95,9 +113,12 @@ MOVES = {
             "Lower arms and legs smoothly back to a hover.",
         ),
         [
-            (78, 14, V(0, -0.06, 0.48), 2.92),
-            (-42, 22, V(0, -0.06, 0.46), 2.84),
+            (66, 19, V(0, -0.04, 0.48), 2.98),
+            (-44, 24, V(0, -0.04, 0.46), 2.90),
         ],
+        primary=("abs",),
+        secondary=("obliques", "quads"),
+        peak_t=1.0,
     ),
     "russianTwist": _move(
         "pull",
@@ -109,9 +130,12 @@ MOVES = {
             "Turn across to the other side while keeping hips steady.",
         ),
         [
-            (20, 20, V(0, 0.12, 0.39), 2.04),
-            (-54, 24, V(0, 0.12, 0.39), 2.12),
+            (20, 20, V(0, 0.12, 0.39), 2.08),
+            (-54, 24, V(0, 0.12, 0.39), 2.14),
         ],
+        primary=("obliques", "abs"),
+        secondary=("quads",),
+        peak_t=1.0,
     ),
     "plankShoulderTap": _move(
         "push",
@@ -123,9 +147,12 @@ MOVES = {
             "Set your hand down softly, then switch sides.",
         ),
         [
-            (-18, 18, V(0, 0.06, 0.34), 1.98),
-            (54, 17, V(0, 0.04, 0.36), 2.22),
+            (-18, 18, V(0, 0.06, 0.34), 2.02),
+            (56, 16, V(0, 0.04, 0.36), 2.24),
         ],
+        primary=("abs", "obliques"),
+        secondary=("front_delts", "triceps", "glutes"),
+        peak_t=1.0,
     ),
     "sidePlankDip": _move(
         "push",
@@ -137,9 +164,13 @@ MOVES = {
             "Drive your hip up into a straight line. Switch sides.",
         ),
         [
-            (14, 15, V(-0.02, 0.06, 0.36), 2.38),
-            (-46, 22, V(-0.02, 0.06, 0.36), 2.42),
+            (14, 15, V(-0.02, 0.06, 0.36), 2.40),
+            (-46, 22, V(-0.02, 0.06, 0.36), 2.44),
         ],
+        primary=("obliques",),
+        secondary=("abs", "glutes", "side_delts"),
+        peak_t=0.0,
+        sides={"obliques": "left", "abs": "both", "glutes": "left", "side_delts": "left"},
     ),
     "mountainClimber": _move(
         "legs",
@@ -151,9 +182,12 @@ MOVES = {
             "Return to plank with hips steady, then switch legs.",
         ),
         [
-            (74, 13, V(0, -0.02, 0.38), 2.22),
-            (32, 22, V(0, -0.02, 0.38), 2.16),
+            (74, 13, V(0, -0.02, 0.38), 2.26),
+            (34, 22, V(0, -0.02, 0.38), 2.20),
         ],
+        primary=("abs", "obliques"),
+        secondary=("quads", "front_delts", "glutes"),
+        peak_t=1.0,
     ),
     "hangingKneeRaise": _move(
         "pull",
@@ -168,6 +202,9 @@ MOVES = {
             (56, 9, V(0, 0.08, 1.24), 3.52),
             (-38, 11, V(0, 0.08, 1.24), 3.50),
         ],
+        primary=("abs",),
+        secondary=("obliques", "quads", "forearms", "lats"),
+        peak_t=1.0,
     ),
     "bandPallofPress": _move(
         "push",
@@ -179,9 +216,12 @@ MOVES = {
             "Bring your hands back to your chest under control.",
         ),
         [
-            (24, 13, V(0.30, 0.16, 0.92), 2.86),
-            (-52, 16, V(0.28, 0.18, 0.92), 2.86),
+            (24, 13, V(0.30, 0.18, 0.94), 2.88),
+            (-52, 16, V(0.28, 0.20, 0.94), 2.88),
         ],
+        primary=("obliques", "abs"),
+        secondary=("front_delts", "triceps", "glutes"),
+        peak_t=1.0,
     ),
 }
 
@@ -245,10 +285,10 @@ def _supine_leg(r, s, hip_socket, phi_deg, knee_bend_deg, toe_point_deg=12.0):
 
 
 def _crunch(t):
-    hip = V(0, 0.10, 0.140 + 0.020 * t)
-    tilt = -90.0 + 36.0 * t
+    hip = V(0, 0.10, 0.140 + 0.022 * t)
+    tilt = -90.0 + 38.0 * t
     f, w = rotate_pair(Y, Z, -tilt)
-    hf, hw = rotate_pair(f, w, -(6.0 + 10.0 * t))
+    hf, hw = rotate_pair(f, w, -(4.0 + 9.0 * t))
     r = _frame(hip, f, w, hf, hw)
     head_base = hip + 0.619 * w + 0.025 * f
     for s in SIDES:
@@ -269,13 +309,13 @@ def _crunch(t):
 
 def _bicycle_crunch(t):
     u = _sweep(t)
-    hip = V(0, 0.04, 0.152 + 0.018 * u)
-    tilt = -74.0 + 21.0 * u
+    hip = V(0, 0.04, 0.154 + 0.020 * u)
+    tilt = -74.0 + 22.0 * u
     f0, w = rotate_pair(Y, Z, -tilt)
-    yaw = 30.0 * u
+    yaw = 34.0 * u
     f, lat = rotate_pair(f0, X, yaw)
-    f_h, hlat = rotate_pair(f0, X, 22.0 * u)
-    hf, hw = rotate_pair(f_h, w, -(14.0 + 6.0 * u))
+    f_h, hlat = rotate_pair(f0, X, 24.0 * u)
+    hf, hw = rotate_pair(f_h, w, -(12.0 + 6.0 * u))
     r = _frame(hip, f, w, hf, hw, lat=lat, hlat=hlat)
     head_base = hip + 0.619 * w + 0.025 * f
     for s in SIDES:
@@ -286,13 +326,13 @@ def _bicycle_crunch(t):
             _supine_leg(r, s, h, 84.0 + 30.0 * u, 88.0 + 20.0 * u, toe_point_deg=18.0)
         else:
             # Left leg extends straight and low along +Y.
-            _supine_leg(r, s, h, 84.0 - 71.0 * u, 88.0 - 82.0 * u, toe_point_deg=20.0)
+            _supine_leg(r, s, h, 84.0 - 76.0 * u, 88.0 - 82.0 * u, toe_point_deg=20.0)
 
         S = _shoulder(r, s)
         G = head_base + 0.088 * hw + 0.116 * s * hlat + 0.014 * hf
         if s < 0:
-            # Left elbow swings across toward right knee.
-            pole = mix(-lat + 0.05 * f, -0.35 * lat + 0.95 * f + 0.16 * w, u)
+            # Left elbow drives cleanly across the midline toward the tucked right knee.
+            pole = mix(-lat + 0.05 * f, -0.22 * lat + 0.85 * f - 0.48 * w, u)
         else:
             pole = lat + 0.10 * f
         E = ik(S, G, UPPER, FORE, pole)
@@ -313,14 +353,14 @@ def _dead_bug(t):
             # Right leg stays locked in 90/90 tabletop.
             _supine_leg(r, s, h, 90.0, 90.0, toe_point_deg=8.0)
         else:
-            # Left leg lowers to a straight hover off the floor.
-            _supine_leg(r, s, h, 90.0 - 78.0 * u, 90.0 - 84.0 * u, toe_point_deg=16.0)
+            # Left leg lowers to a sleek straight hover off the floor.
+            _supine_leg(r, s, h, 90.0 - 83.0 * u, 90.0 - 86.0 * u, toe_point_deg=16.0)
 
         S = _shoulder(r, s)
         active = u if s > 0 else 0.0
-        arm_ang = rad(90.0 - 82.0 * active)
+        arm_ang = rad(90.0 - 89.0 * active)
         upper_dir = unit(-cos(arm_ang) * Y + sin(arm_ang) * Z + 0.04 * s * X)
-        fore_ang = arm_ang + rad(6.0)
+        fore_ang = arm_ang + rad(5.0)
         fore_dir = unit(-cos(fore_ang) * Y + sin(fore_ang) * Z - 0.02 * s * X)
         E = S + UPPER * upper_dir
         G = E + FORE * fore_dir
@@ -335,10 +375,10 @@ def _lying_leg_raise(t):
     f, w = rotate_pair(Y, Z, 90.0)
     hf, hw = rotate_pair(f, w, -4.0)
     r = _frame(hip, f, w, hf, hw)
-    phi = 11.0 + 74.0 * u
+    phi = 7.5 + 79.5 * u
     for s in SIDES:
         h = hip + 0.10 * s * X
-        _supine_leg(r, s, h, phi, 5.0, toe_point_deg=20.0)
+        _supine_leg(r, s, h, phi, 4.0, toe_point_deg=20.0)
 
         S = _shoulder(r, s)
         dx_e = 0.072
@@ -357,18 +397,18 @@ def _lying_leg_raise(t):
 def _v_up(t):
     u = _sweep(t)
     hip = V(0, 0.0, 0.142 + 0.022 * u)
-    tilt = -83.0 + 47.0 * u
+    tilt = -83.5 + 45.5 * u
     f, w = rotate_pair(Y, Z, -tilt)
-    hf, hw = rotate_pair(f, w, -(8.0 + 10.0 * u))
+    hf, hw = rotate_pair(f, w, -(7.0 + 10.0 * u))
     r = _frame(hip, f, w, hf, hw)
-    phi = 11.0 + 44.0 * u
-    # Sweep arms smoothly from overhead hover (20 deg above -Y) over top to
-    # reach forward beside the lifted shins (148 deg from -Y) with constant soft bend.
-    arm_ang = rad(20.0 + 128.0 * u)
-    bend = rad(10.0)
+    phi = 9.5 + 44.5 * u
+    # Sweep arms smoothly from low hollow-body overhead hover (15 deg above -Y)
+    # forward beside the lifted shins (140 deg from -Y) with constant soft bend.
+    arm_ang = rad(15.0 + 125.0 * u)
+    bend = rad(9.0)
     for s in SIDES:
         h = hip + 0.10 * s * X
-        _supine_leg(r, s, h, phi, 5.0, toe_point_deg=20.0)
+        _supine_leg(r, s, h, phi, 4.5, toe_point_deg=20.0)
 
         S = _shoulder(r, s)
         u_ang = arm_ang - 0.5 * bend
@@ -385,16 +425,16 @@ def _v_up(t):
 def _russian_twist(t):
     hip = V(0, 0.0, 0.174)
     f0, w = rotate_pair(Y, Z, 46.0)
-    # Antisymmetric twist profile: 100% reversible 1->0 while showing a clear
-    # rotated silhouette at cover pose 32 (t ≈ 0.643).
-    twist = sin(pi * (t - 0.5))
-    yaw = 34.0 * twist
+    # Antisymmetric twist profile: 100% reversible 1->0 with smoothed mid-rep velocity
+    # while showing a clear rotated silhouette at cover pose 32 (t ≈ 0.643).
+    twist = sin(pi * (_sweep(t) - 0.5))
+    yaw = 36.0 * twist
     f, lat = rotate_pair(f0, X, yaw)
     f_h, hlat = rotate_pair(f0, X, 0.65 * yaw)
     hf, hw = rotate_pair(f_h, w, -26.0)
     r = _frame(hip, f, w, hf, hw, lat=lat, hlat=hlat)
 
-    hand_yaw = 54.0 * twist
+    hand_yaw = 56.0 * twist
     hf_hand, hlat_hand = rotate_pair(f0, X, hand_yaw)
     clasp = hip + 0.27 * w + 0.37 * hf_hand
     toe_dir, sole_dir = rotate_pair(Y, Z, 30.0)
@@ -426,7 +466,7 @@ def _plank_frame(height=0.656, ankle_y=-0.782, ankle_z=0.222, reach=0.014):
 
 def _plank_shoulder_tap(t):
     reach = 0.014
-    hip, f, w = _plank_frame(height=0.658, ankle_y=-0.782, ankle_z=0.226, reach=reach)
+    hip, f, w = _plank_frame(height=0.662, ankle_y=-0.782, ankle_z=0.226, reach=reach)
     r = _frame(hip, f, w)
     forefoot = (unit(0.044 * Y - Z), unit(Y + 0.044 * Z))
     S_left = _shoulder(r, -1, reach)
@@ -459,20 +499,22 @@ def _plank_shoulder_tap(t):
 
 
 def _side_plank_dip(t):
-    foot_mid = V(0.76, 0.0, 0.152)
-    leg_len = 0.875
-    leg_deg = 17.0 - 12.5 * t
+    # Pivot cleanly around the grounded bottom ankle so both stacked legs remain
+    # razor-straight throughout the dip and the top line aligns straight with the elbow.
+    a_L = V(0.76, 0.0, 0.084)
+    leg_len = 0.898
+    leg_deg = 15.5 - 11.5 * t
     leg_a = rad(leg_deg)
     leg_w = -cos(leg_a) * X + sin(leg_a) * Z
     leg_lat = sin(leg_a) * X + cos(leg_a) * Z
-    hip = foot_mid + leg_len * leg_w
+    hip = a_L + leg_len * leg_w + 0.10 * leg_lat
 
     # Anchor the supporting left elbow directly beneath the starting left shoulder,
     # with the forearm angled slightly toward +X so the forearm plank reads clearly on Front view.
-    a0 = rad(17.0)
+    a0 = rad(15.5)
     w0 = -cos(a0) * X + sin(a0) * Z
     lat0 = sin(a0) * X + cos(a0) * Z
-    hip0 = foot_mid + leg_len * w0
+    hip0 = a_L + leg_len * w0 + 0.10 * lat0
     S_L0 = hip0 + 0.528 * w0 + 0.012 * Y - 0.195 * lat0
     E_L = V(S_L0[0], S_L0[1], 0.049)
     fore_dir = unit(0.78 * Y + 0.62 * X - 0.046 * Z)
@@ -501,8 +543,8 @@ def _side_plank_dip(t):
     hlat = sin(head_a) * X + cos(head_a) * Z
     r = _frame(hip, f, w, hf, hw, lat=lat, hlat=hlat)
 
-    # Stacked feet: left outer edge on floor, right foot stacked cleanly on top.
-    ankles = {-1: V(0.76, 0.0, 0.088), 1: V(0.76, 0.04, 0.216)}
+    # Stacked feet: left outer edge planted on floor, right foot stacked cleanly on top.
+    ankles = {-1: a_L, 1: a_L + 0.125 * leg_lat + 0.014 * Y}
     for s in SIDES:
         h = hip + 0.10 * s * leg_lat
         a = ankles[s]
@@ -526,24 +568,31 @@ def _side_plank_dip(t):
 def _mountain_climber(t):
     u = _sweep(t)
     reach = 0.014
-    # Athletic mountain-climber plank: slightly elevated hips with solid arm support
-    # so the driving knee and tucked foot sweep cleanly above the floor.
-    hip = V(0, 0.02, 0.555)
-    a = rad(10.0)
+    # Straight-arm athletic high plank: shoulders stacked over wrists with minimal pike
+    # so the trail leg stays crisp and the driving knee sweeps cleanly above the floor.
+    ankle_y, ankle_z = -0.810, 0.226
+    hip_z = 0.545
+    dz_leg = hip_z - ankle_z
+    dx_leg = 0.045
+    dy_leg = sqrt(0.900**2 - dz_leg**2 - dx_leg**2)
+    hip = V(0, ankle_y + dy_leg, hip_z)
+    dz_torso = 0.665 - hip_z
+    a = asin(dz_torso / sqrt(0.528**2 + reach**2)) + atan2(reach, 0.528)
     w = cos(a) * Y + sin(a) * Z
     f = sin(a) * Y - cos(a) * Z
     r = _frame(hip, f, w)
     forefoot = (unit(0.044 * Y - Z), unit(Y + 0.044 * Z))
+    shoulder_y = hip[1] + 0.528 * w[1] + reach * f[1]
     for s in SIDES:
         h = hip + 0.10 * s * X
         if s < 0:
-            a = V(-0.145, -0.810, 0.226)
+            a = V(-0.145, ankle_y, ankle_z)
             k = ik(h, a, THIGH, SHIN, f)
             r["legs"].append((s, h, k, a, forefoot[0]))
             r["soles"][s] = forefoot[1]
             r["kneePoles"][s] = f
         else:
-            a0 = V(0.145, -0.810, 0.226)
+            a0 = V(0.145, ankle_y, ankle_z)
             k0 = ik(h, a0, THIGH, SHIN, f)
             v1 = k0 - h
             v2 = a0 - k0
@@ -551,10 +600,10 @@ def _mountain_climber(t):
             sh0 = atan2(v2[1], -v2[2])
             # Thigh drives powerfully forward under chest; shin tucks up early
             # so both knee and toe stay well clear of the floor throughout.
-            th = mix(th0, rad(72.0), u) + rad(12.0) * sin(pi * u) ** 2
+            th = mix(th0, rad(74.0), u) + rad(15.0) * sin(pi * u) ** 2
             sh = mix(sh0, rad(-78.0), u) - rad(36.0) * sin(pi * u)
-            dx1 = mix(v1[0], 0.032, u)
-            dx2 = mix(v2[0], 0.008, u)
+            dx1 = mix(v1[0], 0.025, u)
+            dx2 = mix(v2[0], 0.006, u)
             r1 = sqrt(THIGH**2 - dx1**2)
             r2 = sqrt(SHIN**2 - dx2**2)
             k = h + V(dx1, r1 * sin(th), -r1 * cos(th))
@@ -568,7 +617,7 @@ def _mountain_climber(t):
             r["kneePoles"][s] = unit(cos(th) * Y + sin(th) * Z)
 
         S = _shoulder(r, s, reach)
-        G = V(s * 0.205, 0.515, HAND)
+        G = V(s * 0.205, shoulder_y - 0.018, HAND)
         E = ik(S, G, UPPER, FORE, 0.45 * s * X - Y)
         r["arms"].append((s, S, E, G, X))
         r["palms"][s] = (unit(Y + 0.10 * s * X), -Z)
@@ -577,7 +626,7 @@ def _mountain_climber(t):
 
 def _hanging_knee_raise(t):
     u = _sweep(t)
-    shoulder_line = V(0, -0.015 - 0.028 * u, BAR_HEIGHT - 0.625)
+    shoulder_line = V(0, -0.015 - 0.028 * u, BAR_HEIGHT - 0.634)
     tilt = -1.0 - 17.0 * u
     f, w = rotate_pair(Y, Z, -tilt)
     hf, hw = rotate_pair(f, w, -(2.0 + 7.0 * u))
@@ -606,11 +655,11 @@ def _hanging_knee_raise(t):
 
 
 def _band_pallof_press(t):
-    hip = V(0, 0.0, 0.945)
-    f, w = rotate_pair(Y, Z, -5.0)
+    hip = V(0, 0.0, 0.955)
+    f, w = rotate_pair(Y, Z, -4.0)
     hf, hw = rotate_pair(Y, Z, -1.0)
     r = _frame(hip, f, w, hf, hw)
-    mid = V(0.0, 0.24 + 0.38 * t, 1.30)
+    mid = V(0.0, 0.22 + 0.44 * t, 1.35)
     r["handle"] = mid
     for s in SIDES:
         direction = unit(Y * cos(rad(10.0)) + s * X * sin(rad(10.0)))
@@ -677,8 +726,8 @@ def points(r, view):
 
 
 def _pallof_anchor(st, handle):
-    # Blue Steel floor stanchion to the athlete's right with taut horizontal band.
-    ax, ay, az = 0.80, 0.34, 1.30
+    # Floor stanchion to the athlete's right with taut horizontal band centered on press range.
+    ax, ay, az = 0.80, 0.42, 1.35
     height = 1.66
     st.rect(V(ax, ay, 0.030), Z, 0.34, 0.42, 0.056, st.IRON, be=0.008)
     for sx in SIDES:
