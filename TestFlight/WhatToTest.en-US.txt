@@ -1,13 +1,13 @@
-Hearth Fit 0.1.0 (13) · Internal testing
+Hearth Fit 0.1.0 (14) · Internal testing
 
-100-exercise catalog (+40 new movements across Core, Push, Pull, Legs & Stations)
-Explore the expanded 100-exercise catalog (up from 60) across generated workouts, Today -> + Add, and Training settings -> Exercise preferences: +11 Core finishers (14 total, including Hanging knee raise and Band Pallof press), +7 Push, +7 Pull, +7 Legs, and +8 Stations (kettlebell, band, cable, and machine). Test barbell routines across all 9 heavy barbell compounds (including Front squat, Barbell Romanian deadlift, Barbell hip thrust, and Close-grip bench press), and toggle "One dumbbell only" in Equipment to confirm all 7 single-dumbbell lifts (including Single-arm dumbbell row, Concentration curl, and Dumbbell single-leg RDL) stay available while pair-only lifts remain filtered out.
+Anatomical muscle animations across all 100 exercises (200 angles)
+Open any exercise in Today's Guide, the Exercise Studio, + Add previews, Training settings -> Exercise preferences, and active workouts (including in Airplane Mode). All 100 dual-angle offline 3D demonstrations now feature a full-body anatomical écorché mannequin with directional muscle-fiber striations, primary (coral-red) and secondary (warm rose) activated muscle highlighting that intensifies through peak contraction, understated monochrome pewter equipment, and a clean light-studio backdrop with soft grounded shadows.
 
-40 new Blue Steel dual-angle offline 3D demos (200 angles total)
-Open the new exercises in Today's Guide, the Exercise Studio, + Add previews, and active workouts (including in Airplane Mode). Confirm every movement has two smooth camera angles, synchronized Blue Steel movement paths, 2-part timed cues, and new abdominal/oblique muscle highlights across all 14 Core demonstrations.
+Biomechanical & camera refinements across Push, Pull, Legs, Stations & Core
+Spot-check upgraded movements across categories: Back squat, Front squat, Romanian deadlift, Lateral lunge, and unobstructed Rear-3/4 Barbell hip thrust; Barbell row, Pull-up, Chin-up, Single-arm dumbbell row, and pronated Reverse curl; Chest dip, Triceps dip, Overhead press, Chest fly, and Floor fly; Lat pulldown, Seated row, Machine chest press, Leg extension/curl, and Kettlebell swing; Side plank dip, Mountain climber, Bicycle crunch, Dead bug, and Band Pallof press. Confirm unilateral movements highlight only the working side and synchronized movement paths match every camera angle.
 
-Core polish & gym-aware routine adaptation
-Check equipment-backed Core finishers during active workouts and confirm accurate equipment labels (Pull-up bar · Core for Hanging knee raise, Resistance band · Core for Band Pallof press). Open Training settings -> Exercise preferences and verify clean Core badges across all 14 Core movements. Open Today -> + Add and verify Core rows hide unrelated muscle-recovery buckets while filtering cleanly under Core. Save a routine with Core finishers and reload it with Adapt to gym on another gym profile (such as Bodyweight or Home) to verify Core swaps stay isolated to Core alternatives.
+Light-studio player framing & contrast in Dark and Light Mode
+Switch between Dark Mode and Light Mode and verify crisp rounded card framing around video stages and thumbnails, high-contrast dark-ink motion paths and progress rails over the off-white studio backdrop, and clear frosted floating controls during active sets and routine previews.
 
 Quick regression checks
 Log a session end-to-end and verify active workout Weight & Reps controls, the half-page Resting Focus Console and Dynamic Island countdown, Workout Summary + Copy for Bevel, and optional read-only Apple Health history and Classify & rate reviews.
