@@ -244,7 +244,7 @@ struct RoutinePreview: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(MovementStagePalette.lightStudioSlate, in: Capsule())
+                    .background(MovementStagePalette.darkGlassFill, in: Capsule())
                     .overlay {
                         Capsule().stroke(MovementStagePalette.darkGlassStroke, lineWidth: 0.75)
                     }
@@ -523,20 +523,25 @@ struct RoutinePreview: View {
                 HStack(spacing: 7) {
                     ForEach(items.indices, id: \.self) { i in
                         let clip = items[i]
+                        let thumbShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
                         Button {
                             select(i)
                         } label: {
                             VStack(spacing: 5) {
                                 ZStack {
-                                    MovementStagePalette.lightStudioSlate
+                                    MovementStagePalette.studioBackdrop
                                     MovementThumbnail(exercise: clip.id)
-                                    StageEdgeFeather(edge: MovementStagePalette.lightStudioSlate, intensity: 0.8)
                                 }
-                                .overlay(Color.black.opacity(i == index ? 0 : 0.33))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(Color.black.opacity(i == index ? 0 : 0.16))
+                                .clipShape(thumbShape)
+                                .background {
+                                    thumbShape.fill(MovementStagePalette.studioBackdrop)
+                                        .shadow(color: MovementStagePalette.thumbnailShadow, radius: 2, x: 0, y: 1)
+                                        .allowsHitTesting(false)
+                                }
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(
-                                        i == index ? clip.tint : Brand.separator.opacity(0.75),
+                                    thumbShape.stroke(
+                                        i == index ? clip.tint : Brand.separator.opacity(0.85),
                                         lineWidth: i == index ? 2 : 0.75
                                     )
                                 )

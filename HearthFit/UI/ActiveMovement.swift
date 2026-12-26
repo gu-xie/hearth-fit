@@ -21,6 +21,7 @@ struct ActiveMovement: View {
     private var guide: MovementGuide? { MovementGuide.library[exercise] }
     private var active: Bool { scene == .active && !covered && visible }
     private var stageTint: Color { MovementStagePalette.tint(for: exercise.muscle.group) }
+    private var traceTint: Color { MovementStagePalette.traceTint(for: exercise.muscle.group) }
     private var playbackState: MovementPlaybackState {
         tracker.playbackState(
             exercise: exercise,
@@ -62,14 +63,14 @@ struct ActiveMovement: View {
                     .overlay(alignment: .bottom) {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.14))
-                                Capsule().fill(stageTint)
+                                Capsule().fill(MovementStagePalette.progressTrack)
+                                Capsule().fill(traceTint)
                                     .frame(width: max(0, geo.size.width * progress))
                             }
                         }
                         .frame(height: 2.5)
-                        .padding(.horizontal, colorScheme == .dark ? 12 : 14)
-                        .padding(.bottom, colorScheme == .dark ? 2 : 4)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 5)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                     }

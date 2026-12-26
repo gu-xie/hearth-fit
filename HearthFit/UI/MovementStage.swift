@@ -7,24 +7,37 @@ enum StageBlend {
     case preview
 }
 
-/// Color tokens for the dark 3D movement studio and its floating glass controls.
-/// These stay luminous in both Light and Dark appearances so overlay text and
-/// motion paths always maintain high contrast over the rendered studio slate.
+/// Color tokens for the off-white 3D movement studio, its high-contrast path
+/// overlays, and its floating frosted controls.
 enum MovementStagePalette {
-    static let lightStudioSlate = Color(red: 0.055, green: 0.088, blue: 0.145)
-    static let darkGlassFill = Color(red: 0.07, green: 0.11, blue: 0.18).opacity(0.76)
-    static let darkGlassStroke = Color.white.opacity(0.16)
-    static let shadowColor = Color(red: 0.04, green: 0.07, blue: 0.12).opacity(0.14)
+    static let studioBackdrop = Color(red: 0xF2 / 255.0, green: 0xF2 / 255.0, blue: 0xF0 / 255.0)
+    static let darkGlassFill = Color(red: 0.07, green: 0.11, blue: 0.18).opacity(0.80)
+    static let darkGlassStroke = Color.black.opacity(0.15)
+    static let progressTrack = Color.black.opacity(0.14)
+    static let thumbnailShadow = Color.black.opacity(0.10)
 
-    static func edgeColor(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Brand.canvas : lightStudioSlate
+    static func shadowColor(for colorScheme: ColorScheme) -> Color {
+        colorScheme == .dark
+            ? Color.black.opacity(0.32)
+            : Color(red: 0.04, green: 0.07, blue: 0.12).opacity(0.10)
     }
 
+    /// Luminous accents for labels and icons seated inside dark frosted pills.
     static func tint(for group: TrainingGroup) -> Color {
         switch group {
         case .push: Color(red: 0x69 / 255.0, green: 0xCE / 255.0, blue: 0xFF / 255.0)
         case .pull: Color(red: 0xBC / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0)
         case .legs: Color(red: 0xFF / 255.0, green: 0xB4 / 255.0, blue: 0x7E / 255.0)
+        }
+    }
+
+    /// High-contrast Light-mode group inks for traces and progress fills drawn
+    /// directly over the off-white studio floor and anatomy figure.
+    static func traceTint(for group: TrainingGroup) -> Color {
+        switch group {
+        case .push: Color(red: 0x09 / 255.0, green: 0x64 / 255.0, blue: 0xBB / 255.0)
+        case .pull: Color(red: 0x68 / 255.0, green: 0x51 / 255.0, blue: 0xB7 / 255.0)
+        case .legs: Color(red: 0x9E / 255.0, green: 0x51 / 255.0, blue: 0x1C / 255.0)
         }
     }
 }
@@ -37,79 +50,13 @@ struct MovementThumbnail: View {
             if let image = UIImage(named: MovementGuide.cover(exercise) + ".jpg") {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
-                Brand.raised.aspectRatio(1.2, contentMode: .fit)
-                    .overlay(Image(systemName: "figure.strengthtraining.traditional"))
+                MovementStagePalette.studioBackdrop.aspectRatio(1.2, contentMode: .fit)
+                    .overlay(
+                        Image(systemName: "figure.strengthtraining.traditional")
+                            .foregroundStyle(Color.black.opacity(0.42))
+                    )
             }
         }
-        .accessibilityHidden(true)
-    }
-}
-
-/// Subtle 4-sided atmospheric feathering that melts rendered studio edges into
-/// either the Dark Mode canvas or the Light Mode deep slate studio viewport.
-struct StageEdgeFeather: View {
-    let edge: Color
-    var intensity: Double = 1.0
-
-    var body: some View {
-        GeometryReader { geo in
-            let maxSide = max(geo.size.width, geo.size.height)
-            ZStack {
-                // Bottom floor dissolve — melts the lit studio floor smoothly away.
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .clear, location: 0.68),
-                        .init(color: edge.opacity(0.45 * intensity), location: 0.82),
-                        .init(color: edge.opacity(0.92 * intensity), location: 0.94),
-                        .init(color: edge.opacity(intensity), location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                // Top edge dissolve.
-                LinearGradient(
-                    stops: [
-                        .init(color: edge.opacity(intensity), location: 0.0),
-                        .init(color: edge.opacity(0.55 * intensity), location: 0.06),
-                        .init(color: .clear, location: 0.16),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                // Leading edge dissolve.
-                LinearGradient(
-                    stops: [
-                        .init(color: edge.opacity(intensity), location: 0.0),
-                        .init(color: edge.opacity(0.52 * intensity), location: 0.05),
-                        .init(color: .clear, location: 0.14),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                // Trailing edge dissolve.
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.86),
-                        .init(color: edge.opacity(0.52 * intensity), location: 0.95),
-                        .init(color: edge.opacity(intensity), location: 1.0),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                // Gentle corner vignette that preserves full clarity on the athlete.
-                RadialGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.48),
-                        .init(color: edge.opacity(0.45 * intensity), location: 1.0),
-                    ],
-                    center: .center,
-                    startRadius: maxSide * 0.24,
-                    endRadius: maxSide * 0.72
-                )
-            }
-        }
-        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
@@ -127,23 +74,28 @@ struct WatchExerciseButton: View {
                     .foregroundStyle(Brand.accent)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             } else {
+                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
                 ZStack {
-                    MovementStagePalette.lightStudioSlate
+                    MovementStagePalette.studioBackdrop
                     MovementThumbnail(exercise: exercise)
-                    StageEdgeFeather(edge: MovementStagePalette.lightStudioSlate, intensity: 0.85)
                 }
                 .frame(width: 52, height: 44)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(MovementStagePalette.lightStudioSlate, .white)
+                        .foregroundStyle(.white, MovementStagePalette.darkGlassFill)
                         .padding(2)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(shape)
+                .background {
+                    shape.fill(MovementStagePalette.studioBackdrop)
+                        .shadow(color: MovementStagePalette.thumbnailShadow, radius: 2, x: 0, y: 1)
+                        .allowsHitTesting(false)
+                }
                 .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Brand.separator.opacity(0.5), lineWidth: 0.75)
+                    shape.stroke(Brand.separator.opacity(0.85), lineWidth: 0.75)
+                        .allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
             }
@@ -190,33 +142,46 @@ struct MotionPath: View {
                 var all = Path()
                 all.addLines(points)
                 context.stroke(
-                    all, with: .color(.black.opacity(0.38)), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                    all,
+                    with: .color(.white.opacity(0.78)),
+                    style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
+                )
                 context.stroke(
-                    all, with: .color(.white.opacity(0.82)),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [2, 4]))
+                    all,
+                    with: .color(.black.opacity(0.42)),
+                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round, dash: [3, 5])
+                )
                 var trace = Path()
                 trace.addLines(Array(points.prefix(sample + 1)))
-                context.stroke(trace, with: .color(tint), style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+                context.stroke(
+                    trace,
+                    with: .color(.white.opacity(0.82)),
+                    style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round)
+                )
+                context.stroke(
+                    trace,
+                    with: .color(tint),
+                    style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
+                )
                 func dot(_ p: CGPoint, _ radius: CGFloat, _ color: Color) {
                     let frame = CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)
                     context.fill(Path(ellipseIn: frame), with: .color(color))
                 }
                 for p in [points[0], points[points.count - 1]] {
-                    dot(p, 3, .black.opacity(0.64))
-                    dot(p, 1.8, tint)
+                    dot(p, 3.4, .white.opacity(0.92))
+                    dot(p, 2.2, tint)
                 }
-                dot(points[sample], 6.2, .black.opacity(0.54))
-                dot(points[sample], 4.4, tint)
-                dot(points[sample], 2.1, .white)
+                dot(points[sample], 6.6, .black.opacity(0.22))
+                dot(points[sample], 5.6, .white.opacity(0.95))
+                dot(points[sample], 4.2, tint)
+                dot(points[sample], 1.8, .white)
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
-/// Fit the video, its atmospheric edge feathering, and its projected path to
-/// exactly the same 1.2 aspect bounds at every size.
+/// Fit the video and its projected path to exactly the same 1.2 aspect bounds at every size.
 struct MovementFilm: View {
-    @Environment(\.colorScheme) private var colorScheme
     let exercise: Exercise
     let player: MovementPlayer
     let angle: Int
@@ -226,22 +191,10 @@ struct MovementFilm: View {
 
     var body: some View {
         let guide = MovementGuide.library[exercise]
-        let edge = MovementStagePalette.edgeColor(for: colorScheme)
-        let stageTint = MovementStagePalette.tint(for: exercise.muscle.group)
-        let glowOpacity = colorScheme == .dark ? 0.10 : 0.12
+        let traceTint = MovementStagePalette.traceTint(for: exercise.muscle.group)
 
         ZStack {
-            edge
-            GeometryReader { geo in
-                RadialGradient(
-                    colors: [stageTint.opacity(glowOpacity), .clear],
-                    center: .center,
-                    startRadius: 12,
-                    endRadius: max(geo.size.width, geo.size.height) * (blend == .preview ? 0.62 : 0.56)
-                )
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            MovementStagePalette.studioBackdrop
 
             if !player.ready {
                 MovementThumbnail(exercise: exercise)
@@ -250,11 +203,8 @@ struct MovementFilm: View {
                 .opacity(player.ready ? 1 : 0)
                 .accessibilityHidden(true)
 
-            // Feather edges before drawing MotionPath so path tracking stays razor-sharp.
-            StageEdgeFeather(edge: edge)
-
             if path, player.ready, let guide {
-                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: stageTint)
+                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: traceTint)
             }
             if player.failed {
                 Text("This demo is unavailable.")
@@ -273,26 +223,26 @@ struct MovementFilm: View {
 }
 
 extension View {
-    /// Dark Mode leaves the stage borderless so it melts directly into Brand.canvas;
-    /// Light Mode frames the dark studio slate inside a clean rounded instrument window.
-    @ViewBuilder
+    /// Frame the off-white studio viewport inside a rounded card with a subtle
+    /// hairline stroke in both Dark and Light modes.
     func stageViewportFrame(colorScheme: ColorScheme, cornerRadius: CGFloat = 16) -> some View {
-        if colorScheme == .dark {
-            self
-        } else {
-            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            self
-                .clipShape(shape)
-                .background {
-                    shape.fill(MovementStagePalette.lightStudioSlate)
-                        .shadow(color: MovementStagePalette.shadowColor, radius: 10, x: 0, y: 4)
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    shape.stroke(Brand.separator.opacity(0.9), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-        }
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .clipShape(shape)
+            .background {
+                shape.fill(MovementStagePalette.studioBackdrop)
+                    .shadow(
+                        color: MovementStagePalette.shadowColor(for: colorScheme),
+                        radius: colorScheme == .dark ? 12 : 10,
+                        x: 0,
+                        y: 4
+                    )
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape.stroke(Brand.separator.opacity(colorScheme == .dark ? 0.75 : 0.9), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
     }
 
     func onMovementEnd(_ player: MovementPlayer, finished: @escaping () -> Void) -> some View {

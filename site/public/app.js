@@ -2,11 +2,6 @@
   "use strict";
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const GROUP_COLORS = {
-    push: "#69CEFF",
-    pull: "#BCA6FF",
-    legs: "#FFB47E",
-  };
   const GROUP_COLORS_LIGHT = {
     push: "#0964BB",
     pull: "#6851B7",
@@ -243,7 +238,7 @@
   function renderMotionPath(svgEl, tracks, seconds, group) {
     if (!svgEl || !tracks || !tracks.length) return;
     const sample = sampleIndex(seconds);
-    const tint = GROUP_COLORS[group] || "#69CEFF";
+    const tint = GROUP_COLORS_LIGHT[group] || "#0964BB";
     const parts = [];
 
     for (const path of tracks) {
@@ -257,17 +252,18 @@
       const cur = pts[sample];
 
       parts.push(
-        `<path d="${fullD}" fill="none" stroke="rgba(0,0,0,0.45)" stroke-width="5.5" stroke-linecap="round"/>`,
-        `<path d="${fullD}" fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="2.6" stroke-dasharray="4 8" stroke-linecap="round"/>`,
-        `<path d="${traceD}" fill="none" stroke="${tint}" stroke-width="4.2" stroke-linecap="round"/>`,
-        `<circle cx="${start[0].toFixed(1)}" cy="${start[1].toFixed(1)}" r="6" fill="rgba(0,0,0,0.68)"/>`,
-        `<circle cx="${start[0].toFixed(1)}" cy="${start[1].toFixed(1)}" r="3.5" fill="${tint}"/>`,
-        `<circle cx="${end[0].toFixed(1)}" cy="${end[1].toFixed(1)}" r="6" fill="rgba(0,0,0,0.68)"/>`,
-        `<circle cx="${end[0].toFixed(1)}" cy="${end[1].toFixed(1)}" r="3.5" fill="${tint}"/>`,
-        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="15" fill="${tint}" opacity="0.22"/>`,
-        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="10.5" fill="rgba(0,0,0,0.6)"/>`,
-        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="7.5" fill="${tint}"/>`,
-        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="3.6" fill="#FFFFFF"/>`
+        `<path d="${fullD}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="${fullD}" fill="none" stroke="rgba(0,0,0,0.42)" stroke-width="4" stroke-dasharray="7.5 11.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="${traceD}" fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<path d="${traceD}" fill="none" stroke="${tint}" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>`,
+        `<circle cx="${start[0].toFixed(1)}" cy="${start[1].toFixed(1)}" r="8.2" fill="rgba(255,255,255,0.92)"/>`,
+        `<circle cx="${start[0].toFixed(1)}" cy="${start[1].toFixed(1)}" r="5.2" fill="${tint}"/>`,
+        `<circle cx="${end[0].toFixed(1)}" cy="${end[1].toFixed(1)}" r="8.2" fill="rgba(255,255,255,0.92)"/>`,
+        `<circle cx="${end[0].toFixed(1)}" cy="${end[1].toFixed(1)}" r="5.2" fill="${tint}"/>`,
+        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="16.5" fill="rgba(0,0,0,0.22)"/>`,
+        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="14" fill="rgba(255,255,255,0.95)"/>`,
+        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="10.4" fill="${tint}"/>`,
+        `<circle cx="${cur[0].toFixed(1)}" cy="${cur[1].toFixed(1)}" r="4.5" fill="#FFFFFF"/>`
       );
     }
     svgEl.innerHTML = parts.join("");

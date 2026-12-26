@@ -61,16 +61,17 @@ function paint(t){
     if(!showPath || !current?.classList.contains('show'))return
     const frame=Math.min(119,Math.floor(time*30+.0001))
     const k=Math.max(0,Math.min(54,first?frame-5:119-frame))
-    const tint=colors[item.group]
+    const tint=darkInk[item.group]
     for(const track of paths()){
-        curve(track,54,'#0714277d',5.2,[])
-        curve(track,54,'#e2effacc',3.6,[6,10])
-        curve(track,k,tint,4.7,[])
+        curve(track,54,'rgba(255,255,255,0.78)',7.2,[])
+        curve(track,54,'rgba(0,0,0,0.42)',3.8,[7,11])
+        curve(track,k,'rgba(255,255,255,0.82)',9.2,[])
+        curve(track,k,tint,5.4,[])
         for(const p of [track[0],track[54]]){
-            dot(p[0],p[1],7,'#060F20d0');dot(p[0],p[1],4,tint)
+            dot(p[0],p[1],8,'rgba(255,255,255,0.92)');dot(p[0],p[1],5,tint)
         }
         const [x,y] = track[k]
-        dot(x,y,16,'#06132088');dot(x,y,11,tint);dot(x,y,5,'#F5FAFF')
+        dot(x,y,16,'rgba(0,0,0,0.22)');dot(x,y,13.5,'rgba(255,255,255,0.95)');dot(x,y,10,tint);dot(x,y,4.4,'#FFFFFF')
     }
 }
 const labels = (id,title) => {
