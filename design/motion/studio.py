@@ -774,10 +774,184 @@ def light(name, pos, focus, col, energy, size, height=None):
     return ob
 
 
+def _eevee_unshadowed_floor_lum(sc, target):
+    """Analytically estimate unshadowed Lambertian floor luminance at target XY for EEVEE shadow catching."""
+    bpy.context.view_layer.update()
+    p = np.array([float(target[0]), float(target[1]), -0.003], float)
+    n = np.array([0.0, 0.0, 1.0], float)
+    total = 0.0
+    for node in sc.world.node_tree.nodes:
+        if node.type == "BACKGROUND" and node.inputs["Strength"].default_value < 1.0:
+            col = node.inputs["Color"].default_value
+            lum = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
+            total += lum * node.inputs["Strength"].default_value
+    for ob in bpy.data.objects:
+        if ob.type == "LIGHT":
+            pos = np.array(ob.location, float)
+            to_l = pos - p
+            d2 = float(np.dot(to_l, to_l))
+            if d2 <= 1e-9:
+                continue
+            l_dir = to_l / math.sqrt(d2)
+            cos_surf = max(0.0, float(np.dot(n, l_dir)))
+            mat3 = np.array(ob.matrix_world.to_3x3(), float)
+            emit_dir = -mat3[:, 2]
+            cos_light = max(0.0, float(np.dot(emit_dir, -l_dir)))
+            col = ob.data.color
+            lum = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
+            total += lum * ob.data.energy * cos_surf * cos_light / (pi * pi * d2)
+    # Empirical calibration ratio matching EEVEE Next area-light integration at target XY.
+    return total * 0.93
+
+
+def _configure_eevee_studio(sc, target, samples):
+    """Configure headless BLENDER_EEVEE_NEXT with seamless #F2F2F0 shadow catcher and Cycles-matched fill."""
+    sc.render.engine = "BLENDER_EEVEE_NEXT"
+    sc.eevee.taa_render_samples = max(1, int(samples))
+    sc.eevee.use_shadows = True
+    sc.eevee.shadow_ray_count = 3
+    sc.eevee.shadow_step_count = 8
+    sc.eevee.shadow_resolution_scale = 1.0
+    sc.eevee.use_raytracing = True
+    sc.eevee.use_gtao = True
+    sc.eevee.gtao_distance = 0.25
+    sc.eevee.gtao_quality = 0.5
+
+    for ob in bpy.data.objects:
+        if ob.type == "LIGHT":
+            if ob.data.use_shadow:
+                if hasattr(ob.data, "use_shadow_jitter"):
+                    ob.data.use_shadow_jitter = True
+                if hasattr(ob.data, "shadow_jitter_overblur"):
+                    ob.data.shadow_jitter_overblur = 18.0
+            if ob.name == "Fill":
+                ob.data.energy = 115
+            elif ob.name == "BackFill":
+                ob.data.energy = 85
+            elif ob.name == "Rim":
+                ob.data.energy = 155
+
+    for node in sc.world.node_tree.nodes:
+        if node.type == "BACKGROUND" and node.inputs["Strength"].default_value < 1.0:
+            node.inputs["Strength"].default_value = 0.42
+
+    e_actual = max(0.5, _eevee_unshadowed_floor_lum(sc, target))
+    floor_mat = bpy.data.materials.get("StudioFloor")
+    nt = floor_mat.node_tree
+    nodes, links = nt.nodes, nt.links
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+
+    diff = nodes.new("ShaderNodeBsdfDiffuse")
+    diff.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    s2rgb = nodes.new("ShaderNodeShaderToRGB")
+    links.new(diff.outputs["BSDF"], s2rgb.inputs["Shader"])
+    rgb2bw = nodes.new("ShaderNodeRGBToBW")
+    links.new(s2rgb.outputs["Color"], rgb2bw.inputs["Color"])
+
+    # Radial distance on the floor centered on scene target XY for cos^3(theta) flat-field compensation
+    # and clean far-edge fade (r=2.2..3.6m) so wide/offset footprints never clip shadows.
+    geom = nodes.new("ShaderNodeNewGeometry")
+    dist = nodes.new("ShaderNodeVectorMath")
+    dist.operation = "DISTANCE"
+    dist.inputs[1].default_value = (float(target[0]), float(target[1]), -0.003)
+    links.new(geom.outputs["Position"], dist.inputs[0])
+
+    # Compensate overhead area-light 1/(1 + (r/H)^2)^1.5 falloff so unshadowed floor stays flat across XY.
+    h_eff = max(2.8, float(target[2]) + 3.25)
+    r_norm = nodes.new("ShaderNodeMath")
+    r_norm.operation = "DIVIDE"
+    links.new(dist.outputs["Value"], r_norm.inputs[0])
+    r_norm.inputs[1].default_value = h_eff
+    r_sq = nodes.new("ShaderNodeMath")
+    r_sq.operation = "MULTIPLY"
+    links.new(r_norm.outputs["Value"], r_sq.inputs[0])
+    links.new(r_norm.outputs["Value"], r_sq.inputs[1])
+    one_plus = nodes.new("ShaderNodeMath")
+    one_plus.operation = "ADD"
+    links.new(r_sq.outputs["Value"], one_plus.inputs[0])
+    one_plus.inputs[1].default_value = 1.0
+    falloff_inv = nodes.new("ShaderNodeMath")
+    falloff_inv.operation = "POWER"
+    links.new(one_plus.outputs["Value"], falloff_inv.inputs[0])
+    falloff_inv.inputs[1].default_value = 1.35
+    flat_lum = nodes.new("ShaderNodeMath")
+    flat_lum.operation = "MULTIPLY"
+    links.new(rgb2bw.outputs["Val"], flat_lum.inputs[0])
+    links.new(falloff_inv.outputs["Value"], flat_lum.inputs[1])
+
+    mr_dir = nodes.new("ShaderNodeMapRange")
+    mr_dir.clamp = True
+    mr_dir.interpolation_type = "SMOOTHSTEP"
+    mr_dir.inputs["From Min"].default_value = 0.22 * e_actual
+    mr_dir.inputs["From Max"].default_value = 0.94 * e_actual
+    mr_dir.inputs["To Min"].default_value = 0.48
+    mr_dir.inputs["To Max"].default_value = 1.00
+    links.new(flat_lum.outputs["Value"], mr_dir.inputs["Value"])
+
+    ao = nodes.new("ShaderNodeAmbientOcclusion")
+    ao.samples = 8
+    ao.inputs["Distance"].default_value = 0.42
+    mr_ao = nodes.new("ShaderNodeMapRange")
+    mr_ao.clamp = True
+    mr_ao.interpolation_type = "SMOOTHSTEP"
+    mr_ao.inputs["From Min"].default_value = 0.20
+    mr_ao.inputs["From Max"].default_value = 0.98
+    mr_ao.inputs["To Min"].default_value = 0.45
+    mr_ao.inputs["To Max"].default_value = 1.00
+    links.new(ao.outputs["AO"], mr_ao.inputs["Value"])
+
+    comb = nodes.new("ShaderNodeMath")
+    comb.operation = "MULTIPLY"
+    links.new(mr_dir.outputs["Result"], comb.inputs[0])
+    links.new(mr_ao.outputs["Result"], comb.inputs[1])
+
+    far_fade = nodes.new("ShaderNodeMapRange")
+    far_fade.clamp = True
+    far_fade.interpolation_type = "SMOOTHSTEP"
+    far_fade.inputs["From Min"].default_value = 2.20
+    far_fade.inputs["From Max"].default_value = 3.60
+    far_fade.inputs["To Min"].default_value = 0.0
+    far_fade.inputs["To Max"].default_value = 1.0
+    links.new(dist.outputs["Value"], far_fade.inputs["Value"])
+
+    shad_fac = nodes.new("ShaderNodeMix")
+    shad_fac.data_type = "FLOAT"
+    shad_fac.clamp_factor = True
+    links.new(far_fade.outputs["Result"], shad_fac.inputs[0])
+    links.new(comb.outputs["Value"], shad_fac.inputs[2])
+    shad_fac.inputs[3].default_value = 1.0
+
+    shad_pow = nodes.new("ShaderNodeMath")
+    shad_pow.operation = "POWER"
+    links.new(shad_fac.outputs[0], shad_pow.inputs[0])
+    shad_pow.inputs[1].default_value = 1.75
+
+    em_strength = nodes.new("ShaderNodeMath")
+    em_strength.operation = "MULTIPLY"
+    links.new(shad_pow.outputs["Value"], em_strength.inputs[0])
+    em_strength.inputs[1].default_value = 3.60
+
+    em = nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (1.0, 1.0, 0.962, 1.0)
+    links.new(em_strength.outputs["Value"], em.inputs["Strength"])
+
+    bounce_diff = nodes.new("ShaderNodeBsdfDiffuse")
+    bounce_diff.inputs["Color"].default_value = (0.85, 0.85, 0.83, 1.0)
+
+    lp = nodes.new("ShaderNodeLightPath")
+    mix_s = nodes.new("ShaderNodeMixShader")
+    links.new(lp.outputs["Is Camera Ray"], mix_s.inputs["Fac"])
+    links.new(bounce_diff.outputs["BSDF"], mix_s.inputs[1])
+    links.new(em.outputs["Emission"], mix_s.inputs[2])
+    links.new(mix_s.outputs["Shader"], out.inputs["Surface"])
+
+
 def scene_setup(lift, view, width, height, samples, engine="METAL"):
     global mesh
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
+    use_eevee = engine.upper() in ("EEVEE", "EEVEE_NEXT", "BLENDER_EEVEE_NEXT")
     sc.render.engine = "CYCLES"
     sc.cycles.samples = samples
     sc.cycles.use_denoising = True
@@ -788,7 +962,7 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     sc.cycles.adaptive_threshold = 0.025
     sc.cycles.seed = 5
     sc.render.use_persistent_data = True
-    if engine in ("METAL", "CUDA", "OPTIX", "HIP"):
+    if not use_eevee and engine in ("METAL", "CUDA", "OPTIX", "HIP"):
         prefs = bpy.context.preferences.addons["cycles"].preferences
         prefs.compute_device_type = engine
         prefs.get_devices()
@@ -872,6 +1046,8 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     floor_obj = bpy.context.object
     floor_obj.data.materials.append(floor_mat)
     floor_obj.is_shadow_catcher = True
+    if use_eevee:
+        _configure_eevee_studio(sc, target, samples)
 
     mesh = Sculpture()
     return sc
