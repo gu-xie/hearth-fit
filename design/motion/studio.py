@@ -1,4 +1,4 @@
-"""Hearth Fit · Blue Steel. Parametric training model in metres. Blender 4.5 LTS."""
+"""Hearth Fit · MoveKit-inspired anatomical training studio in metres. Blender 4.5 LTS."""
 
 import argparse
 import math
@@ -15,6 +15,9 @@ import numpy as np
 from mathutils import Vector
 from scipy.interpolate import CubicSpline
 
+import anatomy
+from anatomy import BASE_ACTIVATION, MUSCLE_IDS
+
 
 def V(x, y, z):
     return np.array([x, y, z], float)
@@ -28,6 +31,10 @@ if __name__ == "__main__":
 
 BASE_MUSCLES = dict(bench="Chest", row="Back", squat="Quads", curl="Biceps", press="Shoulders")
 TINTS = {"push": "23A8F9", "pull": "965AFA", "legs": "FF882D"}
+
+
+def muscle_activation(lift, t=0.5):
+    return anatomy.muscle_activation(sys.modules[__name__], lift, t)
 
 
 @cache
@@ -131,6 +138,7 @@ class Sculpture:
         self.verts = []
         self.faces = []
         self.idx = []
+        self.uvs = []
         self.colors = []
         self.count = 0
         self.obj = None
@@ -148,30 +156,52 @@ class Sculpture:
         self.count += len(arr)
         return start
 
-    def face(self, f, m):
+    def face(self, f, m, uv=None):
         if not self.init:
             return
         if m not in self.colors:
             self.colors.append(m)
         self.idx.append(self.colors.index(m))
         self.faces.append(f)
+        if uv is None:
+            self.uvs.extend([(0.5, 0.5)] * len(f))
+        else:
+            self.uvs.extend(uv)
 
-    def rings(self, pts, m, closed=True, cyclic=True, reverse=False):
+    def rings(self, pts, m, closed=True, cyclic=True, reverse=False, uvs=None):
         rows, n = pts.shape[:2]
         base = self.points(pts)
         if not self.init:
             return
+        if uvs is None:
+            u_denom = float(n) if cyclic else float(max(1, n - 1))
+            v_denom = float(max(1, rows - 1))
+            u_arr = np.arange(n, dtype=float) / u_denom
+            v_arr = np.arange(rows, dtype=float) / v_denom
         for i in range(rows - 1):
             k = base + i * n
             for j in range(n if cyclic else n - 1):
                 l = (j + 1) % n
                 f = (k + j, k + l, k + n + l, k + n + j)
-                self.face(f[::-1] if reverse else f, m if not callable(m) else m(i, j))
+                if uvs is not None:
+                    uv = (
+                        (float(uvs[i, j, 0]), float(uvs[i, j, 1])),
+                        (float(uvs[i, l, 0]), float(uvs[i, l, 1])),
+                        (float(uvs[i + 1, l, 0]), float(uvs[i + 1, l, 1])),
+                        (float(uvs[i + 1, j, 0]), float(uvs[i + 1, j, 1])),
+                    )
+                else:
+                    u0 = float(u_arr[j])
+                    u1 = 1.0 if (cyclic and j == n - 1) else float(u_arr[l])
+                    v0 = float(v_arr[i])
+                    v1 = float(v_arr[i + 1])
+                    uv = ((u0, v0), (u1, v0), (u1, v1), (u0, v1))
+                self.face(f[::-1] if reverse else f, m if not callable(m) else m(i, j), uv[::-1] if reverse else uv)
         if closed:
             a = tuple(range(base, base + n))
             b = tuple(range(base + (rows - 1) * n, base + rows * n))
-            self.face(a if reverse else a[::-1], m if not callable(m) else m(0, 0))
-            self.face(b[::-1] if reverse else b, m if not callable(m) else m(rows - 2, 0))
+            self.face(a if reverse else a[::-1], m if not callable(m) else m(0, 0), [(0.5, 0.0)] * n)
+            self.face(b[::-1] if reverse else b, m if not callable(m) else m(rows - 2, 0), [(0.5, 1.0)] * n)
 
     def finish(self):
         positions = np.concatenate(self.verts).astype("f")
@@ -183,6 +213,10 @@ class Sculpture:
                 mesh.materials.append(m)
             mesh.polygons.foreach_set("material_index", np.array(self.idx, dtype="i"))
             mesh.polygons.foreach_set("use_smooth", np.ones(len(self.idx), dtype=bool))
+            uv_layer = mesh.uv_layers.new(name="FiberUV")
+            flat_uv = np.array(self.uvs, dtype="f").ravel()
+            assert len(flat_uv) == 2 * len(mesh.loops), (len(flat_uv), 2 * len(mesh.loops))
+            uv_layer.data.foreach_set("uv", flat_uv)
             self.obj = bpy.data.objects.new("Motion study", mesh)
             bpy.context.collection.objects.link(self.obj)
             print("Rig |", len(positions), "vertices,", len(self.faces), "surfaces", flush=True)
@@ -342,39 +376,36 @@ def pallet(lift):
         MARK, \
         TREAD, \
         CHROME
-    if lift in BASE_MUSCLES:
-        group = {"bench": "push", "press": "push", "row": "pull", "curl": "pull", "squat": "legs"}[lift]
-    else:
-        module = extensions()[lift]
-        group = module.MOVES[lift].get("group", module.__name__)
-    tone = TINTS[group]
-    SKIN = mat("Porcelain", "AFBDC9", 0.46, 0.09, coat=0.035)
-    HAIR = mat("Slate", "263044", 0.56, 0.05)
-    TEE = mat("Performance fabric", "14314C", 0.56, 0.03, sheen=0.06, spec=0.30)
-    CORE = mat("Side panels", "102036", 0.55, 0.02, sheen=0.09)
-    SEAM = mat("Cut seams", "375578", 0.43, 0.08)
-    EDGE = mat("Reflective binding", "7896AC", 0.34, 0.25)
-    SHORT = mat("Training shorts", "1C2738", 0.67, 0.02, sheen=0.06, spec=0.29)
-    TIGHT = mat("Inseam", "080F20", 0.55, 0.05)
-    SHOE = mat("Woven uppers", "9EB0C1", 0.46, 0.03)
-    SOLE = mat("Rubber sole", "E4F0F9", 0.48, 0.06)
-    SOCK = mat("Ribbed cotton", "607283", 0.58, 0.05)
-    LACE = mat("Laces", "DAE9F4", 0.66, 0)
-    STEEL = mat("Satin steel", "8FA1B5", 0.26, 0.86)
-    CHROME = mat("Chromed collars", "CFDEEB", 0.21, 0.92)
-    BAR = mat("Knurled bar", "5A697E", 0.35, 0.76)
-    DARK = mat("Inlay", "061327", 0.38, 0.22)
-    IRON = mat("Iron", "303F56", 0.31, 0.58)
-    BELL = mat("Plate", "1E2A3D", 0.4, 0.31)
-    GRIP = mat("Grip", "162139", 0.43, 0.22)
-    FELT = mat("Bench pad", "1E3049", 0.58, 0.1, sheen=0.08)
-    FRAME = mat("Aluminium", "43566F", 0.34, 0.56)
-    ACTIVE = mat("Accent", tone, 0.4, 0.16, glow=0.20, coat=0.05)
-    HOT = mat("Glowing detail", tone, 0.37, 0.1, glow=0.8)
-    LOW = mat("Tint", tuple(i * 0.45 for i in rgb(tone)), 0.4, 0.18, glow=0.1)
-    INK = mat("Stitch", "040C18", 0.54, 0)
-    MARK = mat("Transfer", "D6F0FF", 0.43, 0.17, glow=0.15)
-    TREAD = mat("Tread", "172437", 0.51, 0)
+    # Initialize full MoveKit écorché anatomical muscle-fiber shader palette.
+    anatomy.init_materials()
+    SKIN = anatomy.ANAT_HEAD
+    HAIR = anatomy.ANAT_HEAD
+    TEE = anatomy.ANAT_CORE
+    CORE = mat("Matte pewter", "666C75", 0.50, 0.16, spec=0.38)
+    SEAM = mat("Pewter seam", "565C64", 0.48, 0.20, spec=0.38)
+    EDGE = mat("Satin edge", "858B94", 0.38, 0.34, spec=0.45)
+    SHORT = anatomy.ANAT_CORE
+    TIGHT = anatomy.ANAT_CORE
+    SHOE = anatomy.ANAT_HEAD
+    SOLE = anatomy.ANAT_TENDON
+    SOCK = anatomy.ANAT_TENDON
+    LACE = anatomy.ANAT_TENDON
+    # Understated monochrome MoveKit matte gray / brushed pewter equipment palette (zero neon glow).
+    STEEL = mat("Satin steel", "8C929B", 0.32, 0.56, spec=0.48)
+    CHROME = mat("Brushed chrome", "A2A8B0", 0.26, 0.68, spec=0.52)
+    BAR = mat("Knurled bar", "6C727B", 0.42, 0.48, spec=0.42)
+    DARK = mat("Matte charcoal", "3B4048", 0.52, 0.12, spec=0.30)
+    IRON = mat("Cast iron gray", "636972", 0.46, 0.32, spec=0.38)
+    BELL = mat("Matte plate", "727881", 0.44, 0.24, spec=0.38)
+    GRIP = mat("Rubber grip", "464C54", 0.58, 0.06, spec=0.28)
+    FELT = mat("Matte bench pad", "686E77", 0.66, 0.02, sheen=0.05, spec=0.26)
+    FRAME = mat("Architectural frame", "7B818A", 0.42, 0.26, spec=0.40)
+    ACTIVE = mat("Pewter trim", "585E66", 0.46, 0.18, spec=0.36)
+    HOT = mat("Graphite band", "444A52", 0.50, 0.08, spec=0.32)
+    LOW = mat("Muted pewter", "6D737C", 0.46, 0.20, spec=0.36)
+    INK = mat("Charcoal stitch", "383E46", 0.56, 0.0, spec=0.24)
+    MARK = mat("Satin mark", "949AA3", 0.40, 0.26, spec=0.42)
+    TREAD = mat("Matte tread", "4A5058", 0.58, 0.02, spec=0.26)
 
 
 # A solved pose attaches the load to the palms and the shoes to the floor.
@@ -464,483 +495,19 @@ def rig(lift, t):
 
 
 def head(r):
-    p = r["hip"]
-    fw = r["f"]
-    up = r["w"]
-    f = r["hf"]
-    w = r["hw"]
-    lat = r.get("hlat", r.get("lat", X))
-    base = r.get("headBase", p + 0.619 * up + 0.025 * fw)
-    # C7 to jaw. The face is a blank cast, with a small nose ridge and ears for orientation.
-    a = p + 0.52 * up + 0.003 * fw
-    b = base + 0.085 * w
-    loft(
-        a,
-        b - a,
-        [
-            (0, 0.086, 0.066),
-            (0.066, 0.066, 0.062),
-            (0.116, 0.057, 0.055),
-            (0.157, 0.055, 0.056),
-            (0.187, 0.063, 0.06),
-            (0.207, 0.049, 0.052),
-        ],
-        SKIN,
-        side=lat,
-        front=f,
-    )
-
-    def face(x, y, z, ang):
-        mask = np.maximum(0, np.sin(ang)) ** 6
-        ridge = np.exp(-square(x / 0.016)) * np.exp(-square((z - 0.106) / 0.034)) * 0.013
-        nose = np.exp(-square(x / 0.015)) * np.exp(-square((z - 0.087) / 0.012)) * 0.014
-        cheek = 0.003 * np.exp(-square((abs(x) - 0.04) / 0.023)) * np.exp(-square((z - 0.091) / 0.017))
-        eye = 0.005 * np.exp(-square((abs(x) - 0.034) / 0.023)) * np.exp(-square((z - 0.122) / 0.012))
-        y += (ridge + nose + cheek - eye) * mask
-        return x, y, z
-
-    o = base - 0.004 * f
-    loft(
-        o,
-        w,
-        [
-            (0.018, 0.018, 0.027, 0.055),
-            (0.022, 0.033, 0.044, 0.042),
-            (0.033, 0.05, 0.06, 0.033),
-            (0.053, 0.066, 0.081, 0.011),
-            (0.083, 0.075, 0.097, -0.001),
-            (0.109, 0.079, 0.101, -0.006),
-            (0.136, 0.078, 0.10, -0.006),
-            (0.167, 0.079, 0.096, -0.007),
-            (0.198, 0.07, 0.086, -0.012),
-            (0.221, 0.049, 0.062, -0.013),
-            (0.232, 0.025, 0.031, -0.013),
-            (0.235, 0.003, 0.004, -0.013),
-        ],
-        SKIN,
-        side=lat,
-        n=64,
-        sub=3,
-        front=f,
-        modifier=face,
-        pow=0.94,
-    )
-    for s in (-1, 1):
-        oval(
-            o + 0.076 * s * lat - 0.016 * f + 0.102 * w,
-            0.013,
-            0.016,
-            0.031,
-            SKIN,
-            w=w,
-            side=lat,
-            front=f,
-            n=18,
-            st=10,
-        )
+    anatomy.build_head(sys.modules[__name__], r)
 
 
 def torso(r):
-    p, f, w = r["hip"], r["f"], r["w"]
-    lat = r.get("lat", X)
-    seam_ref = f if "lat" in r else Y
-    lift = r["lift"]
-
-    # Contoured shirt with a slight hollow at the spine, two pecs and an oblique panel.
-    def chest(x, y, z, a):
-        front = np.maximum(0, np.sin(a))
-        back = np.maximum(0, -np.sin(a))
-        pec = 0.019 * np.exp(-square((abs(x) - 0.091) / 0.078) - square((z - 0.46) / 0.059))
-        backCut = 0.016 * np.exp(-square(x / 0.032)) * np.exp(-square((z - 0.37) / 0.22))
-        y += front * pec + back * backCut
-        if lift == "bench":
-            y += 0.028 * np.exp(-square((z - 0.22) / 0.117))
-        return x, y, z
-
-    def shirtColor(i, j):
-        a = 2 * pi * (j + 0.5) / 56
-        if abs(sin(a)) < 0.32 and i < 28:
-            return CORE
-        if i in (1, 2):
-            return CORE
-        if i == 3:
-            return SEAM
-        return TEE
-
-    shirt = loft(
-        p,
-        w,
-        [
-            (-0.009, 0.145, 0.109),
-            (0.037, 0.166, 0.117),
-            (0.09, 0.158, 0.115),
-            (0.14, 0.147, 0.103),
-            (0.195, 0.139, 0.099),
-            (0.245, 0.147, 0.099),
-            (0.306, 0.171, 0.109),
-            (0.37, 0.194, 0.116),
-            (0.429, 0.205, 0.119),
-            (0.48, 0.213, 0.112),
-            (0.511, 0.223, 0.1),
-            (0.539, 0.219, 0.092),
-            (0.556, 0.198, 0.08),
-            (0.572, 0.147, 0.074),
-            (0.599, 0.087, 0.066, 0.005),
-            (0.602, 0.064, 0.054, 0.004),
-        ],
-        shirtColor,
-        side=lat,
-        front=f,
-        n=56,
-        sub=3,
-        modifier=chest,
-        pow=0.94,
-    )
-    for s in (-1, 1):
-        path = shirt[3:31, 3 if s == 1 else 25] + s * 0.0007 * lat + 0.0008 * f
-        pipe(path, 0.00155, SEAM, n=6, ref=seam_ref)
-        path = shirt[6:28, -3 if s == 1 else 31] + s * 0.0007 * lat - 0.0006 * f
-        pipe(path, 0.00135, SEAM, n=6, ref=seam_ref)
-    loft(
-        p + 0.005 * f,
-        w,
-        [(0.584, 0.105, 0.078), (0.599, 0.088, 0.07), (0.604, 0.076, 0.065), (0.606, 0.064, 0.061)],
-        CORE,
-        side=lat,
-        front=f,
-    )
-    # Color insets along the trained muscle groups and an understated seam.
-    if muscle(lift) in ("Chest", "Back", "Core"):
-        from scipy.ndimage import map_coordinates
-
-        primary_muscle = muscle(lift)
-        # Round, skin-following zones on the shirt, sampled from its actual contours.
-        for side in (-1, 1):
-            if primary_muscle == "Chest":
-                z0, rz = 26.5, 4.65
-                uc, ru = 8.3, 5.21
-                sign = 1
-            elif primary_muscle == "Core":
-                # Paired rectus abdominis + anterior oblique panels (z ≈ 0.085..0.35 m),
-                # cleanly between waistband and pecs with a crisp center linea alba gap.
-                z0, rz = 13.0, 7.2
-                uc, ru = 10.2, 3.5
-                sign = 1
-            else:
-                z0, rz = 25.2, 8.4
-                uc, ru = 6.45, 5.41
-                sign = -1
-            a = np.linspace(-1.535, 1.535, 22)[:, None]
-            b = np.linspace(-1, 1, 32)[None, :]
-            h = np.sin(a)
-            if primary_muscle == "Core":
-                width = np.cos(a) ** 0.65
-                cols = uc + ru * width * b
-                rows = np.broadcast_to(z0 + rz * h, cols.shape)
-            else:
-                width = (np.cos(a) ** 0.7) * (1 if sign == 1 else (0.7 + 0.35 * h))
-                cols = uc + ru * width * b + (0 if sign == 1 else 0.8 * h)
-                rows = z0 + rz * h + (-1.05 * b + 0.58 * b * b if sign == 1 else 2.4 * b)
-            if side < 0:
-                cols = 28 - cols
-            if sign < 0:
-                cols = 56 - cols
-            panel = np.stack(
-                [map_coordinates(shirt[..., c], [rows, cols], order=3, mode="nearest") for c in range(3)],
-                axis=-1,
-            )
-            panel += 0.0022 * side * lat + 0.0026 * f * sign
-            mesh.rings(panel, ACTIVE, closed=False, cyclic=False, reverse=(side * sign < 0))
-
-    # Shorts and waistband.
-    def seat(i, j):
-        # A narrow gap at the center seam, with fabric around the inset.
-        highlighted = 24 <= j < 32 or 34 <= j < 42
-        return ACTIVE if highlighted and 3 <= i < 9 else SHORT
-
-    oval(
-        p - 0.023 * w - 0.004 * f,
-        0.176,
-        0.132,
-        0.132,
-        seat if muscle(lift) == "Glutes" else SHORT,
-        w=w,
-        side=lat,
-        n=44,
-        front=f,
-        expo=0.82,
-    )
-    loft(
-        p,
-        w,
-        [(0.014, 0.18, 0.129), (0.023, 0.178, 0.13), (0.057, 0.17, 0.124), (0.064, 0.163, 0.122)],
-        TIGHT,
-        side=lat,
-        front=f,
-        pow=0.89,
-    )
-    # Heat transfer on the shirt. Three plate cuts echo the app's split mark.
-    for i in range(3):
-        x = -0.105 + i * 0.011
-        col = MARK if i != 1 else HOT
-        rect(
-            p + x * lat + 0.505 * w + (0.111 + i * 0.002) * f,
-            w,
-            0.007,
-            0.002,
-            0.021 - (i == 1) * -0.007,
-            col,
-            side=lat,
-            be=0.0007,
-        )
+    anatomy.build_torso(sys.modules[__name__], r)
 
 
 def shoe(a, f, s, normal):
-    # A local sole plane lets the heel rotate about the toes or leave the floor.
-    lat = unit(np.cross(f, normal))
-
-    def base(y, z=0):
-        return a + f * y + normal * (z - 0.104)
-
-    def sideShape(x, y, z, angle):
-        return x - 0.005 * s * np.exp(-square((z - 0.17) / 0.065)), y, z
-
-    def form(profile, m):
-        return loft(base(0), f, profile, m, side=lat, front=normal, n=30, sub=3, pow=0.72, modifier=sideShape)
-
-    form(
-        [
-            (-0.088, 0.032, 0.009, 0.02),
-            (-0.07, 0.047, 0.014, 0.015),
-            (-0.028, 0.052, 0.014, 0.014),
-            (0.025, 0.052, 0.012, 0.014),
-            (0.08, 0.052, 0.009, 0.017),
-            (0.134, 0.059, 0.013, 0.014),
-            (0.181, 0.058, 0.013, 0.015),
-            (0.21, 0.043, 0.01, 0.024),
-            (0.22, 0.016, 0.006, 0.033),
-        ],
-        TREAD,
-    )
-    form(
-        [
-            (-0.088, 0.033, 0.016, 0.034),
-            (-0.072, 0.049, 0.023, 0.033),
-            (-0.025, 0.053, 0.023, 0.032),
-            (0.035, 0.052, 0.02, 0.035),
-            (0.091, 0.055, 0.015, 0.032),
-            (0.14, 0.061, 0.014, 0.029),
-            (0.185, 0.058, 0.012, 0.03),
-            (0.21, 0.044, 0.009, 0.037),
-            (0.223, 0.017, 0.005, 0.042),
-        ],
-        SOLE,
-    )
-    form(
-        [
-            (-0.081, 0.028, 0.029, 0.071),
-            (-0.064, 0.045, 0.043, 0.077),
-            (-0.026, 0.049, 0.047, 0.082),
-            (0.006, 0.05, 0.046, 0.083),
-            (0.049, 0.05, 0.043, 0.082),
-            (0.082, 0.05, 0.036, 0.072),
-            (0.125, 0.056, 0.026, 0.065),
-            (0.166, 0.057, 0.021, 0.057),
-            (0.194, 0.049, 0.018, 0.054),
-            (0.214, 0.026, 0.009, 0.05),
-            (0.219, 0.009, 0.004, 0.048),
-        ],
-        SHOE,
-    )
-    for i in range(5):
-        y = 0.035 + 0.0155 * i
-        z = 0.127 - 0.0082 * i
-        pipe(
-            [
-                base(y - 0.004, z - 0.013) - 0.031 * lat,
-                base(y + 0.003, z + 0.002),
-                base(y + 0.01, z - 0.014) + 0.031 * lat,
-            ],
-            0.0035,
-            LACE,
-            n=8,
-            ref=normal,
-        )
-    for side in (-1, 1):
-        q = lat * side
-        pipe(
-            [
-                base(-0.061, 0.101) + 0.043 * q,
-                base(-0.028, 0.077) + 0.05 * q,
-                base(0.03, 0.06) + 0.052 * q,
-                base(0.11, 0.06) + 0.055 * q,
-            ],
-            0.0037,
-            CORE,
-            ref=normal,
-        )
-        pipe(
-            [base(-0.014, 0.048) + 0.051 * q, base(0.029, 0.077) + 0.052 * q, base(0.054, 0.092) + 0.05 * q],
-            0.0045,
-            ACTIVE,
-            ref=normal,
-        )
-    band(base(-0.059, 0.097), normal, 0.014, 0.05, CORE, side=lat, rb=0.006, pow=0.55)
+    anatomy.bare_foot(sys.modules[__name__], a, f, s, normal)
 
 
-def leg(r, leg):
-    s, h, k, a, direction = leg
-    primary = muscle(r["lift"])
-    normal = unit(r.get("soles", {}).get(s, Z))
-    direction = across(normal, direction)
-    u = unit(k - h)
-    v = unit(a - k)
-    up = -v
-    # Orient each section toward the knee. The shin and shoe remain independently posed.
-    # In kneeling positions foot direction changes independently of the thigh.
-    pole = r.get("kneePoles", {}).get(s)
-    if pole is not None:
-        front = across(u, pole)
-    else:
-        front = across(u, unit(k - a) + 0.25 * direction)
-        if np.dot(front, direction) < 0 and u[2] < -0.5:
-            front = -front
-    lat = unit(np.cross(u, front))
-    lat2 = across(v, np.cross(direction, normal))
-    shin_front = np.cross(lat2, v)
-    # Soft anatomical volumes tucked beneath the hem.
-    thigh = loft(
-        k,
-        -u,
-        [
-            (-0.036, 0.035, 0.036, 0.002),
-            (-0.008, 0.051, 0.052, 0.007),
-            (0.04, 0.057, 0.059, 0.002),
-            (0.088, 0.063, 0.075, 0.004),
-            (0.136, 0.071, 0.083, 0.007),
-            (0.22, 0.082, 0.092, 0.004),
-            (0.31, 0.085, 0.096, 0.003),
-            (0.38, 0.077, 0.09),
-            (0.446, 0.059, 0.065),
-        ],
-        SKIN,
-        n=36,
-        side=lat,
-        front=front,
-    )
-
-    def calf(i, j):
-        return ACTIVE if 12 <= i <= 21 and 21 <= j < 33 else SKIN
-
-    loft(
-        a,
-        up,
-        [
-            (-0.033, 0.032, 0.032),
-            (0.021, 0.034, 0.034),
-            (0.077, 0.032, 0.033),
-            (0.139, 0.034, 0.042, -0.004),
-            (0.211, 0.043, 0.057, -0.008),
-            (0.279, 0.057, 0.069, -0.01),
-            (0.315, 0.059, 0.069, -0.009),
-            (0.364, 0.052, 0.056),
-            (0.4, 0.05, 0.054),
-            (0.45, 0.051, 0.052),
-            (0.48, 0.042, 0.047),
-            (0.494, 0.023, 0.029),
-        ],
-        calf if primary == "Calves" else SKIN,
-        n=36,
-        side=lat2,
-        front=shin_front,
-    )
-    oval(k + 0.004 * front, 0.056, 0.059, 0.064, SKIN, w=unit(-u - v), side=lat, n=28, st=14)
-
-    def colors(i, j):
-        if i < 2:
-            return TIGHT
-        if i == 2:
-            return SEAM
-        if primary == "Glutes" and 3 <= i < 8:
-            inner = j if s == 1 else 59 - j
-            if 33 + int(i == 7) <= inner < 39 - int(i == 3):
-                return ACTIVE
-        if (min(j, 40 - j) <= 2 and s == 1) or (abs(j - 20) <= 2 and s == -1):
-            return CORE
-        return SHORT
-
-    shorts = loft(
-        h,
-        u,
-        [
-            (-0.066, 0.065, 0.075),
-            (0.004, 0.084, 0.118, -0.005),
-            (0.086, 0.098, 0.125, 0.001),
-            (0.157, 0.099, 0.121, -0.008),
-            (0.225, 0.094, 0.107),
-            (0.246, 0.093, 0.106),
-            (0.257, 0.092, 0.105),
-            (0.266, 0.093, 0.104),
-        ],
-        colors,
-        side=lat,
-        front=front,
-        n=40,
-        sub=3,
-        pow=0.91,
-    )
-    loft(
-        h,
-        u,
-        [(0.259, 0.087, 0.1), (0.273, 0.086, 0.096), (0.296, 0.079, 0.093), (0.307, 0.078, 0.09)],
-        LOW if primary in ("Quads", "Hamstrings") else TIGHT,
-        side=lat,
-        front=front,
-        n=32,
-    )
-    if primary in ("Quads", "Hamstrings"):
-        from scipy.ndimage import map_coordinates
-
-        alpha = np.linspace(-1.52, 1.48, 16)[:, None]
-        b = np.linspace(-1, 1, 25)[None, :]
-        h = np.sin(alpha)
-        cols = 7.41 + 7.02 * np.cos(alpha) ** 0.62 * b - 0.6 * h
-        rows = 11.57 + 5.17 * h - 0.64 * b
-        if s < 0:
-            cols = 18 - cols
-        front_side = 1 if primary == "Quads" else -1
-        if front_side < 0:
-            cols = 36 - cols
-        panel = np.stack(
-            [map_coordinates(thigh[..., i], [rows, cols], order=3, mode="nearest") for i in range(3)], axis=-1
-        )
-        mesh.rings(
-            panel + 0.00155 * s * lat + 0.0022 * front * front_side,
-            ACTIVE,
-            closed=False,
-            cyclic=False,
-            reverse=(s * front_side < 0),
-        )
-    for j in [0, 2] if s == 1 else [20, 18]:
-        pipe(shorts[5:21, j] + s * 0.002 * lat, 0.0021, SEAM if j % 20 == 0 else ACTIVE, n=7, ref=front)
-    loft(
-        a,
-        up,
-        [
-            (-0.036, 0.036, 0.036),
-            (0.01, 0.038, 0.041),
-            (0.055, 0.035, 0.038),
-            (0.093, 0.038, 0.039),
-            (0.10, 0.037, 0.039),
-        ],
-        SOCK,
-        side=lat2,
-        n=26,
-        front=shin_front,
-    )
-    for delta, ma in ((0.075, CORE), (0.085, MARK)):
-        band(a + delta * up, up, 0.0385, 0.005, ma, side=lat2, rb=0.0405)
-    shoe(a, direction, s, normal)
+def leg(r, leg_info):
+    anatomy.build_leg(sys.modules[__name__], r, leg_info)
 
 
 def hand(center, forward, facing, s):
@@ -996,122 +563,8 @@ def fingers(o, axis, along, lift, s):
     )
 
 
-def arm(r, arm):
-    s, S, E, G, axis = arm
-    L = r["lift"]
-    primary = muscle(L)
-    b = unit(E - S)
-    c = unit(G - E)
-    bicep = across(b, c)
-    side = unit(np.cross(b, bicep))
-    if s < 0:
-        side = -side
-    fore = across(c, -b)
-    lat = r.get("lat", X)
-    # Short raglan sleeve over the shoulder, fitted to the upper arm.
-    oval(
-        S - 0.006 * lat * s,
-        0.084,
-        0.09,
-        0.091,
-        ACTIVE if primary == "Shoulders" else TEE,
-        w=r["w"],
-        side=lat,
-        front=r["f"],
-        n=36,
-        st=20,
-    )
-    loft(
-        S,
-        b,
-        [
-            (-0.075, 0.017, 0.019),
-            (-0.06, 0.052, 0.055),
-            (-0.032, 0.074, 0.082),
-            (0.013, 0.082, 0.088),
-            (0.065, 0.073, 0.074),
-            (0.102, 0.065, 0.069),
-            (0.132, 0.059, 0.067),
-            (0.142, 0.059, 0.066),
-        ],
-        ACTIVE if primary == "Shoulders" else TEE,
-        n=36,
-        side=side,
-        front=bicep,
-    )
-    loft(
-        S,
-        b,
-        [(0.128, 0.061, 0.069), (0.137, 0.061, 0.068), (0.147, 0.059, 0.066), (0.149, 0.057, 0.065)],
-        CORE,
-        side=side,
-        front=bicep,
-        n=36,
-    )
-    loft(
-        S,
-        b,
-        [(0.131, 0.0615, 0.0695), (0.136, 0.0615, 0.069), (0.138, 0.061, 0.0685)],
-        MARK if primary == "Shoulders" else SEAM,
-        side=side,
-        front=bicep,
-        n=36,
-    )
-    flex = 1 - (np.dot(b, c) + 1) / 2
-    armshape = loft(
-        S,
-        b,
-        [
-            (0.094, 0.047, 0.05),
-            (0.139, 0.055, 0.062, 0.002),
-            (0.17, 0.056, 0.064 + flex * 0.004, 0.004),
-            (0.213, 0.054, 0.066 + flex * 0.008, 0.007),
-            (0.248, 0.048, 0.058 + flex * 0.007, 0.007),
-            (0.29, 0.04, 0.043, 0.002),
-            (0.315, 0.039, 0.039),
-            (0.338, 0.035, 0.035),
-            (0.35, 0.025, 0.03),
-        ],
-        SKIN,
-        side=side,
-        front=bicep,
-    )
-    if primary in ("Biceps", "Triceps"):
-        rear = primary == "Triceps"
-        start = 17 if rear else 1
-        pts = armshape[2:18, start : start + 16].copy()
-        pts += bicep * (-0.0018 if rear else 0.0018)
-        mesh.rings(pts, ACTIVE, closed=False, cyclic=False)
-    oval(E - 0.002 * bicep, 0.04, 0.042, 0.043, SKIN, side=side, w=b, n=26)
-    loft(
-        E,
-        c,
-        [
-            (-0.022, 0.027, 0.029),
-            (-0.002, 0.038, 0.04),
-            (0.036, 0.047, 0.046, 0.001),
-            (0.074, 0.05, 0.049, 0.003),
-            (0.125, 0.043, 0.041, 0.003),
-            (0.175, 0.033, 0.034),
-            (0.22, 0.029, 0.027),
-            (0.248, 0.031, 0.025),
-            (0.273, 0.034, 0.03),
-            (0.296, 0.039, 0.033),
-            (0.314, 0.034, 0.028),
-        ],
-        SKIN,
-        side=unit(np.cross(c, fore)),
-        n=32,
-        front=fore,
-    )
-    if s == 1:
-        band(E + 0.219 * c, c, 0.0345, 0.023, TIGHT, side=axis, rb=0.0325, pow=0.9)
-        band(E + 0.226 * c, c, 0.035, 0.003, ACTIVE, side=axis, rb=0.033, pow=0.9)
-    palm = r.get("palms", {}).get(s)
-    if palm is not None:
-        hand(G, *palm, s)
-    else:
-        fingers(G, axis, c, L, s)
+def arm(r, arm_info):
+    anatomy.build_arm(sys.modules[__name__], r, arm_info)
 
 
 def bench():
@@ -1229,6 +682,7 @@ def pull_up_bar(height=2.35):
 
 def actor(lift, t):
     mesh.begin()
+    anatomy.update_activation_materials(sys.modules[__name__], lift, t)
     r = rig(lift, t)
     if lift == "bench":
         bench()
@@ -1277,15 +731,15 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     sc.cycles.diffuse_bounces = 2
     sc.cycles.glossy_bounces = 2
     sc.cycles.use_adaptive_sampling = True
-    sc.cycles.adaptive_threshold = 0.035
+    sc.cycles.adaptive_threshold = 0.025
     sc.cycles.seed = 5
     sc.render.use_persistent_data = True
-    if engine == "METAL":
+    if engine in ("METAL", "CUDA", "OPTIX", "HIP"):
         prefs = bpy.context.preferences.addons["cycles"].preferences
-        prefs.compute_device_type = "METAL"
+        prefs.compute_device_type = engine
         prefs.get_devices()
         for dev in prefs.devices:
-            dev.use = dev.type == "METAL"
+            dev.use = dev.type == engine
         sc.cycles.device = "GPU"
     else:
         sc.cycles.device = "CPU"
@@ -1297,11 +751,29 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     sc.render.resolution_percentage = 100
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
-    sc.view_settings.exposure = 0
+    sc.view_settings.exposure = 0.0
+
+    # Seamless MoveKit warm-alabaster studio backdrop (~#F2F2F0) for camera rays + soft wrap-around studio dome.
     sc.world = bpy.data.worlds.new("Studio")
     sc.world.use_nodes = True
-    sc.world.node_tree.nodes["Background"].inputs[0].default_value = (*rgb("6A83A5"), 1)
-    sc.world.node_tree.nodes["Background"].inputs[1].default_value = 0.42
+    wnodes = sc.world.node_tree.nodes
+    wlinks = sc.world.node_tree.links
+    wnodes.clear()
+    w_out = wnodes.new("ShaderNodeOutputWorld")
+    lp = wnodes.new("ShaderNodeLightPath")
+    bg_env = wnodes.new("ShaderNodeBackground")
+    bg_env.inputs["Color"].default_value = (*rgb("EDF0F5"), 1.0)
+    bg_env.inputs["Strength"].default_value = 0.36
+    bg_cam = wnodes.new("ShaderNodeBackground")
+    # Calibrated linear alabaster radiance under AgX Medium High Contrast (~#F2F2F0 sRGB).
+    bg_cam.inputs["Color"].default_value = (1.0, 1.0, 0.968, 1.0)
+    bg_cam.inputs["Strength"].default_value = 3.60
+    w_mix = wnodes.new("ShaderNodeMixShader")
+    wlinks.new(lp.outputs["Is Camera Ray"], w_mix.inputs["Fac"])
+    wlinks.new(bg_env.outputs["Background"], w_mix.inputs[1])
+    wlinks.new(bg_cam.outputs["Background"], w_mix.inputs[2])
+    wlinks.new(w_mix.outputs["Shader"], w_out.inputs["Surface"])
+
     pallet(lift)
     # Lens, elevation, orbit, the subject's center and the horizontal span.
     shots = {
@@ -1328,64 +800,21 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     sc.camera = cam
     cam.location = vec(eye)
     cam.rotation_euler = vec(-direction).to_track_quat("-Z", "Y").to_euler()
-    # Large softboxes, a grazing light and a high strip across the opposite shoulder.
-    light("Key", target + towards * 2.54 - right * 2.2 + Z * 2.56, target, "EBF6FF", 335, 2.1, 2.65)
-    light("Fill", target + towards * 1.1 + right * 3 + Z * 1.36, target, "ADC7EB", 122, 1.37, 2.6)
-    light("Edge", target - towards * 1.9 + right * 1.35 + Z * 1.33, target, "8DC7FF", 448, 0.6, 2.85)
-    light("Top", target + Z * 3.28 - towards * 0.28, target, "F9FAFF", 164, 1.65)
-    light("Trace", target - towards * 1.32 - right * 2.5 + Z * 0.36, target, "54AAFF", 105, 0.42, 2.45)
-    # A matte, unmarked floor with an etched radial scale for the planted stance.
-    floor = mat("Stage", "101A28", 0.81, 0.0, spec=0.045)
+
+    # Soft wrap-around neutral MoveKit studio softboxes + crisp top & rim sculpting.
+    light("Key", target + towards * 2.55 - right * 2.25 + Z * 2.75, target, "FFFDFB", 230, 2.2, 2.6)
+    light("Fill", target + towards * 1.45 + right * 2.95 + Z * 1.65, target, "F0F4FA", 85, 2.4, 2.8)
+    light("Top", target + Z * 3.55 - towards * 0.15, target, "FFFFFF", 130, 2.1)
+    light("Rim", target - towards * 2.2 + right * 1.45 + Z * 1.85, target, "F7FAFF", 135, 1.0, 2.4)
+    light("BackFill", target - towards * 2.1 - right * 1.75 + Z * 1.15, target, "F2F5F8", 55, 1.4, 2.2)
+
+    # Seamless shadow-catcher studio floor at z=-0.003 for soft realistic ground contact shadows.
+    floor_mat = mat("StudioFloor", "EAEAE7", 0.90, 0.0, spec=0.04)
     bpy.ops.mesh.primitive_plane_add(size=140, location=(0, 0, -0.003))
-    bpy.context.object.data.materials.append(floor)
-    ring = mat("Inlaid steel", "324860", 0.56, 0.22, glow=0.14, spec=0.14)
-    mesh = Sculpture()
-    mesh.begin()
-    radius = extensions()[lift].MOVES[lift].get("radius") if lift not in BASE_MUSCLES else None
-    if radius is None:
-        radius = (
-            0.917
-            if lift in ("bench", "chestFly", "pullover", "floorPress")
-            else 0.678
-            if lift in ("press", "overheadPress", "pullUp")
-            else 0.58
-        )
-    for i in range(96):
-        ang = i * 2 * pi / 96
-        d = X * cos(ang) + Y * sin(ang)
-        length = 0.046 if i % 24 == 0 else 0.025 if i % 4 == 0 else 0.012
-        rect(
-            d * (radius - 0.025 - length * 0.5) - 0.0025 * Z,
-            d,
-            0.004 if i % 4 == 0 else 0.002,
-            0.0006,
-            length,
-            LOW if i % 24 == 0 else ring,
-            side=np.cross(Z, d),
-            be=0.0001,
-        )
-    for a1, a2, b, ma in [(0, 360, 0.0018, ring), (0, 360, 0.0009, ring)]:
-        r = radius if b > 0.001 else radius - 0.083
-        pipe(
-            [r * (cos(rad(th)) * X + sin(rad(th)) * Y) - 0.0026 * Z for th in np.linspace(a1, a2, 193)],
-            b,
-            ma,
-            ref=Z,
-            n=5,
-        )
-    for shift in (0, 180):
-        center = 90 - yaw + shift
-        pipe(
-            [
-                radius * (cos(rad(th)) * X + sin(rad(th)) * Y) - 0.0028 * Z
-                for th in np.linspace(center - 13, center + 13, 28)
-            ],
-            0.0035,
-            ACTIVE,
-            ref=Z,
-            n=6,
-        )
-    mesh.finish()
+    floor_obj = bpy.context.object
+    floor_obj.data.materials.append(floor_mat)
+    floor_obj.is_shadow_catcher = True
+
     mesh = Sculpture()
     return sc
 
