@@ -171,6 +171,7 @@ final class SetupUITests: XCTestCase {
     func testGuidedPreviewStartsShownWorkoutAndKeepsEditingAvailable() {
         let app = launch()
         app.finishSetup("Full gym", days: 3, requireReview: false)
+        app.revealPlanAction("editDraftWeights")
         XCTAssertTrue(app.buttons["editDraftWeights"].exists)
         app.buttons["previewRoutine"].tap()
         XCTAssertTrue(app.staticTexts["previewLoad"].waitForExistence(timeout: 5))

@@ -4,6 +4,14 @@ import XCTest
 /// explicitly opt into it. New installations can start with the displayed weights.
 @MainActor
 extension XCUIApplication {
+    func revealPlanAction(_ id: String) {
+        if !buttons[id].exists {
+            XCTAssertTrue(buttons["editPlan"].waitForExistence(timeout: 6))
+            if !buttons[id].exists { buttons["editPlan"].tap() }
+        }
+        XCTAssertTrue(buttons[id].waitForExistence(timeout: 5))
+    }
+
     func openTrainingChoices() {
         let next = buttons["setup.next"]
         XCTAssertTrue(next.exists || next.waitForExistence(timeout: 8))

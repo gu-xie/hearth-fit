@@ -47,7 +47,7 @@ struct SessionRecap: Equatable {
     let volumeDeltaPercent: Double?
     let strengthScoreBefore: Int
     let strengthScoreAfter: Int
-    var strengthScoreDelta: Int { strengthScoreAfter - strengthScoreBefore }
+    let strengthScoreDelta: Int?
     let milestones: [SessionMilestone]
     let liftGrowth: [SessionLiftGrowth]
     let groupProgress: [GroupGoalProgress]
@@ -421,6 +421,7 @@ struct SessionRecap: Equatable {
             volumeDeltaPercent: volumeDeltaPercent,
             strengthScoreBefore: beforeScores.overall,
             strengthScoreAfter: afterScores.overall,
+            strengthScoreDelta: beforeScores.hasData ? afterScores.overall - beforeScores.overall : nil,
             milestones: milestones,
             liftGrowth: growthEntries,
             groupProgress: groupProgress,

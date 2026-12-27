@@ -612,24 +612,27 @@ import Testing
     #expect(store.exercises == [.benchPress, .floorPress])
     #expect(store.loads == [.benchPress: 135, .floorPress: 30])
 
-    // Removing barbell/bench/rack rebuilds replay with only compatible dumbbell lift
+    // Review changes to the replay without throwing away the compatible lift.
     full.equipment.remove(.barbell)
     full.equipment.remove(.bench)
     full.equipment.remove(.rack)
-    #expect(store.choose(full))
-    #expect(store.isReplay)
-    #expect(store.exercises == [.floorPress])
-    #expect(store.loads == [.floorPress: 30])
+    let change = try #require(store.gymChange(to: full))
+    let preview = change.preview(log: store.log)
+    #expect(store.exercises == [.benchPress, .floorPress])
+    #expect(preview.substitutedCount == 1)
+    #expect(store.applyGymChange(change, adaptation: preview))
+    #expect(store.isReplay && store.activeRoutineName == nil)
+    #expect(store.exercises.last == .floorPress && store.loads[.floorPress] == 30)
 
-    // Removing dumbbells too (Bodyweight) leaves no replay lifts -> resets cleanly to Legs / 30 min
     full.equipment.remove(.dumbbells)
-    #expect(store.choose(full))
-    #expect(!store.isReplay)
-    #expect(store.split == .legs)
-    #expect(store.minutes == 30)
+    let body = try #require(store.gymChange(to: full))
+    #expect(store.applyGymChange(body, adaptation: body.preview(log: store.log)))
+    #expect(store.isReplay && store.split == .push && store.minutes == 45)
     #expect(!store.exercises.isEmpty)
     #expect(store.exercises.allSatisfy(full.supports))
-    #expect(store.loads.isEmpty)
+    #expect(store.log.history.first == finished)
+    store.resumeRotation()
+    #expect(store.split == .legs && store.minutes == 30)
 
     // Starting, logging one work set, and ending advances Legs -> Push (not Pull)
     store.start()

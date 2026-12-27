@@ -3,6 +3,9 @@ import SwiftUI
 struct WorkoutSummarySheet: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
+    @State private var exporting = false
+    @State private var savingRoutine = false
+    @State private var ratingWorkout = false
     let session: TrainingSession
 
     private var liveSession: TrainingSession {
@@ -26,32 +29,45 @@ struct WorkoutSummarySheet: View {
     }
 
     private var headerSubtitle: String {
-        "\(liveSession.startedAt.formatted(date: .abbreviated, time: .shortened)) · \(duration(liveSession.elapsed))"
+        "\(liveSession.startedAt.formatted(.dateTime.month(.abbreviated).day())) · \(duration(liveSession.elapsed))"
+    }
+
+    @ViewBuilder private var saveRoutineButton: some View {
+        if !performedExercises.isEmpty {
+            Button { savingRoutine = true } label: {
+                Label("Save routine", systemImage: "bookmark")
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("saveSummaryRoutine")
+        }
     }
 
     var body: some View {
         let current = liveSession
         NavigationStack {
-            TrainingPage(spacing: 14) { _ in
-                VStack(alignment: .leading, spacing: 10) {
+            TrainingPage(spacing: 12) { _ in
+                HStack {
                     Label("Workout saved", systemImage: "checkmark.circle.fill")
-                        .font(.title2.bold())
-                        .foregroundStyle(Brand.success)
-                        .accessibilityAddTraits(.isHeader)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(current.plan.split.rawValue)
-                            .font(.headline)
-                            .foregroundStyle(Brand.text)
-                        Text(headerSubtitle)
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(Brand.secondary)
+                        .foregroundStyle(Brand.success).font(.headline)
+                    Spacer()
+                    Button { exporting = true } label: {
+                        Image(systemName: "ellipsis").font(.title3.bold())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
-                    SessionTrace(session: current)
-                        .frame(maxWidth: 290)
+                    .accessibilityLabel("Share workout")
+                    .accessibilityIdentifier("shareSummary")
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(current.plan.split.rawValue)
+                        .font(.largeTitle.bold()).tracking(-0.8)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(current.plan.gym.name) · \(headerSubtitle)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Brand.secondary)
                 }
 
                 if !current.workingSets.isEmpty {
-                    SessionRecapCard(recap: store.recap(for: current))
+                    SessionRecapCard(session: current, recap: store.recap(for: current))
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
                         IndexLabel("Warm-up sets saved", tint: Brand.accent)
@@ -63,24 +79,26 @@ struct WorkoutSummarySheet: View {
                     .panel()
                 }
 
-                if !current.completed.isEmpty {
-                    WorkoutExportActions(session: current)
-                }
-
-                let linked = store.healthMatches.linked[current.id]
-                if let linked, let review = linked.review, current.review == nil {
-                    WorkoutReviewView(
-                        target: .imported(linked.id),
-                        review: review,
-                        defaultMuscles: reviewMuscles
-                    )
+                if let linked = store.healthMatches.linked[current.id],
+                   let review = linked.review, current.review == nil {
+                    WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: reviewMuscles)
+                    saveRoutineButton
+                } else if let review = current.review {
+                    WorkoutReviewView(target: .session(current.id), review: review, defaultMuscles: reviewMuscles)
+                    saveRoutineButton
                 } else {
-                    WorkoutReviewView(
-                        target: .session(current.id),
-                        review: current.review,
-                        defaultMuscles: reviewMuscles,
-                        prefill: current.review == nil ? WorkoutReview.prefill(for: current) : nil
-                    )
+                    let layout = type > .xLarge
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        Button { ratingWorkout = true } label: {
+                            Label("Rate workout", systemImage: "square.and.pencil")
+                                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                        }
+                        .accessibilityIdentifier("review.open")
+                        if type <= .xLarge { Spacer(minLength: 0) }
+                        saveRoutineButton
+                    }
                 }
 
                 let loggedLifts = current.plan.lifts.filter { lift in
@@ -124,25 +142,38 @@ struct WorkoutSummarySheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                ActionBar {
-                    Text(current.plan.gym.name)
-                        .font(.footnote)
-                        .foregroundStyle(Brand.secondary)
-                } action: {
-                    Button("Done") {
-                        store.dismissCompletedSummary()
-                    }
-                    .accessibilityIdentifier("doneWorkoutSummary")
+                Button {
+                    store.dismissCompletedSummary()
+                } label: {
+                    Text("Done · \(store.nextDay.shortTitle) is next")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 52)
                 }
+                .buttonStyle(MainActionStyle())
+                .padding(.horizontal, 18).padding(.vertical, 6)
+                .frame(maxWidth: 640)
+                .background(Brand.canvas)
+                .accessibilityIdentifier("dismissWorkoutSummary")
             }
-            .navigationTitle("Workout summary")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        store.dismissCompletedSummary()
-                    }
-                    .accessibilityIdentifier("dismissWorkoutSummary")
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(isPresented: $ratingWorkout) {
+                WorkoutReviewEditor(target: .session(current.id), review: nil, defaultMuscles: reviewMuscles,
+                                    prefill: WorkoutReview.prefill(for: current))
+            }
+            .sheet(isPresented: $exporting) {
+                VStack(alignment: .leading, spacing: 18) {
+                    SectionHeading("Share workout")
+                    WorkoutExportActions(session: current)
+                    Button("Done") { exporting = false }.frame(minHeight: 44)
+                }
+                .padding(18)
+                .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $savingRoutine) {
+                SaveRoutineSheet(initialName: "\(current.plan.split.shortTitle) routine",
+                                 lifts: performedExercises, initialPinned: []) { name, pinned, mode in
+                    store.saveSessionAsRoutine(current, name: name, pinned: pinned, defaultMode: mode)
                 }
             }
         }

@@ -633,7 +633,8 @@ import Testing
     #expect(store.draftSupersets.isEmpty)
 
     // Switch back to Full gym -> both benchPress and pushUp return with matching non-nil draftSupersets.
-    #expect(store.choose(full))
+    let change = try #require(store.gymChange(to: full))
+    try #require(store.applyGymChange(change, adaptation: change.preview(log: store.log)))
     #expect(store.exercises == [.benchPress, .pushUp])
     let benchSS = store.draftSupersets[.benchPress]
     let pushSS = store.draftSupersets[.pushUp]

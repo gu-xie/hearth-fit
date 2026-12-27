@@ -24,6 +24,7 @@ struct EditGymView: View {
     @Environment(\.dynamicTypeSize) private var type
     @State var gym: Gym
     var onUse: ((Gym) -> Void)?
+    @State private var change: GymChange?
     @State private var editing: Equipment?
     @State private var otherUnits: Gym?
     @FocusState private var naming: Bool
@@ -79,11 +80,16 @@ struct EditGymView: View {
                     if let onUse {
                         onUse(gym)
                         dismiss()
+                    } else if let review = store.gymChange(to: gym) {
+                        change = review
                     } else if store.choose(gym) { dismiss() }
                 }
                 .disabled(!gym.isValid)
                 .accessibilityIdentifier("saveGym")
             }
+        }
+        .sheet(item: $change) { review in
+            RoutineAdaptSheet(change: review) { dismiss() }
         }
         .sheet(item: $editing) { item in
             if let range = gym.inventory(for: item) {

@@ -256,12 +256,7 @@ struct ActiveWorkoutView: View {
         VStack(alignment: .leading, spacing: 15) {
             Label("All sets logged", systemImage: "checkmark.circle.fill")
                 .font(.title2.bold()).foregroundStyle(Brand.success)
-            SessionTrace(session: session).frame(maxWidth: 290)
-                .transition(reduceMotion ? .identity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
-            let count = session.plan.lifts.count
-            Text("\(session.workingSets.count) working sets · \(count) \(count == 1 ? "exercise" : "exercises")")
-                .font(.subheadline).foregroundStyle(Brand.secondary)
-            SessionRecapCard(recap: store.recap(for: session))
+            SessionRecapCard(session: session, recap: store.recap(for: session))
             if !session.completed.isEmpty {
                 WorkoutExportActions(session: session)
             }
@@ -284,7 +279,7 @@ struct ActiveWorkoutView: View {
                 layout {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(lift.exercise.title).font(.subheadline.weight(.semibold))
-                        Text("\(lift.workingSets) sets").font(.footnote).foregroundStyle(Brand.secondary)
+                        Text("\(lift.workingSets) \(lift.workingSets == 1 ? "work set" : "work sets")").font(.footnote).foregroundStyle(Brand.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     RatingControls(exercise: lift.exercise,
                                    current: store.log.preferences[lift.exercise] ?? .neutral) { preference in

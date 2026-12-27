@@ -131,7 +131,7 @@ struct DayTrack: View {
             ? AnyLayout(VStackLayout(spacing: 3))
             : AnyLayout(HStackLayout(spacing: 4))
         layout {
-            ForEach(Array(days.enumerated()), id: \.element) { index, day in
+            ForEach(days, id: \.self) { day in
                 let current = store.split == day && !store.isReplay
                 let tint = Brand.color(for: day.groups[0])
                 Button {
@@ -139,17 +139,17 @@ struct DayTrack: View {
                 } label: {
                     HStack(spacing: 7) {
                         if type <= .xLarge {
-                            IndexLabel("0\(index + 1)", tint: current ? tint : Brand.secondary)
+                            Plate(cut: 2).fill(current ? Brand.onAccent : tint)
+                                .frame(width: 5, height: 17)
                         }
                         Text(day.shortTitle)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(current ? tint : Brand.secondary)
+                            .foregroundStyle(current ? Brand.onAccent : Brand.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background {
                         if current {
-                            Plate(cut: 7).fill(tint.opacity(0.14))
-                                .overlay { Plate(cut: 7).stroke(tint.opacity(0.55), lineWidth: 0.8) }
+                            Plate(cut: 7).fill(tint)
                                 .matchedGeometryEffect(id: "selectedDay", in: track)
                         }
                     }

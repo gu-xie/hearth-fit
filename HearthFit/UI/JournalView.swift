@@ -1065,7 +1065,7 @@ private struct SessionDetailContent: View {
             Text("\(session.plan.gym.name) · \(duration(session.elapsed)) · \(session.workingSets.count) \(session.workingSets.count == 1 ? "work set" : "work sets")")
                 .font(.subheadline.weight(.medium))
             if !session.workingSets.isEmpty {
-                SessionRecapCard(recap: store.recap(for: session))
+                SessionRecapCard(session: session, recap: store.recap(for: session))
             }
             if !session.completed.isEmpty {
                 WorkoutExportActions(session: session)

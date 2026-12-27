@@ -196,6 +196,7 @@ struct ExerciseView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type
+    @State private var showingSwaps = false
     @State private var edited: String?
     @State private var preview: MovementRoutine?
     @State private var previewPlayback: MovementPlaybackState?
@@ -265,7 +266,6 @@ struct ExerciseView: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
                                 weightAndSchemeCard(includeDiagram: false)
-                                replacementsCard
                                 ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
                                 removeFromTodayCard
                             }
@@ -280,10 +280,9 @@ struct ExerciseView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            heroStage(maxWidth: 378)
+                            heroStage(maxWidth: .infinity)
                             metadataChipStrip
                             weightAndSchemeCard(includeDiagram: true)
-                            replacementsCard
                             ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
                             removeFromTodayCard
                         }
@@ -299,7 +298,45 @@ struct ExerciseView: View {
             .navigationTitle(exercise.title)
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
-            .toolbar { Button("Close") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                        .tint(Brand.text)
+                }
+                ToolbarItem(placement: .principal) {
+                    Text(exercise.title).font(.headline)
+                        .lineLimit(2).minimumScaleFactor(0.8)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingSwaps = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.left.arrow.right")
+                            Text("Swap")
+                        }
+                    }
+                    .accessibilityLabel("Swap")
+                    .accessibilityIdentifier("swapExercise")
+                }
+            }
+            .toolbarBackground(Brand.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .navigationDestination(isPresented: $showingSwaps) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Alternatives to \(exercise.title.lowercased()) at \(gym.name). Your exercise preferences stay the same.")
+                            .font(.subheadline).foregroundStyle(Brand.secondary)
+                        replacementsCard
+                    }
+                    .frame(maxWidth: 640)
+                    .padding(18)
+                }
+                .pageSurface()
+                .navigationTitle("Replace for today")
+                .navigationBarTitleDisplayMode(.inline)
+            }
             .onAppear {
                 if !loadedPreferenceNote {
                     preferenceNote = store.log.preferenceNotes?[exercise] ?? ""
@@ -325,7 +362,7 @@ struct ExerciseView: View {
     private func heroStage(maxWidth: CGFloat) -> some View {
         ActiveMovement(
             exercise: exercise,
-            covered: preview != nil,
+            covered: preview != nil || showingSwaps,
             syncedPlayback: $pendingPlayback,
             maxStageWidth: maxWidth,
             expandIdentifier: "previewExercise",
@@ -547,7 +584,6 @@ struct ExerciseView: View {
 
     private var replacementsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeading("Replace for today")
             if replacements.isEmpty {
                 Text("No other movement in this group fits your equipment and preferences.")
                     .font(.footnote)
@@ -774,7 +810,7 @@ struct WeightInput: View {
                         .accessibilityIdentifier("clearWeight.\(exercise.rawValue)")
                     }
                     Text(unit.rawValue + (exercise.perHand ? " each" : ""))
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 Stepper("Weight", onIncrement: { shift(1) }, onDecrement: { shift(-1) })

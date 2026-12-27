@@ -17,6 +17,7 @@ final class WorkoutStore {
     private(set) var isReplay = false
     private(set) var activeRoutineName: String?
     private var replaySourceID: UUID?
+    private var priorGym: (id: UUID, original: SavedRoutine, adapted: SavedRoutine)?
     private var routineSets: [Exercise: [SetTarget]] = [:]
     private var routineUnconfirmed: Set<Exercise> = []
     private(set) var draftSupersets: [Exercise: UUID] = [:]
@@ -286,7 +287,7 @@ final class WorkoutStore {
     /// infer added bodyweight loads, fill gaps in replays or override edits.
     func proposedLoad(for lift: Exercise) -> Double? {
         if let edited = loads[lift] { return edited }
-        guard log.startWithSuggestions == true, !isReplay, log.gym?.range(for: lift) != nil else { return nil }
+        guard log.startWithSuggestions == true, !isReplay, routineSets[lift] == nil, log.gym?.range(for: lift) != nil else { return nil }
         return suggestions[lift]?.load
     }
 
@@ -399,38 +400,46 @@ final class WorkoutStore {
         return normalized == rhs
     }
 
+    /// Capture today's actual edits, including pins and supersets. No gym or
+    /// workout state changes while the lifter reviews the proposed lineup.
+    func gymChange(to gym: Gym) -> GymChange? {
+        guard let current = log.gym, log.active == nil, hasCustomizedDraft,
+              current.id != gym.id || !Self.hasSameCapabilities(current, gym),
+              let draft = draftRoutine(name: activeRoutineName ?? split.rawValue)
+        else { return nil }
+        var proposal = draft
+        // A return trip can restore the original lineup. Never discard edits made
+        // since adapting it, and keep any new time limit.
+        if let priorGym, priorGym.id == gym.id, current.id != gym.id, draft.hasSameLineup(as: priorGym.adapted) {
+            proposal = priorGym.original
+            proposal.minutes = minutes
+        } else if let replaySourceID, let session = log.history.first(where: { $0.id == replaySourceID }),
+           session.plan.gym.unit == current.unit {
+            // A partial Journal replay can regain missing superset partners.
+            let original = SessionReplay(session: session, gym: current, preferences: log.preferences)
+            let restored = SessionReplay(session: session, gym: gym, preferences: log.preferences)
+            if exercises == original.exercises, Set(exercises).isStrictSubset(of: Set(restored.exercises)) {
+                let performed = SavedRoutine.from(name: draft.name, session: session)
+                proposal.lifts = restored.exercises.compactMap { exercise in
+                    var row = draft.lifts.first { $0.exercise == exercise }
+                        ?? performed.lifts.first { $0.exercise == exercise }
+                    row?.supersetID = restored.supersetIDs[exercise]
+                    return row
+                }
+            }
+        }
+        return GymChange(source: current, target: gym, original: draft, draft: proposal, recovery: recoverySnapshot())
+    }
+
     @discardableResult
     func choose(_ gym: Gym) -> Bool {
         let previous = log.gym
         let sameGym = previous?.id == gym.id && previous?.unit == gym.unit
-        guard log.active == nil, save({ try $0.saveGym(gym) }) else { return false }
-        if let previous, previous.id == gym.id, Self.hasSameCapabilities(previous, gym) {
-            return true
-        }
-        let compatibleReviewed = sameGym
-            ? loads.filter { gym.supports($0.key) && gym.allowsLoad($0.value, for: $0.key) }
-            : [:]
-        if isReplay {
-            if let sourceID = replaySourceID,
-               let source = log.history.first(where: { $0.id == sourceID }) {
-                let rebuilt = SessionReplay(session: source, gym: gym, preferences: log.preferences)
-                if !rebuilt.exercises.isEmpty {
-                    exercises = rebuilt.exercises
-                    loads = rebuilt.loads
-                    draftSupersets = rebuilt.supersetIDs
-                    for (exercise, value) in compatibleReviewed where rebuilt.exercises.contains(exercise) {
-                        loads[exercise] = value
-                    }
-                    held.formIntersection(exercises)
-                    variation = 0
-                    updateSuggestions()
-                    return true
-                }
-            }
-            resetDraft()
-            return true
-        }
-        loads = compatibleReviewed
+        let unchanged = sameGym && previous.map { Self.hasSameCapabilities($0, gym) } == true
+        // A replay must go through the change preview, never fall back to the rotation.
+        guard log.active == nil, !isReplay || unchanged, save({ try $0.saveGym(gym) }) else { return false }
+        if unchanged { return true }
+        loads = sameGym ? loads.filter { gym.supports($0.key) && gym.allowsLoad($0.value, for: $0.key) } : [:]
         draftCustomized = !loads.isEmpty
         refresh()
         return true
@@ -451,7 +460,7 @@ final class WorkoutStore {
     func switchTo(_ value: Split) {
         completedSummarySessionID = nil
         followsRotation = false
-        if isReplay { minutes = log.minutes }
+        minutes = log.minutes
         if isReplay || (value == .light) != (split == .light) { loads = [:] }
         isReplay = false
         activeRoutineName = nil
@@ -465,21 +474,27 @@ final class WorkoutStore {
         refresh()
     }
 
+    func timing(for minutes: Int) -> WorkoutTiming {
+        WorkoutTiming(lifts: draftLifts, minutes: minutes)
+    }
+
     func setDuration(_ minutes: Int) {
-        if save({ $0.minutes = minutes }) {
-            if isReplay {
-                resetDraft()
-            } else {
-                draftCustomized = false
-                self.minutes = minutes
-                refresh()
-            }
+        guard log.active == nil, [20, 30, 45, 60].contains(minutes), minutes != self.minutes else { return }
+        previousLineup = nil
+        if hasCustomizedDraft {
+            // A time limit can change rest, never the chosen lifts or rotation.
+            self.minutes = minutes
+            draftCustomized = true
+        } else if save({ $0.minutes = minutes }) {
+            self.minutes = minutes
+            refresh()
         }
     }
 
     @discardableResult
     func setLoadingScheme(_ scheme: LoadingScheme, for exercise: Exercise) -> Bool {
         guard save({ $0.setLoadingScheme(scheme, for: exercise) }) else { return false }
+        previousLineup = nil
         routineSets[exercise] = nil
         routineUnconfirmed.remove(exercise)
         updateSuggestions()
@@ -509,10 +524,48 @@ final class WorkoutStore {
         return true
     }
 
+    /// Mix and Swap are reversible until the next edit. The original set
+    /// templates and pairing must come back with the exercises.
+    private struct LineupChange {
+        let label: String
+        let exercises: [Exercise]
+        let held: Set<Exercise>
+        let variation: Int
+        let customized: Bool
+        let sets: [Exercise: [SetTarget]]
+        let unconfirmed: Set<Exercise>
+        let supersets: [Exercise: UUID]
+    }
+
+    private var previousLineup: LineupChange?
+    var lineupChangeLabel: String? { previousLineup?.label }
+
+    private func rememberLineup(_ label: String) {
+        previousLineup = LineupChange(
+            label: label, exercises: exercises, held: held, variation: variation,
+            customized: draftCustomized, sets: routineSets, unconfirmed: routineUnconfirmed,
+            supersets: draftSupersets
+        )
+    }
+
+    func undoLineupChange() {
+        guard let previousLineup, log.active == nil else { return }
+        exercises = previousLineup.exercises
+        held = previousLineup.held
+        variation = previousLineup.variation
+        draftCustomized = previousLineup.customized
+        routineSets = previousLineup.sets
+        routineUnconfirmed = previousLineup.unconfirmed
+        draftSupersets = previousLineup.supersets
+        self.previousLineup = nil
+        updateSuggestions()
+    }
+
     func replace(_ old: Exercise, with alternative: Exercise) {
         guard let index = exercises.firstIndex(of: old),
               planner?.replacements(for: old, in: exercises).contains(alternative) == true
         else { return }
+        rememberLineup("Swapped for today")
         exercises[index] = alternative
         routineSets[old] = nil
         routineUnconfirmed.remove(old)
@@ -526,6 +579,7 @@ final class WorkoutStore {
 
     func toggleHold(_ lift: Exercise) {
         guard exercises.contains(lift) else { return }
+        previousLineup = nil
         if !held.insert(lift).inserted { held.remove(lift) }
     }
 
@@ -538,10 +592,13 @@ final class WorkoutStore {
     func shuffle() {
         guard let planner else { return }
         let fixed = keptSlots
+        var nextVariation = variation
         for _ in planner.candidates {
-            variation += 1
-            let candidates = planner.exercises(variation: variation, keeping: fixed)
+            nextVariation += 1
+            let candidates = planner.exercises(variation: nextVariation, keeping: fixed)
             if candidates != exercises {
+                rememberLineup(held.isEmpty ? "New mix for today" : "Kept your pinned lifts")
+                variation = nextVariation
                 exercises = candidates
                 held.formIntersection(exercises)
                 draftSupersets = [:]
@@ -562,6 +619,8 @@ final class WorkoutStore {
     }
 
     private func refresh() {
+        previousLineup = nil
+        priorGym = nil
         variation = 0
         isReplay = false
         activeRoutineName = nil
@@ -604,6 +663,7 @@ final class WorkoutStore {
     func useWeights(_ values: [Exercise: Double]) {
         guard let gym = log.gym else { return }
         for (exercise, value) in values where gym.allowsLoad(value, for: exercise) {
+            previousLineup = nil
             loads[exercise] = value
             draftCustomized = true
         }
@@ -621,6 +681,8 @@ final class WorkoutStore {
         loads = draft.loads
         isReplay = true
         activeRoutineName = nil
+        previousLineup = nil
+        priorGym = nil
         replaySourceID = session.id
         routineSets = [:]
         routineUnconfirmed = []
@@ -640,7 +702,14 @@ final class WorkoutStore {
         pinned: Set<Exercise>? = nil,
         defaultMode: RoutineReloadMode = .adapt
     ) -> Bool {
-        guard let gym = log.gym, !exercises.isEmpty else { return false }
+        guard let routine = draftRoutine(name: name, pinned: pinned, defaultMode: defaultMode) else { return false }
+        return save { try $0.saveRoutine(routine) }
+    }
+
+    private func draftRoutine(
+        name: String, pinned: Set<Exercise>? = nil, defaultMode: RoutineReloadMode = .adapt
+    ) -> SavedRoutine? {
+        guard let gym = log.gym, !exercises.isEmpty else { return nil }
         var unconfirmed: Set<Exercise> = []
         var lifts: [PlannedLift] = exercises.compactMap { exercise in
             var lift: PlannedLift?
@@ -672,8 +741,8 @@ final class WorkoutStore {
             return lift
         }
         lifts.clearInvalidSupersets()
-        guard !lifts.isEmpty else { return false }
-        let routine = SavedRoutine.from(
+        guard lifts.count == exercises.count else { return nil }
+        return SavedRoutine.from(
             name: name,
             lifts: lifts,
             gym: gym,
@@ -684,7 +753,6 @@ final class WorkoutStore {
             defaultMode: defaultMode,
             updatedAt: now()
         )
-        return save { try $0.saveRoutine(routine) }
     }
 
     @discardableResult
@@ -742,8 +810,26 @@ final class WorkoutStore {
     /// active workout, training split rotation, or workout history.
     @discardableResult
     func applyRoutine(_ adaptation: RoutineAdaptation) -> Bool {
-        guard log.active == nil, let gym = log.gym,
-              adaptation.targetGym == gym else { return false }
+        guard adaptation.targetGym == log.gym else { return false }
+        return stage(adaptation, changingGym: false)
+    }
+
+    @discardableResult
+    func applyGymChange(_ change: GymChange, adaptation: RoutineAdaptation) -> Bool {
+        guard change.source == log.gym, change.target == adaptation.targetGym,
+              change.draft == adaptation.routine, split == change.draft.split, minutes == change.draft.minutes,
+              let current = draftRoutine(name: activeRoutineName ?? split.rawValue),
+              current.hasSameLineup(as: change.original),
+              stage(adaptation, changingGym: true) else { return false }
+        if let adapted = draftRoutine(name: change.original.name) {
+            priorGym = (change.source.id, change.original, adapted)
+        }
+        return true
+    }
+
+    private func stage(_ adaptation: RoutineAdaptation, changingGym: Bool) -> Bool {
+        guard log.active == nil else { return false }
+        let gym = adaptation.targetGym
         var seen: Set<Exercise> = []
         var planned: [PlannedLift] = []
         var confirmedLoads: [Exercise: Double] = [:]
@@ -784,6 +870,8 @@ final class WorkoutStore {
         }
         guard !planned.isEmpty else { return false }
         planned.clearInvalidSupersets()
+        // Validate every row before persisting a gym. A failed write leaves the draft alone.
+        if changingGym, !save({ try $0.saveGym(gym) }) { return false }
         completedSummarySessionID = nil
         exercises = planned.map(\.exercise)
         loads = confirmedLoads
@@ -793,9 +881,13 @@ final class WorkoutStore {
             lift.supersetID.map { (lift.exercise, $0) }
         })
         held = adaptation.keptPinned
-        isReplay = true
-        activeRoutineName = adaptation.routine.name
-        replaySourceID = nil
+        previousLineup = nil
+        priorGym = nil
+        if !changingGym {
+            isReplay = true
+            activeRoutineName = adaptation.routine.name
+            replaySourceID = nil
+        }
         draftCustomized = true
         split = adaptation.routine.split
         minutes = adaptation.routine.minutes
@@ -827,6 +919,7 @@ final class WorkoutStore {
             }
             loads[exercise] = topLoad
         }
+        previousLineup = nil
         exercises.append(exercise)
         draftCustomized = true
         updateSuggestions()
@@ -838,6 +931,7 @@ final class WorkoutStore {
         guard log.active == nil, exercises.count > 1, let index = exercises.firstIndex(of: exercise) else {
             return false
         }
+        previousLineup = nil
         exercises.remove(at: index)
         routineSets.removeValue(forKey: exercise)
         routineUnconfirmed.remove(exercise)
@@ -858,6 +952,7 @@ final class WorkoutStore {
               exercises.indices.contains(destination),
               source != destination
         else { return false }
+        previousLineup = nil
         let item = exercises.remove(at: source)
         exercises.insert(item, at: destination)
         // Clear any superset pair separated by reordering.

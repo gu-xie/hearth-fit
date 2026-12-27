@@ -6,6 +6,8 @@ struct RoutineAdaptSheet: View {
     @Environment(\.dynamicTypeSize) private var type
 
     let routine: SavedRoutine
+    let gymChange: GymChange?
+    @State private var weights: [Exercise: Double] = [:]
     var onApplied: (() -> Void)? = nil
 
     @State private var mode: RoutineReloadMode
@@ -30,12 +32,23 @@ struct RoutineAdaptSheet: View {
 
     init(routine: SavedRoutine, onApplied: (() -> Void)? = nil) {
         self.routine = routine
+        self.gymChange = nil
         self.onApplied = onApplied
         _mode = State(initialValue: routine.defaultMode)
     }
 
+    init(change: GymChange, onApplied: (() -> Void)? = nil) {
+        routine = change.draft
+        gymChange = change
+        self.onApplied = onApplied
+        _mode = State(initialValue: .adapt)
+    }
+
     private var adaptation: RoutineAdaptation? {
-        store.adaptRoutine(routine, mode: mode, overrides: overrides, recovery: recoverySnapshot)
+        if let gymChange {
+            return gymChange.preview(log: store.log, replacements: overrides, weights: weights)
+        }
+        return store.adaptRoutine(routine, mode: mode, overrides: overrides, recovery: recoverySnapshot)
     }
 
     var body: some View {
@@ -44,24 +57,35 @@ struct RoutineAdaptSheet: View {
                 if let adaptation {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            headerCard(adaptation)
-                            if !adaptation.plannedLifts.isEmpty {
-                                WorkoutExportActions(
-                                    plan: WorkoutPlan(
-                                        gym: adaptation.targetGym,
-                                        split: adaptation.routine.split,
-                                        minutes: adaptation.routine.minutes,
-                                        lifts: adaptation.plannedLifts
-                                    ),
-                                    title: routine.name,
-                                    unresolved: adaptation.unconfirmedExercises
-                                )
+                            if let gymChange {
+                                Text("Use \(gymChange.target.name) today?")
+                                    .font(.title2.bold())
+                                Text("Review changes to \(routine.name) before switching. Your saved routines and training rotation stay the same.")
+                                    .font(.subheadline).foregroundStyle(Brand.secondary)
                             } else {
-                                WorkoutExportActions(routine: routine, gym: store.log.gym)
+                                headerCard(adaptation)
+                                if !adaptation.plannedLifts.isEmpty {
+                                    WorkoutExportActions(
+                                        plan: WorkoutPlan(
+                                            gym: adaptation.targetGym,
+                                            split: adaptation.routine.split,
+                                            minutes: adaptation.routine.minutes,
+                                            lifts: adaptation.plannedLifts
+                                        ),
+                                        title: routine.name,
+                                        unresolved: adaptation.unconfirmedExercises
+                                    )
+                                } else {
+                                    WorkoutExportActions(routine: routine, gym: store.log.gym)
+                                }
+                                modeSection
                             }
-                            modeSection
-                            summaryBanner(adaptation)
-                            liftsSection(adaptation)
+                            if let gymChange {
+                                gymComparison(gymChange, adaptation: adaptation)
+                            } else {
+                                summaryBanner(adaptation)
+                                liftsSection(adaptation)
+                            }
                         }
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
@@ -70,7 +94,11 @@ struct RoutineAdaptSheet: View {
                     }
                     .background(Brand.canvas.ignoresSafeArea())
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        bottomBar(adaptation)
+                        if let change = gymChange {
+                            changeActions(change, adaptation: adaptation)
+                        } else {
+                            bottomBar(adaptation)
+                        }
                     }
                 } else {
                     ContentUnavailableView(
@@ -81,7 +109,7 @@ struct RoutineAdaptSheet: View {
                     .background(Brand.canvas.ignoresSafeArea())
                 }
             }
-            .navigationTitle(routine.name)
+            .navigationTitle(gymChange == nil ? routine.name : "Change gym")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -93,7 +121,7 @@ struct RoutineAdaptSheet: View {
                 RoutinePreview(
                     routine: guide.routine,
                     firstLift: guide.firstLift,
-                    onStart: guide.adaptation.readyToStart && store.log.active == nil
+                    onStart: gymChange == nil && guide.adaptation.readyToStart && store.log.active == nil
                         ? { apply(guide.adaptation, start: true) } : nil
                 )
             }
@@ -192,6 +220,47 @@ struct RoutineAdaptSheet: View {
         .accessibilityIdentifier("routineAdaptSummary")
     }
 
+    private func gymComparison(_ change: GymChange, adaptation: RoutineAdaptation) -> some View {
+        let single = change.original.lifts.count == 1 && adaptation.lifts.count == 1
+        let restoring = !change.original.hasSameLineup(as: change.draft)
+        return VStack(alignment: .leading, spacing: 12) {
+            if single, let current = change.original.lifts.first {
+                IndexLabel("Current · \(change.source.name)")
+                HStack(spacing: 10) {
+                    MovementThumbnail(exercise: current.exercise)
+                        .frame(width: 54, height: 45).clipShape(Plate(cut: 6))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(current.exercise.title).font(.headline)
+                        Text(setSummary(store.preview(current.exercise)?.sets ?? current.sets,
+                                        exercise: current.exercise, topLoad: current.topLoad, gym: change.source))
+                            .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                    }
+                }
+            } else if !restoring || adaptation.hasChanges {
+                summaryBanner(adaptation)
+            }
+            Rule()
+            IndexLabel(restoring ? "Original lineup · \(change.target.name)" : "Proposed · \(change.target.name)", tint: Brand.accent)
+            ForEach(adaptation.lifts) { lift in
+                liftRow(lift, adaptation: adaptation)
+                if lift.id != adaptation.lifts.last?.id { Rule() }
+            }
+            if adaptation.canApply {
+                let timing = WorkoutTiming(lifts: adaptation.plannedLifts, minutes: routine.minutes)
+                Rule()
+                HStack {
+                    Text("Estimated time")
+                    Spacer()
+                    Text("\(timing.estimatedMinutes) min")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(timing.estimatedMinutes > routine.minutes ? Brand.caution : Brand.text)
+                }
+                .font(.subheadline)
+            }
+        }
+        .panel(padding: 16)
+    }
+
     private func liftsSection(_ adaptation: RoutineAdaptation) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if adaptation.canApply {
@@ -222,7 +291,17 @@ struct RoutineAdaptSheet: View {
                 : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
             layout {
                 VStack(alignment: .leading, spacing: 4) {
+                    if gymChange != nil, adaptation.lifts.count > 1, case .substituted = lift.change {
+                        Text("In place of \(lift.original.exercise.title)")
+                            .font(.footnote).foregroundStyle(Brand.secondary)
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if gymChange != nil, let exercise = lift.exercise {
+                            MovementThumbnail(exercise: exercise)
+                                .frame(width: 54, height: 45)
+                                .clipShape(Plate(cut: 6))
+                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                        }
                         if lift.original.pinned {
                             Image(systemName: "pin.fill")
                                 .font(.caption2)
@@ -236,7 +315,7 @@ struct RoutineAdaptSheet: View {
                     }
                     if let target = lift.exercise {
                         HStack(spacing: 8) {
-                            Text(setSummary(lift, gym: adaptation.targetGym))
+                            Text(setSummary(lift.sets, exercise: target, topLoad: lift.topLoad, gym: adaptation.targetGym))
                                 .font(.footnote.monospacedDigit())
                                 .foregroundStyle(Brand.secondary)
                             if lift.needsWeightReview {
@@ -246,9 +325,11 @@ struct RoutineAdaptSheet: View {
                             }
                         }
                         .accessibilityElement(children: .combine)
-                        Text(target.equipmentLabel)
-                            .font(.caption)
-                            .foregroundStyle(Brand.secondary)
+                        if gymChange == nil {
+                            Text(target.equipmentLabel)
+                                .font(.caption)
+                                .foregroundStyle(Brand.secondary)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,6 +340,21 @@ struct RoutineAdaptSheet: View {
             }
             if type.isAccessibilitySize {
                 rowControls(lift, adaptation: adaptation, hasOverride: hasOverride, tint: tint)
+            }
+            if gymChange != nil, let target = lift.exercise, let top = lift.topLoad,
+               let range = adaptation.targetGym.range(for: target) {
+                let unit = adaptation.targetGym.unit.rawValue
+                Stepper(value: Binding(
+                    get: { range.index(atOrBelow: top) },
+                    set: { weights[target] = range.load(at: $0) }
+                ), in: 0...range.lastIndex) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(target.perHand ? "Top weight per hand" : "Top weight")
+                            .font(.footnote).foregroundStyle(Brand.secondary)
+                        Text("\(top.loadLabel) \(unit)").font(.body.weight(.semibold).monospacedDigit())
+                    }
+                }
+                .accessibilityIdentifier("gymWeight.\(target.rawValue)")
             }
             if let reason = lift.change.reason {
                 Text(reason)
@@ -311,7 +407,7 @@ struct RoutineAdaptSheet: View {
     private func titleText(_ lift: AdaptedLift) -> Text {
         switch lift.change {
         case .substituted(let replacement, _):
-            Text("\(lift.original.exercise.title) → \(replacement.title)")
+            Text(gymChange == nil ? "\(lift.original.exercise.title) → \(replacement.title)" : replacement.title)
         case .omitted:
             Text("\(lift.original.exercise.title) · Skipped")
         case .kept, .keptWeightUpdated:
@@ -328,9 +424,9 @@ struct RoutineAdaptSheet: View {
         }
     }
 
-    private func setSummary(_ lift: AdaptedLift, gym: Gym) -> String {
-        let working = lift.sets.filter { !$0.isWarmup }
-        let warmups = lift.sets.count - working.count
+    private func setSummary(_ sets: [SetTarget], exercise: Exercise, topLoad: Double?, gym: Gym) -> String {
+        let working = sets.filter { !$0.isWarmup }
+        let warmups = sets.count - working.count
         let repsList = working.map(\.reps)
         let repsText: String
         if let first = repsList.first, repsList.allSatisfy({ $0 == first }) {
@@ -341,7 +437,7 @@ struct RoutineAdaptSheet: View {
         let structureText = warmups > 0
             ? "\(warmups) warm-up\(warmups == 1 ? "" : "s") + \(repsText)"
             : repsText
-        guard let exercise = lift.exercise, let topLoad = lift.topLoad else {
+        guard let topLoad else {
             return structureText
         }
         if exercise.offersAddedWeight || (exercise.allowsAddedWeight && topLoad > 1e-7) {
@@ -356,6 +452,31 @@ struct RoutineAdaptSheet: View {
             return "\(structureText) · \(loadSequence) \(unit)"
         }
         return "\(structureText) · \(topLoad.loadLabel) \(unit)"
+    }
+
+    private func changeActions(_ change: GymChange, adaptation: RoutineAdaptation) -> some View {
+        VStack(spacing: 0) {
+            Button {
+                guard store.applyGymChange(change, adaptation: adaptation) else {
+                    applyError = store.message ?? "The plan changed. Close this preview and try again."
+                    return
+                }
+                dismiss()
+                onApplied?()
+            } label: {
+                Text("Use \(change.target.name)")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(MainActionStyle())
+            .disabled(!adaptation.canApply || store.log.active != nil)
+            .accessibilityIdentifier("applyGymChange")
+            Button("Keep \(change.source.name)") { dismiss() }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("keepGym")
+        }
+        .padding(.horizontal, 18).padding(.top, 8)
+        .frame(maxWidth: 640)
+        .background(Brand.canvas)
     }
 
     private func bottomBar(_ adaptation: RoutineAdaptation) -> some View {

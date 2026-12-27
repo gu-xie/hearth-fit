@@ -52,6 +52,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         capture("ChestDip")
         tap(app.buttons["closePreview"])
         tap(chest)
+        tap(app.buttons["swapExercise"])
         let replacement = app.buttons["replace.tricepsDip"]
         for _ in 0..<4 where !replacement.isHittable { app.swipeUp() }
         tap(replacement)
@@ -134,6 +135,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         classify("Pull", next: "Legs")
         XCTAssertTrue(app.buttons["split.Push"].isSelected)
         XCTAssertTrue(explanation.label.contains("Legs"))
+        app.revealPlanAction("sessionMode")
         tap(app.buttons["sessionMode"])
         tap(app.buttons["Standard"])
         XCTAssertTrue(app.buttons["split.Legs"].isSelected)
@@ -169,6 +171,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         tap(app.buttons["start"])
         XCTAssertTrue(app.staticTexts["5 · 12 · 18 kg"].firstMatch.waitForExistence(timeout: 5))
         tap(app.buttons["Cancel"])
+        app.revealPlanAction("editEquipment")
         tap(app.buttons["editEquipment"])
         tap(app.buttons["inventory.dumbbells"])
         XCTAssertTrue(app.buttons["Remove 12 kg"].exists)
@@ -180,6 +183,7 @@ final class EquipmentAndHealthTests: XCTestCase {
         XCTAssertFalse(app.buttons["exercise.floorPress"].exists)
         app.terminate()
         app.launch()
+        app.revealPlanAction("editEquipment")
         tap(app.buttons["editEquipment"])
         XCTAssertTrue(app.buttons["inventory.dumbbells"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.buttons["inventory.dumbbells"].value as? String, "5–18 kg")

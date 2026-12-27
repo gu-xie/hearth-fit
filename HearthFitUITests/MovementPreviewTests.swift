@@ -179,9 +179,7 @@ final class MovementPreviewTests: XCTestCase {
         let app = launch()
         tap(app, "exercise.benchPress")
         XCTAssertTrue(app.buttons["previewExercise"].waitForExistence(timeout: 5))
-        if !app.buttons["watch.floorPress"].exists || !app.buttons["watch.floorPress"].isHittable {
-            app.swipeUp(velocity: .slow)
-        }
+        tap(app, "swapExercise")
         tap(app, "watch.floorPress")
         XCTAssertTrue(app.buttons["playPreview"].waitForExistence(timeout: 6))
         XCTAssertEqual(app.staticTexts["previewTitle"].label, "Dumbbell floor press")

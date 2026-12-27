@@ -487,13 +487,18 @@ import Testing
     #expect(store.log.pausedDays == initialPaused)
     #expect(store.savedRoutines.first == savedSnapshot)
 
-    // Switching to another gym clears staged routine cleanly via resetDraft()
+    // Changing gyms requires approval, and keeps the staged routine and its rep scheme.
     let reAdapted = try #require(store.adaptRoutine(saved, mode: .updateWeights))
     #expect(store.applyRoutine(reAdapted))
     #expect(store.activeRoutineName == "Varied Floor Press")
-    #expect(store.choose(home))
-    #expect(store.activeRoutineName == nil)
-    #expect(!store.isReplay)
+    #expect(!store.choose(home))
+    let change = try #require(store.gymChange(to: home))
+    let proposed = change.preview(log: store.log)
+    #expect(store.log.gym == full)
+    #expect(store.applyGymChange(change, adaptation: proposed))
+    #expect(store.activeRoutineName == "Varied Floor Press")
+    #expect(store.isReplay)
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup }.map(\.reps) == [12, 10, 8])
 
     // Excluding a lift in a staged routine clears activeRoutineName
     let homeAdapt = try #require(store.adaptRoutine(saved, mode: .adapt))
@@ -738,6 +743,7 @@ import Testing
     #expect(store.applyRoutine(copyAdapt))
     #expect(store.loads[.legPress] == nil && store.needsWeights)
 
+    store.resumeRotation()
     // H4: Excluding a lift in a staged 45m Push routine resets cleanly to Legs / 30m and preserves rotation
     let full = Gym.starters[0]
     #expect(store.choose(full))
@@ -1005,7 +1011,7 @@ import Testing
         #expect(overridden.lifts[0].change.reason?.contains("not confirmed") == true)
     }
 
-    // 3. Changing duration while a routine is staged resets cleanly to scheduled day with new duration
+    // 3. Time changes stay with the staged routine and never advance the scheduled day
     #expect(store.choose(full))
     #expect(store.chooseMethod(.pushPullLegs))
     #expect(store.save { $0.defaultSplit = .legs })
@@ -1021,11 +1027,14 @@ import Testing
     let pushAdapt = try #require(store.adaptRoutine(pushRoutine, mode: .exact))
     #expect(store.applyRoutine(pushAdapt))
     #expect(store.isReplay && store.split == .push && store.minutes == 45)
+    store.setDuration(45)
+    #expect(store.isReplay && store.split == .push && store.log.minutes == 30)
     store.setDuration(20)
-    #expect(!store.isReplay)
-    #expect(store.activeRoutineName == nil)
-    #expect(store.split == .legs)
-    #expect(store.minutes == 20)
+    #expect(store.isReplay)
+    #expect(store.activeRoutineName == "Push Quick")
+    #expect(store.split == .push)
+    #expect(store.minutes == 20 && store.log.minutes == 30)
+    #expect(store.exercises == [.pushUp])
     store.useWeights(Dictionary(uniqueKeysWithValues: store.exercises.compactMap { ex in
         full.range(for: ex).map { (ex, $0.minimum) }
     }))
@@ -1036,7 +1045,7 @@ import Testing
         if !target.isWarmup { break }
     }
     store.end()
-    #expect(store.log.nextDay == .push)
+    #expect(store.log.nextDay == .legs && store.minutes == 30)
 
     // 4. Non-aligned stepped max: LoadRange(10, 5, 32) caps [20, 25, 35] to [20, 25, 30] (not 32!)
     var nonAligned = Gym(name: "Stepped 32", equipment: [.dumbbells], unit: .lb)
@@ -1133,6 +1142,7 @@ import Testing
     #expect(store.updateRoutine(pyramid))
     let rawBefore = try rawRoutinesSlice(from: Data(contentsOf: logURL))
     let historyBefore = store.log.history.count
+    store.resumeRotation()
     let bw = Gym.starters[2]
     #expect(store.choose(bw))
     let bwAdapt = try #require(store.adaptRoutine(pyramid, mode: .adapt))
@@ -1145,4 +1155,84 @@ import Testing
     #expect(store.log.history.count == historyBefore + 1)
     let rawAfter = try rawRoutinesSlice(from: Data(contentsOf: logURL))
     #expect(rawBefore == rawAfter)
+}
+
+@MainActor @Test func changingGymPreviewsWeightsAndCanRestoreTheOriginalWorkout() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = WorkoutStore(file: LocalLog(url: dir.appending(path: "training.json")))
+    let gyms = Gym.starters
+    let full = gyms[0], home = gyms[1]
+    try #require(store.choose(full))
+    let routine = SavedRoutine.from(
+        name: "Bench day",
+        lifts: [PlannedLift(exercise: .benchPress, sets: [
+            SetTarget(load: 45, reps: 10, isWarmup: true),
+            SetTarget(load: 60, reps: 5)
+        ])],
+        gym: full, split: .push, minutes: 30, pinned: [.benchPress]
+    )
+    let loaded = try #require(store.adaptRoutine(routine, mode: .exact))
+    try #require(store.applyRoutine(loaded))
+    let initial = store.log
+    let originalSets = store.preview(.benchPress)?.sets
+    let change = try #require(store.gymChange(to: home))
+    let suggested = change.preview(log: store.log)
+    #expect(suggested.plannedLifts.map(\.exercise) == [.floorPress])
+    let adjusted = change.preview(log: store.log, weights: [.floorPress: 20])
+    #expect(adjusted.lifts.first?.topLoad == 20)
+    #expect(store.log.gym == full)
+    #expect(store.exercises == [.benchPress])
+    #expect(store.held == [.benchPress])
+
+    store.setDuration(20)
+    #expect(!store.applyGymChange(change, adaptation: adjusted))
+    #expect(store.log.gym == full)
+    let updated = try #require(store.gymChange(to: home))
+    let accepted = updated.preview(log: store.log, weights: [.floorPress: 20])
+    try #require(store.applyGymChange(updated, adaptation: accepted))
+    #expect(store.log.gym == home)
+    #expect(store.held == [.floorPress])
+    #expect(store.preview(.floorPress)?.sets == accepted.plannedLifts.first?.sets)
+    #expect(store.loads[.floorPress] == 20)
+    #expect(store.activeRoutineName == routine.name)
+    #expect(store.minutes == 20)
+
+    store.setDuration(45)
+    let back = try #require(store.gymChange(to: full))
+    let restored = back.preview(log: store.log)
+    #expect(restored.plannedLifts.map(\.exercise) == [.benchPress])
+    try #require(store.applyGymChange(back, adaptation: restored))
+    #expect(store.preview(.benchPress)?.sets == originalSets)
+    #expect(store.minutes == 45)
+    #expect(store.held == [.benchPress])
+    #expect(store.log.minutes == initial.minutes)
+    #expect(store.log.defaultSplit == initial.defaultSplit)
+    #expect(store.log.history == initial.history)
+    #expect(store.log.savedRoutines == initial.savedRoutines)
+
+    store.useWeights([.benchPress: 80])
+    let revised = try #require(store.gymChange(to: home))
+    #expect(revised.draft.lifts.first?.topLoad == 80)
+}
+
+@MainActor @Test func editingTimeOnAPinnedPlanKeepsExercisesAndDurationLocal() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = WorkoutStore(file: LocalLog(url: dir.appending(path: "training.json")))
+    try #require(store.choose(Gym.starters[0]))
+    store.setDuration(60)
+    let lineup = store.exercises
+    let first = try #require(lineup.first)
+    store.toggleHold(first)
+    let timing = store.timing(for: 20)
+    #expect(timing.estimatedMinutes > 20)
+    store.setDuration(20)
+    #expect(store.held == [first])
+    #expect(store.exercises == lineup)
+    #expect(store.minutes == 20)
+    #expect(store.log.minutes == 60)
+    #expect(store.timing?.estimatedMinutes == timing.estimatedMinutes)
+    store.resumeRotation()
+    #expect(store.minutes == 60)
 }

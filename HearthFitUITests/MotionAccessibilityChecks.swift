@@ -132,11 +132,16 @@ final class MotionAccessibilityChecks: XCTestCase {
         photo("ExerciseStudioTop")
 
         let picker = app.descendants(matching: .any)["loadingSchemePicker"].firstMatch
+        // Keep both ends of the weight card on screen. A fling can put the
+        // source text behind the navigation bar when XCTest samples contrast.
         for _ in 0..<4 {
             if picker.exists && picker.isHittable { break }
-            app.swipeUp()
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.83))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.49))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
-        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertTrue(picker.isHittable)
+        XCTAssertTrue(app.staticTexts["source.benchPress"].isHittable)
 
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             guard issue.auditType == .contrast else { return false }
@@ -266,6 +271,7 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.buttons["dismissWorkoutSummary"].tap()
 
         // Log a second distinct workout (Light day) so Journal has two entries for filtered-fold continuity.
+        app.revealPlanAction("sessionMode")
         XCTAssertTrue(app.buttons["sessionMode"].waitForExistence(timeout: 6))
         app.buttons["sessionMode"].tap()
         XCTAssertTrue(app.buttons["Light day"].waitForExistence(timeout: 5))

@@ -24,6 +24,7 @@ final class WorkoutUITests: XCTestCase {
     }
 
     private func method(_ id: String, in app: XCUIApplication) {
+        app.revealPlanAction("trainingMethod")
         tap(app.buttons["trainingMethod"])
         tap(app.buttons["method.\(id)"])
     }
@@ -38,6 +39,84 @@ final class WorkoutUITests: XCTestCase {
             tap(app.buttons["doneEditingWeights"])
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         }
+    }
+
+    func testReviewAndReuseWorkoutWithLessTimeAndDifferentEquipment() {
+        let app = launch()
+        tap(app.buttons["setup.experience.Training regularly"])
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        let bench = app.buttons["exercise.benchPress"]
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'exercise.'"))
+        XCTAssertEqual(rows.count, 5)
+        XCTAssertLessThan(rows.element(boundBy: 4).frame.maxY, app.buttons["start"].frame.minY)
+        capture("Today")
+        tap(bench)
+        XCTAssertTrue(app.buttons["swapExercise"].waitForExistence(timeout: 4))
+        capture("Bench demo")
+        tap(app.buttons["Close"])
+        tap(app.buttons["start"])
+        for _ in 0..<4 { tap(app.buttons["logSet"]) }
+        XCTAssertTrue(app.buttons["skipRest"].exists)
+        capture("Rest console")
+        tap(app.buttons["end"])
+        tap(app.buttons["Save logged sets"])
+        let sets = app.buttons["recapSets"]
+        XCTAssertTrue(sets.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Workout saved"].exists)
+        let strength = app.descendants(matching: .any)["recapStrength"].firstMatch
+        XCTAssertTrue(strength.label.contains("baseline"))
+        XCTAssertFalse(strength.label.contains("pts"))
+        capture("Workout saved")
+        XCTAssertEqual(sets.label, "View all 4 sets")
+        tap(sets)
+        XCTAssertTrue(app.descendants(matching: .any)["loggedSet.3"].firstMatch.waitForExistence(timeout: 4))
+        tap(sets)
+        let save = app.buttons["saveSummaryRoutine"]
+        if !save.isHittable { app.swipeUp() }
+        tap(save)
+        tap(app.buttons["routineSaveConfirm"])
+        tap(app.buttons["dismissWorkoutSummary"])
+
+        tap(app.buttons["openRoutines"])
+        tap(app.buttons["routineRow.Push routine"])
+        tap(app.buttons["applyRoutine"])
+        let provenance = app.staticTexts["routineProvenance"]
+        XCTAssertTrue(provenance.waitForExistence(timeout: 6))
+        tap(app.buttons["duration"])
+        tap(app.segmentedControls["draftDuration"].buttons["20 min"])
+        capture("Time available")
+        tap(app.buttons["applyDuration"])
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        XCTAssertTrue(provenance.exists)
+        XCTAssertTrue(app.buttons["duration"].label.contains("20"))
+
+        tap(app.buttons["gym"])
+        tap(app.buttons["Home gym"])
+        XCTAssertTrue(app.buttons["applyGymChange"].waitForExistence(timeout: 5))
+        capture("Review gym change")
+        tap(app.buttons["keepGym"])
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        tap(app.buttons["gym"])
+        tap(app.buttons["Home gym"])
+        let stepper = app.steppers["gymWeight.floorPress"]
+        XCTAssertTrue(stepper.waitForExistence(timeout: 5))
+        tap(stepper.buttons["gymWeight.floorPress-Increment"])
+        tap(app.buttons["applyGymChange"])
+        let floorPress = app.buttons["exercise.floorPress"]
+        XCTAssertTrue(floorPress.waitForExistence(timeout: 5))
+        XCTAssertTrue(floorPress.label.contains("20 lb each"), floorPress.label)
+        XCTAssertTrue(provenance.exists)
+        capture("Adapted routine")
+        tap(app.buttons["gym"])
+        tap(app.buttons["Full gym"])
+        tap(app.buttons["applyGymChange"])
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        tap(app.buttons["returnToPlan"])
+        tap(app.buttons["Use scheduled Pull"])
+        XCTAssertTrue(app.buttons["split.Pull"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["split.Pull"].isSelected)
+        XCTAssertTrue(app.buttons["duration"].label.contains("30"))
     }
 
     func testLogAndResume() {
@@ -138,6 +217,9 @@ final class WorkoutUITests: XCTestCase {
         XCTAssertEqual(before.first, after.first)
         XCTAssertNotEqual(before, after)
         capture("Held")
+        tap(app.buttons["undoLineupChange"])
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), before)
+        XCTAssertTrue(pin.label.hasPrefix("Release"))
         tap(pin)
         XCTAssertTrue(pin.label.hasPrefix("Hold"))
     }
@@ -264,6 +346,7 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["finish"])
         app.terminate()
         app.launch()
+        app.revealPlanAction("trainingMethod")
         XCTAssertTrue(app.buttons["trainingMethod"].waitForExistence(timeout: 8))
         XCTAssertEqual(app.buttons["trainingMethod"].value as? String, "Full body")
         XCTAssertFalse(app.buttons["exercise.pushUp"].exists)

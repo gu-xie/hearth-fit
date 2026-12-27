@@ -52,6 +52,7 @@ final class Build11CustomizationUITests: XCTestCase {
         let app = launch()
         app.finishSetup("Full gym", days: 3)
 
+        app.revealPlanAction("addDraftExercise")
         tap(app.buttons["addDraftExercise"])
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5))
@@ -96,6 +97,7 @@ final class Build11CustomizationUITests: XCTestCase {
         let app = launch()
         app.finishSetup("Full gym", days: 3)
 
+        app.revealPlanAction("editEquipment")
         tap(app.buttons["editEquipment"])
         let barbellInv = app.buttons["inventory.barbell"]
         scrollTo(barbellInv, in: app)
@@ -178,7 +180,9 @@ final class Build11CustomizationUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["sessionRecap"].waitForExistence(timeout: 6)
                       || app.staticTexts["sessionRecap"].exists
                       || app.descendants(matching: .any)["sessionRecap"].firstMatch.waitForExistence(timeout: 6))
+        tap(app.buttons["shareSummary"])
         XCTAssertTrue(app.buttons["copyForBevel"].waitForExistence(timeout: 5))
+        tap(app.buttons["Done"])
 
         // Feature 8: Classify & rate auto-selects Legs and saves cleanly.
         let reviewOpen = app.buttons["review.open"]

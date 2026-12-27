@@ -90,7 +90,7 @@ private func makeSession(
     #expect(recap.volumeDeltaPercent == nil)
     #expect(recap.strengthScoreBefore == 0)
     #expect(recap.strengthScoreAfter > 0)
-    #expect(recap.strengthScoreDelta == recap.strengthScoreAfter)
+    #expect(recap.strengthScoreDelta == nil)
     #expect(recap.stimulatedMuscles.contains("Chest"))
     #expect(recap.stimulatedMuscles.contains("Back"))
     #expect(recap.stimulatedMuscles.contains("Core"))
@@ -139,7 +139,7 @@ private func makeSession(
     let growth = try #require(recap.liftGrowth.first { $0.exercise == .benchPress })
     #expect(growth.improved)
     #expect(growth.deltaLabel.hasPrefix("+"))
-    #expect(recap.strengthScoreDelta > 0)
+    #expect(try #require(recap.strengthScoreDelta) > 0)
     #expect(recap.headlineReward.contains("1 Personal Record"))
 }
 

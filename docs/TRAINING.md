@@ -32,7 +32,7 @@ With Health import and **Use for recovery** enabled, the latest workout you labe
 
 ## Match the gym
 
-Choose **Equipment** on Today or **Customize equipment** during setup. Save a separate profile per location. Previously saved profiles keep their original equipment. The Full gym preset for a new installation selects all 16 items. Bodyweight movements are always eligible unless excluded. A barbell bench press requires a bench, barbell and rack. A bar alone is sufficient for deadlifts and barbell rows. Choosing **Just one** dumbbell removes exercises requiring a pair.
+Choose **Edit plan → Equipment** on Today or **Customize equipment** during setup. Save a separate profile per location. Previously saved profiles keep their original equipment. The Full gym preset for a new installation selects all 16 items. Bodyweight movements are always eligible unless excluded. A barbell bench press requires a bench, barbell and rack. A bar alone is sufficient for deadlifts and barbell rows. Choosing **Just one** dumbbell removes exercises requiring a pair.
 
 Select **Dip bar** for **Chest dip** and **Triceps dip**. They appear on Push, Upper body and Full body days, with two camera angles apiece. Tap the lift to add weight if needed. Enter only the extra load, in 2.5 lb or 1.25 kg steps. Each variation has separate progression history. A new plan defaults to bodyweight until you confirm any addition.
 
@@ -51,7 +51,7 @@ Availability applies to the initial lineup, mixed and pinned lifts, swaps, repla
 
 The planner first reserves room for the entire ramp. A standard lift has three working sets. A 20-minute Full body day favors shorter lifts to cover all three groups. A Light day has fewer lifts and fewer sets. A short list of eligible movements can leave time unused. The planner keeps exclusions, equipment limits and unique exercises ahead of the count.
 
-Tap the colored strip on Today for the breakdown. The estimate allows three seconds per rep for regular lifts (two seconds per rep for bodyweight core finishers) and one minute for setup at each station, including the first. The timer allows a minute after each warm-up, 45 seconds between core sets and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
+Tap the lift count on Today for the breakdown. The estimate allows three seconds per rep for regular lifts (two seconds per rep for bodyweight core finishers) and one minute for setup at each station, including the first. The timer allows a minute after each warm-up, 45 seconds between core sets and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
 
 Each generated plan (including 20-minute Light days and 20-minute single-group barbell days) finishes with one rotated high-rep bodyweight core exercise (**Plank up-down**, **Bird dog** or **Prone swimmer**) unless core movements are excluded or a 20-minute barbell Upper body day needs both Push and Pull slots. Core finishers prescribe no added weight by default: `2 × 12` on Light days, `3 × 20` in Balanced mode, `3 × 15` in Strength mode and `15–25` double-progression reps in Hypertrophy mode.
 
@@ -59,13 +59,13 @@ A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 1
 
 ## Rate, exclude or replace
 
-Tap **Rate** on Today. Thumbs up favors a lift and thumbs down makes it less frequent. Tap the selected reaction again to clear it. The current list stays still so you can finish rating. The next mix or new plan uses those ratings. When there are only enough eligible exercises to fill the plan, a thumbs-down lift may still appear.
+Tap **Edit plan → Rate** on Today. Thumbs up favors a lift and thumbs down makes it less frequent. Tap the selected reaction again to clear it. The current list stays still so you can finish rating. The next mix or new plan uses those ratings. When there are only enough eligible exercises to fill the plan, a thumbs-down lift may still appear.
 
-Tap an exercise name to choose **Exclude**, add a private note or replace it once. Exclusion removes it from generated plans, replacements and journal replays. To bring it back, filter for **Excluded** in Training settings → Exercise preferences and tap **Restore**. Notes are for your reference. They do not filter related movements.
+Tap an exercise name to choose **Exclude**, add a private note or tap **Swap** to replace the lift for today only. After mixing or swapping, tap **Undo** to restore the previous lineup before making another edit. Exclusion removes it from generated plans, replacements and journal replays. To bring it back, filter for **Excluded** in Training settings → Exercise preferences and tap **Restore**. Notes are for your reference. They do not filter related movements.
 
 ## Check the top weights
 
-**Start with shown weights** defaults on during new setup. When all required weights are available, **Start workout** accepts the displayed plan. Tap **Weights** first to edit it. Turn the setting off for a separate **Review weights** step on generated weighted plans. Existing logs without this choice still use the review step.
+**Start with shown weights** defaults on during new setup. When all required weights are available, **Start workout** accepts the displayed plan. Tap **Edit plan → Weights** first to edit it. Turn the setting off for a separate **Review weights** step on generated weighted plans. Existing logs without this choice still use the review step.
 
 If a required weight is missing, choose a load or swap the movement before starting. Weight review offers an equipment-free or band exercise when available. Select dips or pull-ups manually from the full swap list. **Apply** returns to Today. Barbell loads include the bar. Paired dumbbells show the weight per hand. A single dumbbell shows the weight of that implement. Bodyweight starts without an added load unless you choose one or reuse a recorded load.
 
@@ -90,7 +90,7 @@ A reviewed weight takes priority for this draft. A replay keeps compatible worki
 
 On **Today → Routines**, pick a scheduled day under **Your plan** or choose **Fresh muscles** or **Light day**. The next scheduled day appears first. Choosing a new day replaces today’s generated plan. The app asks first if you customized it.
 
-Use **Save routine** on Today or on a completed local session with at least one work set in Journal. Name it, pin priority lifts and select a reload mode.
+Use **Save routine** on Today or open a saved workout with at least one work set in the recap or Journal. Name it, pin priority lifts and select a reload mode.
 
 - **Adapt to gym** keeps eligible original lifts (pinned lifts first) and substitutes unavailable or excluded movements with the closest equipment-aware alternatives.
 - **Update weights** keeps eligible original lifts and preserves varied rep targets (such as 12, 10, 8), refreshing working weights from your suggestions or history and rebuilding barbell ramps when a heavy top load changes.
@@ -99,6 +99,10 @@ Use **Save routine** on Today or on a completed local session with at least one 
 Open a saved routine to see substitutions, weight changes and missing equipment. Adjust the swaps and tap **Preview routine** to watch the proposed lineup. If every required weight is confirmed, **Start workout** is available on the adaptation screen and in the guide. **Load** sends it to Today for editing. When a weight still needs review, choose **Load into Today → Review weights**.
 
 Canceling leaves Today unchanged. Applying the routine creates a one-off plan and keeps your saved original and rotation intact.
+
+On a saved routine, Journal replay or edited workout, tap the minutes on Today to try another time limit. Check the estimate before applying it. This keeps your exercises and changes the time for this workout only. If you run over, you can edit the workout or allow more time.
+
+Changing gyms on one of these workouts opens a preview. Check suggested swaps, adjust available weights or choose a different lift. Accept to switch gyms or keep your current gym to cancel. Returning to the previous gym can restore the original lifts if you have kept the proposed lineup and weights.
 
 ## Training goals, loading schemes and supersets
 
@@ -120,7 +124,9 @@ Newly logged sets carry stable UUIDs (`LoggedSet.id`) validated for uniqueness a
 
 ## Post-session progress and reward recap
 
-Finishing a workout (or viewing a completed local workout in Journal) displays a recap derived strictly from that session and earlier local history (chronological isolation prevents future sessions from altering past recaps). It reports workout number, consecutive weekly streak, working sets, total reps, total lifted volume (counting paired dumbbells for both hands) vs the previous matching split, Strength score delta, up to five prioritized milestones (e1RM PRs, heaviest-load PRs, bodyweight/core rep PRs, newly unlocked weight increases, weekly set targets hit, streaks and initial baselines), per-lift growth vs the prior session, weekly target bars and a grounded summary of logged sets and the app’s roughly 48-hour recovery estimate.
+The recap separates warm-ups from work sets. Expand the set list to see every logged weight and rep count in order. Work volume includes both hands for paired dumbbells. Only work sets contribute to the weekly targets. Tap a target for an explanation.
+
+The first strength score establishes your baseline. Later recaps show the change from the previous score. Expand the workout milestone for records, progress by lift, volume compared with the previous matching split and a recovery estimate. Journal uses the history available at the time of the selected workout, so later sessions cannot change those comparisons.
 
 ## Motion and privacy
 

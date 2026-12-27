@@ -255,6 +255,7 @@ final class RoutineUITests: XCTestCase {
         tap(app.buttons["Just one"])
         tap(app.buttons["applyInventory"])
         tap(app.buttons["saveGym"])
+        tap(app.buttons["applyGymChange"])
 
         // Capture exact Today lineup on Home DB before opening RoutinesView.
         XCTAssertTrue(app.buttons["openRoutines"].waitForExistence(timeout: 6))

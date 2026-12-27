@@ -78,6 +78,16 @@ struct SavedRoutine: Codable, Equatable, Identifiable {
     var lifts: [SavedRoutineLift]
     var updatedAt: Date = .now
 
+    /// Draft snapshots receive new IDs and timestamps on every export.
+    func hasSameLineup(as other: SavedRoutine) -> Bool {
+        name == other.name && split == other.split && unit == other.unit &&
+        lifts.elementsEqual(other.lifts) { lhs, rhs in
+            var row = lhs
+            row.id = rhs.id
+            return row == rhs
+        }
+    }
+
     var hasValidSupersets: Bool {
         var seen: Set<UUID> = []
         var i = 0
@@ -330,6 +340,22 @@ struct RoutineAdaptation: Equatable {
     }
 }
 
+struct GymChange: Identifiable {
+    let source: Gym
+    let target: Gym
+    let original: SavedRoutine
+    let draft: SavedRoutine
+    let recovery: [Muscle: Int]
+    var id: UUID { draft.id }
+
+    func preview(log: TrainingLog, replacements: [UUID: Exercise] = [:], weights: [Exercise: Double] = [:]) -> RoutineAdaptation {
+        RoutineAdapter.adapt(
+            draft, to: target, log: log, mode: .adapt, overrides: replacements,
+            recovery: recovery, preservingLoads: true, weights: weights
+        )
+    }
+}
+
 enum RoutineAdapter {
     static func adapt(
         _ routine: SavedRoutine,
@@ -337,7 +363,9 @@ enum RoutineAdapter {
         log: TrainingLog,
         mode: RoutineReloadMode,
         overrides: [UUID: Exercise] = [:],
-        recovery: [Muscle: Int] = [:]
+        recovery: [Muscle: Int] = [:],
+        preservingLoads: Bool = false,
+        weights: [Exercise: Double] = [:]
     ) -> RoutineAdaptation {
         let count = routine.lifts.count
         var resolved: [AdaptedLift?] = Array(repeating: nil, count: count)
@@ -381,7 +409,7 @@ enum RoutineAdapter {
                     routine: routine,
                     gym: gym,
                     log: log,
-                    mode: mode
+                    mode: preservingLoads ? .exact : mode
                 )
             } else {
                 pendingSubstitution.append(index)
@@ -457,6 +485,20 @@ enum RoutineAdapter {
                 change: lift.change,
                 alternatives: candidates,
                 needsWeightReview: lift.needsWeightReview
+            )
+        }
+
+        for index in finalized.indices {
+            let lift = finalized[index]
+            guard let exercise = lift.exercise, let top = weights[exercise],
+                  gym.range(for: exercise)?.contains(top) == true else { continue }
+            let sets = PlannedLift.retarget(
+                lift.sets, for: exercise, to: top, in: gym,
+                scheme: lift.original.weightUnconfirmed == true ? log.loadingScheme(for: exercise) : nil
+            )
+            finalized[index] = AdaptedLift(
+                original: lift.original, exercise: exercise, sets: sets, topLoad: top,
+                change: lift.change, alternatives: lift.alternatives, needsWeightReview: false
             )
         }
 
@@ -933,7 +975,7 @@ enum RoutineAdapter {
         }
         let missing = exercise.gear.subtracting(gym.equipment)
         if missing.isEmpty && gym.singleDumbbell == true && exercise.perHand {
-            return "Needs a pair of dumbbells — \(gym.name) has one dumbbell."
+            return "\(exercise.title) needs a pair of dumbbells. \(gym.name) has one dumbbell."
         }
         let labels = missing.map { $0.label.lowercased() }.sorted()
         let formatted: String
@@ -943,7 +985,7 @@ enum RoutineAdapter {
         case 2: formatted = "\(labels[0]) and \(labels[1])"
         default: formatted = labels.dropLast().joined(separator: ", ") + " and " + labels[labels.count - 1]
         }
-        return "Needs \(formatted) — not in \(gym.name)."
+        return "\(gym.name) lacks the \(formatted) needed for \(exercise.title.lowercased())."
     }
 
     private static func bestReplacement(

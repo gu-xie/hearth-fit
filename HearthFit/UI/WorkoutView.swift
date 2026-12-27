@@ -6,7 +6,8 @@ struct WorkoutView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheet: WorkoutSheet?
     @State private var draftSheetOpen = false
-    @State private var expanded: Exercise?
+    @State private var editingPlan = false
+    @State private var confirmingReturn = false
     @State private var rating = false
     @State private var preview: MovementRoutine?
     @State private var spotlight: Exercise?
@@ -36,37 +37,11 @@ struct WorkoutView: View {
         } leading: { wide in
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) {
-                            MethodButton { sheet = .method }.fixedSize()
-                            Spacer(minLength: 2)
-                            modeMenu.fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 0) {
-                            MethodButton { sheet = .method }
-                            modeMenu
-                        }
+                    if method.days.count == 1 && !oneOff {
+                        methodControls
                     }
                     if oneOff {
-                        HStack(spacing: 10) {
-                            if let routineName = store.activeRoutineName {
-                                Text("Routine · \(routineName)")
-                                    .font(.subheadline.weight(.semibold))
-                                    .accessibilityIdentifier("routineProvenance")
-                            } else {
-                                Text(store.isReplay ? "\(store.split.rawValue) · From journal" : store.split.rawValue)
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            Spacer()
-                            Button("Back to \(store.nextDay.shortTitle)") {
-                                store.resumeRotation()
-                            }
-                            .font(.footnote.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("returnToPlan")
-                        }
-                        .padding(.horizontal, 12)
-                        .background(Brand.surface, in: Plate())
+                        oneOffHeader
                     } else if method.days.count > 1 {
                         DayTrack()
                         if let rotation = store.rotation(for: method) {
@@ -81,20 +56,24 @@ struct WorkoutView: View {
                         HStack(spacing: 10) {
                             gymMenu.fixedSize()
                             Spacer(minLength: 0)
-                            equipmentButton.fixedSize()
+                            durationControl.fixedSize()
                             Spacer(minLength: 0)
-                            durationMenu.fixedSize()
+                            editButton.fixedSize()
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             gymMenu
                             ViewThatFits(in: .horizontal) {
-                                HStack { equipmentButton.fixedSize(); Spacer(); durationMenu.fixedSize() }
-                                VStack(alignment: .leading) { equipmentButton; durationMenu }
+                                HStack { durationControl.fixedSize(); Spacer(); editButton.fixedSize() }
+                                VStack(alignment: .leading) { durationControl; editButton }
                             }
                         }
                     }
-                    if let timing = store.timing {
-                        TimeSummary(timing: timing) { sheet = .timing }
+                    if editingPlan {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if method.days.count > 1 || oneOff { methodControls }
+                            planActions
+                        }
+                        .panel(padding: 8)
                     }
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: method)
@@ -125,30 +104,77 @@ struct WorkoutView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let label = store.lineupChangeLabel {
+                HStack {
+                    Text(label).font(.subheadline)
+                    Spacer(minLength: 8)
+                    Button("Undo") { store.undoLineupChange() }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("undoLineupChange")
+                }
+                .padding(.horizontal, 14)
+                .background(Brand.raised, in: Plate(cut: 8))
+                .padding(.horizontal, 18)
+                .frame(maxWidth: 720)
+                .background(Brand.canvas)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !store.exercises.isEmpty {
-                ActionBar {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(store.split.rawValue).font(.subheadline.weight(.semibold))
-                        if type < .accessibility3 {
-                            Text(subtotal).font(.caption).foregroundStyle(Brand.secondary)
-                                .accessibilityIdentifier("nextDay")
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 5))
+                    : AnyLayout(HStackLayout(spacing: 10))
+                layout {
+                    Button {
+                        if preview == nil, let routine = store.movementRoutine() {
+                            store.beginDraftSheet()
+                            preview = routine
                         }
+                    } label: {
+                        Label("Guide", systemImage: "play.circle")
+                            .font(.headline)
+                            .padding(.horizontal, 14)
+                            .frame(maxWidth: type.isAccessibilitySize ? .infinity : nil, minHeight: 52)
+                            .background(Brand.raised, in: Plate(cut: 10))
                     }
-                } action: {
+                    .accessibilityLabel("Preview routine")
+                    .accessibilityIdentifier("previewRoutine")
                     Button {
                         if store.needsWeights { sheet = .weights } else { store.start() }
                     } label: {
                         HStack(spacing: 10) {
                             Text(store.needsWeights ? "Review weights" : "Start workout")
-                            if !type.isAccessibilitySize { Image(systemName: "arrow.right").font(.footnote.bold()) }
+                            if type <= .xLarge { Image(systemName: "arrow.right").font(.body.bold()) }
                         }
-                    }.accessibilityIdentifier("start")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                    }
+                    .buttonStyle(MainActionStyle())
+                    .accessibilityIdentifier("start")
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .frame(maxWidth: 720)
+                .frame(maxWidth: .infinity)
+                .background(Brand.canvas)
             }
         }
         .sheet(item: $sheet) { selected in
             switch selected {
             case .settings: SettingsView()
+            case .changeGym(let change): RoutineAdaptSheet(change: change)
+            case .duration: DraftDurationSheet(minutes: store.minutes)
+            case .reason:
+                VStack(alignment: .leading, spacing: 16) {
+                    SectionHeading(store.isReplay ? "How this works" : "Why this plan?")
+                    Text(reason).fixedSize(horizontal: false, vertical: true)
+                    targetReadinessStrip
+                    Button("Done") { sheet = nil }.buttonStyle(MainActionStyle())
+                }
+                .padding(18)
+                .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
             case .equipment: GymEditorSheet(gym: gym)
             case .newGym: GymEditorSheet(gym: Gym(name: "", equipment: [], unit: gym.unit))
             case .method: MethodPickerView()
@@ -202,7 +228,8 @@ struct WorkoutView: View {
         }
         .onChange(of: isDraftSheet) { _, open in updateDraftSheet(open) }
         .onChange(of: store.exercises) { _, next in
-            expanded = nil
+            editingPlan = false
+            rating = false
             if let current = spotlight, !next.contains(current) {
                 spotlight = next.first
             } else if spotlight == nil {
@@ -225,7 +252,7 @@ struct WorkoutView: View {
 
     private var isDraftSheet: Bool {
         switch sheet {
-        case .weights, .exercise, .routines, .saveRoutine, .addExercise: true
+        case .weights, .exercise, .routines, .saveRoutine, .addExercise, .duration, .changeGym, .newGym, .equipment: true
         default: false
         }
     }
@@ -269,13 +296,73 @@ struct WorkoutView: View {
         }
     }
 
-    private var subtotal: String {
-        if oneOff { return "Then \(upcoming.shortTitle)" }
-        if method.days.count > 1 { return "Next · \(upcoming.shortTitle)" }
-        if let n = store.timing?.warmups, n > 0 {
-            return "\(n) warm-up\(n == 1 ? "" : "s") included"
+    private var oneOffHeader: some View {
+        let day = store.nextDay.shortTitle
+        return VStack(alignment: .leading, spacing: 0) {
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                if store.activeRoutineName != nil {
+                    IndexLabel("Saved routine")
+                } else {
+                    Text(store.isReplay ? "\(store.split.rawValue) · From journal" : store.split.rawValue)
+                        .font(.headline)
+                }
+                if !type.isAccessibilitySize { Spacer(minLength: 4) }
+                Button("Back to \(day)") {
+                    if store.hasCustomizedDraft {
+                        confirmingReturn = true
+                    } else {
+                        store.resumeRotation()
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Brand.accent)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("returnToPlan")
+                .confirmationDialog("Return to \(day)?", isPresented: $confirmingReturn, titleVisibility: .visible) {
+                    Button("Use scheduled \(day)") { store.resumeRotation() }
+                    Button("Keep current workout", role: .cancel) {}
+                } message: {
+                    Text("This replaces today’s draft. Your saved routines and history stay unchanged.")
+                }
+            }
+            if let name = store.activeRoutineName {
+                Text(name).font(.title.bold()).tracking(-0.6)
+                    .accessibilityIdentifier("routineProvenance")
+            }
         }
-        return "\(store.exercises.count) lifts · \(store.minutes) min"
+    }
+
+    private var subtotal: String {
+        if !store.held.isEmpty { return "\(store.held.count) pinned" }
+        if method.days.count > 1 { return "Next · \(upcoming.shortTitle)" }
+        return "Full body"
+    }
+
+    private func routineTiming(_ timing: WorkoutTiming) -> some View {
+        let fits = timing.estimatedMinutes <= store.minutes
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Estimated time").foregroundStyle(Brand.secondary)
+                Spacer()
+                Text("\(timing.estimatedMinutes) min").fontWeight(.semibold)
+            }
+            .font(.subheadline).padding(.vertical, 6)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: fits ? "checkmark.circle.fill" : "clock.badge.exclamationmark")
+                    .foregroundStyle(fits ? Brand.success : Brand.caution)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(fits ? "Fits your \(store.minutes) minutes" : "\(timing.estimatedMinutes - store.minutes) min over budget")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(store.nextDay.shortTitle) stays next in your rotation.")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).background(Brand.raised, in: Plate(cut: 9))
+        }
     }
 
     private var modeMenu: some View {
@@ -296,19 +383,57 @@ struct WorkoutView: View {
         .accessibilityLabel("Today's mode")
     }
 
-    private var durationMenu: some View {
-        Menu {
-            ForEach([20, 30, 45, 60], id: \.self) { minutes in
-                Button("\(minutes) min") { store.setDuration(minutes) }
+    private var methodControls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                MethodButton { sheet = .method }.fixedSize()
+                Spacer(minLength: 2)
+                modeMenu.fixedSize()
             }
-        } label: { control("\(store.minutes) min", symbol: "clock") }
-        .accessibilityIdentifier("duration")
+            VStack(alignment: .leading, spacing: 0) {
+                MethodButton { sheet = .method }
+                modeMenu
+            }
+        }
+    }
+
+    private var editButton: some View {
+        Button {
+            if rating { rating = false }
+            editingPlan.toggle()
+        } label: {
+            Label(editingPlan ? "Done" : "Edit plan", systemImage: editingPlan ? "checkmark" : "slider.horizontal.3")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("editPlan")
+    }
+
+    @ViewBuilder private var durationControl: some View {
+        if store.hasCustomizedDraft {
+            Button { sheet = .duration } label: { control("\(store.minutes) min", symbol: "clock") }
+                .accessibilityIdentifier("duration")
+        } else {
+            Menu {
+                ForEach([20, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) min") { store.setDuration(minutes) }
+                }
+            } label: { control("\(store.minutes) min", symbol: "clock") }
+            .accessibilityIdentifier("duration")
+        }
     }
 
     private var gymMenu: some View {
         Menu {
             ForEach(store.log.gyms) { gym in
-                Button(gym.name) { store.choose(gym) }
+                Button(gym.name) {
+                    if let change = store.gymChange(to: gym) {
+                        sheet = .changeGym(change)
+                    } else {
+                        store.choose(gym)
+                    }
+                }
             }
             Divider()
             Button("Edit equipment", systemImage: "slider.horizontal.3") { sheet = .equipment }
@@ -336,61 +461,42 @@ struct WorkoutView: View {
         .frame(minHeight: 44).contentShape(Rectangle())
     }
 
-    private var guideControls: some View {
-        let layout = type.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: 16))
-        return layout {
-            if rating {
-                SectionHeading("Today’s lifts")
-            } else {
-                Button {
-                    if preview == nil, let routine = store.movementRoutine() {
-                        store.beginDraftSheet()
-                        preview = routine
-                    }
-                } label: {
-                    Label("Guide", systemImage: "play.circle.fill")
+    private var planActions: some View {
+        WrapLayout(spacing: 16, lineSpacing: 1) {
+            equipmentButton
+            if !store.needsWeights, store.exercises.contains(where: { gym.range(for: $0) != nil }) {
+                Button { sheet = .weights } label: {
+                    Text("Weights").frame(minHeight: 44)
+                }
+                .accessibilityLabel("Edit weights")
+                .accessibilityIdentifier("editDraftWeights")
+            }
+            if !store.exercises.isEmpty {
+                Button { rating.toggle() } label: {
+                    Label(rating ? "Done rating" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
                         .frame(minHeight: 44)
                 }
-                .accessibilityLabel("Preview routine")
-                .accessibilityIdentifier("previewRoutine")
-                if !store.needsWeights, store.exercises.contains(where: { gym.range(for: $0) != nil }) {
-                    Button { sheet = .weights } label: {
-                        Text("Weights").frame(minHeight: 44)
-                    }
-                    .accessibilityLabel("Edit weights")
-                    .accessibilityIdentifier("editDraftWeights")
-                }
-            }
-        }
-    }
-
-    private var lineupActions: some View {
-        let layout = type > .accessibility1
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(spacing: 14))
-        return layout {
-            Button { rating.toggle() } label: {
-                Label(rating ? "Done" : "Rate", systemImage: rating ? "checkmark" : "hand.thumbsup")
-                    .frame(minHeight: 44)
-            }
-            .accessibilityIdentifier("rateLifts")
-            if !rating {
+                .accessibilityIdentifier("rateLifts")
                 Button { sheet = .addExercise } label: {
-                    Label("Add", systemImage: "plus")
-                        .frame(minHeight: 44)
+                    Label("Add", systemImage: "plus").frame(minHeight: 44)
                 }
                 .accessibilityIdentifier("addDraftExercise")
                 .disabled(store.eligibleDraftAdditions.isEmpty)
-                Button { store.shuffle() } label: {
-                    Label(store.held.isEmpty ? "Mix" : "Mix rest", systemImage: "shuffle")
-                        .frame(minWidth: 52, minHeight: 44)
-                }
-                .accessibilityIdentifier("shuffle")
-                .disabled(store.held.count == store.exercises.count)
             }
         }
+        .font(.subheadline.weight(.semibold))
+    }
+
+    private var mixButton: some View {
+        Button { store.shuffle() } label: {
+            Label(store.held.isEmpty ? "Mix lifts" : "Mix unpinned", systemImage: "shuffle")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(Brand.raised, in: Plate(cut: 8))
+        }
+        .accessibilityIdentifier("shuffle")
+        .disabled(store.held.count == store.exercises.count)
     }
 
     private var targetReadinessStrip: some View {
@@ -542,38 +648,56 @@ struct WorkoutView: View {
 
     private func lineup(wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    guideControls.fixedSize()
-                    Spacer(minLength: 0)
-                    lineupActions.fixedSize()
+            let layout = type > .xLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                if let timing = store.timing {
+                    TimeSummary(timing: timing) { sheet = .timing }
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    guideControls
-                    lineupActions
+                if !rating {
+                    if type <= .xLarge { Spacer(minLength: 0) }
+                    mixButton
                 }
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Brand.accent)
+            .padding(.bottom, 9)
             if rating {
                 Text("More often or less often. Tap again to clear. Changes apply the next time you mix or plan.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 10)
             }
-            Rule()
-            ForEach(Array(store.exercises.enumerated()), id: \.element) { index, lift in
-                VStack(spacing: 0) {
-                    exerciseRow(lift, number: index + 1, wide: wide)
-                    Rule()
+            VStack(spacing: 0) {
+                ForEach(Array(store.exercises.enumerated()), id: \.element) { index, lift in
+                    if index > 0 { Rule() }
+                    exerciseRow(lift, wide: wide)
+                        .transition(reduceMotion ? .identity : .opacity)
                 }
-                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 7)))
             }
+            .padding(.leading, 12).padding(.trailing, 4)
+            .background(Brand.surface, in: Plate(cut: 11))
             if !rating {
-                Label(reason, systemImage: store.held.isEmpty ? "lightbulb" : "pin.fill")
-                    .font(.caption).foregroundStyle(Brand.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 13)
+                if store.isReplay, let timing = store.timing { routineTiming(timing) }
+                layout {
+                    if store.isReplay {
+                        Button { sheet = .duration } label: {
+                            Label("Change time", systemImage: "clock")
+                                .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+                        }
+                    } else {
+                        Text(subtotal).font(.footnote).foregroundStyle(Brand.secondary)
+                            .accessibilityIdentifier("nextDay")
+                    }
+                    if type <= .xLarge { Spacer(minLength: 0) }
+                    Button { sheet = .reason } label: {
+                        HStack(spacing: 4) {
+                            Text(store.isReplay ? "How this works" : "Why this plan?")
+                            Image(systemName: "info.circle")
+                        }
+                        .frame(minHeight: 44).font(.footnote.weight(.semibold))
+                    }
+                    .accessibilityIdentifier("whyPlan")
+                }
                 Button { sheet = .saveRoutine } label: {
                     Label("Save routine", systemImage: "bookmark.badge.plus")
                         .font(.footnote.weight(.semibold))
@@ -592,6 +716,9 @@ struct WorkoutView: View {
 
     private var reason: String {
         guard let first = store.exercises.first else { return "" }
+        if store.isReplay {
+            return "The time limit is yours to set. The estimate includes your sets, setup and rest. Changing the limit keeps today’s lineup and your regular rotation."
+        }
         if !store.held.isEmpty { return "Pinned lifts stay in place when you mix. Tap a pin to release it." }
         if store.split == .light { return "Two shorter sets per lift today. Your rotation stays in place." }
         if store.log.preferences[first] == .preferred { return "\(first.title) leads because you gave it a thumbs-up." }
@@ -605,12 +732,11 @@ struct WorkoutView: View {
         return "Pin a lift to keep it when you mix. Tap a lift to swap it."
     }
 
-    private func exerciseRow(_ exercise: Exercise, number: Int, wide: Bool) -> some View {
+    private func exerciseRow(_ exercise: Exercise, wide: Bool) -> some View {
         let plan = store.preview(exercise)
         let held = store.held.contains(exercise)
         let preference = store.log.preferences[exercise] ?? .neutral
         let tint = Brand.color(for: exercise.muscle.group)
-        let showsRamp = exercise.heavy && (expanded ?? store.exercises.first(where: { $0.heavy })) == exercise
         let isSpotlighted = wide && !rating && spotlightLift == exercise
         return HStack(spacing: 0) {
             if isSpotlighted {
@@ -628,18 +754,22 @@ struct WorkoutView: View {
                         spotlight = exercise
                         sheet = .exercise(exercise)
                     } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            IndexLabel(String(format: "%02d", number), tint: tint)
+                        HStack(spacing: 10) {
+                            if !type.isAccessibilitySize && !rating {
+                                MovementThumbnail(exercise: exercise)
+                                    .frame(width: 57.6, height: 48)
+                                    .clipShape(Plate(cut: 6))
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 5) {
-                                    Text(exercise.title).font(.subheadline.weight(.semibold)).tracking(-0.2)
+                                    Text(exercise.title).font(.callout.weight(.semibold)).tracking(-0.2)
                                     if !rating && preference != .neutral {
                                         Image(systemName: preference.symbol + ".fill")
                                             .font(.caption2).foregroundStyle(preference == .less ? Brand.caution : tint)
                                             .accessibilityLabel(preference.label)
                                     }
                                 }
-                                Text(subtitle(exercise, plan: plan))
+                                Text(rowTarget(exercise, plan: plan))
                                     .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
                                 if let note = progressNote(for: exercise) {
                                     Label(note, systemImage: "arrow.up.right")
@@ -649,7 +779,6 @@ struct WorkoutView: View {
                                 }
                             }.multilineTextAlignment(.leading)
                             Spacer(minLength: 0)
-                            if !rating { Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Brand.secondary) }
                         }
                         .frame(maxWidth: .infinity, minHeight: 46)
                         .contentShape(Rectangle())
@@ -663,7 +792,7 @@ struct WorkoutView: View {
                     } else {
                         Button { store.toggleHold(exercise) } label: {
                             Image(systemName: held ? "pin.fill" : "pin")
-                                .rotationEffect(.degrees(held ? 0 : 25))
+                                .rotationEffect(.degrees(held ? 0 : 15))
                                 .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
                                 .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
                                 .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -673,22 +802,22 @@ struct WorkoutView: View {
                         .sensoryFeedback(.selection, trigger: held)
                     }
                 }
-                if let plan, exercise.heavy && !rating {
-                    if showsRamp {
-                        SetDiagram(sets: plan.sets, unit: gym.unit, tint: tint)
-                            .padding(.vertical, 5)
-                    } else {
-                        Button { expanded = exercise } label: {
-                            Label("Show ramp", systemImage: "chart.bar.fill")
-                                .font(.footnote.weight(.medium)).frame(minHeight: 44)
-                        }.foregroundStyle(tint).padding(.leading, 26)
-                    }
-                }
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 10)
         }
         .padding(.horizontal, isSpotlighted ? 6 : 0)
         .background(isSpotlighted ? Brand.surface.opacity(0.65) : Color.clear, in: Plate(cut: 6))
+    }
+
+    private func rowTarget(_ exercise: Exercise, plan: PlannedLift?) -> String {
+        guard let plan, exercise.heavy, let first = plan.sets.first, first.isWarmup,
+              let top = plan.sets.filter({ !$0.isWarmup }).map(\.load).max(),
+              store.log.loadingScheme(for: exercise) == exercise.defaultScheme
+        else { return subtitle(exercise, plan: plan) }
+        if first.load == top {
+            return "\(top.loadLabel) \(gym.unit.rawValue) · \(plan.workingSets) work set\(plan.workingSets == 1 ? "" : "s")"
+        }
+        return "First \(first.description(for: exercise, unit: gym.unit)) · Up to \(top.loadLabel) \(gym.unit.rawValue)"
     }
 
     private func progressNote(for exercise: Exercise) -> String? {
@@ -771,9 +900,13 @@ struct WorkoutView: View {
 }
 
 private enum WorkoutSheet: Identifiable {
+    case reason, duration, changeGym(GymChange)
     case settings, method, timing, weights, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise)
     var id: String {
         switch self {
+        case .reason: "reason"
+        case .duration: "duration"
+        case .changeGym(let change): change.id.uuidString
         case .settings: "settings"
         case .equipment: "equipment"
         case .newGym: "newGym"

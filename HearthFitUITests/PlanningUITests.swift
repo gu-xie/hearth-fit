@@ -24,6 +24,7 @@ final class PlanningUITests: XCTestCase {
     }
 
     private func switchMethod(_ id: String, in app: XCUIApplication) {
+        app.revealPlanAction("trainingMethod")
         tap(app.buttons["trainingMethod"])
         tap(app.buttons["method.\(id)"])
     }
@@ -36,6 +37,7 @@ final class PlanningUITests: XCTestCase {
     func testPickMethodSwitchDaysAndInspectTiming() {
         let app = launch()
         app.finishSetup("Full gym", days: 3)
+        app.revealPlanAction("trainingMethod")
         tap(app.buttons["trainingMethod"])
         XCTAssertTrue(app.buttons["method.fullBody"].waitForExistence(timeout: 5))
         capture("Methods")
@@ -79,6 +81,7 @@ final class PlanningUITests: XCTestCase {
     func testRateWithoutMovingRowsAndClearFromSettings() {
         let app = launch()
         app.finishSetup("Full gym")
+        app.revealPlanAction("rateLifts")
         tap(app.buttons["rateLifts"])
         let original = rows(app)
         let up = app.buttons["rate.benchPress.Preferred"]
@@ -90,6 +93,7 @@ final class PlanningUITests: XCTestCase {
         capture("Reactions")
         tap(down)
         XCTAssertFalse(down.isSelected)
+        app.revealPlanAction("rateLifts")
         tap(app.buttons["rateLifts"])
         tap(app.buttons["exercise.benchPress"])
         XCTAssertTrue(app.buttons["preference.Preferred"].waitForExistence(timeout: 5))
@@ -106,6 +110,7 @@ final class PlanningUITests: XCTestCase {
         tap(up)
         XCTAssertFalse(up.isSelected)
         tap(app.buttons["Done"])
+        app.revealPlanAction("rateLifts")
         tap(app.buttons["rateLifts"])
         XCTAssertFalse(up.isSelected)
     }

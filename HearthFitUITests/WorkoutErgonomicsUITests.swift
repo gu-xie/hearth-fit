@@ -31,9 +31,7 @@ final class WorkoutErgonomicsUITests: XCTestCase {
         let app = launch(gym: "Full gym")
         tap(app.buttons["exercise.benchPress"])
         XCTAssertTrue(app.buttons["previewExercise"].waitForExistence(timeout: 5))
-        if !app.buttons["replace.floorPress"].exists || !app.buttons["replace.floorPress"].isHittable {
-            app.swipeUp(velocity: .slow)
-        }
+        tap(app.buttons["swapExercise"])
         tap(app.buttons["replace.floorPress"])
         XCTAssertTrue(app.buttons["exercise.floorPress"].waitForExistence(timeout: 5))
 

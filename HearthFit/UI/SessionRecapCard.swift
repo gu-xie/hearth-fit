@@ -2,154 +2,140 @@ import SwiftUI
 
 struct SessionRecapCard: View {
     @Environment(\.dynamicTypeSize) private var type
+    let session: TrainingSession
     let recap: SessionRecap
+    @State private var showsSets = false
+    @State private var showsGoals = false
 
-    private var hasPR: Bool {
-        recap.milestones.contains { $0.kind == .e1rmPR || $0.kind == .loadPR || $0.kind == .repPR }
-    }
+    private var visibleMilestones: [SessionMilestone] { Array(recap.milestones.prefix(5)) }
+    private var visibleGrowth: [SessionLiftGrowth] { Array(recap.liftGrowth.prefix(4)) }
 
-    private var hasHighlight: Bool {
-        hasPR || recap.milestones.contains { $0.kind == .unlockedProgress || $0.kind == .weeklyGoalHit }
-    }
-
-    private var visibleMilestones: [SessionMilestone] {
-        Array(recap.milestones.prefix(5))
-    }
-
-    private var visibleGrowth: [SessionLiftGrowth] {
-        Array(recap.liftGrowth.prefix(4))
+    private var lifts: [Exercise] {
+        let performed = Set(session.completed.map(\.exercise))
+        return session.plan.lifts.map(\.exercise).filter(performed.contains)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            keyMetrics
-            if !visibleMilestones.isEmpty {
-                Rule()
-                milestonesSection
+        VStack(alignment: .leading, spacing: 10) {
+            loggedWork
+            if recap.strengthScoreAfter > 0 { strength }
+            if !recap.groupProgress.isEmpty { weeklyTargetsSection }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let change = recap.volumeDeltaPercent, change.isFinite {
+                        Text("Work volume \(change > 0 ? "+" : "")\(change.formatted(.number.precision(.fractionLength(0))))% vs last \(session.plan.split.shortTitle) workout.")
+                            .font(.footnote)
+                    }
+                    if !visibleMilestones.isEmpty { milestonesSection }
+                    if !visibleGrowth.isEmpty { growthSection }
+                    scienceNote
+                }
+                .padding(.vertical, 10)
+            } label: {
+                Text(recap.headlineReward)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .frame(minHeight: 44)
             }
-            if !visibleGrowth.isEmpty {
-                Rule()
-                growthSection
-            }
-            if !recap.groupProgress.isEmpty {
-                Rule()
-                weeklyTargetsSection
-            }
-            Rule()
-            scienceNote
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Brand.surface, in: Plate(cut: 10))
-        .overlay {
-            Plate(cut: 10).stroke(
-                hasPR ? Brand.success.opacity(0.5) : Brand.separator,
-                lineWidth: hasPR ? 1.1 : 0.7
-            )
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sessionRecap")
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                IndexLabel("Session Progress")
-                Spacer(minLength: 4)
-                if recap.weeklyStreak >= 2 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "flame.fill")
-                            .font(.caption2.bold())
-                            .accessibilityHidden(true)
-                        Text("\(recap.weeklyStreak)w streak")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
+    private var loggedWork: some View {
+        let warmups = session.completed.count - recap.workingSets
+        let count = "\(recap.workingSets) work set\(recap.workingSets == 1 ? "" : "s")"
+        let total = session.completed.count
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if let first = lifts.first, !type.isAccessibilitySize {
+                    MovementThumbnail(exercise: first)
+                        .frame(width: 60, height: 50)
+                        .clipShape(Plate(cut: 7))
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lifts.count == 1 ? lifts[0].title : "\(lifts.count) lifts")
+                        .font(.title3.bold()).tracking(-0.4)
+                    Text(warmups == 0 ? count : "\(warmups) warm-up\(warmups == 1 ? "" : "s") · \(count)")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            }
+            Rule()
+            let layout = type > .xxLarge
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+            layout {
+                if recap.workingSets == 1, let entry = session.workingSets.first {
+                    metric("Work set", entry.actual.description(for: entry.exercise, unit: recap.unit))
+                } else {
+                    metric("Work reps", "\(recap.totalReps)")
+                }
+                if recap.totalVolume > 0 && recap.totalVolume.isFinite {
+                    if type <= .xxLarge { Spacer(minLength: 0) }
+                    metric("Work volume", "\(recap.totalVolume.formatted(.number.precision(.fractionLength(0...2)))) \(recap.unit.rawValue)")
+                }
+            }
+            Button {
+                showsSets.toggle()
+            } label: {
+                HStack {
+                    Text(showsSets ? "Hide sets" : (total == 1 ? "View set" : "View all \(total) sets"))
+                    Image(systemName: showsSets ? "chevron.up" : "chevron.down").font(.caption.bold())
+                }
+                .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+            .foregroundStyle(Brand.accent)
+            .accessibilityIdentifier("recapSets")
+            if showsSets {
+                ForEach(Array(session.completed.enumerated()), id: \.offset) { index, entry in
+                    Rule()
+                    layout {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if lifts.count > 1 { Text(entry.exercise.title).fontWeight(.medium) }
+                            Text("\(index + 1) · \(entry.actual.isWarmup ? "Warm-up" : "Work set")")
+                                .foregroundStyle(Brand.secondary)
+                        }
+                        if type <= .xxLarge { Spacer(minLength: 0) }
+                        Text(entry.actual.description(for: entry.exercise, unit: recap.unit))
+                            .fontWeight(.semibold).monospacedDigit()
                     }
-                    .foregroundStyle(Brand.onAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Brand.accent, in: Plate(cut: 4))
-                    .fixedSize(horizontal: true, vertical: false)
+                    .font(.subheadline)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(recap.weeklyStreak)-week training streak")
+                    .accessibilityIdentifier("loggedSet.\(index)")
                 }
             }
-            Text(recap.headlineReward)
-                .font(.headline.bold())
-                .tracking(-0.3)
-                .foregroundStyle(hasHighlight ? Brand.success : Brand.accent)
-                .fixedSize(horizontal: false, vertical: true)
         }
+        .panel(padding: 16)
     }
 
-    private var keyMetrics: some View {
-        let layout = type > .xxLarge
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-
-        return layout {
-            metricTile(
-                label: "Sets & reps",
-                value: "\(recap.workingSets) sets",
-                detail: "\(recap.totalReps) reps",
-                detailColor: Brand.secondary
-            )
-            if recap.totalVolume > 0 && recap.totalVolume.isFinite {
-                let deltaDetail: String? = recap.volumeDeltaPercent.flatMap { pct in
-                    guard pct.isFinite else { return nil }
-                    if abs(pct) > 9_999.0 {
-                        return "\(pct > 0 ? "+" : "-")>9999% vs last"
-                    }
-                    let formatted = abs(pct).formatted(.number.grouping(.never).precision(.fractionLength(0)))
-                    let sign = pct >= 0.5 ? "+" : (pct <= -0.5 ? "-" : "")
-                    return "\(sign)\(formatted)% vs last"
-                }
-                let isPositive = (recap.volumeDeltaPercent ?? 0) >= 0
-                let formattedVolume = recap.totalVolume.formatted(.number.precision(.fractionLength(0)))
-                metricTile(
-                    label: "Volume",
-                    value: "\(formattedVolume) \(recap.unit.rawValue)",
-                    detail: deltaDetail ?? "Total lifted",
-                    detailColor: deltaDetail == nil ? Brand.secondary : (isPositive ? Brand.success : Brand.secondary)
-                )
-            }
-            if recap.strengthScoreAfter > 0 {
-                let delta = recap.strengthScoreDelta
-                let detail: String = {
-                    if delta > 0 { return "+\(delta) pts" }
-                    if delta < 0 { return "\(delta) pts" }
-                    return "Strength index"
-                }()
-                metricTile(
-                    label: "Strength score",
-                    value: "\(recap.strengthScoreAfter)",
-                    detail: detail,
-                    detailColor: delta > 0 ? Brand.success : Brand.secondary
-                )
-            }
-        }
-    }
-
-    private func metricTile(label: String, value: String, detail: String, detailColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             IndexLabel(label)
-                .lineLimit(type.isAccessibilitySize ? nil : 1)
-            Text(value)
-                .font(.subheadline.bold().monospacedDigit())
-                .foregroundStyle(Brand.text)
-                .lineLimit(type.isAccessibilitySize ? nil : 1)
-                .minimumScaleFactor(0.8)
-            Text(detail)
-                .font(.caption.weight(.medium).monospacedDigit())
-                .foregroundStyle(detailColor)
-                .lineLimit(type.isAccessibilitySize ? nil : 1)
-                .minimumScaleFactor(0.8)
+            Text(value).font(.headline.monospacedDigit())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Brand.raised, in: Plate(cut: 7))
         .accessibilityElement(children: .combine)
+    }
+
+    private var strength: some View {
+        let delta = recap.strengthScoreDelta
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(delta == nil ? "First strength score" : "Strength score")
+                    .font(.headline)
+                Spacer()
+                Text("\(recap.strengthScoreAfter)").font(.title2.bold().monospacedDigit())
+            }
+            if let delta {
+                Text(delta == 0 ? "Unchanged since your last workout" : "\(delta > 0 ? "+" : "")\(delta) pts since your last workout")
+                    .foregroundStyle(delta > 0 ? Brand.success : Brand.secondary)
+            } else {
+                Text("Your baseline for future comparisons.").foregroundStyle(Brand.secondary)
+            }
+        }
+        .font(.footnote).padding(14)
+        .background(Brand.raised, in: Plate(cut: 9))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("recapStrength")
     }
 
     private var milestonesSection: some View {
@@ -210,42 +196,40 @@ struct SessionRecapCard: View {
 
     private var weeklyTargetsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            IndexLabel("Weekly target progress")
             ForEach(recap.groupProgress) { item in
-                let fraction = min(1.0, max(0.0, Double(item.afterSets) / Double(max(1, item.goalSets))))
                 let barColor = item.metGoal ? Brand.success : Brand.color(for: item.group)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(item.group.rawValue)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Brand.text)
-                        if item.metGoal {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.caption2.bold())
-                                .foregroundStyle(Brand.success)
-                                .accessibilityHidden(true)
+                let segments = max(1, min(24, item.goalSets))
+                let progress = Double(item.afterSets) / Double(max(1, item.goalSets)) * Double(segments)
+                Button { showsGoals.toggle() } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("\(item.group.rawValue) this week")
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.text)
+                            Spacer(minLength: 4)
+                            Text("\(item.afterSets) of \(item.goalSets) work sets")
+                                .font(.footnote.monospacedDigit())
+                            Image(systemName: item.metGoal ? "checkmark.circle.fill" : "info.circle")
                         }
-                        Spacer(minLength: 4)
-                        Text("\(item.afterSets) / \(item.goalSets) sets")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(item.metGoal ? Brand.success : Brand.secondary)
-                    }
-                    Plate(cut: 2).fill(Brand.separator)
-                        .overlay(alignment: .leading) {
-                            GeometryReader { proxy in
-                                if fraction > 0 {
-                                    Plate(cut: 2)
-                                        .fill(barColor)
-                                        .frame(width: max(4, proxy.size.width * CGFloat(fraction)), height: proxy.size.height)
-                                }
+                        HStack(spacing: 4) {
+                            ForEach(0..<segments, id: \.self) { index in
+                                Plate(cut: 2).fill(Brand.separator)
+                                    .overlay(alignment: .leading) {
+                                        Plate(cut: 2).fill(barColor)
+                                            .scaleEffect(x: max(0, min(1, progress - Double(index))), anchor: .leading)
+                                    }
                             }
                         }
-                        .frame(height: 5)
+                        .frame(height: 8)
                         .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(item.group.rawValue) weekly target")
-                .accessibilityValue("\(item.afterSets) of \(item.goalSets) sets\(item.metGoal ? ", target hit" : "")")
+                .accessibilityIdentifier("weeklyRecap.\(item.group.rawValue)")
+            }
+            if showsGoals {
+                Text("Only work sets count toward weekly goals. Your warm-ups stay in the log.")
+                    .font(.footnote).foregroundStyle(Brand.secondary)
             }
         }
     }

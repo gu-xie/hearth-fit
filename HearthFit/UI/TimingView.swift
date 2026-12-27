@@ -2,46 +2,92 @@ import SwiftUI
 
 struct TimeSummary: View {
     @Environment(WorkoutStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var type
     let timing: WorkoutTiming
     let action: () -> Void
 
     var body: some View {
+        let count = store.exercises.count
+        let work = "\(timing.workSets) work set\(timing.workSets == 1 ? "" : "s")"
+        let warm = timing.warmups > 0 ? " · \(timing.warmups) warm-up\(timing.warmups == 1 ? "" : "s")" : ""
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(store.exercises) { lift in
-                        Plate(cut: 3).fill(Brand.color(for: lift.muscle.group))
-                            .transition(reduceMotion ? .identity : .scale(scale: 0.1, anchor: .leading).combined(with: .opacity))
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(count) \(count == 1 ? "lift" : "lifts")")
+                        .font(.title2.bold()).tracking(-0.5)
+                    Image(systemName: "info.circle").font(.footnote).foregroundStyle(Brand.secondary)
                 }
-                .frame(height: 5)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: store.exercises)
-                let layout = type.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(spacing: 5))
-                layout {
-                    let count = store.exercises.count
-                    Text("\(count) \(count == 1 ? "lift" : "lifts") · \(timing.workSets) work sets")
-                        .accessibilityIdentifier("timingCounts")
-                    if !type.isAccessibilitySize { Spacer(minLength: 0) }
-                    HStack(spacing: 4) {
-                        Text("Est. \(timing.estimatedMinutes) min")
-                        Image(systemName: "info.circle").font(.footnote)
-                    }
-                    .foregroundStyle(timing.estimatedMinutes > store.minutes ? Brand.caution : Brand.secondary)
+                Text(work + warm)
+                    .accessibilityIdentifier("timingCounts")
+                    .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                if !store.isReplay && (store.hasCustomizedDraft || timing.estimatedMinutes > store.minutes) {
+                    Text("Est. \(timing.estimatedMinutes) min")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(timing.estimatedMinutes > store.minutes ? Brand.caution : Brand.secondary)
                 }
-                .font(.footnote.weight(.medium).monospacedDigit())
-                .contentTransition(reduceMotion ? .identity : .numericText())
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: timing)
             }
+            .multilineTextAlignment(.leading)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("timeSummary")
         .accessibilityHint("Inspect work, warm-up, rest and setup time")
+    }
+}
+
+struct DraftDurationSheet: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
+    @State var minutes: Int
+
+    var body: some View {
+        let timing = store.timing(for: minutes)
+        let fits = timing.estimatedMinutes <= minutes
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Keep \(store.activeRoutineName ?? store.split.rawValue) and adjust the time for today only.")
+                        .foregroundStyle(Brand.secondary)
+                    Picker("Time available", selection: $minutes) {
+                        ForEach([20, 30, 45, 60], id: \.self) { value in
+                            Text("\(value) min").tag(value)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("draftDuration")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(fits ? "Fits in \(minutes) minutes" : "\(timing.estimatedMinutes - minutes) min over budget",
+                              systemImage: fits ? "checkmark.circle.fill" : "clock.badge.exclamationmark")
+                            .font(.headline).foregroundStyle(fits ? Brand.success : Brand.caution)
+                        Text("About \(timing.estimatedMinutes) min for all \(timing.workSets + timing.warmups) sets, including rest and setup.")
+                        if !fits {
+                            Text("No lifts will be removed. Choose more time or edit your plan on Today.")
+                        }
+                        if store.isReplay {
+                            Text("\(store.nextDay.shortTitle) stays next in your rotation.")
+                        }
+                    }
+                    .font(.subheadline).foregroundStyle(Brand.secondary)
+                    .panel(padding: 16)
+                    Button {
+                        store.setDuration(minutes)
+                        dismiss()
+                    } label: {
+                        Text("Use \(minutes) min today").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(MainActionStyle())
+                    .accessibilityIdentifier("applyDuration")
+                }
+                .padding(18)
+            }
+            .pageSurface()
+            .navigationTitle("Time available today").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .presentationDetents(type > .large ? [.large] : [.medium, .large])
     }
 }
 
