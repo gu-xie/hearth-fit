@@ -1,13 +1,12 @@
-Hearth Fit 0.1.0 (14) · Internal testing
+Hearth Fit 0.1.0 (15) · Internal testing
 
-Anatomical muscle animations across all 100 exercises (200 angles)
-Open any exercise in Today's Guide, the Exercise Studio, + Add previews, Training settings -> Exercise preferences, and active workouts (including in Airplane Mode). All 100 dual-angle offline 3D demonstrations now feature a full-body anatomical écorché mannequin with directional muscle-fiber striations, primary (coral-red) and secondary (warm rose) activated muscle highlighting that intensifies through peak contraction, understated monochrome pewter equipment, and a clean light-studio backdrop with soft grounded shadows.
+Today and exercise demos
+Check the new lift list, thumbnails and starting weights. Scroll a longer workout and confirm Guide and Start stay within reach. Pin a lift, tap Mix unpinned, then Undo. Open a lift and try Swap. Check both camera angles for black bars or cropped movement. Undo the swap and confirm the original lift and pin return.
 
-Biomechanical & camera refinements across Push, Pull, Legs, Stations & Core
-Spot-check upgraded movements across categories: Back squat, Front squat, Romanian deadlift, Lateral lunge, and unobstructed Rear-3/4 Barbell hip thrust; Barbell row, Pull-up, Chin-up, Single-arm dumbbell row, and pronated Reverse curl; Chest dip, Triceps dip, Overhead press, Chest fly, and Floor fly; Lat pulldown, Seated row, Machine chest press, Leg extension/curl, and Kettlebell swing; Side plank dip, Mountain climber, Bicycle crunch, Dead bug, and Band Pallof press. Confirm unilateral movements highlight only the working side and synchronized movement paths match every camera angle.
+Time and gym changes
+Load a saved routine or replay a workout from Journal. Select the same duration, then try a shorter one. Check the estimate and confirm your lifts stay in place. Try a gym with different equipment. Cancel once, then review a replacement, adjust its weight and accept. Switch back and check the original lifts. Your saved routine and next scheduled day should stay the same.
 
-Light-studio player framing & contrast in Dark and Light Mode
-Switch between Dark Mode and Light Mode and verify crisp rounded card framing around video stages and thumbnails, high-contrast dark-ink motion paths and progress rails over the off-white studio backdrop, and clear frosted floating controls during active sets and routine previews.
+Rest and recap
+Log a warm-up and a work set. Try the existing rest timer, time adjustments and Skip rest. End early and save your sets. Expand the recap and compare it with Journal. Warm-ups should appear in the log while only work sets count toward the weekly goal. The first strength score should show a baseline. Try Rate workout, Save routine and the sharing menu.
 
-Quick regression checks
-Log a session end-to-end and verify active workout Weight & Reps controls, the half-page Resting Focus Console and Dynamic Island countdown, Workout Summary + Copy for Bevel, and optional read-only Apple Health history and Classify & rate reviews.
+If anything looks off, please include your device, text size, gym and the steps you took.
