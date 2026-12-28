@@ -1,11 +1,14 @@
+import UIKit
 import XCTest
 
 @MainActor
 final class MovementPreviewTests: XCTestCase {
-    private func launch(gym: String = "Full gym") -> XCUIApplication {
+    private func launch(gym: String = "Full gym", appearance: String? = nil, studio: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = appearance
+        app.launchEnvironment["HEARTH_TEST_STUDIO"] = studio
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         app.finishSetup(gym)
@@ -19,11 +22,73 @@ final class MovementPreviewTests: XCTestCase {
         button.tap()
     }
 
-    private func photo(_ name: String) {
-        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    private func photo(_ name: String, shot: XCUIScreenshot = XCUIScreen.main.screenshot()) {
+        let capture = XCTAttachment(screenshot: shot)
         capture.name = name
         capture.lifetime = .keepAlways
         add(capture)
+    }
+
+    func testStudioBackdropInBothAppearances() throws {
+        // The contrasting test color also detects an opaque background baked into a video.
+        for (appearance, studio) in [("light", "gray"), ("dark", "gray"), ("dark", "teal")] {
+            let app = launch(appearance: appearance, studio: studio)
+            tap(app, "previewRoutine")
+            let play = app.buttons["playPreview"]
+            XCTAssertTrue(play.waitForExistence(timeout: 6))
+            if play.label == "Pause" { play.tap() }
+            var firstView: [UInt8]?
+            for changeCamera in [false, true] {
+                if changeCamera { tap(app, "viewAngle") }
+                XCTAssertEqual(play.label, "Play")
+                let angle = try XCTUnwrap(app.buttons["viewAngle"].value as? String)
+                let shot = XCUIScreen.main.screenshot()
+                photo("Studio-\(appearance)-\(angle)-\(studio)", shot: shot)
+                XCTAssertFalse(app.staticTexts["This demo is unavailable."].exists)
+                let view = try checkStudio(shot.image, above: app.otherElements["previewSeek"].frame,
+                                           dark: appearance == "dark",
+                                           target: studio == "teal" ? (130, 182, 177) : (200, 205, 211))
+                if let firstView {
+                    // A loading thumbnail has the same background but cannot switch angles.
+                    let changed = zip(firstView, view).count { abs(Int($0.0) - Int($0.1)) > 24 }
+                    XCTAssertGreaterThan(changed, view.count / 20, "Both views show the same pose and camera")
+                } else {
+                    firstView = view
+                }
+            }
+            app.terminate()
+        }
+    }
+
+    private func checkStudio(_ screen: UIImage, above seek: CGRect, dark: Bool, target: (Int, Int, Int)) throws -> [UInt8] {
+        // The film fills a 6:5 rectangle directly above the scrubber. Check the
+        // displayed video, including AVPlayer's color conversion and SwiftUI layers.
+        let columns = 60, rows = 50, margin = 2
+        let height = seek.width / 1.2
+        let film = CGRect(x: seek.minX, y: seek.minY - height, width: seek.width, height: height)
+        // Include the page margin to confirm iOS really is in the requested appearance.
+        let sample = film.insetBy(dx: -seek.width * CGFloat(margin) / CGFloat(columns), dy: 0)
+        let pixels = sample.applying(CGAffineTransform(scaleX: screen.scale, y: screen.scale))
+        let frame = try XCTUnwrap(screen.cgImage?.cropping(to: pixels))
+        let width = columns + 2 * margin
+        var rgba = [UInt8](repeating: 0, count: width * rows * 4)
+        try rgba.withUnsafeMutableBytes { buffer in
+            let canvas = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ))
+            canvas.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: rows))
+        }
+        XCTAssertEqual(rgba[(rows / 2) * width * 4] < 128, dark, "Unexpected page appearance")
+        let floor = (0..<(columns * rows)).count { pixel in
+            let i = ((pixel / columns) * width + margin + pixel % columns) * 4
+            return abs(Int(rgba[i]) - target.0) <= 12 && abs(Int(rgba[i + 1]) - target.1) <= 12
+                && abs(Int(rgba[i + 2]) - target.2) <= 12
+        }
+        XCTAssertGreaterThan(floor, columns * rows / 2, "Expected the configured studio behind the bench press")
+        XCTAssertLessThan(floor, columns * rows * 9 / 10, "The figure is missing")
+        return rgba
     }
 
     func testControls() {
@@ -429,6 +494,10 @@ final class MovementPreviewTests: XCTestCase {
                 XCTAssertEqual(app.buttons["playPreview"].label, "Play")
                 XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Overhead")
                 XCTAssertEqual(app.otherElements["previewSeek"].value as? String, position)
+                // The filmstrip cell also includes a progress stripe and padding.
+                let thumbnail = app.buttons["demo.benchPress"].frame
+                XCTAssertGreaterThan(thumbnail.width, 0)
+                XCTAssertEqual(thumbnail.height, thumbnail.width / 1.2 + 9, accuracy: 3)
                 photo(name)
             }
             tap(app, "closePreview")

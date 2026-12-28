@@ -3,6 +3,9 @@
 from pathlib import Path
 
 DESTINATION = Path(__file__).resolve().parents[2] / "HearthFit" / "Motion"
+# Reference for matte extraction and browser exports. iOS sets its own
+# playback color in MovementStagePalette without rebuilding the media.
+STUDIO_COLOR = "C8CDD3"
 POSE_IDS = {
     "bench": "benchPress",
     "row": "dumbbellRow",

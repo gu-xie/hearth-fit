@@ -74,11 +74,27 @@ struct HearthFitApp: App {
         return .application
     }
 
+    #if DEBUG
+    // Exercise both appearances without changing the simulator's system settings.
+    private static var testAppearance: ColorScheme? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil else { return nil }
+        switch environment["HEARTH_TEST_APPEARANCE"] {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .tint(Brand.accent)
                 .environment(store)
+                #if DEBUG
+                .preferredColorScheme(Self.testAppearance)
+                #endif
         }
     }
 }

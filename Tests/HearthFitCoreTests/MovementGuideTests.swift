@@ -27,10 +27,13 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
                 #expect(path.contains { abs($0.x - start.x) > 0.005 || abs($0.y - start.y) > 0.005 })
             }
         }
-        let cover = MovementGuide.cover(exercise) + ".jpg"
-        let front = guide.movie(angle: 0) + ".mp4"
-        let alternate = guide.movie(angle: 1) + ".mp4"
+        let cover = MovementGuide.cover(exercise) + ".png"
+        let front = guide.movie(angle: 0) + ".mov"
+        let alternate = guide.movie(angle: 1) + ".mov"
         expected.formUnion([cover, front, alternate])
+        // Require RGBA (PNG color type 6), not an opaque poster between clips.
+        let poster = try Data(contentsOf: mediaDirectory.appending(path: cover))
+        #expect(poster.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) && poster.count > 25 && poster[25] == 6)
         if filenames.contains(front), filenames.contains(alternate) {
             let a = try Data(contentsOf: mediaDirectory.appending(path: front), options: .mappedIfSafe)
             let b = try Data(contentsOf: mediaDirectory.appending(path: alternate), options: .mappedIfSafe)
@@ -46,7 +49,7 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
         let guides = try MovementGuide.catalog(from: bytes)
         let clips: [(name: String, url: URL, clock: MovementGuide.Timing)] = guides.values.flatMap { guide in
             guide.angles.indices.map { angle in
-                let name = guide.movie(angle: angle) + ".mp4"
+                let name = guide.movie(angle: angle) + ".mov"
                 return (name, mediaDirectory.appending(path: name), guide.clock)
             }
         }
@@ -62,6 +65,8 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
                     #expect(tracks.count == 1, "\(clip.name) should be silent")
                     let video = try #require(tracks.first)
                     #expect(video.mediaType == .video)
+                    let characteristics = try await video.load(.mediaCharacteristics)
+                    #expect(characteristics.contains(.containsAlphaChannel), "\(clip.name) must preserve transparency")
                     let (rate, size, step) = try await video.load(.nominalFrameRate, .naturalSize, .minFrameDuration)
                     // The nominal rate is rounded to Float. Check the actual frame duration exactly.
                     let fps = Float(clip.clock.fps)

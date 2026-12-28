@@ -322,6 +322,12 @@ def _make_directional_striation(nodes, links, uv_out, angle_rad, freq_across=76.
     return crisp.outputs["Result"]
 
 
+def _shade_silhouette(nodes, links, color):
+    """Keep the silver silhouette legible where it meets the gray floor."""
+    facing = nodes.new("ShaderNodeLayerWeight").outputs["Facing"]
+    return _mix_rgba(nodes, links, facing, color, (0.20, 0.20, 0.20), blend="MULTIPLY")
+
+
 def _build_ecorche_shader():
     """Unified MoveKit écorché shader reading per-vertex MuscleAttr, FiberAttr, FiberUV, and Cycles AO."""
     m = bpy.data.materials.new("MoveKitEcorche")
@@ -396,7 +402,7 @@ def _build_ecorche_shader():
     any_act = _math(nodes, links, "MAXIMUM", eff_pri, _math(nodes, links, "MULTIPLY", eff_sec, 0.55), clamp=True)
     crev_col = _mix_rgba(nodes, links, any_act, _srgb("20242A"), _srgb("380805"))
     final_col = _mix_rgba(nodes, links, occ_fac, crev_col, col_with_pri)
-    links.new(final_col, bsdf.inputs["Base Color"])
+    links.new(_shade_silhouette(nodes, links, final_col), bsdf.inputs["Base Color"])
 
     # Tactile sculptural roughness + subtle anatomical satin sheen.
     rough_val = _mix_float(nodes, links, striation, 0.58, 0.45)
@@ -437,7 +443,7 @@ def _build_head_shader():
     ao_pow = _math(nodes, links, "POWER", ao.outputs["AO"], 1.35, clamp=True)
     ao_fac = _mix_float(nodes, links, ao_pow, 0.50, 1.0)
     col = _mix_rgba(nodes, links, ao_fac, _srgb("32373E"), _srgb("7D838C"))
-    links.new(col, bsdf.inputs["Base Color"])
+    links.new(_shade_silhouette(nodes, links, col), bsdf.inputs["Base Color"])
 
     bsdf.inputs["Roughness"].default_value = 0.48
     bsdf.inputs["Metallic"].default_value = 0.02

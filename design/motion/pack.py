@@ -2,11 +2,15 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import re
 import subprocess
 from pathlib import Path
+
+from assets import STUDIO_COLOR
+from native import web_movie
 
 base = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -58,21 +62,27 @@ def packed(p, mime):
 def img(p):
     if args.inline:
         return str(p.absolute())
-    return packed(p, "image/" + ("jpeg" if p.suffix == ".jpg" else "png"))
+    return packed(p, "image/png")
 
 
 gallery = []
 movies = []
 posters = []
+
+
+def portable_angles(entry):
+    # Ordinary H.264 keeps the review usable in browsers that discard HEVC alpha.
+    fps = entry.get("timing", {}).get("fps", 30)
+    return [web_movie(assets / f"demo-{entry['id']}-{i}.mov", fps) for i in (0, 1)]
+
+
+with ThreadPoolExecutor(max_workers=3) as pool:
+    exports = list(pool.map(portable_angles, lifts))
 for i, entry in enumerate(lifts):
     stem = "demo-" + entry["id"]
-    still = assets / (stem + ".jpg")
+    still = assets / (stem + ".png")
     posters.append(img(still))
-    clips = []
-    for n in (0, 1):
-        f = assets / (stem + "-" + str(n) + ".mp4")
-        clips.append(packed(f, "video/mp4"))
-    movies.append(clips)
+    movies.append([packed(f, "video/mp4") for f in exports[i]])
     main = html.escape(entry["name"])
     description = "3 work sets" if i == 0 else "3 × 10"
     rest = "2:30" if i == 0 else "1:30"
@@ -83,7 +93,8 @@ for i, entry in enumerate(lifts):
     )
 doc = (base / "player.template.html").read_text()
 doc = (
-    doc.replace("__POSTER__", posters[0])
+    doc.replace("__STUDIO_COLOR__", STUDIO_COLOR)
+    .replace("__POSTER__", posters[0])
     .replace("__ROWS__", "".join(gallery))
     .replace("__BRAND__", symbol("mark.svg") + symbol("wordmark.svg"))
     .replace("__DATA__", json.dumps(lifts, ensure_ascii=False, separators=(",", ":")))
@@ -112,10 +123,11 @@ if library:
 
 if not args.inline:
     style = """<style>
-    :root{color-scheme:dark;--background:#080F19;--foreground:#F4F8FF;--muted-foreground:#AAB9CD;--secondary:#152031;--border:#2B394B;--ring:#69CEFF;--radius:15px;--font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--background);color:var(--foreground);font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+    :root{color-scheme:light dark;--background:#080F19;--foreground:#F4F8FF;--muted-foreground:#AAB9CD;--secondary:#152031;--border:#2B394B;--ring:#69CEFF;--radius:15px;--font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--background);color:var(--foreground);font:16px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+    @media(prefers-color-scheme:light){:root{--background:#F0F4F8;--foreground:#101925;--muted-foreground:#4E6073;--secondary:#E4EDF7;--border:#D1DCE7;--ring:#0964BB}}
     body{max-width:998px;margin:auto;padding:clamp(24px,6vw,64px) clamp(16px,3.7vw,44px)}
-    .viewer{box-shadow:0 0 0 1px #26384C,0 20px 50px #0003}
-    @media(min-width:920px){.routine button{min-height:84px;grid-template-columns:68px 1fr 16px;gap:14px}.routine img{width:68px;height:58px}.routine strong{font-size:16px}.routine small{font-size:13px}.intro{padding-block:28px 20px}.intro h1{font-size:30px}.helper{font-size:14px}.head{padding-inline:22px}.buttons{padding-inline:19px}}
+    .viewer{box-shadow:0 0 0 1px var(--border),0 20px 50px #0003}
+    @media(min-width:920px){.routine button{min-height:84px;grid-template-columns:68px 1fr 16px;gap:14px}.routine img{width:68px}.routine strong{font-size:16px}.routine small{font-size:13px}.intro{padding-block:28px 20px}.intro h1{font-size:30px}.helper{font-size:14px}.head{padding-inline:22px}.buttons{padding-inline:19px}}
     @media(max-width:620px){body{max-width:455px;padding:14px 13px 30px}}
     </style>"""
     doc = doc.replace("</head>", style + "</head>")

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import worker from "./media.mjs";
@@ -93,6 +94,8 @@ test("dip bar unlocks the two Push dips and each preview matches the offline gui
   const offline = new URL("../HearthFit/Motion/", import.meta.url);
   const guides = JSON.parse(await readFile(new URL("ExerciseGuides.json", offline), "utf8"));
   assert.equal(new Set(previews.map(p => p.id)).size, 8);
+  const expectedFiles = previews.flatMap(p => [p.cover, ...p.videos]).map(path => path.split("/").at(-1));
+  assert.deepEqual((await readdir(folder)).filter(name => name.startsWith("demo-")).sort(), expectedFiles.sort());
   for (const preview of previews) {
     const guide = guides.find(g => g.id === preview.id);
     for (const key of ["angles", "tracks", "phase", "cues"]) {
@@ -100,11 +103,18 @@ test("dip bar unlocks the two Push dips and each preview matches the offline gui
     }
     assert.equal(new Set(preview.angles).size, 2);
     const prefix = "assets/motion/demo-" + preview.id;
-    assert.equal(preview.cover, prefix + ".jpg");
+    assert.equal(preview.cover, prefix + ".png");
     assert.deepEqual(preview.videos, [prefix + "-0.mp4", prefix + "-1.mp4"]);
     for (const path of [preview.cover, ...preview.videos]) {
-      const appFile = await readFile(new URL(path.split("/").at(-1), offline));
-      assert.ok(appFile.equals(await readFile(new URL(path, root))), path);
+      const name = path.split("/").at(-1);
+      const source = await readFile(new URL(name.replace(/\.mp4$/, ".mov"), offline));
+      const exported = await readFile(new URL(path, root));
+      if (name.endsWith(".png")) {
+        assert.ok(source.equals(exported), path);
+      } else {
+        const digest = createHash("sha256").update(source).digest("hex");
+        assert.ok(exported.includes("Hearth Fit C8CDD3 " + digest), "Stale web export " + path);
+      }
     }
   }
 });

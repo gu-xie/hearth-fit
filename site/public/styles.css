@@ -553,9 +553,11 @@ ul { padding: 0; list-style: none; }
 }
 
 /* Film frame (Hero & Motion Stage) */
+.film-frame, .film-viewport {
+  background: #C8CDD3;
+}
 .film-frame {
   overflow: hidden;
-  background: #F2F2F0;
   border-color: var(--separator);
 }
 .film-meta-bar, .film-foot-bar {
@@ -607,7 +609,6 @@ ul { padding: 0; list-style: none; }
 .film-viewport {
   position: relative;
   aspect-ratio: 1.2 / 1;
-  background: #F2F2F0;
   overflow: hidden;
 }
 .film-poster, .film-video, .film-overlay {

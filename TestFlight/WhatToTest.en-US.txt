@@ -1,14 +1,12 @@
-Hearth Fit 0.1.0 (16) · Internal testing
+Hearth Fit 0.1.0 (17) · Internal testing
 
-Exercise demos
-In Training settings → Exercise preferences, tap an exercise picture. Watch both sides of a bicycle crunch, dead bug, mountain climber, plank shoulder tap, cross-body hammer curl, side lunge, bird dog or prone swimmer. Pause on side two, change the angle and try half speed. The pose, cue and path should stay together.
+Softer exercise demos
+Your iPhone now draws the background separately from the movement. All 100 exercises use a softer gray in both camera angles and their thumbnails. Try a demo in Light and Dark Mode, especially in a dim room. Does the background feel comfortable? Can you still see the hands, equipment, muscle highlights and path clearly?
 
-Check the grip and elbow motion in the overhead triceps extension. Try the shoulder press, goblet squat, hanging knee raise, kettlebell row, cable curl and pushdown. Check the start, finish and return in both views.
+Changing views
+Open Guide from Today. Pause a bench press and switch cameras. Try the overhead triceps extension and prone swimmer in Training settings → Exercise preferences. Watch for a bright flash, dark bars, clipped equipment or a jump in the rep.
 
-Barbell plates
-Choose a gym with a barbell. Enter the plate sizes you have and set pair counts if supplies are limited. Try a custom size. Check that warm-ups, suggestions and the weight controls use totals you can load. Between sets, compare the per-side instructions with your plates.
+During a workout
+Preview a swap, expand a demo and return to the set. On iPhone Duo, open and close the phone during a paused rep. Thumbnails should keep their shape and the same pose and camera should stay selected.
 
-Rest and logging
-A warm-up starts a 30-second rest. Work sets have longer rests. Adjust the countdown, skip it or let it finish while watching a demo. Rest should clear automatically and keep the next set ready. On a closed iPhone Duo, check that you can see and change both weight and reps above Log set.
-
-Please include the exercise, camera angle, device and steps if anything looks off.
+If something looks off, please include the exercise, camera angle, device, appearance and a screenshot.

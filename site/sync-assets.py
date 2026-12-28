@@ -2,13 +2,14 @@
 """Reproducibly sync curated Blue Steel brand assets, simulator captures,
 offline exercise demos, and exact Swift exercise/equipment metadata into site/public/assets/.
 
-Zero credentials, zero trackers, zero modifications outside site/.
+Changed motion clips are flattened for browsers using a local build tool.
 """
 from __future__ import annotations
 
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -290,10 +291,55 @@ def parse_exercises() -> list[dict]:
     return exercises
 
 
+def sync_motion() -> int:
+    sys.path.insert(0, str(ROOT / "design" / "motion"))
+    from native import web_movie
+
+    source = ROOT / "HearthFit" / "Motion"
+    guides_all = json.loads((source / "ExerciseGuides.json").read_text(encoding="utf-8"))
+    guide_map = {item["id"]: item for item in guides_all}
+
+    showcase_out = []
+    for item in SHOWCASE_EXERCISES:
+        eid = item["id"]
+        guide = guide_map[eid]
+        cover = source / f"demo-{eid}.png"
+        shutil.copy2(cover, ASSETS / "motion" / cover.name)
+        for camera in (0, 1):
+            web_movie(source / f"demo-{eid}-{camera}.mov", 30, ASSETS / "motion")
+        showcase_out.append({
+            **item,
+            "angles": guide["angles"],
+            "phase": guide["phase"],
+            "cues": guide["cues"],
+            "tracks": guide["tracks"],
+            "duration": 4.0,
+            "fps": 30,
+            "sideFrames": 60,
+            "hold": 5,
+            "cover": f"assets/motion/demo-{eid}.png",
+            "videos": [
+                f"assets/motion/demo-{eid}-0.mp4",
+                f"assets/motion/demo-{eid}-1.mp4",
+            ],
+        })
+
+    # Keep usable cached angles, but don't publish removed demos or obsolete JPEGs.
+    current = {Path(path).name for row in showcase_out for path in [row["cover"], *row["videos"]]}
+    for asset in (ASSETS / "motion").glob("demo-*"):
+        if asset.is_file() and asset.name not in current:
+            asset.unlink()
+    (ASSETS / "data" / "showcase.json").write_text(
+        json.dumps(showcase_out, separators=(",", ":")), encoding="utf-8"
+    )
+    return len(showcase_out)
+
+
 def main() -> None:
-    if ASSETS.exists():
-        shutil.rmtree(ASSETS)
     for sub in ["brand", "screens", "motion", "data"]:
+        # Retain the web exports so a deploy can reuse them without an Apple toolchain.
+        if sub != "motion" and (ASSETS / sub).exists():
+            shutil.rmtree(ASSETS / sub)
         (ASSETS / sub).mkdir(parents=True, exist_ok=True)
 
     # 1. Copy brand files & palette
@@ -308,39 +354,8 @@ def main() -> None:
         if src.exists():
             shutil.copy2(src, ASSETS / "screens" / name)
 
-    # 3. Copy curated showcase exercise videos, covers, and exact guide tracks
-    guides_all = json.loads((ROOT / "HearthFit/Motion/ExerciseGuides.json").read_text(encoding="utf-8"))
-    guide_map = {item["id"]: item for item in guides_all}
-
-    showcase_out = []
-    for item in SHOWCASE_EXERCISES:
-        eid = item["id"]
-        guide = guide_map[eid]
-        for suffix in ["-0.mp4", "-1.mp4", ".jpg"]:
-            src = ROOT / "HearthFit/Motion" / f"demo-{eid}{suffix}"
-            if not src.exists():
-                raise FileNotFoundError(f"Missing motion asset: {src}")
-            shutil.copy2(src, ASSETS / "motion" / src.name)
-        showcase_out.append({
-            **item,
-            "angles": guide["angles"],
-            "phase": guide["phase"],
-            "cues": guide["cues"],
-            "tracks": guide["tracks"],
-            "duration": 4.0,
-            "fps": 30,
-            "sideFrames": 60,
-            "hold": 5,
-            "cover": f"assets/motion/demo-{eid}.jpg",
-            "videos": [
-                f"assets/motion/demo-{eid}-0.mp4",
-                f"assets/motion/demo-{eid}-1.mp4",
-            ],
-        })
-
-    (ASSETS / "data" / "showcase.json").write_text(
-        json.dumps(showcase_out, separators=(",", ":")), encoding="utf-8"
-    )
+    # 3. Export the showcase videos, their transparent covers and guide tracks.
+    count = sync_motion()
 
     # 4. Generate exact 16-equipment / 100-exercise catalog straight from Swift sources
     equipment = parse_equipment()
@@ -368,7 +383,7 @@ def main() -> None:
             if sz > 24 * 1024 * 1024:
                 raise RuntimeError(f"File exceeds safe Cloudflare asset limit: {path} ({sz} bytes)")
 
-    print(f"Synced {len(showcase_out)} showcase videos ({len(showcase_out) * 2} mp4 + {len(showcase_out)} jpg)")
+    print(f"Synced {count} showcase exercises ({count * 2} MP4 + {count} PNG)")
     print(f"Parsed {len(equipment)} equipment items, {len(exercises)} exercises from Swift sources")
     print(f"Total assets: {total_bytes / (1024 * 1024):.2f} MB (largest: {max_file[1]} at {max_file[0] / 1024:.1f} KB)")
 

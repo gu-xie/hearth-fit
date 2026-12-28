@@ -33,6 +33,13 @@ if __name__ == "__main__":
 BASE_MUSCLES = dict(bench="Chest", row="Back", squat="Quads", curl="Biceps", press="Shoulders")
 TINTS = {"push": "23A8F9", "pull": "965AFA", "legs": "FF882D"}
 
+# Keep the silver figure distinct against the quieter studio. Both the
+# Cycles world and EEVEE floor use the same camera radiance, calibrated
+# to assets.STUDIO_COLOR in sRGB after AgX and the exposure below.
+SUBJECT_EXPOSURE = 0.70
+STUDIO_TINT = (0.742, 0.842, 1.0, 1.0)
+STUDIO_RADIANCE = 1.10 / SUBJECT_EXPOSURE
+
 
 def muscle_activation(lift, t=0.5):
     return anatomy.muscle_activation(sys.modules[__name__], lift, t)
@@ -788,17 +795,14 @@ def light(name, pos, focus, col, energy, size, height=None):
     return ob
 
 
-def _eevee_unshadowed_floor_lum(sc, target):
+def _eevee_unshadowed_floor_lum(target, environment):
     """Analytically estimate unshadowed Lambertian floor luminance at target XY for EEVEE shadow catching."""
     bpy.context.view_layer.update()
     p = np.array([float(target[0]), float(target[1]), -0.003], float)
     n = np.array([0.0, 0.0, 1.0], float)
-    total = 0.0
-    for node in sc.world.node_tree.nodes:
-        if node.type == "BACKGROUND" and node.inputs["Strength"].default_value < 1.0:
-            col = node.inputs["Color"].default_value
-            lum = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
-            total += lum * node.inputs["Strength"].default_value
+    col = environment.inputs["Color"].default_value
+    lum = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2]
+    total = lum * environment.inputs["Strength"].default_value
     for ob in bpy.data.objects:
         if ob.type == "LIGHT":
             pos = np.array(ob.location, float)
@@ -818,8 +822,8 @@ def _eevee_unshadowed_floor_lum(sc, target):
     return total * 0.93
 
 
-def _configure_eevee_studio(sc, target, samples):
-    """Configure headless BLENDER_EEVEE_NEXT with seamless #F2F2F0 shadow catcher and Cycles-matched fill."""
+def _configure_eevee_studio(sc, target, samples, environment):
+    """Match the floor to the camera background while retaining contact shadows."""
     sc.render.engine = "BLENDER_EEVEE_NEXT"
     sc.eevee.taa_render_samples = max(1, int(samples))
     sc.eevee.use_shadows = True
@@ -845,11 +849,9 @@ def _configure_eevee_studio(sc, target, samples):
             elif ob.name == "Rim":
                 ob.data.energy = 155
 
-    for node in sc.world.node_tree.nodes:
-        if node.type == "BACKGROUND" and node.inputs["Strength"].default_value < 1.0:
-            node.inputs["Strength"].default_value = 0.42
+    environment.inputs["Strength"].default_value = 0.42
 
-    e_actual = max(0.5, _eevee_unshadowed_floor_lum(sc, target))
+    e_actual = max(0.5, _eevee_unshadowed_floor_lum(target, environment))
     floor_mat = bpy.data.materials.get("StudioFloor")
     nt = floor_mat.node_tree
     nodes, links = nt.nodes, nt.links
@@ -944,10 +946,10 @@ def _configure_eevee_studio(sc, target, samples):
     em_strength = nodes.new("ShaderNodeMath")
     em_strength.operation = "MULTIPLY"
     links.new(shad_pow.outputs["Value"], em_strength.inputs[0])
-    em_strength.inputs[1].default_value = 3.60
+    em_strength.inputs[1].default_value = STUDIO_RADIANCE
 
     em = nodes.new("ShaderNodeEmission")
-    em.inputs["Color"].default_value = (1.0, 1.0, 0.962, 1.0)
+    em.inputs["Color"].default_value = STUDIO_TINT
     links.new(em_strength.outputs["Value"], em.inputs["Strength"])
 
     bounce_diff = nodes.new("ShaderNodeBsdfDiffuse")
@@ -993,9 +995,9 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     sc.render.resolution_percentage = 100
     sc.view_settings.view_transform = "AgX"
     sc.view_settings.look = "AgX - Medium High Contrast"
-    sc.view_settings.exposure = 0.0
+    sc.view_settings.exposure = math.log2(SUBJECT_EXPOSURE)
 
-    # Seamless MoveKit warm-alabaster studio backdrop (~#F2F2F0) for camera rays + soft wrap-around studio dome.
+    # Keep the visible gray backdrop independent of the light on the figure.
     sc.world = bpy.data.worlds.new("Studio")
     sc.world.use_nodes = True
     wnodes = sc.world.node_tree.nodes
@@ -1007,9 +1009,8 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     bg_env.inputs["Color"].default_value = (*rgb("EDF0F4"), 1.0)
     bg_env.inputs["Strength"].default_value = 0.16
     bg_cam = wnodes.new("ShaderNodeBackground")
-    # Calibrated linear alabaster radiance under AgX Medium High Contrast (~#F2F2F0 sRGB).
-    bg_cam.inputs["Color"].default_value = (1.0, 1.0, 0.962, 1.0)
-    bg_cam.inputs["Strength"].default_value = 3.60
+    bg_cam.inputs["Color"].default_value = STUDIO_TINT
+    bg_cam.inputs["Strength"].default_value = STUDIO_RADIANCE
     w_mix = wnodes.new("ShaderNodeMixShader")
     wlinks.new(lp.outputs["Is Camera Ray"], w_mix.inputs["Fac"])
     wlinks.new(bg_env.outputs["Background"], w_mix.inputs[1])
@@ -1061,7 +1062,7 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     floor_obj.data.materials.append(floor_mat)
     floor_obj.is_shadow_catcher = True
     if use_eevee:
-        _configure_eevee_studio(sc, target, samples)
+        _configure_eevee_studio(sc, target, samples, bg_env)
 
     mesh = Sculpture()
     return sc

@@ -77,7 +77,9 @@ Wait for processing in App Store Connect. Verify the build number assigned by Xc
 
 Before adding an SDK, analytics, networking or new storage APIs, review the [privacy manifest](../HearthFit/PrivacyInfo.xcprivacy) and [encryption declaration](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption). The app uses iOS file protection. Private reviews of imported workouts stay out of exports and device backups.
 
-## Internal device checks for 0.1.0 (16)
+## Internal device checks for 0.1.0 (17)
+
+Check a standing, floor and equipment exercise in both appearances. Compare the filmstrip, inline player, expanded guide and swap preview. The studio should stay soft gray from the thumbnail through playback, including when switching cameras. Look for a clear silhouette and path, visible muscle highlights and a full 6:5 image. Open and close an iPhone Duo during a paused guide and check that the filmstrip keeps its proportions.
 
 Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone and on an iPhone Duo, both closed and open. Pause on the second side of an alternating exercise and switch cameras. Check the grip and elbow path on the overhead triceps extension. Save a gym with a limited number of plate pairs, log a warm-up and compare the next load with the plates you can put on each side. Let rest expire while watching a demo. Check the countdown on the Dynamic Island and confirm that both weight and reps are visible above Log set on the closed Duo.
 

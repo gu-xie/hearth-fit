@@ -38,7 +38,7 @@ final class MovementPlayer {
     func load(_ guide: MovementGuide?, angle: Int, at time: Double = 0) {
         clear()
         guard let guide,
-            let url = Bundle.main.url(forResource: guide.movie(angle: angle), withExtension: "mp4")
+            let url = Bundle.main.url(forResource: guide.movie(angle: angle), withExtension: "mov")
         else {
             fail()
             return

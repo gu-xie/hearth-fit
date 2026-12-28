@@ -35,6 +35,8 @@ Both [custom domains](https://developers.cloudflare.com/workers/configuration/ro
 
 ## Video and deployment checks
 
+The app uses transparent HEVC movies. The site keeps 16 H.264 copies on a gray background for browser playback and shares the transparent PNG thumbnails with iOS. The sync script reuses each web movie if its source digest and background match. Rebuilding changed angles needs macOS 26 or later, the Xcode 26 toolchain and FFmpeg with libx264. See the [exercise preview guide](../design/motion/README.md) for the export steps.
+
 The site uses static assets. Only the MP4 routes run the small media Worker first. Cloudflare [normally sends the entire asset for a byte range](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/#range-requests). Safari can request just the first two bytes and seek when changing camera angles. The Worker answers single ranges with 206 and invalid positions with 416. The deployment checks that every packaged clip is under 2 MiB before buffering it for a range response. The script has no storage, request logging or analytics.
 
 Run `npm run check:live` to compare the deployed files and all 16 video probes on both domains. For a spot check, the last command below should report HTTP 206 and a two-byte body.

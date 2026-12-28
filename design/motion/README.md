@@ -2,6 +2,8 @@
 
 Hearth Fit includes 100 exercise demos lasting 2.6 to 7.2 seconds. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
 
+The studio stays light gray (`#C8CDD3` in sRGB) in both light and dark mode. To change it for every iOS preview, edit `MovementStagePalette.studioBackdrop` in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift). SwiftUI draws that color behind transparent videos and thumbnails at playback time. The figure, equipment and soft contact shadows travel with the foreground. Color changes require no Blender work or video encoding.
+
 - Tap **Today → Guide** for one cycle of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
 - Use the camera button to switch angles at the same point in the rep. Drag the progress bar to inspect a pose. The path button hides or shows the trace. Choose **0.5×** to slow down.
 - Tap a play button beside a swap candidate, in weight review or in the muscle list. During a workout the current lift loops inline. Pause, switch cameras, choose half speed or expand the demo. Moving to a different lift or undoing the last set of a lift updates the film automatically. The live rest countdown continues while you watch. Closing the player returns you to the same screen.
@@ -16,7 +18,7 @@ The parallel bars and both dip movements are original 3D scenes. Both hands stay
 
 Open `HearthFit.xcodeproj` and run **HearthFit** in an iPhone simulator. The iOS target bundles the resources in [HearthFit/Motion](../../HearthFit/Motion). No asset generation is needed to build the app.
 
-For a standalone review, run either of these commands at the repository root with Python 3 and the Swift toolchain. Open the resulting HTML file directly in a browser. Each file contains its own clips, covers, controls and paths.
+For a standalone review, run either of these commands at the repository root with Python 3 and the Swift toolchain. The first export of each angle needs macOS 26 or later, the Xcode 26 toolchain and FFmpeg with libx264. [native.py](native.py) caches H.264 copies in `build/motion-web` for browsers that ignore video transparency. The exported background uses `STUDIO_COLOR` in [assets.py](assets.py). Open the resulting HTML file directly in a browser. Each file contains its own clips, covers, controls and paths.
 
 ```sh
 python3 design/motion/pack.py build/Hearth-Fit-Library.html --library
@@ -30,12 +32,13 @@ The library offers search and Push, Pull and Legs filters. The smaller file show
 1. [studio.py](studio.py) builds the figure, equipment, materials, lighting and cameras. [push.py](push.py), [pull.py](pull.py), [legs.py](legs.py), [stations.py](stations.py) and [core.py](core.py) extend the original five scenes. [assets.py](assets.py) maps scene names to stable Swift exercise IDs. In particular, the original `squat` scene is the goblet squat, and `bodySquat` is the bodyweight squat.
 2. [timeline.py](timeline.py) defines the frame rate, side and phase of each pose. Fifteen scenes have separately timed outward and return phases. Eight of these include a second pair of phases on the other side. The remaining 85 scenes use a symmetric four-second loop.
 3. [track.py](track.py) projects one or two equipment or body landmarks into each camera for every source frame. It writes normalized coordinates, view labels, cues and any custom timing to `ExerciseGuides.json`.
-4. [encode.py](encode.py) makes two 960 × 800 H.264 movies and a 360 × 300 JPEG per exercise. Mountain climbers use 60 fps and the others use 30 fps. Timed scenes play every frame in order. For symmetric loops, the encoder plays 55 poses in each direction and adds five held frames at each end.
-5. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
+4. [matte.py](matte.py) projects the meshes into both cameras. [silhouette.c](silhouette.c) samples each pixel 16 times to find the outline and converts floor shading to shadow opacity. The mesh keeps highlights and gray equipment opaque even where they match the studio color.
+5. [encode.py](encode.py) and [encode-alpha.swift](encode-alpha.swift) make two 960 × 800 HEVC movies with alpha and a 360 × 300 RGBA PNG per exercise. Mountain climbers use 60 fps and the others use 30 fps. Timed scenes play every frame in order. For symmetric loops, the encoder plays 55 poses in each direction and adds five held frames at each end.
+6. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
 
 ## Regenerate and verify
 
-These steps are only needed when changing the scenes. The production renders used Python 3.11, Blender 4.5 LTS and FFmpeg with libx264. Set `FF` to the path to FFmpeg if it is outside the shell path. For the Cycles command on machines without Metal, add `--engine CPU`. The renderer resumes an existing directory by skipping finished frames. Use a fresh frame directory after editing a rig or camera.
+Regenerate the foreground only when changing scenes. The production renders used Python 3.11, Blender 4.5 LTS with EEVEE, macOS 26 or later, Xcode 26, Clang, libpng and FFmpeg. Install libpng with `libpng-config` or `pkg-config`. Set `FF` to the path to FFmpeg if it is outside the shell path. The renderer and matte generator resume by skipping finished frames. Use fresh frame and RGBA directories after editing the materials, lighting, rig or cameras.
 
 ```sh
 cd design/motion
@@ -45,18 +48,17 @@ uv pip install bpy==4.5.18 numpy==1.26.4 scipy==1.17.1
 export PYTHONDONTWRITEBYTECODE=1
 python track.py
 python continuity.py
-timed=$(python -c 'from timeline import PHASE_FRAMES; print(",".join(PHASE_FRAMES))')
-python studio.py --out ../../build/motion-frames --lifts "$timed" --view 0,1 --width 960 --samples 24 --engine EEVEE --production
-# Render the remaining symmetric scenes with Cycles.
-python studio.py --out ../../build/motion-frames --lifts all --view 0,1 --width 960 --samples 20 --production
-python encode.py ../../build/motion-frames
+python studio.py --out ../../build/motion-frames --lifts all --view 0,1 --width 960 --samples 24 --engine EEVEE --production
+python matte.py ../../build/motion-frames ../../build/motion-rgba
+python encode.py ../../build/motion-rgba
 python verify.py --frames ../../build/motion-frames
+python verify.py --background 82B6B1
 ```
 
-Use `--lifts press,squat` to render selected scenes. For that subset, run `python track.py --only press squat`, `python continuity.py press squat` and `python encode.py ../../build/motion-frames --only press squat`. Verification uses the app's exercise IDs, so run `python verify.py --frames ../../build/motion-frames --only shoulderPress gobletSquat`. For a pose study, replace `--production` with `--poses 0,.5,1` and use a separate output directory. Add `--side -1` for the second side or `--returning` for the recovery. Full regeneration creates 13,698 source frames. Only the encoded resources and manifest belong in the app.
+Use `--lifts press,squat` to render selected scenes. For that subset, run `python continuity.py press squat` and append `--only press squat` to the track, matte and encode commands. Verification uses the app's exercise IDs, so run `python verify.py --frames ../../build/motion-frames --only shoulderPress gobletSquat`. For a pose study, replace `--production` with `--poses 0,.5,1` and use a separate output directory. Add `--side -1` for the second side or `--returning` for the recovery. Full regeneration creates 13,698 source frames. Only the encoded resources and manifest belong in the app.
 
 - `continuity.py` checks joint lengths, finite coordinates, vertex continuity, camera framing and alignment with the saved paths. Timed poses also have checks for movement range, contact points and transitions between sides.
-- `verify.py` can run without the source frames. It decodes all covers and movies, checks their format, timing, motion, loop seams and distinct views. With `--frames`, it also compares every decoded frame with the expected source pose.
+- `verify.py` uses [composite.swift](composite.swift) to check transparency and timestamps with Apple's decoder. It checks the backdrop along all four edges and inside each frame, matches each cover with its intended pose and checks motion, loop seams and distinct views. Use `--frames` to compare every decoded frame with its source pose on gray. Run a second pass with `--background RRGGBB` to exercise the same files against another color.
 - Run `swift test` from the repository root for catalog coverage, plan integrity and frame alignment. The **MovementPreviewTests** UI tests exercise the player inside the app.
 
 ## Comparing motion

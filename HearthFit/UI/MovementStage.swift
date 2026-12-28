@@ -7,13 +7,21 @@ enum StageBlend {
     case preview
 }
 
-/// Color tokens for the off-white 3D movement studio, its high-contrast path
-/// overlays, and its floating frosted controls.
+/// The transparent films and covers share one studio color in both appearances.
 enum MovementStagePalette {
-    static let studioBackdrop = Color(red: 0xF2 / 255.0, green: 0xF2 / 255.0, blue: 0xF0 / 255.0)
+    static let studioBackdrop: Color = {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil,
+           environment["HEARTH_TEST_STUDIO"] == "teal" {
+            return Color(red: 0x82 / 255.0, green: 0xB6 / 255.0, blue: 0xB1 / 255.0)
+        }
+        #endif
+        return Color(red: 0xC8 / 255.0, green: 0xCD / 255.0, blue: 0xD3 / 255.0)
+    }()
     static let darkGlassFill = Color(red: 0.07, green: 0.11, blue: 0.18).opacity(0.80)
     static let darkGlassStroke = Color.black.opacity(0.15)
-    static let progressTrack = Color.black.opacity(0.14)
+    static let progressTrack = Color.white.opacity(0.50)
     static let thumbnailShadow = Color.black.opacity(0.10)
 
     static func shadowColor(for colorScheme: ColorScheme) -> Color {
@@ -31,8 +39,7 @@ enum MovementStagePalette {
         }
     }
 
-    /// High-contrast Light-mode group inks for traces and progress fills drawn
-    /// directly over the off-white studio floor and anatomy figure.
+    /// Use the same dark ink on the studio floor and progress track in either appearance.
     static func traceTint(for group: TrainingGroup) -> Color {
         switch group {
         case .push: Color(red: 0x09 / 255.0, green: 0x64 / 255.0, blue: 0xBB / 255.0)
@@ -47,13 +54,14 @@ struct MovementThumbnail: View {
 
     var body: some View {
         Group {
-            if let image = UIImage(named: MovementGuide.cover(exercise) + ".jpg") {
+            if let image = UIImage(named: MovementGuide.cover(exercise) + ".png") {
                 Image(uiImage: image).resizable().scaledToFit()
+                    .background(MovementStagePalette.studioBackdrop)
             } else {
                 MovementStagePalette.studioBackdrop.aspectRatio(1.2, contentMode: .fit)
                     .overlay(
                         Image(systemName: "figure.strengthtraining.traditional")
-                            .foregroundStyle(Color.black.opacity(0.42))
+                            .foregroundStyle(Color.black.opacity(0.50))
                     )
             }
         }
@@ -115,9 +123,13 @@ struct ClipDisplay: UIViewRepresentable {
     let player: AVPlayer
     func makeUIView(context: Context) -> VideoSurface {
         let view = VideoSurface()
+        // Keep both layers transparent so the SwiftUI backdrop shows through the movie.
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.display.isOpaque = false
+        view.display.backgroundColor = UIColor.clear.cgColor
         view.display.videoGravity = .resizeAspect
         view.display.player = player
-        view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         return view
     }
@@ -226,8 +238,7 @@ struct MovementFilm: View {
 }
 
 extension View {
-    /// Frame the off-white studio viewport inside a rounded card with a subtle
-    /// hairline stroke in both Dark and Light modes.
+    /// Only the surrounding border and shadow adapt to the app's appearance.
     func stageViewportFrame(colorScheme: ColorScheme, cornerRadius: CGFloat = 16) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return self

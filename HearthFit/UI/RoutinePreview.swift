@@ -534,23 +534,21 @@ struct RoutinePreview: View {
                             select(i)
                         } label: {
                             VStack(spacing: 5) {
-                                ZStack {
-                                    MovementStagePalette.studioBackdrop
-                                    MovementThumbnail(exercise: clip.id)
-                                }
-                                .overlay(Color.black.opacity(i == index ? 0 : 0.16))
-                                .clipShape(thumbShape)
-                                .background {
-                                    thumbShape.fill(MovementStagePalette.studioBackdrop)
-                                        .shadow(color: MovementStagePalette.thumbnailShadow, radius: 2, x: 0, y: 1)
-                                        .allowsHitTesting(false)
-                                }
-                                .overlay(
-                                    thumbShape.stroke(
-                                        i == index ? clip.tint : Brand.separator.opacity(0.85),
-                                        lineWidth: i == index ? 2 : 0.75
+                                MovementThumbnail(exercise: clip.id)
+                                    .aspectRatio(1.2, contentMode: .fit)
+                                    .overlay(Color.black.opacity(i == index ? 0 : 0.10))
+                                    .clipShape(thumbShape)
+                                    .background {
+                                        thumbShape.fill(MovementStagePalette.studioBackdrop)
+                                            .shadow(color: MovementStagePalette.thumbnailShadow, radius: 2, x: 0, y: 1)
+                                            .allowsHitTesting(false)
+                                    }
+                                    .overlay(
+                                        thumbShape.stroke(
+                                            i == index ? clip.tint : Brand.separator.opacity(0.85),
+                                            lineWidth: i == index ? 2 : 0.75
+                                        )
                                     )
-                                )
                                 Plate(cut: 2).fill(clip.tint.opacity(i == index ? 1 : 0.62)).frame(height: 4)
                             }
                             .padding(1)
@@ -564,6 +562,7 @@ struct RoutinePreview: View {
                 }
             }
             .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
             .onChange(of: index, initial: true) {
                 withAnimation(reduced ? nil : .easeOut(duration: 0.2)) {
                     scroll.scrollTo(index, anchor: .center)
