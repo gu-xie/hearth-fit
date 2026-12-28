@@ -34,15 +34,16 @@ struct ActiveMovement: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / Double(MovementGuide.fps), paused: !player.advancing)) { _ in
+        let clock = guide?.clock ?? .symmetric
+        TimelineView(.animation(minimumInterval: 1 / Double(clock.fps), paused: !player.advancing)) { _ in
             let time = player.seconds
-            let step = time >= MovementGuide.duration / 2 ? 1 : 0
-            let progress = min(1, max(0, time / MovementGuide.duration))
+            let position = guide?.position(at: time)
+            let progress = min(1, max(0, time / clock.duration))
             VStack(alignment: .leading, spacing: 8) {
                 MovementFilm(exercise: exercise, player: player, angle: angle, path: true, time: time, blend: .inline)
                     .overlay(alignment: .topLeading) {
-                        if let guide, !player.failed {
-                            IndexLabel(guide.phase[step], tint: stageTint)
+                        if let guide, let position, !player.failed {
+                            IndexLabel(guide.phaseLabel(at: position), tint: stageTint)
                                 .padding(.vertical, 5)
                                 .padding(.horizontal, 10)
                                 .background(MovementStagePalette.darkGlassFill, in: Capsule())
@@ -86,7 +87,10 @@ struct ActiveMovement: View {
                     ZStack(alignment: .topLeading) {
                         ForEach(0..<2, id: \.self) { index in
                             Text(guide.cues[index])
-                                .opacity(index == step ? 1 : 0)
+                                .opacity(index == position?.cue ? 1 : 0)
+                                // The stable label below speaks both cues once, even
+                                // when the visible phase changes under VoiceOver.
+                                .accessibilityHidden(true)
                         }
                     }
                     .font(.subheadline.weight(.medium))
@@ -134,7 +138,7 @@ struct ActiveMovement: View {
             syncedPlayback = nil
             guard updated.exercise == exercise else { return }
             let nextAngle = updated.angle == 1 ? 1 : 0
-            let needsReload = angle != nextAngle || abs(player.seconds - updated.seconds) > 0.02
+            let needsReload = angle != nextAngle || clock.frame(at: player.seconds) != clock.frame(at: updated.seconds)
             angle = nextAngle
             player.setHalfSpeed(updated.halfSpeed)
             tracker.restore(from: updated)

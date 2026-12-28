@@ -175,6 +175,12 @@ struct WorkoutView: View {
                 .padding(18)
                 .presentationDetents(type.isAccessibilitySize ? [.large] : [.medium, .large])
                 .presentationDragIndicator(.visible)
+            case .plates:
+                InventoryEditor(item: .barbell, gym: gym) { updated in
+                    if let change = store.gymChange(to: updated) {
+                        sheet = .changeGym(change)
+                    } else if store.choose(updated) { sheet = nil }
+                }
             case .equipment: GymEditorSheet(gym: gym)
             case .newGym: GymEditorSheet(gym: Gym(name: "", equipment: [], unit: gym.unit))
             case .method: MethodPickerView()
@@ -252,7 +258,7 @@ struct WorkoutView: View {
 
     private var isDraftSheet: Bool {
         switch sheet {
-        case .weights, .exercise, .routines, .saveRoutine, .addExercise, .duration, .changeGym, .newGym, .equipment: true
+        case .weights, .plates, .exercise, .routines, .saveRoutine, .addExercise, .duration, .changeGym, .newGym, .equipment: true
         default: false
         }
     }
@@ -436,6 +442,9 @@ struct WorkoutView: View {
                 }
             }
             Divider()
+            if gym.equipment.contains(.barbell) {
+                Button("Barbell plates", systemImage: "circle.circle") { sheet = .plates }
+            }
             Button("Edit equipment", systemImage: "slider.horizontal.3") { sheet = .equipment }
             Button("Add gym", systemImage: "plus") { sheet = .newGym }
         } label: { control(gym.name, symbol: "location") }
@@ -677,6 +686,9 @@ struct WorkoutView: View {
             .padding(.leading, 12).padding(.trailing, 4)
             .background(Brand.surface, in: Plate(cut: 11))
             if !rating {
+                if gym.barPlates == nil && store.exercises.contains(where: { $0.gear.contains(.barbell) }) {
+                    PlateInventoryPrompt(gym: gym) { sheet = .plates }
+                }
                 if store.isReplay, let timing = store.timing { routineTiming(timing) }
                 layout {
                     if store.isReplay {
@@ -901,7 +913,7 @@ struct WorkoutView: View {
 
 private enum WorkoutSheet: Identifiable {
     case reason, duration, changeGym(GymChange)
-    case settings, method, timing, weights, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise)
+    case settings, method, timing, weights, plates, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise)
     var id: String {
         switch self {
         case .reason: "reason"
@@ -909,6 +921,7 @@ private enum WorkoutSheet: Identifiable {
         case .changeGym(let change): change.id.uuidString
         case .settings: "settings"
         case .equipment: "equipment"
+        case .plates: "plates"
         case .newGym: "newGym"
         case .method: "method"
         case .timing: "timing"

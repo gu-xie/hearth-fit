@@ -125,14 +125,22 @@ final class MovementPreviewTests: XCTestCase {
         XCTAssertEqual(app.buttons["start"].label, "Review weights")
     }
 
-    func testSearchOpensAnOffPlanExerciseAndRetainsTheQuery() {
-        let app = launch()
+    @discardableResult
+    private func searchLibrary(_ query: String, in app: XCUIApplication) -> XCUIElement {
         tap(app, "settings")
         tap(app, "Exercise preferences")
         let search = app.searchFields.firstMatch
+        // On the folded Duo the toolbar initially shows only a search button.
+        if !search.waitForExistence(timeout: 2) { tap(app, "Search") }
         XCTAssertTrue(search.waitForExistence(timeout: 6))
         search.tap()
-        search.typeText("wall push up")
+        search.typeText(query)
+        return search
+    }
+
+    func testSearchOpensAnOffPlanExerciseAndRetainsTheQuery() {
+        let app = launch()
+        let search = searchLibrary("wall push up", in: app)
         XCTAssertTrue(app.buttons["watch.wallPushUp"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.buttons["watch.benchPress"].exists)
         tap(app, "watch.wallPushUp")
@@ -144,6 +152,86 @@ final class MovementPreviewTests: XCTestCase {
         XCTAssertTrue(app.buttons["watch.wallPushUp"].waitForExistence(timeout: 6))
         XCTAssertEqual(search.value as? String, "wall push up")
         XCTAssertFalse(app.buttons["rate.wallPushUp.Preferred"].isSelected)
+    }
+
+    func testOverheadExtensionKeepsTheLoweredPoseAcrossAngles() {
+        let app = launch()
+        tap(app, "settings")
+        tap(app, "Exercise preferences")
+        let demo = app.buttons["watch.tricepsExtension"]
+        if !demo.waitForExistence(timeout: 2) || !demo.isHittable { app.swipeUp() }
+        tap(app, "watch.tricepsExtension")
+        let play = app.buttons["playPreview"]
+        XCTAssertTrue(play.waitForExistence(timeout: 6))
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Overhead triceps extension")
+        if play.label == "Pause" { play.tap() }
+        let seek = app.otherElements["previewSeek"]
+        let middle = seek.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.tap()
+        for angle in ["Angled", "Side"] {
+            if angle == "Side" { tap(app, "viewAngle") }
+            XCTAssertEqual(app.buttons["viewAngle"].value as? String, angle)
+            XCTAssertEqual(play.label, "Play")
+            let progress = (seek.value as? String)?.split(separator: " ").compactMap { Int($0) }.first
+            XCTAssertTrue((47...53).contains(progress ?? 0))
+            photo("Triceps" + angle)
+        }
+        tap(app, "closePreview")
+    }
+
+    func testAlternatingCurlCanSeekPastFourSecondsAndSwitchCamera() {
+        let app = launch()
+        searchLibrary("Cross-body hammer curl", in: app)
+        tap(app, "watch.crossBodyCurl")
+        let play = app.buttons["playPreview"]
+        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        if play.label == "Pause" { play.tap() }
+        let seek = app.otherElements["previewSeek"]
+        func check(_ fraction: Double, _ label: String) {
+            seek.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5)).tap()
+            let value = seek.value as? String ?? ""
+            XCTAssertTrue(value.hasPrefix(label), value)
+        }
+        check(0.20, "Curl · 1/2")
+        photo("CurlFirstSide")
+        check(0.38, "Lower · 1/2")
+        check(0.70, "Curl · 2/2")
+        photo("CurlSecondSide")
+        check(0.85, "Lower · 2/2")
+        let paused = seek.value as? String
+        tap(app, "speedToggle")
+        tap(app, "viewAngle")
+        XCTAssertEqual(app.buttons["viewAngle"].value as? String, "Angled")
+        XCTAssertEqual(play.label, "Play")
+        XCTAssertEqual(seek.value as? String, paused)
+        photo("CurlReturnOtherAngle")
+        tap(app, "closePreview")
+    }
+
+    func testClimberLoopsToTheFirstKneeAfterTheSecondReturn() {
+        let app = launch()
+        searchLibrary("Mountain climber", in: app)
+        tap(app, "watch.mountainClimber")
+        let play = app.buttons["playPreview"]
+        XCTAssertTrue(play.waitForExistence(timeout: 6))
+        if play.label == "Pause" { play.tap() }
+        tap(app, "speedToggle")
+        let seek = app.otherElements["previewSeek"]
+        seek.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: 0.5)).tap()
+        let paused = seek.value as? String
+        XCTAssertTrue(paused?.hasPrefix("Drive · 2/2") == true)
+        tap(app, "viewAngle")
+        XCTAssertEqual(seek.value as? String, paused)
+        photo("ClimberSecondDrive")
+        play.tap()
+        for phase in ["Extend · 2/2", "Drive · 1/2"] {
+            let reached = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value BEGINSWITH %@", phase), object: seek)
+            XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 5), .completed, phase)
+        }
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Mountain climber")
+        XCTAssertEqual(app.buttons["speedToggle"].value as? String, "Half speed")
+        tap(app, "closePreview")
     }
 
     func testPreviewDuringRestPreservesAdjustmentAndSetCount() {

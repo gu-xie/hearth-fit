@@ -58,6 +58,9 @@ struct EditGymView: View {
                     .accessibilityIdentifier("gymPresets")
                 }
                 group("Free weights", items: [.dumbbells, .barbell, .kettlebell, .bench, .rack, .pullUpBar, .dipBar])
+                if gym.equipment.contains(.barbell) {
+                    PlateInventoryPrompt(gym: gym) { editing = .barbell }
+                }
                 group("Bands & cables", items: [.resistanceBand, .lowCable, .highCable],
                       note: "Choose both cables for an adjustable pulley with a straight bar.")
                 group("Upper body machines", items: [.chestPressMachine, .latPulldownMachine, .rowMachine])
@@ -92,21 +95,9 @@ struct EditGymView: View {
             RoutineAdaptSheet(change: review) { dismiss() }
         }
         .sheet(item: $editing) { item in
-            if let range = gym.inventory(for: item) {
-                InventoryEditor(
-                    item: item,
-                    range: range,
-                    unit: gym.unit,
-                    single: gym.singleDumbbell == true,
-                    barPlates: item == .barbell ? gym.barPlates : nil
-                ) { values, single, plates in
-                    gym.setInventory(values, for: item)
-                    if item == .dumbbells { gym.singleDumbbell = single }
-                    if item == .barbell {
-                        let defaults = Gym.defaultBarPlates(gym.unit)
-                        gym.barPlates = (plates == defaults) ? nil : plates
-                    }
-                }
+            InventoryEditor(item: item, gym: gym) { updated in
+                gym = updated
+                editing = nil
             }
         }
     }
@@ -202,7 +193,8 @@ struct EditGymView: View {
             }
             .buttonStyle(.plain)
             .accessibilityRepresentation { Toggle(item.label, isOn: selected) }
-            if on, let range = gym.inventory(for: item) {
+            if on, let raw = gym.inventory(for: item) {
+                let range = item == .barbell ? gym.barbellRange : raw
                 Rule()
                 Button {
                     naming = false
@@ -245,5 +237,32 @@ extension LoadRange {
             return available.map(\.loadLabel).joined(separator: " · ") + " " + unit.rawValue
         }
         return "\(shortSummary(in: unit)) in \(increment.loadLabel) \(unit.rawValue) steps"
+    }
+}
+
+struct PlateInventoryPrompt: View {
+    let gym: Gym
+    let edit: () -> Void
+
+    var body: some View {
+        Button(action: edit) {
+            HStack(spacing: 10) {
+                Image(systemName: "circle.circle")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(gym.barPlates == nil ? "Which plates do you have?" : "Barbell plates")
+                        .font(.subheadline.weight(.semibold))
+                    Text(gym.effectiveBarPlates.map(\.loadLabel).joined(separator: " · ") + " " + gym.unit.rawValue)
+                        .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.right").font(.caption.bold())
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("configurePlates")
     }
 }

@@ -225,7 +225,8 @@ struct RoutinePreview: View {
     }
 
     private var film: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / Double(MovementGuide.fps), paused: !player.advancing)) { _ in
+        let clock = guide?.clock ?? .symmetric
+        return TimelineView(.animation(minimumInterval: 1.0 / Double(clock.fps), paused: !player.advancing)) { _ in
             let time = player.seconds
             VStack(spacing: 0) {
                 stage(at: time)
@@ -328,18 +329,23 @@ struct RoutinePreview: View {
     }
 
     private func scrubber(at time: Double) -> some View {
-        let duration = MovementGuide.duration
-        let label = guide?.phase[time >= duration / 2 ? 1 : 0] ?? "Progress"
+        let clock = guide?.clock ?? .symmetric
+        let duration = clock.duration
+        let label = guide.map { $0.phaseLabel(at: $0.position(at: time)) } ?? "Progress"
         return GeometryReader { geo in
-            HStack(spacing: 4) {
-                ForEach(0..<2, id: \.self) { i in
+            let width = geo.size.width / Double(clock.frameCount)
+            HStack(spacing: 0) {
+                ForEach(clock.frames.indices, id: \.self) { i in
+                    let start = Double(clock.frames.prefix(i).reduce(0, +))
+                    let length = Double(clock.frames[i])
+                    let portion = max(0, min(1, (time * Double(clock.fps) - start) / length))
                     Plate(cut: 2).fill(Brand.raised)
                         .overlay(alignment: .leading) {
-                            let portion = max(0, min(1, time * 2 / duration - Double(i)))
                             Plate(cut: 2).fill(item.tint)
                                 .scaleEffect(x: portion, y: 1, anchor: .leading)
                         }
-                        .frame(height: 5)
+                        .padding(.horizontal, 2)
+                        .frame(width: length * width, height: 5)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -385,10 +391,10 @@ struct RoutinePreview: View {
                 title.padding(.vertical, compact ? 4 : 8)
                 if let guide {
                     TimelineView(.animation(minimumInterval: 1.0 / 15, paused: !player.advancing)) { _ in
-                        let cue = player.seconds >= MovementGuide.duration / 2 ? 1 : 0
+                        let position = guide.position(at: player.seconds)
                         HStack(alignment: .firstTextBaseline, spacing: 9) {
-                            Text(guide.phase[cue]).font(.subheadline.weight(.semibold)).foregroundStyle(item.tint)
-                            Text(guide.cues[cue]).font(.subheadline).foregroundStyle(Brand.secondary)
+                            Text(guide.phaseLabel(at: position)).font(.subheadline.weight(.semibold)).foregroundStyle(item.tint)
+                            Text(guide.cues[position.cue]).font(.subheadline).foregroundStyle(Brand.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(minHeight: 44, alignment: .topLeading)
@@ -575,9 +581,11 @@ struct RoutinePreview: View {
             if let end = routine.restUntil {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let remaining = max(0, Int(ceil(end.timeIntervalSince(context.date))))
-                    Text(remaining > 0 ? "Rest · \(clock(remaining)) left" : "Rest complete")
-                        .foregroundStyle(Brand.accent).monospacedDigit()
-                        .accessibilityIdentifier("previewRest")
+                    if remaining > 0 {
+                        Text("Rest · \(clock(remaining)) left")
+                            .foregroundStyle(Brand.accent).monospacedDigit()
+                            .accessibilityIdentifier("previewRest")
+                    }
                 }
             } else if multiple {
                 Text(replay ? "Repeating this lift" : "Next · \(items[(index + 1) % items.count].id.title)")

@@ -93,6 +93,60 @@ final class Build11CustomizationUITests: XCTestCase {
         tap(app.buttons["Done"])
     }
 
+    func testPlateInventoryDuringSetupDrivesLiveWeightSteps() {
+        let app = launch()
+        tap(app.buttons["setup.experience.Training regularly"])
+        app.openGymChoices(days: 3)
+        tap(app.buttons["setup.Full gym"])
+        let prompt = app.buttons["configurePlates"]
+        scrollTo(prompt, in: app)
+        tap(prompt)
+        for size in ["45", "5", "2.5"] { tap(app.buttons["barPlate.\(size)"]) }
+        toggleSwitch(app.switches["limitPlatePairs"])
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "PlateInventory"
+        shot.lifetime = .keepAlways
+        add(shot)
+        tap(app.buttons["applyInventory"])
+        app.finishSetupFromGym(requireReview: false)
+        XCTAssertFalse(prompt.exists)
+        tap(app.buttons["start"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Start with the empty bar")
+        tap(app.buttons["increase.weight"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 10 lb per side")
+        tap(app.buttons["logSet"])
+        tap(app.buttons["skipRest"])
+        let plus = app.buttons["increase.weight"]
+        for _ in 0..<3 where app.staticTexts["barPlateBreakdown"].label != "25 lb / side" {
+            tap(plus)
+        }
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Swap 10 for 25 lb per side")
+    }
+
+    func testConfirmCustomPlateFromTodayAndReopenTheGym() {
+        let app = launch()
+        tap(app.buttons["setup.experience.Training regularly"])
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        let prompt = app.buttons["configurePlates"]
+        scrollTo(prompt, in: app)
+        tap(prompt)
+        let custom = app.textFields["customPlate"]
+        tap(custom)
+        custom.typeText("1")
+        tap(app.buttons["addPlate"])
+        XCTAssertTrue(app.buttons["barPlate.1"].isSelected)
+        tap(app.buttons["applyInventory"])
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 5))
+        tap(app.buttons["gym"])
+        tap(app.buttons["Barbell plates"])
+        XCTAssertTrue(app.buttons["barPlate.1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["barPlate.1"].isSelected)
+        tap(app.buttons["Cancel"])
+        tap(app.buttons["start"])
+        tap(app.buttons["increase.weight"])
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 1 lb per side")
+    }
+
     func testBarbellPlateChipsInGymEquipmentEditor() {
         let app = launch()
         app.finishSetup("Full gym", days: 3)

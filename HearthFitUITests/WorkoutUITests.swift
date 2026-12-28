@@ -224,6 +224,54 @@ final class WorkoutUITests: XCTestCase {
         XCTAssertTrue(pin.label.hasPrefix("Hold"))
     }
 
+    func testWarmupRestClearsAndBothWheelsFitAboveLogSet() {
+        #if compiler(>=6.4) && targetEnvironment(simulator)
+        let hinge = XCUIDevice.shared.hinge
+        let original = hinge?.angle
+        defer { if let original { hinge?.angle = original } }
+        hinge?.angle = 0
+        #endif
+        let app = launch()
+        tap(app.buttons["setup.experience.Training regularly"])
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        tap(app.buttons["start"])
+        let log = app.buttons["logSet"]
+        tap(log)
+        capture("WarmupRest")
+        let next = log.value as? String
+        tap(app.buttons["decreaseRest"])
+        XCTAssertTrue(app.buttons["skipRest"].waitForNonExistence(timeout: 18))
+        XCTAssertFalse(app.staticTexts["restTime"].exists)
+        XCTAssertFalse(app.buttons["dismissRest"].exists)
+        XCTAssertEqual(log.value as? String, next)
+        capture("ClosedReady")
+        for id in ["decrease.weight", "increase.weight", "decrease.reps", "increase.reps"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.isHittable, id)
+            XCTAssertLessThan(button.frame.maxY, log.frame.minY - 8, id)
+        }
+        tap(app.buttons["increase.reps"])
+        XCTAssertNotEqual(log.value as? String, next)
+    }
+
+    func testRestExpiresDuringExpandedDemoWithoutChangingTheSet() {
+        let app = launch()
+        tap(app.buttons["setup.experience.Training regularly"])
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        tap(app.buttons["start"])
+        tap(app.buttons["logSet"])
+        let next = app.buttons["logSet"].value as? String
+        tap(app.buttons["previewActive"])
+        let countdown = app.staticTexts["previewRest"]
+        XCTAssertTrue(countdown.waitForExistence(timeout: 5))
+        XCTAssertTrue(countdown.waitForNonExistence(timeout: 35))
+        tap(app.buttons["closePreview"])
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["skipRest"].exists)
+        XCTAssertFalse(app.staticTexts["restTime"].exists)
+        XCTAssertEqual(app.buttons["logSet"].value as? String, next)
+    }
+
     func testChooseWeightsAndLogTheRamp() {
         #if compiler(>=6.4) && targetEnvironment(simulator)
         let hinge = XCUIDevice.shared.hinge
@@ -261,11 +309,17 @@ final class WorkoutUITests: XCTestCase {
         }
         tap(plate)
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 10 sets")
-        let steps = ["65 lb × 6", "95 lb × 4", "135 lb × 2", "165 lb × 5"]
-        for (index, value) in steps.enumerated() {
+        let steps = [
+            ("65 lb × 6", "Add 10 lb per side"),
+            ("95 lb × 4", "Swap 10 for 25 lb per side"),
+            ("135 lb × 2", "Swap 25 for 45 lb per side"),
+            ("165 lb × 5", "Add 10 + 5 lb per side"),
+        ]
+        for (index, step) in steps.enumerated() {
             tap(app.buttons["logSet"])
             tap(app.buttons["skipRest"])
-            XCTAssertEqual(app.buttons["logSet"].value as? String, value)
+            XCTAssertEqual(app.buttons["logSet"].value as? String, step.0)
+            XCTAssertEqual(app.staticTexts["barChange"].label, step.1)
             if index < 3 { capture("Warmup\(index + 2)") }
         }
         XCTAssertEqual(app.staticTexts["sessionProgress"].label, "4 of 10 sets")
@@ -295,7 +349,7 @@ final class WorkoutUITests: XCTestCase {
             }
         }
         #endif
-        XCTAssertEqual(app.staticTexts["barChange"].label, "Add 5 lb per side")
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Swap 5 for 10 lb per side")
         let decreaseWeight = app.buttons["decrease.weight"]
         let restingBanner = app.otherElements["restingBanner"]
         for _ in 0..<5 {

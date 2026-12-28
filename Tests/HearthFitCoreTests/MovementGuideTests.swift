@@ -44,45 +44,33 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
     @Test func appleMediaFrameworkCanPlayEveryAngleAtTheExpectedRate() async throws {
         let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
         let guides = try MovementGuide.catalog(from: bytes)
-        let clips: [(name: String, url: URL)] = guides.values.flatMap { guide in
+        let clips: [(name: String, url: URL, clock: MovementGuide.Timing)] = guides.values.flatMap { guide in
             guide.angles.indices.map { angle in
                 let name = guide.movie(angle: angle) + ".mp4"
-                return (name, mediaDirectory.appending(path: name))
+                return (name, mediaDirectory.appending(path: name), guide.clock)
             }
         }
         let maxConcurrent = 8
         try await withThrowingTaskGroup(of: Void.self) { group in
-            var iterator = clips.makeIterator()
-            for _ in 0..<maxConcurrent {
-                guard let clip = iterator.next() else { break }
+            for (index, clip) in clips.enumerated() {
+                if index >= maxConcurrent { _ = try await group.next() }
                 group.addTask {
                     let asset = AVURLAsset(url: clip.url)
                     let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
                     #expect(playable, "\(clip.name)")
-                    #expect(duration.seconds == MovementGuide.duration, "\(clip.name)")
+                    #expect(abs(duration.seconds - clip.clock.duration) < 0.001, "\(clip.name)")
                     #expect(tracks.count == 1, "\(clip.name) should be silent")
                     let video = try #require(tracks.first)
                     #expect(video.mediaType == .video)
-                    let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
-                    #expect(rate == Float(MovementGuide.fps), "\(clip.name)")
+                    let (rate, size, step) = try await video.load(.nominalFrameRate, .naturalSize, .minFrameDuration)
+                    // The nominal rate is rounded to Float. Check the actual frame duration exactly.
+                    let fps = Float(clip.clock.fps)
+                    #expect(abs(rate - fps) <= fps.ulp, "\(clip.name)")
+                    #expect(step == CMTime(value: 1, timescale: Int32(clip.clock.fps)), "\(clip.name)")
                     #expect(size == CGSize(width: 960, height: 800), "\(clip.name)")
                 }
             }
-            while try await group.next() != nil {
-                guard let clip = iterator.next() else { continue }
-                group.addTask {
-                    let asset = AVURLAsset(url: clip.url)
-                    let (playable, duration, tracks) = try await asset.load(.isPlayable, .duration, .tracks)
-                    #expect(playable, "\(clip.name)")
-                    #expect(duration.seconds == MovementGuide.duration, "\(clip.name)")
-                    #expect(tracks.count == 1, "\(clip.name) should be silent")
-                    let video = try #require(tracks.first)
-                    #expect(video.mediaType == .video)
-                    let (rate, size) = try await video.load(.nominalFrameRate, .naturalSize)
-                    #expect(rate == Float(MovementGuide.fps), "\(clip.name)")
-                    #expect(size == CGSize(width: 960, height: 800), "\(clip.name)")
-                }
-            }
+            try await group.waitForAll()
         }
     }
 #endif
@@ -134,6 +122,75 @@ private let mediaDirectory = URL(fileURLWithPath: #filePath)
             try JSONDecoder().decode(MovementGuide.Point.self, from: Data(pair.utf8))
         }
     }
+}
+
+@Test func recordedStrokesFollowThePlayingFrameWithoutJoiningOppositeLimbs() throws {
+    let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
+    let guides = try MovementGuide.catalog(from: bytes)
+    let alternating: Set<Exercise> = [
+        .bicycleCrunch, .birdDog, .crossBodyCurl, .deadBug, .lateralLunge, .mountainClimber, .plankShoulderTap, .swimmer,
+    ]
+    #expect(Set(guides.values.filter { $0.clock.frames.count == 4 }.map(\.id)) == alternating)
+    for guide in guides.values {
+        let clock = guide.clock
+        var start = 0
+        for (segment, count) in clock.frames.enumerated() {
+            let range = start..<(start + count)
+            for frame in range {
+                let seconds = Double(frame) / Double(clock.fps)
+                let position = guide.position(at: seconds)
+                #expect(position.cue == segment % 2)
+                #expect(position.side == segment / 2 + 1)
+                if guide.timing != nil {
+                    #expect(position.path == range)
+                    #expect(position.path.lowerBound + position.sample == frame)
+                } else {
+                    #expect(position.sample == MovementGuide.sample(at: seconds))
+                }
+            }
+            start += count
+        }
+        #expect(guide.position(at: -1).sample == 0)
+        let end = guide.position(at: clock.duration)
+        #expect(end.segment == clock.frames.count - 1)
+        #expect(end.sample == (guide.timing == nil ? 0 : end.path.count - 1))
+        if alternating.contains(guide.id) {
+            let first = clock.frames[0] - 1
+            let second = clock.frames.prefix(3).reduce(0, +) - 1
+            for angle in guide.tracks {
+                #expect(angle.contains { path in
+                    hypot(path[first].x - path[second].x, path[first].y - path[second].y) > 0.01
+                }, "\(guide.id) should show two different sides")
+            }
+        }
+    }
+}
+
+@Test func cameraSeeksPreserveFrameBoundariesAndSubframeProgress() throws {
+    let bytes = try Data(contentsOf: mediaDirectory.appending(path: "ExerciseGuides.json"))
+    let guides = try MovementGuide.catalog(from: bytes)
+    for exercise in [Exercise.benchPress, .kettlebellRow, .crossBodyCurl, .mountainClimber] {
+        let guide = try #require(guides[exercise])
+        let clock = guide.clock
+        let lastTick = (clock.frameCount - 1) * (600 / clock.fps)
+        for tick in 0...lastTick {
+            let time = Double(tick) / 600
+            #expect(clock.tick(at: time, timescale: 600) == tick)
+            #expect(clock.frame(at: time) == tick / (600 / clock.fps))
+        }
+        #expect(clock.tick(at: -1, timescale: 600) == 0)
+        #expect(clock.tick(at: clock.duration, timescale: 600) == lastTick)
+    }
+}
+
+@Test func recordedTimingRequiresCompletePairsAndMatchingTracks() {
+    let timing = MovementGuide.Timing.init(frames:fps:)
+    #expect(timing([42, 54], 30).isValid(for: 96))
+    #expect(timing([38, 40, 38, 40], 60).isValid(for: 156))
+    #expect(!timing([0, 96], 30).isValid(for: 96))
+    #expect(!timing([42, 54], 0).isValid(for: 96))
+    #expect(!timing([42, 54, 42], 30).isValid(for: 138))
+    #expect(!timing([42, 54], 30).isValid(for: 95))
 }
 
 @Test func exerciseSearchIncludesEquipmentAndIgnoresHyphens() {

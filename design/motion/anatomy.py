@@ -1052,7 +1052,9 @@ def build_arm(st, r, arm_info):
     active = r["active_muscles"]
     b = st.unit(E - S)
     c = st.unit(G - E)
-    bicep = st.across(b, c)
+    # The overhead extension has a two-handed grip. Projecting that inward
+    # reach onto the humerus near lockout would spin the triceps around it.
+    bicep = st.across(b, -r["f"] if L == "tricepsExtension" else c)
     side = np.cross(b, bicep)
     if s < 0:
         side = -side
@@ -1235,7 +1237,26 @@ def build_arm(st, r, arm_info):
 
     # Neutral matte-gray sculpted hand (open palm or closed bar grip, matching exact rig contact).
     palm = r.get("palms", {}).get(s)
-    if palm is not None:
+    if L in ("tricepsExtension", "squat"):
+        cupped_grip(st, r["single"], axis, s, 0.091 if L == "squat" else 0.078)
+    elif palm is not None:
         st.hand(G, *palm, s)
     else:
-        st.fingers(G, axis, c, L, s)
+        st.fingers(G, axis, c, s)
+
+
+def cupped_grip(st, center, up, side, radius):
+    """One hand supporting the underside and curling around the upper disc."""
+    out = side * st.X
+    forward = st.across(up, st.Y)
+    palm = center + (radius - 0.017) * out + 0.059 * up
+    st.oval(palm, 0.042, 0.046, 0.024, st.SKIN, w=up, side=out, expo=0.8)
+    for i in range(4):
+        angle = (i - 1.5) * 0.25
+        radial = np.cos(angle) * out + np.sin(angle) * forward
+        base = center + (radius + 0.009) * radial + 0.071 * up
+        st.oval(base, 0.011, 0.011, 0.022, st.SKIN, w=up, side=radial, n=16, st=10)
+        st.oval(base + 0.031 * up - 0.001 * radial, 0.010, 0.010, 0.021,
+                st.SKIN, w=up - 0.12 * radial, side=radial, n=16, st=10)
+    st.oval(palm - 0.026 * out + 0.035 * forward, 0.014, 0.014, 0.036,
+            st.SKIN, w=out - 0.35 * forward, side=up, n=18, st=12)

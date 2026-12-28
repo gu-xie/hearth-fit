@@ -419,7 +419,7 @@ def _concentration_curl(t):
     return r
 
 
-def _standing(st, lift, t):
+def _standing(st, lift, t, side, returning):
     r = st.rig("curl", t)
     r["arms"] = []
     if lift == "selfResistedCurl":
@@ -455,18 +455,17 @@ def _standing(st, lift, t):
             # Pronated grip: palms face down and knuckles face up through the curl.
             axis = unit(-X - 0.14 * s * Y)
         elif lift == "crossBodyCurl":
-            if s < 0:
-                elbow = shoulder + UPPER * unit(-0.199 * X + 0.044 * Y - Z)
-                a = rad(9)
-                grip = elbow + FORE * unit(-0.072 * X + sin(a) * Y - cos(a) * Z)
-                axis = cos(a) * Y + sin(a) * Z
-            else:
-                elbow = shoulder + UPPER * unit((0.199 - 0.095 * t) * X + (0.044 + 0.29 * t) * Y - Z)
-                a = rad(9 + 122 * t)
-                phi = rad(50 * t)
-                horiz = -sin(phi) * X + cos(phi) * Y
-                grip = elbow + FORE * unit(0.072 * (1 - t) * X + sin(a) * horiz - cos(a) * Z)
-                axis = unit(cos(a) * horiz + sin(a) * Z)
+            # Keep both hands on the bells. Allow the working elbow to come
+            # forward as the thumb travels across the sternum.
+            u = t if s == side else 0
+            out = s * X
+            shoulder += 0.035 * u * Y
+            elbow = shoulder + UPPER * unit((0.199 - 0.36 * u) * out + (0.044 + 0.39 * u) * Y - Z)
+            a = rad(9 + 122 * u)
+            phi = rad(60 * u + (3 if returning else 0) * sin(pi * u))
+            horiz = -sin(phi) * out + cos(phi) * Y
+            grip = elbow + FORE * unit(0.072 * (1 - u) * out + sin(a) * horiz - cos(a) * Z)
+            axis = unit(cos(a) * horiz + sin(a) * Z)
         else:
             elbow = shoulder + UPPER * unit(0.199 * s * X + (0.044 + 0.024 * t) * Y - Z)
             a = rad(8 + 126 * t)
@@ -540,7 +539,7 @@ def _sweep(t):
     return distance if position <= 0.5 else 1 - distance
 
 
-def _prone(lift, t):
+def _prone(lift, t, side, returning):
     chest_lift = (
         3.5 * t
         if lift == "pronePull"
@@ -553,8 +552,10 @@ def _prone(lift, t):
     r = _floor_pose(V(0, -0.126, 0.135), 89.5 - chest_lift, -0.5 * chest_lift)
     for s in SIDES:
         swimmer = lift == "swimmer"
-        _prone_leg(r, s, t if swimmer and s < 0 else 0)
-        active = 0 if swimmer and s < 0 else t
+        # Let the opposite foot follow the hand by a small fraction of a stroke.
+        delay = 0.16 * t * (1 - t) * (1 if returning else -1)
+        _prone_leg(r, s, t + delay if swimmer and s == -side else 0)
+        active = 0 if swimmer and s != side else t
         shoulder = r["hip"] + 0.195 * s * X + 0.528 * r["w"] + (0.022 * active - 0.008) * Z
         if lift == "pronePull":
             upper = _reach(s, 79 - 118 * t, -3 + 14 * t)
@@ -581,14 +582,16 @@ def _prone(lift, t):
     return r
 
 
-def _bird_dog(t):
+def _bird_dog(t, side, returning):
     # The support knee and opposite palm remain fixed to the floor. The
     # moving hand and ankle travel in opposite directions without hip roll.
     r = _floor_pose(V(0, -0.193, 0.512), 76, 4)
     r["kneePoles"] = {}
     for s in SIDES:
         hip = r["hip"] + s * 0.10 * X
-        leg = t if s < 0 else 0
+        # Reach back a little before lifting the hand. Regain palm support
+        # just before the returning knee settles back on the floor.
+        leg = t + (0.12 if returning else 0.18) * t * (1 - t) if s == -side else 0
         a = rad(89 * leg)
         b = rad(5.1 - 2.25 * leg)
         knee = hip - THIGH * (sin(a) * Y + cos(a) * Z)
@@ -597,7 +600,7 @@ def _bird_dog(t):
         toe, r["soles"][s] = rotate_pair(Y, Z, -143 + 25 * leg)
         r["legs"].append((s, hip, knee, ankle, toe))
 
-        arm = t if s > 0 else 0
+        arm = t if s == side else 0
         shoulder = r["hip"] + 0.528 * r["w"] + 0.195 * s * X
         drop = shoulder[2] - 0.027
         angle = mix(atan2(0.114, drop), rad(91), arm)
@@ -633,7 +636,7 @@ def _superman(t):
     return r
 
 
-def pose(st, lift, t):
+def pose(st, lift, t, side=1, returning=False):
     if lift in ("barbellRow", "reverseFly", "rearDeltRow"):
         r = _hinge(st, lift, t)
     elif lift in ("pullUp", "chinUp"):
@@ -643,17 +646,17 @@ def pose(st, lift, t):
     elif lift == "concentrationCurl":
         r = _concentration_curl(t)
     elif lift in ("hammerCurl", "shrug", "selfResistedCurl", "reverseCurl", "crossBodyCurl"):
-        r = _standing(st, lift, t)
+        r = _standing(st, lift, t, side, returning)
     elif lift == "pullover":
         r = _pullover(st, t)
     elif lift == "floorRow":
         r = _supine_row(t)
     elif lift == "birdDog":
-        r = _bird_dog(t)
+        r = _bird_dog(t, side, returning)
     elif lift == "superman":
         r = _superman(t)
     elif lift in MOVES:
-        r = _prone(lift, t)
+        r = _prone(lift, t, side, returning)
     else:
         raise ValueError(f"No pull exercise named {lift}")
     r["lift"], r["t"] = lift, t
@@ -679,13 +682,14 @@ def points(r, view):
         selected = arms[:1] if view == 1 else arms
         return [g - 0.152 * s * axis for s, _, _, g, axis in selected]
     if lift in ("singleArmRow", "concentrationCurl", "crossBodyCurl"):
-        _, _, _, g, axis = arms[1]
+        _, _, _, g, axis = arms[int(r["side"] > 0)]
         end = 0.152 if lift == "singleArmRow" else 0.15
         return [g + end * axis]
     if lift == "selfResistedCurl":
         return [arms[0][3]]
     if lift in ("swimmer", "birdDog"):
-        return [arms[1][3], r["legs"][0][3]]
+        active = int(r["side"] > 0)
+        return [arms[active][3], r["legs"][1 - active][3]]
     if lift == "superman":
         near = 1 - view
         return [arms[near][3], r["legs"][near][3]]

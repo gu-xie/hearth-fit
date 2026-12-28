@@ -8,6 +8,45 @@ struct MovementGuide: Decodable, Identifiable {
     let phase: [String]
     let cues: [String]
     let tracks: [[[Point]]]
+    let timing: Timing?
+
+    /// A full recording has a path sample per video frame. A second pair of
+    /// phases covers the other side, with its own landmarks and timing.
+    struct Timing: Decodable {
+        let frames: [Int]
+        let fps: Int
+
+        static let symmetric = Timing(frames: [60, 60], fps: 30)
+
+        var frameCount: Int { frames.reduce(0, +) }
+        var duration: Double { Double(frameCount) / Double(fps) }
+
+        /// Keep subframe progress during seeks. Converting seconds directly to
+        /// integer ticks can truncate a frame boundary (e.g. 44/30 s) by a tick.
+        func tick(at seconds: Double, timescale: Int) -> Int {
+            precondition(timescale.isMultiple(of: fps))
+            let frame = min(Double(frameCount - 1), max(0, seconds) * Double(fps) + 0.0001)
+            return Int(frame * Double(timescale / fps))
+        }
+
+        func frame(at seconds: Double) -> Int { tick(at: seconds, timescale: fps) }
+
+        func isValid(for samples: Int) -> Bool {
+            [30, 60].contains(fps) && [2, 4].contains(frames.count)
+                && frames.allSatisfy { $0 >= 2 && $0 <= samples } && frameCount == samples
+        }
+    }
+
+    var clock: Timing { timing ?? .symmetric }
+
+    struct Position {
+        let segment: Int
+        let path: Range<Int>
+        let sample: Int
+
+        var cue: Int { segment % 2 }
+        var side: Int { segment / 2 + 1 }
+    }
 
     struct Point: Decodable {
         let x: Double
@@ -23,17 +62,40 @@ struct MovementGuide: Decodable, Identifiable {
         }
     }
 
-    static let duration = 4.0
-    static let fps = 30
     private static let sideFrames = 60
     private static let hold = 5
 
     /// The return phase plays the 55 rendered poses in reverse. Each phase
     /// starts with a five-frame hold. Clamp the last seek inside the movie.
     static func sample(at seconds: Double) -> Int {
-        let frame = Int(min(duration, max(0, seconds)) * Double(fps) + 0.0001)
+        sample(frame: Timing.symmetric.frame(at: seconds))
+    }
+
+    private static func sample(frame: Int) -> Int {
         let pose = frame < sideFrames ? frame - hold : 2 * sideFrames - 1 - frame
         return min(sideFrames - hold - 1, max(0, pose))
+    }
+
+    func position(at seconds: Double) -> Position {
+        let frame = clock.frame(at: seconds)
+        guard let timing else {
+            return Position(
+                segment: frame >= Self.sideFrames ? 1 : 0,
+                path: 0..<(Self.sideFrames - Self.hold), sample: Self.sample(frame: frame))
+        }
+        var start = 0
+        for (segment, count) in timing.frames.enumerated() {
+            if frame < start + count {
+                return Position(segment: segment, path: start..<(start + count), sample: frame - start)
+            }
+            start += count
+        }
+        preconditionFailure("A validated guide covers the entire movie")
+    }
+
+    func phaseLabel(at position: Position) -> String {
+        let name = phase[position.cue]
+        return clock.frames.count == 4 ? "\(name) · \(position.side)/2" : name
     }
 
     static func catalog(from data: Data) throws -> [Exercise: MovementGuide] {
@@ -46,7 +108,9 @@ struct MovementGuide: Decodable, Identifiable {
                 }),
                 guide.tracks.count == 2,
                 guide.tracks.allSatisfy({ view in
-                    (1...2).contains(view.count) && view.allSatisfy { $0.count == sideFrames - hold }
+                    (1...2).contains(view.count) && view.allSatisfy { path in
+                        guide.timing?.isValid(for: path.count) ?? (path.count == sideFrames - hold)
+                    }
                 })
             else {
                 throw DecodingError.dataCorrupted(

@@ -17,6 +17,7 @@ from scipy.interpolate import CubicSpline
 
 import anatomy
 from anatomy import BASE_ACTIVATION, MUSCLE_IDS
+from timeline import PHASE_FRAMES, Pose, poses
 
 
 def V(x, y, z):
@@ -463,10 +464,10 @@ def pallet(lift):
 
 
 # A solved pose attaches the load to the palms and the shoes to the floor.
-def rig(lift, t):
+def rig(lift, t, side=1, returning=False):
     if lift not in BASE_MUSCLES:
-        pose = extensions()[lift].pose(sys.modules[__name__], lift, t)
-        pose.update(lift=lift, t=t)
+        pose = extensions()[lift].pose(sys.modules[__name__], lift, t, side, returning)
+        pose.update(lift=lift, t=t, side=side)
         return pose
     squat = lift == "squat"
     bench = lift == "bench"
@@ -486,8 +487,10 @@ def rig(lift, t):
         toe = 8
         headtilt = -8
     elif squat:
-        tilt = 3 + 29 * t
-        hip = V(0, -0.018 - 0.236 * np.sqrt(t * (1.71 - 0.71 * t)), 0.984 - 0.478 * t)
+        # Begin tall, sit between the heels, then let the hips lead the ascent.
+        mid = sin(pi * t)
+        tilt = 1 + 24 * t + (6 if returning else 4) * mid
+        hip = V(0, -0.009 - 0.147 * t - (0.116 if returning else 0.104) * mid, 0.997 - 0.625 * t)
         width = 0.235
         footY = 0
         toe = 22
@@ -524,9 +527,9 @@ def rig(lift, t):
             E = ik(S, G, U, R, 0.234 * s * X + 0.152 * Y - 0.25 * Z)
             axis = X
         elif squat:
-            middle = hip + 0.481 * w + 0.23 * f
-            G = middle + 0.057 * s * X + 0.046 * Z
-            E = ik(S, G, U, R, 0.002 * s * X - 0.50 * w + 0.065 * f)
+            middle = hip + 0.515 * w + 0.244 * f
+            G = middle + 0.097 * s * X + 0.059 * Z
+            E = ik(S, G, U, R, -0.115 * t * s * X - 0.50 * w + 0.10 * f)
             axis = Z
         elif row:
             # Arms hang under the shoulder, then draw back toward the hip.
@@ -534,18 +537,24 @@ def rig(lift, t):
             E = ik(S, G, U, R, (0.17 + 0.29 * t**3) * s * X - 0.1 * Z - Y)
             axis = unit(Y - 0.055 * s * X)
         elif lift == "press":
-            angle = rad(-9 + t * 91)
-            directionArm = unit(0.909 * s * X + 0.385 * Y)
+            # Lower the elbows below the shoulders. Start slightly forward
+            # of the frontal plane and stack the hands as the arms extend.
+            angle = rad(-47 + t * 132)
+            forward = 0.58 - 0.28 * t + (0.06 * sin(pi * t) if returning else 0)
+            directionArm = unit(s * X + forward * Y)
             E = S + U * (cos(angle) * directionArm + sin(angle) * Z)
-            G = E + R * unit(-(0.054 + 0.15 * t) * s * X - 0.02 * Y + Z)
-            axis = unit(X - 0.32 * s * Y)
+            G = E + R * unit(-(0.032 + 0.06 * t) * s * X + 0.055 * (1 - t) * Y + Z)
+            axis = unit(X - (0.48 - 0.32 * t) * s * Y)
         else:
             E = S + U * unit(0.19 * s * X + 0.088 * Y - Z)
             angle = rad(18 + 119 * t)
             G = E + R * unit(0.063 * s * X + Y * sin(angle) - Z * cos(angle))
             axis = unit(X - (0.48 - 0.38 * t) * s * Y)
         arms.append((s, S, E, G, axis))
-    return dict(hip=hip, w=w, f=f, hf=hf, hw=hw, arms=arms, legs=legs, t=t, lift=lift)
+    result = dict(hip=hip, w=w, f=f, hf=hf, hw=hw, arms=arms, legs=legs, t=t, lift=lift)
+    if squat:
+        result["single"] = middle
+    return result
 
 
 def head(r):
@@ -599,12 +608,10 @@ def hand(center, forward, facing, s):
     )
 
 
-def fingers(o, axis, along, lift, s):
+def fingers(o, axis, along, s):
     x = unit(axis)
     z = across(x, -along)
     y = unit(np.cross(z, x))
-    if lift == "squat":
-        y = -s * y
     # Closed grip around a metal shaft.
     palm = o + 0.015 * z
     oval(palm, 0.052, 0.038, 0.046, SKIN, w=z, side=x, n=24, expo=0.8)
@@ -734,10 +741,17 @@ def pull_up_bar(height=2.35):
     band(height * Z, X, 0.016, 1.42, CHROME, side=Y)
 
 
-def actor(lift, t):
+def actor(lift, t, side=1, returning=False):
     mesh.begin()
-    r = rig(lift, t)
+    r = rig(lift, t, side, returning)
     r["active_muscles"] = muscle_activation(lift, t)
+    if len(PHASE_FRAMES.get(lift, ())) == 4:
+        for muscle in r["active_muscles"].values():
+            if muscle["sides"] != "both":
+                # Fade unilateral highlights out at neutral before changing limbs.
+                muscle["intensity"] *= min(1.0, 6 * t)
+                if side < 0:
+                    muscle["sides"] = "left" if muscle["sides"] == "right" else "right"
     if lift == "bench":
         bench()
     for legInfo in r["legs"]:
@@ -751,7 +765,7 @@ def actor(lift, t):
     elif lift == "bench":
         barbell(r["arms"][0][3] * V(0, 1, 1))
     elif lift == "squat":
-        dumbbell(r["arms"][0][3] * V(0, 1, 1) - 0.046 * Z, Z, 0.091)
+        dumbbell(r["single"], Z, 0.091)
     else:
         for info in r["arms"]:
             dumbbell(info[3], info[4], 0.092 if lift == "row" else 0.081)
@@ -1006,7 +1020,7 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
     # Lens, elevation, orbit, the subject's center and the horizontal span.
     shots = {
         "bench": [(43, 19, V(0, 0.02, 0.634), 2.455), (0, 64, V(0, 0.105, 0.63), 2.545)],
-        "squat": [(61, 12, V(0, 0.064, 0.89), 2.5), (-20, 10, V(0, 0.04, 0.89), 2.50)],
+        "squat": [(72, 8, V(0, 0.064, 0.89), 2.5), (-20, 10, V(0, 0.04, 0.89), 2.50)],
         "row": [(67, 12, V(0, 0.093, 0.712), 2.075), (-129, 19, V(0, 0.077, 0.697), 2.19)],
         "press": [(20, 9, V(0, 0.015, 1.11), 3.03), (-57, 10, V(0, 0.015, 1.11), 3.03)],
         "curl": [(31, 11, V(0, 0.05, 0.900), 2.49), (-74, 9, V(0, 0.07, 0.902), 2.49)],
@@ -1056,18 +1070,19 @@ def scene_setup(lift, view, width, height, samples, engine="METAL"):
 def render(lift, view, width, height, samples, engine, values, out):
     start = time.time()
     sc = scene_setup(lift, view, width, height, samples, engine)
-    for name, t in values:
+    for i, pose in enumerate(values):
+        name = f"{i:03}"
         output = out / f"{lift}-{view}-{name}.png"
         if output.exists():
             continue
         ts = time.time()
-        actor(lift, t)
+        actor(lift, *pose)
         # A partial render should never be mistaken for a complete pose on resume.
         temporary = output.with_suffix(".pending.png")
         sc.render.filepath = str(temporary.resolve())
         bpy.ops.render.render(write_still=True)
         temporary.replace(output)
-        print(f"Frame {output} at {t:.3f} | {time.time() - ts:.2f}s | {time.time() - start:.2f}s", flush=True)
+        print(f"Frame {output} at {pose.t:.3f} | {time.time() - ts:.2f}s | {time.time() - start:.2f}s", flush=True)
 
 
 if __name__ == "__main__":
@@ -1079,17 +1094,22 @@ if __name__ == "__main__":
     args.add_argument("--samples", type=int, default=8)
     args.add_argument("--engine", default="METAL")
     args.add_argument("--poses", default="0,.5,1")
+    args.add_argument("--side", type=int, choices=(-1, 1), default=1, help="Working side for draft poses")
+    args.add_argument("--returning", action="store_true", help="Review the return phase in a draft")
     args.add_argument("--out", default="draft")
-    args.add_argument("--half", type=int, default=0)
+    args.add_argument("--production", action="store_true", help="Render all source frames for each scene")
+    args.add_argument("--half", type=int, default=0, help="54 also selects the production schedule")
     a = args.parse_args()
     path = Path(a.out)
     path.mkdir(exist_ok=True, parents=True)
-    if a.half:
-        frames = [(f"{i:03}", 0.5 - 0.5 * cos(pi * i / a.half)) for i in range(a.half + 1)]
-    else:
-        frames = [(f"{i:03}", float(t)) for i, t in enumerate(a.poses.split(","))]
     selected = list(BASE_MUSCLES) + list(extensions()) if a.lifts == "all" else a.lifts.split(",")
     for lift in selected:
+        if a.production or a.half == 54:
+            frames = poses(lift)
+        elif a.half:
+            frames = [Pose(0.5 - 0.5 * cos(pi * i / a.half), a.side, a.returning) for i in range(a.half + 1)]
+        else:
+            frames = [Pose(float(t), a.side, a.returning) for t in a.poses.split(",")]
         for vi in a.view.split(","):
             render(
                 lift, int(vi), a.width, a.height or round(a.width * 5 / 6), a.samples, a.engine, frames, path

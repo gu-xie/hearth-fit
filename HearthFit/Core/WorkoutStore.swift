@@ -97,7 +97,9 @@ final class WorkoutStore {
 
     @discardableResult
     func adjustRest(by deltaSeconds: Int) -> Bool {
-        save(requestAlertPermission: deltaSeconds > 0) { $0.adjustRest(by: deltaSeconds, at: now()) }
+        let timestamp = now()
+        let extending = deltaSeconds > 0 && (log.active?.restUntil ?? .distantPast) > timestamp
+        return save(requestAlertPermission: extending) { $0.adjustRest(by: deltaSeconds, at: timestamp) }
     }
 
     @discardableResult
@@ -105,15 +107,20 @@ final class WorkoutStore {
         save { $0.skipRest() }
     }
 
+    /// Read the live deadline so an old timer tick can't clear an extension or a new rest.
+    @discardableResult
+    func expireRestIfNeeded() -> Bool {
+        guard let deadline = log.active?.restUntil, deadline <= now() else { return false }
+        return skipRest()
+    }
+
     func adjustRestFromIntent(by deltaSeconds: Int, sessionID: String, restToken: String) async {
         guard !loadFailed,
               let active = log.active,
               active.id.uuidString == sessionID,
-              active.currentRestToken == restToken
+              active.currentRestToken == restToken,
+              adjustRest(by: deltaSeconds)
         else { return }
-        guard save(requestAlertPermission: deltaSeconds > 0, { $0.adjustRest(by: deltaSeconds, at: now()) }) else {
-            return
-        }
         await restActivity.flush()
         await restAlerts.flush()
     }

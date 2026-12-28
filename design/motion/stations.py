@@ -177,11 +177,19 @@ MOVES = {
 }
 
 
-def _bell_pose(st, lift, t):
+def _station_squat(lift, t):
+    # Kettlebell and band have a shared stance and depth distinct from the goblet squat.
+    hip = V(0, -0.018 - 0.236 * sqrt(t * (1.71 - 0.71 * t)), 0.984 - 0.478 * t)
+    r = _frame(lift, t, hip, 3 + 29 * t, 3 + 13 * t)
+    for s in SIDES:
+        direction = Y * cos(rad(22)) + s * X * sin(rad(22))
+        _leg(r, s, V(s * 0.235, 0, 0.104), direction, Y + 0.42 * s * X)
+    return r
+
+
+def _bell_pose(st, lift, t, returning):
     if lift == "kettlebellSquat":
-        base = st.rig("squat", t)
-        r = _frame(lift, t, base["hip"], 3 + 29 * t, 3 + 13 * t)
-        r["legs"] = base["legs"]
+        r = _station_squat(lift, t)
         r["bell"] = r["hip"] + 0.493 * r["w"] + 0.257 * r["f"]
         for s in SIDES:
             _reach(r, s, r["bell"] + s * 0.108 * X, Z, 0.098 * s * X - r["w"] + 0.1 * r["f"])
@@ -247,9 +255,12 @@ def _bell_pose(st, lift, t):
         brace = mix(hip_l, knee_l, 0.74) + 0.086 * thigh_up
         _reach(r, -1, brace, X, -0.38 * X - Y + 0.2 * Z, (thigh_dir, -thigh_up))
 
-        # Right arm rows the kettlebell straight up toward the right hip.
+        # Start in a long reach below the shoulder. The elbow leads the
+        # handle back to the ribs, then the bell settles under the shoulder.
         s_right = _shoulder(r, 1) + (0.024 * (1 - t) - 0.012) * r["f"]
-        grip = mix(V(0.265, 0.30, 0.475), V(0.285, 0.01, 0.835), t)
+        reach = s_right + V(0.068, 0, -0.640)
+        grip = mix(reach, V(0.278, 0.043, 0.874), t)
+        grip += (0.033 if returning else 0.012) * sin(pi * t) * Y
         elbow = ik(s_right, grip, UPPER, FORE, 0.24 * X - Y + 0.25 * Z)
         r["arms"].append((1, s_right, elbow, grip, Y))
         r["bellHandle"] = Y
@@ -281,10 +292,8 @@ def _band_chest_press(t):
     return r
 
 
-def _band_squat(st, t):
-    base = st.rig("squat", t)
-    r = _frame("bandSquat", t, base["hip"], 3 + 29 * t, 3 + 13 * t)
-    r["legs"] = base["legs"]
+def _band_squat(t):
+    r = _station_squat("bandSquat", t)
     for s in SIDES:
         shoulder = _shoulder(r, s)
         grip = shoulder + s * 0.135 * X + 0.135 * r["f"] - 0.030 * r["w"]
@@ -329,11 +338,14 @@ def _cable_lateral_raise(t):
     return r
 
 
-def _standing(lift, t):
+def _standing(lift, t, returning=False):
     push = lift == "cablePushdown"
-    r = _frame(lift, t, V(0, -0.048 if push else 0, 0.982 if push else 0.991),
-               10 if push else 0, 9 if push else 0)
-    _stance(r, 0.165)
+    # Stand close enough to the low pulley to keep the cable taut at the
+    # start of the curl, before the bar rises above the hips.
+    distance = -0.048 if push else 0.20 if lift == "cableCurl" else 0
+    r = _frame(lift, t, V(0, distance, 0.982 if push else 0.991),
+               15 if push else 0, 10 if push else 0)
+    _stance(r, 0.165, y=distance if lift == "cableCurl" else 0)
     for s in SIDES:
         shoulder = _shoulder(r, s)
         if lift == "bandPullApart":
@@ -345,8 +357,17 @@ def _standing(lift, t):
             grip = elbow + 0.321 * forearm
             axis = unit(V(cos(a), -s * sin(a), 0))
         else:
-            a = rad(100 - 93 * t if push else 20 + 116 * t)
-            elbow_fwd = 0.10 if push else 0.08 + 0.07 * t**2
+            if push:
+                a = rad(132 - 123 * t)
+                elbow_fwd = 0.115 + 0.025 * (1 - t)
+            elif lift == "cableCurl":
+                a = rad(28 + 130 * t)
+                elbow_fwd = 0.27 - 0.16 * t + 0.075 * t**3
+            else:
+                a = rad(20 + 116 * t)
+                elbow_fwd = 0.08 + 0.07 * t**2
+            if returning:
+                elbow_fwd += 0.024 * sin(pi * t)
             elbow = shoulder + 0.325 * unit(V(s * 0.115, elbow_fwd, -1))
             hand_offset = 0.045 if lift == "bandCurl" else -0.067
             grip = elbow + 0.321 * unit(V(s * hand_offset, sin(a), -cos(a)))
@@ -355,19 +376,19 @@ def _standing(lift, t):
     return r
 
 
-def pose(st, lift, t):
+def pose(st, lift, t, side=1, returning=False):
     if lift.startswith("kettlebell"):
-        return _bell_pose(st, lift, t)
+        return _bell_pose(st, lift, t, returning)
     if lift == "bandChestPress":
         return _band_chest_press(t)
     if lift == "bandSquat":
-        return _band_squat(st, t)
+        return _band_squat(t)
     if lift == "facePull":
         return _face_pull(t)
     if lift == "cableLateralRaise":
         return _cable_lateral_raise(t)
     if lift.startswith(("band", "cable")):
-        return _standing(lift, t)
+        return _standing(lift, t, returning)
     return _seated(lift, t)
 
 

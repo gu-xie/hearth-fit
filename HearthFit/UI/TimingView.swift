@@ -121,7 +121,7 @@ struct TimingView: View {
                         Text("Allow \(timing.regularRest) seconds between regular sets.")
                     }
                     if timing.warmups > 0 {
-                        Text("Barbell rest is 60 seconds after a warm-up and 2½ minutes between working sets.")
+                        Text("Rest \(WorkoutTiming.warmupRest) seconds after warm-ups and 2½ minutes between heavy work sets.")
                     }
                     if store.needsWeights {
                         Text("Review your weights for the final warm-up count.")

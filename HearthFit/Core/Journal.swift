@@ -70,6 +70,43 @@ extension TrainingSession {
         let previous = completed.last(where: { $0.exercise == lift })?.actual.load ?? plan.gym.bar.minimum
         return (load - previous) / 2
     }
+
+    /// Use the same plate layout for the target and the next change, even when
+    /// more than one combination makes the same total.
+    func barbellPreparation(to load: Double) -> (change: String, breakdown: String?)? {
+        guard let next, let delta = changePerSide(to: load) else { return nil }
+        let gym = plan.gym
+        let previous = completed.last { $0.exercise == next.exercise }?.actual.load
+        let solver = BarbellPlateMath.Solver(
+            barWeight: gym.bar.minimum, plates: gym.effectiveBarPlates,
+            maxTotal: max(previous ?? gym.bar.minimum, load), pairs: gym.barPlatePairs
+        )
+        let target = solver.platesPerSide(for: load)
+        let breakdown = target.map(gym.plateBreakdownLabel(plates:))
+        if abs(delta) < 1e-7 {
+            return (previous == nil ? "Start with the empty bar" : "Keep the same weight", breakdown)
+        }
+        let unit = gym.unit.rawValue
+        guard let before = solver.platesPerSide(for: previous ?? gym.bar.minimum), var add = target else {
+            // A legacy custom weight list may have no matching plate inventory.
+            let amount = abs(delta).formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+            return ("\(delta > 0 ? "Add" : "Remove") \(amount) \(unit) per side", breakdown)
+        }
+        var remove: [Double] = []
+        for plate in before {
+            if let index = add.firstIndex(of: plate) { add.remove(at: index) }
+            else { remove.append(plate) }
+        }
+        let action: String
+        if remove.isEmpty {
+            action = "Add \(Gym.plateList(add))"
+        } else if add.isEmpty {
+            action = "Remove \(Gym.plateList(remove))"
+        } else {
+            action = "Swap \(Gym.plateList(remove)) for \(Gym.plateList(add))"
+        }
+        return ("\(action) \(unit) per side", breakdown)
+    }
 }
 
 struct TrainingDay: Identifiable {

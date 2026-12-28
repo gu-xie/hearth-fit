@@ -156,9 +156,64 @@ private func tempLog() -> (URL, LocalLog) {
 
     let snap = try #require(store.restActivity.activeSnapshot)
     #expect(snap.nextSetLabel == "Warm-up 2 of \(session.plan.lifts[first.lift].warmups)")
+    #expect(snap.restEndsAt == now.addingTimeInterval(30))
+    #expect(WorkoutTiming.warmupRest < WorkoutTiming.coreRest)
+    #expect(WorkoutTiming.warmupRest < WorkoutTiming.minimumRest)
 }
 
-@MainActor @Test func restAdjustmentsClampSubtractToSkipAndRestartAfterExpiry() async throws {
+@MainActor @Test func onlyTheCurrentRestExpiresAndTheNextSetStaysReady() async throws {
+    let (dir, file) = tempLog()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let client = MockRestActivityClient()
+    let store = makeStore(file: file, client: client) { now }
+    store.choose(store.log.gyms[2])
+    store.switchTo(.push)
+    store.start()
+    let first = try #require(store.log.active?.next)
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
+    let second = try #require(store.log.active?.next)
+    let deadline = try #require(store.log.active?.restUntil)
+    #expect(store.adjustRest(by: 15))
+    now = deadline
+    #expect(!store.expireRestIfNeeded())
+    now = deadline.addingTimeInterval(15)
+    #expect(store.expireRestIfNeeded())
+    #expect(!store.expireRestIfNeeded())
+    await store.restActivity.flush()
+    #expect(store.restActivity.activeSnapshot == nil)
+    let restored = try #require(file.load().active)
+    #expect(restored.restStartedAt == nil && restored.restUntil == nil)
+    #expect(restored.next == second && restored.completed.count == 1)
+}
+
+@MainActor @Test func delayedLiveActivityAdjustmentCannotRestartAnExpiredRest() async throws {
+    let (dir, file) = tempLog()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let client = MockRestActivityClient()
+    let store = makeStore(file: file, client: client) { now }
+    store.choose(store.log.gyms[2])
+    store.switchTo(.push)
+    store.start()
+    let first = try #require(store.log.active?.next)
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
+    await store.restActivity.flush()
+    let snapshot = try #require(store.restActivity.activeSnapshot)
+    let next = try #require(store.log.active?.next)
+
+    // A queued tap can arrive after zero, before the suspended app resumes.
+    now = snapshot.restEndsAt
+    await store.adjustRestFromIntent(by: 15, sessionID: snapshot.sessionID.uuidString, restToken: snapshot.restToken)
+
+    #expect(client.activities.isEmpty)
+    #expect(store.log.active?.restUntil == nil)
+    let restored = try #require(file.load().active)
+    #expect(restored.restStartedAt == nil && restored.restUntil == nil)
+    #expect(restored.next == next)
+}
+
+@MainActor @Test func restAdjustmentsClampSubtractToSkipAndRespectExpiry() async throws {
     let (dir, file) = tempLog()
     defer { try? FileManager.default.removeItem(at: dir) }
     var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
@@ -200,36 +255,30 @@ private func tempLog() -> (URL, LocalLog) {
     #expect(store.restActivity.status == .idle)
     #expect(client.activities.isEmpty)
 
-    // Log another set, let it expire, then verify -15s clears and +15s restarts cleanly
-    let second = try #require(store.log.active?.next)
-    #expect(store.save { try $0.record(second, load: 0, reps: 10, at: now) })
-    await store.restActivity.flush()
-    let expiredUntil = try #require(store.log.active?.restUntil)
-    now = expiredUntil.addingTimeInterval(5)
+    // Both controls can race the expiry task. Neither should start a new timer.
+    for adjustment in [15, -15] {
+        let position = try #require(store.log.active?.next)
+        #expect(store.save { try $0.record(position, load: 0, reps: 10, at: now) })
+        await store.restActivity.flush()
+        let expiredUntil = try #require(store.log.active?.restUntil)
+        now = expiredUntil.addingTimeInterval(5)
+        #expect(store.adjustRest(by: adjustment))
+        await store.restActivity.flush()
+        #expect(store.log.active?.restUntil == nil)
+        #expect(store.log.active?.restStartedAt == nil)
+        #expect(store.restActivity.activeSnapshot == nil)
+        #expect(client.activities.isEmpty)
+    }
 
-    // +15s after expiry restarts bar from `now`
+    // Leave 10 seconds between this set's scheduled rest and the 30-day limit.
+    let session = try #require(store.log.active)
+    let next = try #require(session.next)
+    let rest = session.plan.timing.rest(after: next.set, in: session.plan.lifts[next.lift])
+    let limit = session.startedAt.addingTimeInterval(86_400 * 30)
+    now = limit.addingTimeInterval(-TimeInterval(rest + 10))
+    #expect(store.save { try $0.record(next, load: 0, reps: 10, at: now) })
     #expect(store.adjustRest(by: 15))
-    await store.restActivity.flush()
-    #expect(store.log.active?.restStartedAt == now)
-    #expect(store.log.active?.restUntil == now.addingTimeInterval(15))
-    #expect(store.restActivity.activeSnapshot?.restStartedAt == now)
-    #expect(store.restActivity.activeSnapshot?.restEndsAt == now.addingTimeInterval(15))
-
-    // Expire again and subtract -> clears
-    now = now.addingTimeInterval(20)
-    #expect(store.adjustRest(by: -15))
-    await store.restActivity.flush()
-    #expect(store.log.active?.restUntil == nil)
-    #expect(store.log.active?.restStartedAt == nil)
-    #expect(client.activities.isEmpty)
-
-    // Clamp against startedAt + 30 days - 1 (60s rest leaves 10s headroom before +15s)
-    let startedAt = try #require(store.log.active?.startedAt)
-    let third = try #require(store.log.active?.next)
-    now = startedAt.addingTimeInterval(86_400 * 30 - 70)
-    #expect(store.save { try $0.record(third, load: 0, reps: 10, at: now) })
-    #expect(store.adjustRest(by: 15))
-    #expect(store.log.active?.restUntil == startedAt.addingTimeInterval(86_400 * 30 - 1))
+    #expect(store.log.active?.restUntil == limit.addingTimeInterval(-1))
     #expect(store.log.active?.isValid == true)
 }
 

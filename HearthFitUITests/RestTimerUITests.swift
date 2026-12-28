@@ -23,6 +23,17 @@ final class RestTimerUITests: XCTestCase {
         return minutes * 60 + seconds
     }
 
+    private func checkTabClearance(_ control: XCUIElement, tabBar: CGRect) {
+        if tabBar.height > tabBar.width {
+            // A folded Duo puts the tab bar beside the workout.
+            XCTAssertTrue(control.frame.maxX <= tabBar.minX || control.frame.minX >= tabBar.maxX,
+                          "\(control.identifier) should stay clear of the side tab bar")
+        } else {
+            XCTAssertLessThanOrEqual(control.frame.maxY, tabBar.minY,
+                                     "\(control.identifier) should stay above the tab bar")
+        }
+    }
+
     func testRestAdjustmentsUndoSkipAndRelaunch() throws {
         let app = launch()
         app.finishSetup("Bodyweight")
@@ -81,7 +92,7 @@ final class RestTimerUITests: XCTestCase {
         XCTAssertTrue(app.buttons["increaseRest"].isHittable)
         XCTAssertTrue(app.buttons["skipRest"].isHittable)
         XCTAssertTrue(app.buttons["logSet"].isHittable)
-        let tabBarFrame = app.tabBars.firstMatch.frame
+        let tabBarFrame = app.workoutTabFrame
         let restingBanner = app.otherElements["restingBanner"].firstMatch
         XCTAssertTrue(restingBanner.waitForExistence(timeout: 5))
         let restingBannerFrame = restingBanner.frame
@@ -97,7 +108,7 @@ final class RestTimerUITests: XCTestCase {
         for control in visibleControls {
             XCTAssertFalse(control.frame.isEmpty, "\(control.identifier) should have a non-empty frame")
             XCTAssertTrue(app.frame.contains(control.frame), "\(control.identifier) should stay within the screen bounds")
-            XCTAssertLessThanOrEqual(control.frame.maxY, tabBarFrame.minY, "\(control.identifier) should stay above the tab bar")
+            checkTabClearance(control, tabBar: tabBarFrame)
         }
         for i in visibleControls.indices {
             for j in visibleControls.indices where j > i {
@@ -143,13 +154,17 @@ final class RestTimerUITests: XCTestCase {
         let logSet = app.buttons["logSet"]
         XCTAssertTrue(restTime.waitForExistence(timeout: 5))
 
-        let tabBarFrame = app.tabBars.firstMatch.frame
+        let tabBarFrame = app.workoutTabFrame
         let controls: [XCUIElement] = [restTime, decreaseRest, increaseRest, skipRest, logSet]
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "RestLargeText"
+        capture.lifetime = .keepAlways
+        add(capture)
         for control in controls {
             XCTAssertTrue(control.isHittable, "\(control.identifier) should be hittable at Accessibility XXXL")
             XCTAssertFalse(control.frame.isEmpty, "\(control.identifier) should have a non-empty frame")
             XCTAssertTrue(app.frame.contains(control.frame), "\(control.identifier) should stay within the screen bounds")
-            XCTAssertLessThanOrEqual(control.frame.maxY, tabBarFrame.minY, "\(control.identifier) should stay above the tab bar")
+            checkTabClearance(control, tabBar: tabBarFrame)
         }
         for i in controls.indices {
             for j in controls.indices where j > i {
@@ -160,14 +175,18 @@ final class RestTimerUITests: XCTestCase {
             }
         }
 
-        let restControls: Set<String> = ["restTime", "decreaseRest", "increaseRest", "skipRest", "logSet"]
+        let guide = app.staticTexts["inlineGuide.pushUp"].firstMatch
+        XCTAssertEqual(guide.label, "Bring your chest toward the floor. Lift your chest and hips together.")
+        let restControls: Set<String> = ["restTime", "decreaseRest", "increaseRest", "skipRest", "logSet", "currentTarget"]
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
-            if issue.auditType == .contrast, let element = issue.element {
-                // At Accessibility XXXL, ScrollView cue text beneath the sticky ActionBar and
-                // tab bar can still be sampled for contrast by iOS 27 even when visually occluded.
-                return !restControls.contains(element.identifier)
-                    && element.frame.intersects(tabBarFrame)
-                    && !element.isHittable
+            if issue.auditType == .contrast, let element = issue.element,
+               !restControls.contains(element.identifier), element.frame.intersects(tabBarFrame) {
+                // iOS 27 sometimes reports the invisible phase of the cue as hittable.
+                // Only exempt it if the entire cue lies behind the action bar and tabs.
+                let coveredCue = guide.frame.minY >= logSet.frame.minY
+                    && guide.frame.insetBy(dx: -1, dy: -1).contains(element.frame)
+                    && !element.label.isEmpty && guide.label.contains(element.label)
+                return !element.isHittable || coveredCue
             }
             if issue.auditType == .textClipped && issue.element == nil {
                 // iOS 27 emits detached nil-element text-clipped warnings for occluded XXXL

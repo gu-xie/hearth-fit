@@ -4,8 +4,9 @@ struct InventoryEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var type
     let item: Equipment
-    let unit: WeightUnit
-    let apply: (LoadRange, Bool, [Double]?) -> Void
+    let gym: Gym
+    let apply: (Gym) -> Void
+    private var unit: WeightUnit { gym.unit }
     @State private var single: Bool
     @State private var exact: Bool
     @State private var minimum: String
@@ -13,28 +14,53 @@ struct InventoryEditor: View {
     @State private var maximum: String
     @State private var values: [Double]
     @State private var selectedPlates: Set<Double>
+    @State private var limitPairs: Bool
+    @State private var pairs: [Double: Int]
+    @State private var usePlateIncrements: Bool
+    @State private var customPlate = ""
     @State private var addition = ""
     @FocusState private var adding: Bool
 
-    init(
-        item: Equipment,
-        range: LoadRange,
-        unit: WeightUnit,
-        single: Bool,
-        barPlates: [Double]? = nil,
-        apply: @escaping (LoadRange, Bool, [Double]?) -> Void
-    ) {
+    init?(item: Equipment, gym: Gym, apply: @escaping (Gym) -> Void) {
+        guard let range = gym.inventory(for: item) else { return nil }
         self.item = item
-        self.unit = unit
+        self.gym = gym
         self.apply = apply
-        _single = State(initialValue: single)
+        let unit = gym.unit
+        _single = State(initialValue: gym.singleDumbbell == true)
         _exact = State(initialValue: range.available != nil)
         _minimum = State(initialValue: range.minimum.loadLabel)
         _maximum = State(initialValue: range.maximum.loadLabel)
         _step = State(initialValue: (range.available == nil ? range.increment : (unit == .lb ? 5.0 : 2.5)).loadLabel)
         _values = State(initialValue: range.available ?? [])
-        let initialPlates = (barPlates?.isEmpty == false ? barPlates : nil) ?? Gym.defaultBarPlates(unit)
-        _selectedPlates = State(initialValue: Set(initialPlates))
+        _selectedPlates = State(initialValue: Set(gym.effectiveBarPlates))
+        _limitPairs = State(initialValue: gym.barPlatePairs != nil)
+        _pairs = State(initialValue: gym.barPlatePairs ?? [:])
+        _usePlateIncrements = State(initialValue: gym.usePlateIncrements ?? (gym.bar == Gym.defaultBar(unit)))
+    }
+
+    private var plateSizes: [Double]? {
+        var sizes = selectedPlates
+        if !customPlate.isEmpty {
+            guard let value = customPlate.number else { return nil }
+            sizes.insert(value)
+        }
+        return Gym.normalizeBarPlates(Array(sizes))
+    }
+
+    private var updatedGym: Gym? {
+        guard let result else { return nil }
+        var updated = gym
+        updated.setInventory(result, for: item)
+        if item == .dumbbells { updated.singleDumbbell = single }
+        if item == .barbell {
+            guard let plateSizes else { return nil }
+            updated.barPlates = plateSizes
+            updated.barPlatePairs = limitPairs
+                ? Dictionary(uniqueKeysWithValues: plateSizes.map { ($0, pairs[$0] ?? 1) }) : nil
+            updated.usePlateIncrements = !exact && usePlateIncrements
+        }
+        return updated
     }
 
     private var pendingEntry: String {
@@ -49,14 +75,17 @@ struct InventoryEditor: View {
             }
             return LoadRange.exact(values)
         }
-        guard let minimum = minimum.number, let maximum = maximum.number, let step = step.number else { return nil }
+        let increment = item == .barbell && usePlateIncrements ? Gym.defaultBar(unit).increment : step.number
+        guard let minimum = minimum.number, let maximum = maximum.number, let step = increment else { return nil }
         let range = LoadRange(minimum: minimum, increment: step, maximum: maximum)
         return range.isValid ? range : nil
     }
 
     private var explanation: String {
         switch item {
-        case .barbell: "Include the empty bar as the lightest weight. Enter the total with both sides loaded."
+        case .barbell: exact
+            ? "Include the empty bar first. Only totals you can load with these plates will be offered."
+            : "Maximum includes the bar and both sides. Only totals you can load will be offered."
         case .dumbbells: single
             ? "Only exercises you can do with one dumbbell will appear. Enter its weight or adjustable settings."
             : "Enter the weight of one dumbbell at each size you own."
@@ -68,6 +97,7 @@ struct InventoryEditor: View {
     var body: some View {
         NavigationStack {
             Form {
+                if item == .barbell { plateInventory }
                 if item == .dumbbells {
                     Section("How many?") {
                         Picker("Dumbbells", selection: $single) {
@@ -77,16 +107,25 @@ struct InventoryEditor: View {
                     }
                 }
                 Section {
-                    Picker("Available weights", selection: $exact) {
-                        Text("Even steps").tag(false)
-                        Text("Exact weights").tag(true)
+                    if item == .barbell {
+                        Toggle("Use plate increments", isOn: $usePlateIncrements)
+                            .accessibilityIdentifier("usePlateIncrements")
+                            .onChange(of: usePlateIncrements) { if usePlateIncrements { exact = false } }
                     }
-                    .pickerStyle(.segmented)
+                    if item != .barbell || !usePlateIncrements {
+                        Picker("Available weights", selection: $exact) {
+                            Text("Even steps").tag(false)
+                            Text("Exact weights").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    }
                     if exact {
                         exactEditor
                     } else {
                         field(item == .barbell ? "Empty bar" : "Lightest", text: $minimum)
-                        field(item == .barbell ? "Total increment" : "Increment", text: $step)
+                        if item != .barbell || !usePlateIncrements {
+                            field(item == .barbell ? "Total increment" : "Increment", text: $step)
+                        }
                         field("Maximum", text: $maximum)
                     }
                 } header: {
@@ -94,22 +133,23 @@ struct InventoryEditor: View {
                 } footer: {
                     Text(explanation)
                 }
-                if item == .barbell {
+                if let updatedGym, let result {
+                    let available = item == .barbell ? updatedGym.barbellRange : result
                     Section {
-                        plateSelector
-                    } header: {
-                        Text("Plates per side")
-                    } footer: {
-                        Text("Warm-ups and ramp sets use these plates to pick practical jumps between sets.")
-                    }
-                }
-                if let result {
-                    Section {
-                        LabeledContent("Available weights", value: "\(result.lastIndex + 1)")
-                        if !exact {
-                            Text(result.summary(in: unit)).font(.footnote).foregroundStyle(Brand.secondary)
+                        LabeledContent("Available weights", value: "\(available.lastIndex + 1)")
+                            .accessibilityIdentifier("inventoryCount")
+                        if item == .barbell {
+                            let examples = (0...min(4, available.lastIndex)).map { available.load(at: $0).loadLabel }
+                            Text(examples.joined(separator: " · ") + (available.lastIndex > 4 ? " … " : " ") + unit.rawValue)
+                                .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+                                .accessibilityIdentifier("platePreview")
+                        } else if !exact {
+                            Text(available.summary(in: unit)).font(.footnote).foregroundStyle(Brand.secondary)
                         }
                     }
+                } else if item == .barbell && plateSizes == nil {
+                    Text("Enter a plate from 0.25 to 100 with up to two decimal places.")
+                        .foregroundStyle(Brand.danger).font(.footnote)
                 } else {
                     Text(exact ? "Add at least one weight from 0.25 to 2,000 with up to two decimal places."
                          : "Use 0.25 to 2,000 with up to two decimal places. Check the lightest weight and maximum.")
@@ -124,14 +164,9 @@ struct InventoryEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        guard let result else { return }
-                        let normalizedPlates = item == .barbell
-                            ? Gym.normalizeBarPlates(Array(selectedPlates))
-                            : nil
-                        apply(result, single, normalizedPlates)
-                        dismiss()
+                        if let updatedGym { apply(updatedGym) }
                     }
-                    .disabled(result == nil || (item == .barbell && selectedPlates.isEmpty))
+                    .disabled(updatedGym == nil)
                     .accessibilityIdentifier("applyInventory")
                 }
             }
@@ -171,8 +206,48 @@ struct InventoryEditor: View {
         }
     }
 
+    private var plateInventory: some View {
+        Section {
+            plateSelector
+            HStack {
+                TextField("Other plate", text: $customPlate)
+                    .numberInput()
+                    .accessibilityIdentifier("customPlate")
+                Text(unit.rawValue).foregroundStyle(Brand.secondary)
+                Button("Add", systemImage: "plus.circle") {
+                    guard let plateSizes else { return }
+                    selectedPlates = Set(plateSizes)
+                    customPlate = ""
+                }
+                .buttonStyle(.borderless)
+                .disabled(customPlate.isEmpty || plateSizes == nil)
+                .accessibilityIdentifier("addPlate")
+            }
+            Toggle("Set pair counts", isOn: $limitPairs)
+                .accessibilityIdentifier("limitPlatePairs")
+            if limitPairs {
+                ForEach(selectedPlates.sorted(by: >), id: \.self) { size in
+                    Stepper(value: Binding(
+                        get: { pairs[size] ?? 1 },
+                        set: { pairs[size] = $0 }
+                    ), in: 1...99) {
+                        let count = pairs[size] ?? 1
+                        Text("\(size.loadLabel) \(unit.rawValue) · \(count) \(count == 1 ? "pair" : "pairs")")
+                            .monospacedDigit()
+                    }
+                    .accessibilityIdentifier("platePairs.\(size.loadLabel)")
+                }
+            }
+        } header: {
+            Text("Which plates are available in \(unit.rawValue)?")
+        } footer: {
+            Text(limitPairs ? "One pair means one plate on each side of the bar."
+                 : "Select each size you have. Set pair counts if you have a limited number of plates.")
+        }
+    }
+
     private var plateSelector: some View {
-        let options = Gym.selectableBarPlates(unit)
+        let options = selectedPlates.union(Gym.selectableBarPlates(unit)).union(gym.effectiveBarPlates).sorted(by: >)
         return LazyVGrid(
             columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 130 : 72), spacing: 8)],
             alignment: .leading,

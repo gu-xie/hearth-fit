@@ -143,6 +143,7 @@ struct RootView: View {
     private enum Tab { case today, week, muscles, journal }
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
+    @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
     @Environment(\.scenePhase) private var scene
 
@@ -183,10 +184,25 @@ struct RootView: View {
                 WelcomeView(log: store.log)
             }
         }
+        // Keep the deadline independent of the selected tab and any open
+        // movement preview. SwiftUI cancels this task on adjustment or skip.
+        .task(id: store.log.active?.restUntil) {
+            guard let deadline = store.log.active?.restUntil else { return }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining > 0 {
+                do { try await Task.sleep(for: .seconds(remaining)) }
+                catch { return }
+            }
+            guard !Task.isCancelled, store.expireRestIfNeeded() else { return }
+            if remaining > 0, scene == .active, store.log.effectiveRestAlertsEnabled {
+                restCompleted += 1
+            }
+        }
+        .sensoryFeedback(.success, trigger: restCompleted)
         .onChange(of: scene, initial: true) {
             privacyShield.setVisible(shouldConcealHealth)
             if scene == .active {
-                store.syncRestActivity()
+                if !store.expireRestIfNeeded() { store.syncRestActivity() }
                 store.replanForHealth()
                 refreshHealth()
             }

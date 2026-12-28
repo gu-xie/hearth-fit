@@ -153,8 +153,8 @@ MOVES = {
         ("Step out", "Return"),
         ("Sit back over the stepping foot.", "Push back to center. Switch sides."),
         ("Front", "Angled"),
-        (9, 11, V(0.39, 0, 0.89), 2.49),
-        (53, 14, V(0.40, 0, 0.90), 2.68),
+        (6, 9, V(0, 0, 0.665), 3.05),
+        (41, 8, V(0, 0, 0.665), 3.08),
         primary=("quads", "glutes", "adductors"),
         secondary=("hamstrings", "abs"),
         peak_t=0.9,
@@ -365,10 +365,10 @@ def _leg(r, s, ankle, toe, pole, sole=Z):
     r["soles"][s] = sole
 
 
-def _stance(r, width=0.16, turnout=9):
+def _stance(r, width=0.16, turnout=9, y=0):
     for s in SIDES:
         direction = Y * cos(rad(turnout)) + s * X * sin(rad(turnout))
-        _leg(r, s, V(s * width, 0, 0.104), direction, direction + 0.05 * s * X)
+        _leg(r, s, V(s * width, y, 0.104), direction, direction + 0.05 * s * X)
 
 
 def _shoulder(r, s):
@@ -526,26 +526,22 @@ def _reverse_lunge(lift, t):
     return r
 
 
-def _lateral_lunge(lift, t):
-    # Couple vertical descent to the lateral shift so the trailing left leg
-    # stays straight (~17-20 deg) throughout the step and recovery.
-    stride = _ease(_clock(t) / 0.68)
+def _lateral_lunge(lift, t, side, returning):
+    # Plant the stepping foot before sinking into the lunge. Push up
+    # over that foot before drawing it back beside the planted foot.
+    stride = _ease(_clock(t) / (0.64 if returning else 0.68))
     hx = 0.651 * (0.25 * stride + 0.75 * t)
     hy = -0.204 * (t ** 1.15)
     target_d = 0.890 + 0.004 * t
     hz = 0.104 + sqrt(max(0.25, target_d**2 - (hx + 0.045) ** 2 - hy**2))
-    hip = V(hx, hy, hz)
+    hip = V(side * hx, hy, hz)
     r = _frame(lift, t, hip, 3 + 28 * t, 3 + 13 * t)
-    _leg(r, -1, V(-0.145, 0, 0.104), Y, Y - 0.14 * X)
-    step_turn = rad(8 * stride)
-    step_dir = Y * cos(step_turn) + X * sin(step_turn)
-    _leg(
-        r,
-        1,
-        V(0.145 + 0.767 * stride, 0, 0.104 + 0.062 * sin(pi * stride)),
-        step_dir,
-        step_dir + 0.32 * X,
-    )
+    for s in SIDES:
+        step = stride if s == side else 0
+        step_turn = rad(8 * step)
+        direction = Y * cos(step_turn) + s * X * sin(step_turn)
+        ankle = V(s * (0.145 + 0.767 * step), 0, 0.104 + 0.062 * sin(pi * step))
+        _leg(r, s, ankle, direction, direction + s * (0.14 + 0.18 * step) * X)
     _balance(r)
     return r
 
@@ -734,7 +730,9 @@ def _seated_calf_raise(lift, t):
     return r
 
 
-def pose(st, lift, t):
+def pose(st, lift, t, side=1, returning=False):
+    if lift == "lateralLunge":
+        return _lateral_lunge(lift, t, side, returning)
     if lift in ("bodySquat", "backSquat"):
         return _squat(st, lift, t)
     if lift in ("weightedCalfRaise", "calfRaise"):
@@ -745,7 +743,6 @@ def pose(st, lift, t):
         "deadlift": _deadlift,
         "dumbbellHinge": _romanian,
         "lunge": _reverse_lunge,
-        "lateralLunge": _lateral_lunge,
         "singleLegHinge": _single_hinge,
         "donkeyKick": _donkey,
         "frontSquat": _front_squat,

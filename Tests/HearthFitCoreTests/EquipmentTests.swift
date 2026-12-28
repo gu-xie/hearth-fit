@@ -641,3 +641,75 @@ import Testing
     store.end()
     #expect(store.log.nextDay == .push)
 }
+
+@Test func exactPlatePairsDetermineAllWeightsAndChangesBetweenSets() throws {
+    var gym = Gym.starters[0]
+    gym.barPlates = [25, 10]
+    gym.barPlatePairs = [25: 1, 10: 1]
+    gym.usePlateIncrements = true
+    #expect(gym.isValid)
+    #expect(gym.range(for: .benchPress)?.available == [45, 65, 95, 115])
+    #expect(gym.range(for: .benchPress)?.next(after: 65) == 95)
+    #expect(gym.platesPerSide(for: 85) == nil)
+    #expect(throws: TrainingError.invalidLoad) {
+        try PlannedLift.build(.benchPress, in: gym, topLoad: 85, light: false)
+    }
+    let lift = try PlannedLift.build(.benchPress, in: gym, topLoad: 115, light: false)
+    #expect(lift.sets.allSatisfy { gym.platesPerSide(for: $0.load) != nil })
+    let plan = WorkoutPlan(gym: gym, split: .push, minutes: 20, lifts: [lift])
+    var session = try TrainingSession(plan: plan, startedAt: .now)
+    #expect(session.barbellPreparation(to: 65)?.change == "Add 10 lb per side")
+    try session.record(try #require(session.next), load: 65, reps: 8, effort: nil, at: .now)
+    #expect(session.barbellPreparation(to: 95)?.change == "Swap 10 for 25 lb per side")
+    #expect(session.barbellPreparation(to: 115)?.change == "Add 25 lb per side")
+    #expect(session.barbellPreparation(to: 115)?.breakdown == "25 + 10 lb / side")
+    #expect(session.barbellPreparation(to: 45)?.change == "Remove 10 lb per side")
+    #expect(session.barbellPreparation(to: 85) == nil)
+    #expect(session.barbellPreparation(to: 65)?.change == "Keep the same weight")
+    #expect(try JSONDecoder().decode(Gym.self, from: JSONEncoder().encode(gym)) == gym)
+
+    let saved = gym
+    gym.switchUnit(to: .kg)
+    #expect(gym.barPlatePairs == nil && gym.usePlateIncrements == nil)
+    gym.switchUnit(to: .lb)
+    gym.restoreRanges(from: saved)
+    #expect(gym == saved)
+    gym.barPlatePairs = [25: 1]
+    #expect(!gym.isValid)
+    gym.barPlatePairs = [25: 0, 10: 1]
+    #expect(!gym.isValid)
+}
+
+@Test func plateIncrementsIncludeFractionalJumpsAndRespectManualLimits() throws {
+    var gym = Gym(name: "Garage", equipment: [.barbell, .rack], unit: .kg)
+    gym.barPlates = [10, 1.25, 0.5]
+    gym.barPlatePairs = [10: 2, 1.25: 1, 0.5: 1]
+    gym.usePlateIncrements = true
+    let range = try #require(gym.range(for: .backSquat))
+    #expect(range.available == [20, 21, 22.5, 23.5, 40, 41, 42.5, 43.5, 60, 61, 62.5, 63.5])
+    #expect(gym.plateBreakdownLabel(for: 63.5) == "2 × 10 + 1.25 + 0.5 kg / side")
+    for scheme in [LoadingScheme.rampPyramid, .topSetBackOff] {
+        let lift = try PlannedLift.build(.backSquat, in: gym, topLoad: 63.5, light: false, scheme: scheme)
+        #expect(lift.sets.allSatisfy { range.contains($0.load) })
+    }
+    gym.setInventory(try #require(LoadRange.exact([20, 21, 22, 40, 50])), for: .barbell)
+    #expect(gym.barbellRange.available == [20, 21, 40])
+}
+
+@Test func limitedPlatesFindBestCombinationWithoutReusingPairs() {
+    let counts: [Double: Int] = [15: 1, 10: 2, 7.5: 1, 5: 1, 2.5: 1]
+    let solver = BarbellPlateMath.Solver(barWeight: 45, plates: Array(counts.keys), maxTotal: 155, pairs: counts)
+    let stock = counts.flatMap { Array(repeating: $0.key, count: $0.value) }
+    var best: [Double: Int] = [:]
+    for mask in 0..<(1 << stock.count) {
+        let total = stock.indices.filter { mask & (1 << $0) != 0 }.reduce(45.0) { $0 + 2 * stock[$1] }
+        best[total] = min(best[total] ?? Int.max, mask.nonzeroBitCount)
+    }
+    #expect(solver.totals == best.keys.sorted())
+    for (total, count) in best {
+        let plates = solver.platesPerSide(for: total) ?? []
+        #expect(plates.count == count)
+        #expect(45 + 2 * plates.reduce(0, +) == total)
+        #expect(counts.allSatisfy { size, available in plates.filter { $0 == size }.count <= available })
+    }
+}

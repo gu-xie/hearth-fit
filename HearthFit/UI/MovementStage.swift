@@ -131,14 +131,16 @@ struct ClipDisplay: UIViewRepresentable {
 
 struct MotionPath: View {
     let tracks: [[MovementGuide.Point]]
-    let seconds: Double
+    let position: MovementGuide.Position
     let tint: Color
 
     var body: some View {
         Canvas { context, size in
-            let sample = MovementGuide.sample(at: seconds)
-            for path in tracks where path.count > sample {
-                let points = path.map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+            let sample = position.sample
+            for path in tracks {
+                // Only draw this stroke. Joining two sides would trace a
+                // line across the body at the instant the working limb changes.
+                let points = path[position.path].map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
                 var all = Path()
                 all.addLines(points)
                 context.stroke(
@@ -152,7 +154,8 @@ struct MotionPath: View {
                     style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round, dash: [3, 5])
                 )
                 var trace = Path()
-                trace.addLines(Array(points.prefix(sample + 1)))
+                let returning = position.cue == 1 && position.path.lowerBound > 0
+                trace.addLines(Array(returning ? points[sample...] : points[...sample]))
                 context.stroke(
                     trace,
                     with: .color(.white.opacity(0.82)),
@@ -204,7 +207,7 @@ struct MovementFilm: View {
                 .accessibilityHidden(true)
 
             if path, player.ready, let guide {
-                MotionPath(tracks: guide.tracks[angle], seconds: time, tint: traceTint)
+                MotionPath(tracks: guide.tracks[angle], position: guide.position(at: time), tint: traceTint)
             }
             if player.failed {
                 Text("This demo is unavailable.")

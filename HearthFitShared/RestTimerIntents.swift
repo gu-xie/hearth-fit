@@ -9,7 +9,7 @@ enum RestTimerIntentBridge {
     static var skipRest: (@MainActor (_ sessionID: String, _ restToken: String) async -> Void)?
 }
 
-/// Extends, shortens, or restarts the active rest timer directly from the Lock Screen
+/// Extends or shortens the active rest timer directly from the Lock Screen
 /// or Dynamic Island without opening the app.
 struct AdjustRestTimerIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Adjust Rest Timer"
@@ -54,11 +54,11 @@ struct AdjustRestTimerIntent: LiveActivityIntent {
     }
 }
 
-/// Skips or dismisses the active rest countdown directly from the Lock Screen
+/// Skips the active rest countdown directly from the Lock Screen
 /// or Dynamic Island without opening the app.
 struct SkipRestTimerIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Skip Rest Timer"
-    static let description = IntentDescription("Skips or dismisses the active rest timer.")
+    static let description = IntentDescription("Skips the active rest timer.")
     static let openAppWhenRun = false
 
     @Parameter(title: "Session ID")

@@ -35,10 +35,14 @@ struct ActiveWorkoutView: View {
         }
     }
 
+    private var compact: Bool {
+        viewportSize.height > 0 && viewportSize.height <= 720 && viewportSize.width < 720 && type <= .xxLarge
+    }
+
     private var workout: some View {
         let wide = viewportSize.width >= 720 && type <= .xxLarge
         let isResting = session.next != nil && session.restUntil != nil
-        return TrainingPage(spacing: 10) { columns in
+        return TrainingPage(spacing: compact ? 5 : 10) { columns in
             activeHeader
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
@@ -51,9 +55,6 @@ struct ActiveWorkoutView: View {
                 completion
             }
         }
-        .onGeometryChange(for: CGSize.self) { geo in
-            geo.size
-        } action: { viewportSize = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -67,20 +68,20 @@ struct ActiveWorkoutView: View {
                         wide: wide,
                         nextTitle: lift.exercise.title,
                         nextDetail: set.description(for: lift.exercise, unit: session.plan.gym.unit),
-                        barbellPrep: barbellPrep(for: lift, set: set),
-                        hapticEnabled: store.log.effectiveRestAlertsEnabled,
+                        barbellPrep: session.barbellPreparation(to: set.load),
                         adjust: { delta in store.adjustRest(by: delta) },
-                        skip: { store.skipRest() },
-                        onExpire: { store.syncRestActivity() }
+                        skip: { store.skipRest() }
                     )
                 }
                 ActionBar {
                     if let position = session.next {
                         let lift = session.plan.lifts[position.lift]
                         let next = target(position)
-                        let prefix = isResting ? "Next · " : ""
-                        Text(prefix + next.description(for: lift.exercise, unit: session.plan.gym.unit))
+                        let detail = next.description(for: lift.exercise, unit: session.plan.gym.unit)
+                        let prefix = isResting && !type.isAccessibilitySize ? "Next · " : ""
+                        Text(prefix + detail)
                             .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("currentTarget")
                     } else {
                         Text(session.plan.gym.name).font(.footnote)
@@ -117,6 +118,7 @@ struct ActiveWorkoutView: View {
             }
             .background { Brand.canvas.ignoresSafeArea(edges: .bottom) }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
         .fullScreenCover(item: $preview) { routine in
             RoutinePreview(routine: routine, initialPlayback: previewPlayback, onClose: { state in
                 previewPlayback = nil
@@ -142,21 +144,8 @@ struct ActiveWorkoutView: View {
         }
     }
 
-    private func barbellPrep(for lift: PlannedLift, set: SetTarget) -> (change: String, breakdown: String?)? {
-        guard let delta = session.changePerSide(to: set.load) else { return nil }
-        let unit = session.plan.gym.unit
-        let change: String
-        if abs(delta) < 1e-7 {
-            change = loggedSets(for: lift).isEmpty ? "Start with the empty bar" : "Keep the same weight"
-        } else {
-            let amount = abs(delta).formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
-            change = "\(delta > 0 ? "Add" : "Remove") \(amount) \(unit.rawValue) per side"
-        }
-        return (change, session.plan.gym.plateBreakdownLabel(for: set.load))
-    }
-
     private var activeHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: compact ? 3 : 10) {
             controls.id("activeTop")
             progress
             if store.fitnessReminder && session.completed.isEmpty {
@@ -170,18 +159,45 @@ struct ActiveWorkoutView: View {
         }
     }
 
+    private func stageWidth(for position: SetPosition, wide: Bool) -> CGFloat {
+        guard compact else { return wide ? 460 : 378 }
+        // The folded display keeps the full 6:5 demo. Budget for the controls,
+        // two lines of coaching text and the fixed action bar before sizing it.
+        var reserved: CGFloat = position.exercise.gear.contains(.barbell) ? 382 : 350
+        if session.plan.supersetRoundLabel(at: position) != nil { reserved += 32 }
+        if store.fitnessReminder && session.completed.isEmpty { reserved += 40 }
+        if type > .large { reserved += 42 }
+        return max(224, (viewportSize.height - reserved) * 1.2)
+    }
+
+    @ViewBuilder
+    private func liftTitle(_ exercise: Exercise, number: Int) -> some View {
+        Text("\(number). \(exercise.title)")
+            .font(compact ? .headline : .title2.bold()).tracking(-0.6)
+            .foregroundStyle(Brand.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Exercise \(number) of \(session.plan.lifts.count), \(exercise.title)")
+            .accessibilityAddTraits(.isHeader)
+        Text(exercise.equipmentLabel + " · " + (exercise.isCore ? "Core" : exercise.muscle.rawValue))
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Brand.text)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func activeLeading(lift: PlannedLift, position: SetPosition, wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                IndexLabel(String(format: "%02d", position.lift + 1), tint: Brand.color(for: lift.exercise.muscle.group))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(lift.exercise.title).font(.title2.bold()).tracking(-0.6)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(lift.exercise.equipmentLabel + " · " + (lift.exercise.isCore ? "Core" : lift.exercise.muscle.rawValue))
-                        .font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+            ViewThatFits(in: .horizontal) {
+                if compact {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        liftTitle(lift.exercise, number: position.lift + 1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 3) {
+                    liftTitle(lift.exercise, number: position.lift + 1)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let roundLabel = session.plan.supersetRoundLabel(at: position) {
                 let partnerTitle = session.plan.supersetPartner(of: position.lift)
                     .map { session.plan.lifts[$0].exercise.title }
@@ -204,7 +220,7 @@ struct ActiveWorkoutView: View {
                 exercise: lift.exercise,
                 covered: preview != nil || editing || confirmEnd || showingPlan,
                 syncedPlayback: $pendingPlayback,
-                maxStageWidth: wide ? 460 : 378
+                maxStageWidth: stageWidth(for: position, wide: wide)
             ) { playback in
                 let plan = session.plan
                 previewPlayback = playback
@@ -216,14 +232,9 @@ struct ActiveWorkoutView: View {
     }
 
     private func activeTrailing(lift: PlannedLift, set: SetTarget, position: SetPosition, wide: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let difference = session.changePerSide(to: set.load) {
-                LoadChange(
-                    delta: difference,
-                    unit: session.plan.gym.unit,
-                    first: loggedSets(for: lift).isEmpty,
-                    breakdown: session.plan.gym.plateBreakdownLabel(for: set.load)
-                )
+        VStack(alignment: .leading, spacing: compact ? 4 : 10) {
+            if let prep = session.barbellPreparation(to: set.load) {
+                LoadChange(cue: prep.change, breakdown: prep.breakdown)
             }
             entry(lift, set, position)
             if let last = store.log.previousWorkSet(for: session) {
@@ -290,6 +301,14 @@ struct ActiveWorkoutView: View {
         }.padding(.top, 15)
     }
 
+    private var sessionProgress: some View {
+        Text("\(session.completed.count) of \(session.plan.totalSets) sets")
+            .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: session.completed.count)
+            .accessibilityIdentifier("sessionProgress")
+    }
+
     private var controls: some View {
         let layout = type.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
@@ -301,12 +320,9 @@ struct ActiveWorkoutView: View {
                 Text(session.plan.split.rawValue).font(.subheadline.weight(.semibold))
                 if type.isAccessibilitySize { Spacer(minLength: 0) }
             }
-            HStack(spacing: 9) {
-                Text("\(session.completed.count) of \(session.plan.totalSets) sets")
-                    .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
-                    .contentTransition(reduceMotion ? .identity : .numericText())
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: session.completed.count)
-                    .accessibilityIdentifier("sessionProgress")
+            if type.isAccessibilitySize { sessionProgress }
+            HStack(spacing: type.isAccessibilitySize ? 18 : 9) {
+                if !type.isAccessibilitySize { sessionProgress }
                 Spacer(minLength: 0)
                 if !session.completed.isEmpty {
                     Button { store.save { try $0.undo() } } label: {
@@ -349,7 +365,7 @@ struct ActiveWorkoutView: View {
                     .frame(height: 5)
             }
         }
-        .padding(.top, -7)
+        .padding(.top, type.isAccessibilitySize ? 0 : -7)
         .accessibilityHidden(true)
     }
 
@@ -632,10 +648,8 @@ private struct WheelAdjustment: View {
 }
 
 private struct LoadChange: View {
-    let delta: Double
-    let unit: WeightUnit
-    let first: Bool
-    var breakdown: String? = nil
+    let cue: String
+    let breakdown: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -649,12 +663,6 @@ private struct LoadChange: View {
                     .accessibilityIdentifier("barPlateBreakdown")
             }
         }
-    }
-
-    private var cue: String {
-        if abs(delta) < 1e-7 { return first ? "Start with the empty bar" : "Keep the same weight" }
-        let amount = abs(delta).formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
-        return "\(delta > 0 ? "Add" : "Remove") \(amount) \(unit.rawValue) per side"
     }
 }
 
@@ -680,8 +688,6 @@ private struct SoftActionStyle: ButtonStyle {
 private struct RestingCard: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var expiredPulse = 0
-    @State private var lastExpired: Bool?
     let startedAt: Date?
     let until: Date
     let viewportHeight: CGFloat
@@ -689,36 +695,33 @@ private struct RestingCard: View {
     let nextTitle: String
     let nextDetail: String
     let barbellPrep: (change: String, breakdown: String?)?
-    let hapticEnabled: Bool
     let adjust: (Int) -> Void
     let skip: () -> Void
-    let onExpire: () -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let raw = until.timeIntervalSince(context.date)
             let remainingExact = raw.isFinite ? min(max(0, raw), 86_400) : 0
             let remaining = Int(ceil(remainingExact))
-            let isExpired = remaining == 0
             let startDate = startedAt ?? context.date
             let total = max(1, until.timeIntervalSince(startDate))
-            let progress = isExpired ? 1.0 : max(0, min(1, remainingExact / total))
-            let tint = isExpired ? Brand.success : Brand.accent
+            let progress = max(0, min(1, remainingExact / total))
+            let tint = Brand.accent
             let targetHeight: CGFloat? = type.isAccessibilitySize ? nil : max(240, min(330, viewportHeight * 0.42))
 
             Group {
                 if wide && !type.isAccessibilitySize {
                     HStack(alignment: .center, spacing: 24) {
                         VStack(alignment: .leading, spacing: 14) {
-                            statusHeader(isExpired: isExpired, tint: tint)
-                            countdownHero(remaining: remaining, isExpired: isExpired, tint: tint, size: 60)
+                            statusHeader(tint: tint)
+                            countdownHero(remaining: remaining, tint: tint, size: 60)
                             progressTrack(progress: progress, remaining: remaining, tint: tint)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 14) {
                             upNextPrepCard(tint: tint)
-                            controlsDeck(remaining: remaining, isExpired: isExpired, tint: tint)
+                            controlsDeck(tint: tint)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -726,13 +729,13 @@ private struct RestingCard: View {
                     .padding(.vertical, 20)
                 } else {
                     VStack(alignment: .leading, spacing: type.isAccessibilitySize ? 8 : 14) {
-                        statusHeader(isExpired: isExpired, tint: tint)
-                        countdownHero(remaining: remaining, isExpired: isExpired, tint: tint, size: 58)
+                        statusHeader(tint: tint)
+                        countdownHero(remaining: remaining, tint: tint, size: 58)
                         progressTrack(progress: progress, remaining: remaining, tint: tint)
                         if !type.isAccessibilitySize {
                             upNextPrepCard(tint: tint)
                         }
-                        controlsDeck(remaining: remaining, isExpired: isExpired, tint: tint)
+                        controlsDeck(tint: tint)
                     }
                     .padding(.horizontal, type.isAccessibilitySize ? 14 : 20)
                     .padding(.vertical, type.isAccessibilitySize ? 10 : 16)
@@ -754,15 +757,7 @@ private struct RestingCard: View {
             .clipShape(Plate(cut: 16))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("restingBanner")
-            .onChange(of: isExpired, initial: true) { _, nowExpired in
-                defer { lastExpired = nowExpired }
-                if hapticEnabled, let lastExpired, !lastExpired, nowExpired {
-                    expiredPulse += 1
-                }
-                if nowExpired { onExpire() }
-            }
         }
-        .sensoryFeedback(.success, trigger: expiredPulse)
         .padding(.horizontal, 18)
         .padding(.top, 6)
         .padding(.bottom, 6)
@@ -770,22 +765,22 @@ private struct RestingCard: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func statusHeader(isExpired: Bool, tint: Color) -> some View {
+    private func statusHeader(tint: Color) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: isExpired ? "checkmark.circle.fill" : "timer")
+            Image(systemName: "timer")
                 .font((type.isAccessibilitySize ? Font.subheadline : .body).weight(.semibold))
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 if type.isAccessibilitySize {
-                    IndexLabel(isExpired ? "Rest complete" : "Resting", tint: Brand.text)
+                    IndexLabel("Resting", tint: Brand.text)
                 } else {
-                    Text(isExpired ? "REST COMPLETE" : "RESTING · RECOVERY")
+                    Text("RESTING · RECOVERY")
                         .font(.caption.monospaced().weight(.bold))
                         .tracking(0.6)
                         .foregroundStyle(Brand.text)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(isExpired ? "Ready for next set" : "Focus on recovery")
+                    Text("Focus on recovery")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Brand.secondary)
                 }
@@ -794,49 +789,15 @@ private struct RestingCard: View {
         }
     }
 
-    @ViewBuilder
-    private func countdownHero(remaining: Int, isExpired: Bool, tint: Color, size: CGFloat) -> some View {
-        if remaining > 0 {
-            if type.isAccessibilitySize {
-                HStack(spacing: 0) {
-                    Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
-                        .font(.title2.bold().monospacedDigit())
-                        .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
-                        .foregroundStyle(tint)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("restTime")
-                    Spacer(minLength: 0)
-                }
-            } else {
-                Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
-                    .font(.system(size: size, weight: .bold, design: .default).monospacedDigit())
-                    .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
-                    .foregroundStyle(tint)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .accessibilityIdentifier("restTime")
-            }
-        } else {
-            if type.isAccessibilitySize {
-                HStack(spacing: 0) {
-                    Text("Ready")
-                        .font(.title2.bold())
-                        .foregroundStyle(Brand.success)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityIdentifier("restTime")
-                    Spacer(minLength: 0)
-                }
-            } else {
-                Text("Ready")
-                    .font(.system(size: 46, weight: .bold, design: .default))
-                    .foregroundStyle(Brand.success)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .accessibilityIdentifier("restTime")
-            }
-        }
+    private func countdownHero(remaining: Int, tint: Color, size: CGFloat) -> some View {
+        Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
+            .font((type.isAccessibilitySize ? Font.title2.bold() : .system(size: size, weight: .bold)).monospacedDigit())
+            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
+            .foregroundStyle(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .frame(maxWidth: .infinity, alignment: type.isAccessibilitySize ? .leading : .center)
+            .accessibilityIdentifier("restTime")
     }
 
     private func progressTrack(progress: Double, remaining: Int, tint: Color) -> some View {
@@ -847,6 +808,7 @@ private struct RestingCard: View {
                     .animation(reduceMotion ? nil : .linear(duration: 0.95), value: remaining)
             }
             .frame(height: type.isAccessibilitySize ? 5 : 8)
+            .clipped()
             .accessibilityHidden(true)
     }
 
@@ -878,45 +840,25 @@ private struct RestingCard: View {
         .background(Brand.raised, in: Plate(cut: 8))
     }
 
-    private func controlsDeck(remaining: Int, isExpired: Bool, tint: Color) -> some View {
+    private func controlsDeck(tint: Color) -> some View {
         HStack(spacing: type.isAccessibilitySize ? 6 : 10) {
-            if remaining > 0 {
-                adjustButton(delta: -TrainingSession.restAdjustmentStep, title: "-15s",
-                             label: "Subtract 15 seconds", id: "decreaseRest")
+            adjustButton(delta: -TrainingSession.restAdjustmentStep, title: "-15s",
+                         label: "Subtract 15 seconds", id: "decreaseRest")
+            adjustButton(delta: TrainingSession.restAdjustmentStep, title: "+15s",
+                         label: "Add 15 seconds", id: "increaseRest")
+            Button(action: skip) {
+                Text(type.isAccessibilitySize ? "Skip" : "Skip rest")
+                    .font((type.isAccessibilitySize ? Font.caption : .subheadline).weight(.semibold))
+                    .foregroundStyle(Brand.onAccent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, type.isAccessibilitySize ? 8 : 12)
+                    .frame(maxWidth: .infinity, minHeight: type.isAccessibilitySize ? 44 : 48)
+                    .background(tint, in: Plate(cut: 8))
+                    .contentShape(Rectangle())
             }
-            if remaining > 0 || isExpired {
-                adjustButton(delta: TrainingSession.restAdjustmentStep, title: "+15s",
-                             label: "Add 15 seconds", id: "increaseRest")
-            }
-            if remaining > 0 {
-                Button(action: skip) {
-                    Text(type.isAccessibilitySize ? "Skip" : "Skip rest")
-                        .font((type.isAccessibilitySize ? Font.caption : .subheadline).weight(.semibold))
-                        .foregroundStyle(Brand.onAccent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .padding(.horizontal, type.isAccessibilitySize ? 8 : 12)
-                        .frame(maxWidth: .infinity, minHeight: type.isAccessibilitySize ? 44 : 48)
-                        .background(tint, in: Plate(cut: 8))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("skipRest")
-            } else if isExpired {
-                Button(action: skip) {
-                    Text("Dismiss")
-                        .font((type.isAccessibilitySize ? Font.caption : .subheadline).weight(.semibold))
-                        .foregroundStyle(Brand.onAccent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .padding(.horizontal, type.isAccessibilitySize ? 8 : 12)
-                        .frame(maxWidth: .infinity, minHeight: type.isAccessibilitySize ? 44 : 48)
-                        .background(tint, in: Plate(cut: 8))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("dismissRest")
-            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("skipRest")
         }
     }
 
@@ -926,7 +868,8 @@ private struct RestingCard: View {
                 .font((type.isAccessibilitySize ? Font.caption : .subheadline).weight(.semibold).monospacedDigit())
                 .foregroundStyle(Brand.accent)
                 .lineLimit(1)
-                .padding(.horizontal, type.isAccessibilitySize ? 8 : 12)
+                .minimumScaleFactor(0.65)
+                .padding(.horizontal, type.isAccessibilitySize ? 4 : 12)
                 .frame(maxWidth: .infinity, minHeight: type.isAccessibilitySize ? 44 : 48)
                 .background(Brand.raised, in: Plate(cut: 8))
                 .overlay {

@@ -6,13 +6,15 @@ struct WorkoutTiming: Equatable {
     static let secondsPerRep = 3
     static let coreSecondsPerRep = 2
     static let changeover = 60
-    static let warmupRest = 60
+    static let warmupRest = 30
     static let coreRest = 45
     static let heavyRest = 150
     static let minimumRest = 60
     static let maximumRest = 90
+    // Reserve a minute per warm-up including plate changes when selecting
+    // the lineup. The actual timers and Today estimate use warmupRest.
     static let rampSeconds = (10 + 6 + 4 + 2 + 5 + 4 + 3) * secondsPerRep
-        + 4 * warmupRest + 2 * heavyRest + changeover
+        + 4 * minimumRest + 2 * heavyRest + changeover
 
     /// Reserve a complete barbell ramp before the user has confirmed a load.
     /// Never drop a warm-up or shorten a heavy rest to add another lift.

@@ -4,6 +4,15 @@ import XCTest
 /// explicitly opt into it. New installations can start with the displayed weights.
 @MainActor
 extension XCUIApplication {
+    var workoutTabFrame: CGRect {
+        let bar = tabBars.firstMatch
+        if bar.exists { return bar.frame }
+        // The closed Duo presents the tabs inside a full-screen toolbar.
+        // Only the vertical strip of buttons is off limits to the workout.
+        let tabs = toolbars.buttons
+        return tabs["Today"].frame.union(tabs["Journal"].frame)
+    }
+
     func revealPlanAction(_ id: String) {
         if !buttons[id].exists {
             XCTAssertTrue(buttons["editPlan"].waitForExistence(timeout: 6))

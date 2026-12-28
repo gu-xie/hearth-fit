@@ -32,6 +32,7 @@ struct WelcomeView: View {
     @State private var gyms: [Gym]
     @State private var sets: [BenchmarkInput]
     @State private var editingGym: Gym?
+    @State private var editingPlates = false
     @State private var preview: MovementRoutine?
     @State private var assembled = false
     @AccessibilityFocusState private var headingFocused: Bool
@@ -102,6 +103,12 @@ struct WelcomeView: View {
         .pageSurface()
         .sheet(item: $editingGym) { gym in
             GymEditorSheet(gym: gym, onUse: stageGym)
+        }
+        .sheet(isPresented: $editingPlates) {
+            InventoryEditor(item: .barbell, gym: setup.gym) { updated in
+                stageGym(updated)
+                editingPlates = false
+            }
         }
         .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
         .onChange(of: step) { headingFocused = true }
@@ -316,6 +323,10 @@ struct WelcomeView: View {
         let gym = setup.gym
         let available = Exercise.allCases.filter { gym.supports($0) && store.log.preferences[$0] != .excluded }
         return VStack(alignment: .leading, spacing: 9) {
+            if gym.equipment.contains(.barbell) {
+                PlateInventoryPrompt(gym: gym) { editingPlates = true }
+                Rule()
+            }
             IndexLabel("Available at \(gym.name)")
             Text("\(available.count) exercises · \(gym.unit.rawValue)")
                 .font(.title3.bold()).monospacedDigit()

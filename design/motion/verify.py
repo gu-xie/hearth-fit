@@ -1,4 +1,4 @@
-"""Decode every bundled demo and validate its timing, mirroring, coverage and motion."""
+"""Decode every bundled demo and validate its timing, coverage and motion."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from assets import DESTINATION, POSE_IDS
+from timeline import PHASE_FRAMES, frame_rate, guide_timing
 
 FFMPEG = os.environ.get("FF", "ffmpeg")
 SAMPLES = [0] * 5 + list(range(55)) + [54] * 5 + list(reversed(range(55)))
@@ -38,23 +39,35 @@ def decode(path, threads="1"):
     return images, result.stderr.decode()
 
 
-def validate_movie(file, source):
+def validate_movie(file, source, scene):
     frames, info = decode(file)
-    assert "Duration: 00:00:04.00" in info and "30 fps" in info, file
+    phases = PHASE_FRAMES.get(scene)
+    count = sum(phases) if phases else len(SAMPLES)
+    assert f"{frame_rate(scene)} fps" in info, file
     assert "960x800" in info and "Video: h264" in info, file
-    assert len(frames) == 120 and "Audio:" not in info, file
+    assert len(frames) == count and "Audio:" not in info, file
     assert frames.std(axis=(1, 2)).min() > 9, f"Blank frame in {file}"
-    motion = frames[5:60].astype(np.float32)
-    # Even a short scapular movement must visibly change part of the image.
-    assert np.count_nonzero(np.ptp(motion, axis=0) > 24) >= 30, f"No movement in {file}"
-    diff = np.abs(motion - frames[65:][::-1])
-    assert diff.mean() < 2.3, f"Return phase diverged in {file}"
-    assert diff[0].mean() < 2.3, f"Loop seam in {file}"
+    start = 0
+    peaks = []
+    for i, length in enumerate(phases or (60, 60)):
+        motion = frames[start:start + length]
+        # Even a short scapular movement must visibly change part of the image.
+        assert np.count_nonzero(np.ptp(motion, axis=0) > 24) >= 30, f"Still phase {i} in {file}"
+        if i % 2 == 0:
+            peaks.append(motion[-1])
+        start += length
+    if len(peaks) == 2:
+        delta = np.abs(peaks[0].astype(float) - peaks[1])
+        assert np.count_nonzero(delta > 24) >= 100, f"Repeated side in {file}"
+    if not phases:
+        diff = np.abs(frames[5:60].astype(float) - frames[65:][::-1])
+        assert diff.mean() < 2.3, f"Return phase diverged in {file}"
+    assert np.abs(frames[0].astype(float) - frames[-1]).mean() < 2.3, f"Loop seam in {file}"
     if source:
-        # Compare the encoded poses to the actual projected frames, including the two holds.
+        # Compare the encoded poses to the rendered source, including legacy holds.
         images, _ = decode(source)
-        assert len(images) == 55, source
-        reference = images[SAMPLES].astype(np.float32)
+        assert len(images) == (count if phases else 55), source
+        reference = (images if phases else images[SAMPLES]).astype(np.float32)
         error = (frames - reference) ** 2
         assert error.mean(axis=(1, 2)).max() < 36, f"Frame order or footage mismatch in {file}"
     return frames[30]
@@ -66,10 +79,11 @@ def verify_exercise(folder, frames_dir, poses, key):
     assert len(cover) == 1 and cover.std() > 9, jpg
     size = jpg.stat().st_size
     angle_signatures = []
+    scene = poses.get(key, key)
     for view in (0, 1):
         movie = folder / f"demo-{key}-{view}.mp4"
-        source = frames_dir / f"{poses.get(key, key)}-{view}-%03d.png" if frames_dir else None
-        signature = validate_movie(movie, source)
+        source = frames_dir / f"{scene}-{view}-%03d.png" if frames_dir else None
+        signature = validate_movie(movie, source, scene)
         angle_signatures.append((movie.name, signature))
         size += movie.stat().st_size
     return key, angle_signatures, size
@@ -88,6 +102,9 @@ def main():
     manifest = json.loads((args.folder / "ExerciseGuides.json").read_text())
     ids = [item["id"] for item in manifest]
     assert len(ids) == len(set(ids)), "Duplicate exercise"
+    for item in manifest:
+        scene = poses.get(item["id"], item["id"])
+        assert item.get("timing") == guide_timing(scene), (scene, "Guide timing differs from the video schedule")
     if args.only:
         assert set(args.only) <= set(ids), "Unknown exercise"
         ids = args.only

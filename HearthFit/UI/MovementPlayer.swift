@@ -13,6 +13,7 @@ final class MovementPlayer {
     private(set) var dragging = false
     private var active = true
     private var position: Double = 0
+    private var clock = MovementGuide.Timing.symmetric
     private var seeking = false
     @ObservationIgnored private var request = 0
     @ObservationIgnored private var seekTask: Task<Void, Never>?
@@ -42,6 +43,7 @@ final class MovementPlayer {
             fail()
             return
         }
+        clock = guide.clock
         video.replaceCurrentItem(with: AVPlayerItem(url: url))
         seek(time)
     }
@@ -54,7 +56,7 @@ final class MovementPlayer {
 
     func setPlaying(_ value: Bool) {
         playing = value
-        if value, seconds >= MovementGuide.duration { seek(0) } else { updateRate() }
+        if value, seconds >= clock.duration { seek(0) } else { updateRate() }
     }
 
     func changeSpeed() {
@@ -75,9 +77,10 @@ final class MovementPlayer {
 
     func seek(_ value: Double) {
         guard video.currentItem != nil, !failed, value.isFinite else { return }
-        let last = MovementGuide.duration - 1 / Double(MovementGuide.fps)
-        position = max(0, min(last, value))
-        let destination = CMTime(seconds: position, preferredTimescale: 600)
+        let timescale = 600
+        let destination = CMTime(
+            value: Int64(clock.tick(at: value, timescale: timescale)), timescale: Int32(timescale))
+        position = destination.seconds
         seeking = true
         request += 1
         let token = request

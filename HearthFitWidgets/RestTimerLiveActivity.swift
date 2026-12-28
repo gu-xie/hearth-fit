@@ -216,24 +216,26 @@ private struct RestTimerControlRow: View {
 
     var body: some View {
         #if canImport(AppIntents)
-        HStack(spacing: compact ? 6 : 8) {
-            if !isStale {
+        // A suspended app may leave a stale activity on screen until it
+        // resumes. Tapping the activity returns to the next set.
+        if !isStale {
+            HStack(spacing: compact ? 6 : 8) {
                 Button(intent: AdjustRestTimerIntent(seconds: -15, sessionID: sessionID, restToken: restToken)) {
                     pillLabel("-15s")
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Subtract 15 seconds")
+                Button(intent: AdjustRestTimerIntent(seconds: 15, sessionID: sessionID, restToken: restToken)) {
+                    pillLabel("+15s")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add 15 seconds")
+                Button(intent: SkipRestTimerIntent(sessionID: sessionID, restToken: restToken)) {
+                    pillLabel("Skip")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Skip rest")
             }
-            Button(intent: AdjustRestTimerIntent(seconds: 15, sessionID: sessionID, restToken: restToken)) {
-                pillLabel("+15s")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add 15 seconds")
-            Button(intent: SkipRestTimerIntent(sessionID: sessionID, restToken: restToken)) {
-                pillLabel(isStale ? "Dismiss" : "Skip")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isStale ? "Dismiss rest timer" : "Skip rest")
         }
         #endif
     }

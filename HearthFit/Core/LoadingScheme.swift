@@ -176,6 +176,7 @@ enum LoadingSchemeBuilder {
         unit: WeightUnit? = nil,
         goal: TrainingGoal = .balanced,
         plates: [Double]? = nil,
+        pairs: [Double: Int]? = nil,
         strictPlates: Bool = false
     ) -> [SetTarget] {
         if light {
@@ -246,7 +247,7 @@ enum LoadingSchemeBuilder {
             if exercise.tier == .heavyCompound {
                 let effectiveUnit = unit ?? .lb
                 let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
-                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top)
+                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top, pairs: pairs)
                 let indices = heavyRampWorkingIndices(
                     end: end,
                     top: top,
@@ -289,7 +290,7 @@ enum LoadingSchemeBuilder {
             if exercise.tier == .heavyCompound {
                 let effectiveUnit = unit ?? .lb
                 let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
-                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top)
+                let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: top, pairs: pairs)
                 backOffLoad = heavyBackOffLoad(
                     end: end,
                     top: top,
@@ -329,10 +330,11 @@ enum LoadingSchemeBuilder {
         in range: LoadRange,
         plates: [Double],
         unit: WeightUnit,
+        pairs: [Double: Int]? = nil,
         strictPlates: Bool = false
     ) -> Double {
         guard end >= 1 else { return range.load(at: 0) }
-        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: plates, maxTotal: top)
+        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: plates, maxTotal: top, pairs: pairs)
         return heavyBackOffLoad(
             end: end,
             top: top,
@@ -556,6 +558,7 @@ enum LoadingSchemeBuilder {
         in range: LoadRange,
         plates: [Double]? = nil,
         unit: WeightUnit? = nil,
+        pairs: [Double: Int]? = nil,
         strictPlates: Bool = false
     ) -> [SetTarget] {
         guard exercise.tier == .heavyCompound else { return [] }
@@ -563,7 +566,7 @@ enum LoadingSchemeBuilder {
         let work = range.load(at: first)
         let effectiveUnit = unit ?? .lb
         let effectivePlates = BarbellPlateMath.normalizedPlates(plates ?? Gym.defaultBarPlates(effectiveUnit))
-        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: work)
+        let solver = BarbellPlateMath.Solver(barWeight: range.minimum, plates: effectivePlates, maxTotal: work, pairs: pairs)
         let smallestPlate = effectivePlates.last ?? (effectiveUnit == .kg ? 1.25 : 2.5)
         let microThreshold = effectiveUnit == .kg ? 1.25 : 2.5
         let maxDist = max(smallestPlate * 2.0, work * 0.09)

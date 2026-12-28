@@ -55,8 +55,8 @@ MOVES = {
         ("front_delts", "abs"),
         ("Lower", "Extend"),
         ("Lower the weight behind your head.", "Steady your upper arms as you extend."),
-        shot("Side", 72, 9, 3.04, -0.084, 1.096),
-        shot("Rear", -156, 11, 3.04, -0.067, 1.094),
+        shot("Angled", 136, 12, 3.00, -0.113, 1.112),
+        shot("Side", -81, 6, 3.00, -0.112, 1.112),
     ),
     "lateralRaise": movement(
         "Shoulders",
@@ -271,7 +271,7 @@ def _shoulder(r, side, reach=0.012, rise=0):
     return r["hip"] + (0.528 + rise) * r["w"] + reach * r["f"] + 0.195 * side * X
 
 
-def _weights(st, lift, t):
+def _weights(st, lift, t, returning):
     # Shoulder presses use the same stance as the two-dumbbell prototype.
     r = st.rig("row" if lift == "tricepsKickback" else "press", 0)
     r["arms"] = []
@@ -289,13 +289,20 @@ def _weights(st, lift, t):
             E = ik(S, G, UPPER, FOREARM, pole)
             axis = X
         elif lift == "tricepsExtension":
-            # Wrists meet under the top plate of one vertical dumbbell.
-            E = S + UPPER * unit(-0.132 * s * X - 0.145 * Y + Z)
-            theta = rad(-10 + 144 * t)
-            dx = 0.053 * s - E[0]
+            # Keep both elbows beside the ears as the forearms fold behind
+            # the crown. The shoulders elevate slightly on the press.
+            S = _shoulder(r, s, rise=0.016 - 0.009 * t)
+            forward = 0.065 - 0.114 * t + (0.025 * sin(pi * t) if returning else 0)
+            E = S + UPPER * unit((-0.115 + 0.10 * t) * s * X + forward * Y + Z)
+            theta = rad(17 + 119 * t)
+            dx = 0.084 * s - E[0]
             G = E + dx * X + sqrt(FOREARM**2 - dx**2) * (cos(theta) * Z - sin(theta) * Y)
-            axis = Z
-            r["single"] = G * V(0, 1, 1) - 0.045 * Z
+            # Both palms cup the top disc. Roll the bell upright as the
+            # hands pass the crown, letting the lower disc hang behind them.
+            tilt = rad(32 - 29 * _ease(t) + (3 if returning else 0) * sin(pi * t))
+            axis = cos(tilt) * Z + sin(tilt) * Y
+            r["bell_axis"] = axis
+            r["single"] = G * V(0, 1, 1) - 0.059 * axis
         elif lift == "lateralRaise":
             S = _shoulder(r, s, rise=0.014 * t)
             angle = rad(9 + t * 80)
@@ -523,11 +530,11 @@ def _parallel_bars(st):
         st.rect(V(0, end * 0.335, 0.034), X, 0.048, 0.048, 2 * DIP_WIDTH, st.FRAME, side=Y)
 
 
-def pose(st, lift, t):
+def pose(st, lift, t, side=1, returning=False):
     if lift in ("floorPress", "chestFly", "dumbbellBenchPress", "floorFly", "closeGripBenchPress", "skullCrusher"):
         r = _supine(st, lift, t)
     elif lift in ("overheadPress", "tricepsExtension", "tricepsKickback", "lateralRaise", "arnoldPress", "frontRaise", "uprightRow"):
-        r = _weights(st, lift, t)
+        r = _weights(st, lift, t, returning)
     elif lift in ("wallPushUp", "wallTricepsExtension"):
         r = _wall(lift, t)
     elif lift in ("chestDip", "tricepsDip"):
@@ -545,7 +552,7 @@ def equipment(st, r):
     if lift in ("overheadPress", "closeGripBenchPress"):
         st.barbell(r["bar"])
     elif lift == "tricepsExtension":
-        st.dumbbell(r["single"], Z, 0.087)
+        st.dumbbell(r["single"], r["bell_axis"], 0.078, side=X)
     elif lift in (
         "floorPress",
         "chestFly",
@@ -578,7 +585,7 @@ def points(r, view):
     if lift == "closeGripBenchPress":
         return [r["bar"] + s * 1.057 * X for s in SIDES]
     if lift == "tricepsExtension":
-        return [r["single"] - 0.142 * Z]
+        return [r["single"] - 0.142 * r["bell_axis"]]
     if lift in ("chestFly", "lateralRaise", "floorFly"):
         return [G + 0.15 * axis for s, S, E, G, axis in r["arms"]]
     if lift in ("floorPress", "dumbbellBenchPress", "arnoldPress", "uprightRow"):

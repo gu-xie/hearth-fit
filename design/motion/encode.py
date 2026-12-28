@@ -1,33 +1,45 @@
-"""Assemble closed 4s loops from 55 constrained poses. No interpolated frames."""
+"""Encode the rendered poses, preserving each scene's timing."""
 
+import argparse
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from assets import DESTINATION, basename, default_cover
+from timeline import PHASE_FRAMES, frame_rate, poses
 
 ff = os.environ.get("FF", "ffmpeg")
-source = Path(sys.argv[1] if len(sys.argv) > 1 else "frames")
-dest = Path(sys.argv[2]) if len(sys.argv) > 2 else DESTINATION
+parser = argparse.ArgumentParser()
+parser.add_argument("source", type=Path, nargs="?", default=Path("frames"))
+parser.add_argument("dest", type=Path, nargs="?", default=DESTINATION)
+parser.add_argument("--only", nargs="+", help="Only encode these Blender scene keys")
+args = parser.parse_args()
+source, dest = args.source, args.dest
 dest.mkdir(exist_ok=True, parents=True)
 covers = {}
-for f in sorted(source.glob("*-054.png")):
-    key = f.stem[:-4]
-    files = sorted(source.glob(key + "-???.png"))
-    assert len(files) == 55, (key, len(files))
+keys = [f"{scene}-{camera}" for scene in args.only for camera in (0, 1)] if args.only else sorted(
+    f.stem[:-4] for f in source.glob("*-000.png")
+)
+if not keys:
+    parser.error(f"No rendered frames in {source}")
+for key in keys:
     pose, camera = key.rsplit("-", 1)
+    files = sorted(source.glob(key + "-???.png"))
+    expected = [source / f"{key}-{i:03}.png" for i in range(len(poses(pose)))]
+    assert files == expected, (key, "Missing or extra source frames", set(files) ^ set(expected))
+    rate = str(frame_rate(pose))
     if camera == "0":
         covers[pose] = default_cover(pose)
     target = dest / (basename(pose) + "-" + camera + ".mp4")
     if target.exists() and min(target.stat().st_mtime - f.stat().st_mtime for f in files) > 0:
         continue
     tmp = target.with_suffix(".pending.mp4")
-    filters = (
+    sequence = "[0:v]" if pose in PHASE_FRAMES else (
         "[0:v]split=2[up][down];[up]tpad=start=5:start_mode=clone,setpts=PTS-STARTPTS[a];"
         "[down]reverse,tpad=start=5:start_mode=clone,setpts=PTS-STARTPTS[b];"
-        "[a][b]concat=n=2:v=1:a=0,scale=iw:ih:out_color_matrix=bt709:flags=lanczos,format=yuv420p[video]"
+        "[a][b]concat=n=2:v=1:a=0,"
     )
+    filters = sequence + "scale=iw:ih:out_color_matrix=bt709:flags=lanczos,format=yuv420p[video]"
     cmd = [
         ff,
         "-nostdin",
@@ -36,7 +48,7 @@ for f in sorted(source.glob("*-054.png")):
         "error",
         "-y",
         "-framerate",
-        "30",
+        rate,
         "-i",
         str(source / (key + "-%03d.png")),
         "-filter_complex",
@@ -45,7 +57,7 @@ for f in sorted(source.glob("*-054.png")):
         "[video]",
         "-an",
         "-r",
-        "30",
+        rate,
         "-c:v",
         "libx264",
         "-preset",
@@ -53,9 +65,9 @@ for f in sorted(source.glob("*-054.png")):
         "-crf",
         "20",
         "-g",
-        "30",
+        rate,
         "-keyint_min",
-        "30",
+        rate,
         "-sc_threshold",
         "0",
         "-threads",

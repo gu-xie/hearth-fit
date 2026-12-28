@@ -33,7 +33,7 @@ private func recordNext(_ log: inout TrainingLog, at date: Date) throws {
         let restored = try file.load()
         #expect(restored == log)
         #expect(restored.active?.completed.count == index + 1)
-        if index == 0 { #expect(restored.active?.restUntil == start.addingTimeInterval(60)) }
+        if index == 0 { #expect(restored.active?.restUntil == start.addingTimeInterval(30)) }
         if index == 4 { #expect(restored.active?.restUntil == date.addingTimeInterval(150)) }
         log = restored
     }
@@ -43,6 +43,38 @@ private func recordNext(_ log: inout TrainingLog, at date: Date) throws {
     #expect(restored.active == nil && restored.history.count == 1)
     #expect(restored.history[0].workingSets.count == 6)
     #expect(restored.defaultSplit == .full)
+}
+
+@Test func historicalSetsUseThePlateCountsSavedWithEachSession() throws {
+    var log = TrainingLog()
+    var gym = log.gyms[0]
+    gym.barPlates = [10]
+    gym.usePlateIncrements = true
+    for pairs in [2, 1] {
+        gym.barPlatePairs = [10: pairs]
+        try log.saveGym(gym)
+        let load = 45 + Double(pairs) * 20
+        let lift = PlannedLift(exercise: .benchPress, sets: [SetTarget(load: load, reps: 5)])
+        let date = start.addingTimeInterval(Double(2 - pairs) * 3600)
+        try log.begin(WorkoutPlan(gym: gym, split: .push, minutes: 20, lifts: [lift]), at: date)
+        try recordNext(&log, at: date)
+        try log.end(at: date.addingTimeInterval(60))
+    }
+    let data = try JSONEncoder().encode(log)
+    #expect(try LocalLog.decode(data) == log)
+
+    // The older gym allowed 85 lb. A modified entry in the newer session
+    // cannot borrow the extra pair from that earlier inventory.
+    var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    var history = try #require(object["history"] as? [[String: Any]])
+    var completed = try #require(history[0]["completed"] as? [[String: Any]])
+    var actual = try #require(completed[0]["actual"] as? [String: Any])
+    actual["load"] = 85
+    completed[0]["actual"] = actual
+    history[0]["completed"] = completed
+    object["history"] = history
+    let invalid = try JSONSerialization.data(withJSONObject: object)
+    #expect(throws: TrainingError.incompatibleFile) { try LocalLog.decode(invalid) }
 }
 
 @Test func aFailedSaveCannotAdvanceTheSessionOrOverwriteUnreadableHistory() throws {

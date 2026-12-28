@@ -348,11 +348,18 @@ extension TrainingSession {
                   restStartedAt <= restUntil
             else { return false }
         }
+        // Each save validates the full history. Solve the frozen gym's plate
+        // inventory once per session across planned and logged barbell sets.
+        lazy var barbellRange = plan.gym.barbellRange
+        func allowsLoad(_ load: Double, for exercise: Exercise) -> Bool {
+            if exercise.gear.contains(.barbell) { return barbellRange.contains(load) }
+            return plan.gym.allowsLoad(load, for: exercise)
+        }
         for lift in plan.lifts {
             guard !lift.sets.isEmpty, plan.gym.supports(lift.exercise) else { return false }
             for target in lift.sets {
                 guard (1...999).contains(target.reps),
-                      plan.gym.allowsLoad(target.load, for: lift.exercise)
+                      allowsLoad(target.load, for: lift.exercise)
                 else { return false }
             }
         }
@@ -366,7 +373,7 @@ extension TrainingSession {
                   set.actual.isWarmup == target.isWarmup,
                   Self.isSaneDate(set.loggedAt),
                   (1...999).contains(set.actual.reps),
-                  plan.gym.allowsLoad(set.actual.load, for: lift.exercise),
+                  allowsLoad(set.actual.load, for: lift.exercise),
                   (0...4).contains(set.repsInReserve ?? 0)
             else { return false }
         }

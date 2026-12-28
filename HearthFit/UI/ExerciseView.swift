@@ -817,10 +817,26 @@ struct WeightInput: View {
                     .labelsHidden()
                     .accessibilityIdentifier("weightStepper.\(exercise.rawValue)")
             }
-            Text(range.summary(in: unit))
+            Text(weightHint)
                 .font(.footnote)
                 .foregroundStyle(!input.isEmpty && !range.contains(input.number ?? -1) ? Brand.danger : Brand.secondary)
         }
+    }
+
+    private var weightHint: String {
+        guard exercise.gear.contains(.barbell) else { return range.summary(in: unit) }
+        guard let value = input.number, !range.contains(value) else {
+            if let available = range.available, available.count > 10 {
+                return "\(range.shortSummary(in: unit)) · \(available.count) weights"
+            }
+            return range.summary(in: unit)
+        }
+        let index = range.index(atOrBelow: value)
+        let lower = range.load(at: index)
+        if value < lower || index == range.lastIndex {
+            return "Try \(lower.loadLabel) \(unit.rawValue) with this bar."
+        }
+        return "Try \(lower.loadLabel) or \(range.load(at: index + 1).loadLabel) \(unit.rawValue) with this bar."
     }
 
     private func shift(_ offset: Int) {

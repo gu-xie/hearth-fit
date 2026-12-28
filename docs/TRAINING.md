@@ -36,7 +36,11 @@ Choose **Edit plan → Equipment** on Today or **Customize equipment** during se
 
 Select **Dip bar** for **Chest dip** and **Triceps dip**. They appear on Push, Upper body and Full body days, with two camera angles apiece. Tap the lift to add weight if needed. Enter only the extra load, in 2.5 lb or 1.25 kg steps. Each variation has separate progression history. A new plan defaults to bodyweight until you confirm any addition.
 
-Tap any highlighted weight range. Use **Even steps** for a regular stack or **Exact weights** for an uneven selection. For a bar, enter all available totals including the empty bar. For a pair of dumbbells, enter the weight of one. Bands use repetitions only. Switching units shows defaults in the new unit. Switching back before saving restores the previous values. Active and completed workouts preserve their original profile.
+Tap any highlighted weight range. Use **Even steps** for a regular stack or **Exact weights** for an uneven selection. For a pair of dumbbells, enter the weight of one. Bands use repetitions only. Switching units shows defaults in the new unit. Switching back before saving restores the previous values. Active and completed workouts preserve their original profile.
+
+For a barbell, choose **Which plates do you have?** during setup or on Today. To change a saved rack, open the gym menu and choose **Barbell plates**. Select the sizes available and add any unusual sizes under **Other plate**. Turn on **Set pair counts** to specify how many matching pairs you have at each size. Otherwise the app assumes there are enough of each selected size. Check the empty bar and the maximum total weight. With **Use plate increments** on, the app calculates the totals you can load on both sides. Turn it off to further limit those totals to particular steps or a list that includes the empty bar.
+
+During a workout the next set shows which plates to add, remove or swap per side, followed by the full stack. The change assumes you used the suggested stack for your last logged weight on that lift. For example, moving from 65 to 95 lb with a 45 lb bar and one pair each of 10s and 25s calls for swapping each 10 for a 25.
 
 Availability applies to the initial lineup, mixed and pinned lifts, swaps, replays, warm-ups, suggested weights and set adjustments. The planner rounds suggestions down and skips a proposed increase if the next available weight exceeds the progression cap.
 
@@ -51,11 +55,11 @@ Availability applies to the initial lineup, mixed and pinned lifts, swaps, repla
 
 The planner first reserves room for the entire ramp. A standard lift has three working sets. A 20-minute Full body day favors shorter lifts to cover all three groups. A Light day has fewer lifts and fewer sets. A short list of eligible movements can leave time unused. The planner keeps exclusions, equipment limits and unique exercises ahead of the count.
 
-Tap the lift count on Today for the breakdown. The estimate allows three seconds per rep for regular lifts (two seconds per rep for bodyweight core finishers) and one minute for setup at each station, including the first. The timer allows a minute after each warm-up, 45 seconds between core sets and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
+Tap the lift count on Today for the breakdown. The estimate allows three seconds per rep for regular lifts (two seconds per rep for bodyweight core finishers) and one minute for setup at each station, including the first. The timer allows 30 seconds after each warm-up, 45 seconds between core sets and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
 
 Each generated plan (including 20-minute Light days and 20-minute single-group barbell days) finishes with one rotated high-rep bodyweight core exercise (**Plank up-down**, **Bird dog** or **Prone swimmer**) unless core movements are excluded or a 20-minute barbell Upper body day needs both Push and Pull slots. Core finishers prescribe no added weight by default: `2 × 12` on Light days, `3 × 20` in Balanced mode, `3 × 15` in Strength mode and `15–25` double-progression reps in Hypertrophy mode.
 
-A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 11 minutes 42 seconds including setup. Four regular 3 × 10 lifts with one-minute breaks add 18 minutes. That makes **29 minutes 42 seconds**. Shorter ramps and manual replacements update the estimate. If a hand-edited plan runs over, Today flags the extra time. Rest longer whenever you need to.
+A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 9 minutes 42 seconds including setup. Four regular 3 × 10 lifts with 75-second breaks add 20 minutes. That makes **29 minutes 42 seconds**. Shorter ramps and manual replacements update the estimate. If a hand-edited plan runs over, Today flags the extra time. Rest longer whenever you need to.
 
 ## Rate, exclude or replace
 
@@ -116,7 +120,7 @@ You can override any exercise individually between **Straight sets**, **Ramp / p
 
 During an active workout, tap **Plan** to reorder, add or remove upcoming unstarted lifts, or pair two adjacent upcoming lifts into a **Superset**. Interleaved rounds run warm-ups first, then alternate working sets round by round (`A1 → B1 → A2 → B2`). Started lifts and started superset partners stay locked so logged sets and Undo remain accurate.
 
-While resting between sets, tap **-15s** or **+15s** (up to 15 minutes) to adjust the countdown or **Skip** to clear it. After a rest expires, **+15s** restarts the bar from now. When Live Activities are enabled on iPhone, the **HearthFitWidgets** extension displays the live countdown, next exercise, next set label, optional superset round, set progress, and Push/Pull/Legs accent bar on the Lock Screen and Dynamic Island. It never exposes names, strength profiles, gym names, Apple Health data, or notes.
+While resting between sets, tap **-15s** or **+15s** (up to 15 minutes) to adjust the countdown or **Skip** to clear it. At zero the rest card closes automatically. The next set is ready to edit, and only you can log it. If the timer finishes while you’re away, it clears when you return. When Live Activities are enabled on iPhone, the **HearthFitWidgets** extension displays the live countdown, next exercise, next set label, optional superset round, set progress, and Push/Pull/Legs accent bar on the Lock Screen and Dynamic Island. It never exposes names, strength profiles, gym names, Apple Health data, or notes.
 
 ## Stable identifiers and deferred sync
 
@@ -134,7 +138,7 @@ The setup plates slide onto the sleeves, the selected training day moves along t
 
 **Today → Guide** follows your current lineup, including replacements. Check each lift’s work sets, first load, heavier top weight when applicable, and rest. Unresolved weights are flagged. When the plan is ready, **Start workout** begins at the first scheduled set, even if you previewed a later exercise.
 
-Each [exercise example](../design/motion/README.md) takes four seconds and has two views. Reduce Motion starts previews paused. At accessibility text sizes, both cues stay on the screen. Playback never changes planned time or records a rep.
+Each [exercise example](../design/motion/README.md) has two views. The time bar follows the movement. On alternating demos, **1/2** and **2/2** identify the side being shown. Pause and change cameras to see the same pose from another angle. Reduce Motion starts previews paused. At accessibility text sizes, both cues stay on the screen. Playback never changes planned time or records a rep.
 
 The player uses bundled, silent movies. Watching requires no network, camera, microphone or fitness-data access. During rest the player shows the countdown from the active session. Closing it preserves the next set and any pending edit.
 

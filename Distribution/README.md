@@ -77,8 +77,8 @@ Wait for processing in App Store Connect. Verify the build number assigned by Xc
 
 Before adding an SDK, analytics, networking or new storage APIs, review the [privacy manifest](../HearthFit/PrivacyInfo.xcprivacy) and [encryption declaration](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption). The app uses iOS file protection. Private reviews of imported workouts stay out of exports and device backups.
 
-## Internal device checks for 0.1.0 (15)
+## Internal device checks for 0.1.0 (16)
 
-Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone and unfolded iPhone Duo. Check Today with larger text, confirm the anatomical demos fill the frame in both camera angles, and try Undo after mixing or swapping a pinned lift. Load a saved workout, change its time, and review a gym switch. Confirm the saved routine and scheduled day stay intact. Check the rest console and Dynamic Island countdown, then compare the saved recap with Journal.
+Use the [tester checklist](../TestFlight/WhatToTest.en-US.txt) on an iPhone and on an iPhone Duo, both closed and open. Pause on the second side of an alternating exercise and switch cameras. Check the grip and elbow path on the overhead triceps extension. Save a gym with a limited number of plate pairs, log a warm-up and compare the next load with the plates you can put on each side. Let rest expire while watching a demo. Check the countdown on the Dynamic Island and confirm that both weight and reps are visible above Log set on the closed Duo.
 
 On a device where you choose to share workouts, check basic read access before enabling optional metrics. Compare one session recorded in Fitness and logged in Hearth Fit. A clear match shows the shared details alongside your sets and counts once. Also try import off, recovery off and declined access. [Apple Health](../docs/APPLE_HEALTH.md) describes the matching and privacy rules.

@@ -80,7 +80,7 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.buttons["inlineSpeed"].tap()
         XCTAssertEqual(app.buttons["inlineSpeed"].value as? String, "Half speed")
         XCTAssertTrue(app.buttons["logSet"].isHittable)
-        let tabBarFrame = app.tabBars.firstMatch.frame
+        let tabBarFrame = app.workoutTabFrame
         let restingBanner = app.otherElements["restingBanner"]
         let logSet = app.buttons["logSet"]
         let protectedControls: Set<String> = ["logSet", "currentTarget", "restTime", "decreaseRest", "increaseRest", "skipRest"]

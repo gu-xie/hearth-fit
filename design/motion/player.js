@@ -5,7 +5,9 @@ const search = by('findLift')
 const catalog = by('routine')
 let family = 'All'
 let order = buttons.map((_,i)=>i)
-const rail = document.querySelectorAll('.strip i')
+let rail = []
+const symmetric = {frames:[60,60], fps:30}
+let clock = symmetric, duration = 4
 const stage = by('screen')
 const mark = by('pathCanvas').getContext('2d')
 const motionPreference = matchMedia('(prefers-reduced-motion:reduce)')
@@ -46,28 +48,36 @@ function curve(track,last,color,thick,dash){
     mark.stroke()
 }
 function paint(t){
-    const time = Math.max(0,Math.min(4,t)), first=time<2
-    const item = lifts[selected], phase = first?0:1
-    if(phase!==drawnPhase){
-        by('phase').textContent=item.phase[phase]
+    const time = Math.max(0,Math.min(duration,t)), item = lifts[selected]
+    const frame = Math.min(Math.round(duration*clock.fps)-1,Math.floor(time*clock.fps+.0001))
+    const segment = rail.findIndex(step=>frame < step.end)
+    const {start,end} = rail[segment], phase = segment%2
+    const label = item.phase[phase] + (rail.length===4 ? ' · '+(segment<2?'1/2':'2/2') : '')
+    if(segment!==drawnPhase){
+        by('phase').textContent=label
         by('cue').textContent=item.cues[phase]
-        drawnPhase=phase
+        drawnPhase=segment
     }
     by('scrub').value=String(Math.round(1000*time))
-    by('scrub').setAttribute('aria-valuetext',item.phase[phase]+', '+time.toFixed(1)+' seconds')
-    rail[0].style.transform='scaleX('+Math.min(time/2,1)+')'
-    rail[1].style.transform='scaleX('+Math.max(time/2-1,0)+')'
+    by('scrub').setAttribute('aria-valuetext',label+', '+time.toFixed(1)+' seconds')
+    for(const bar of rail){
+        const fraction = (time*clock.fps-bar.start)/(bar.end-bar.start)
+        bar.fill.style.transform='scaleX('+Math.min(1,Math.max(0,fraction))+')'
+    }
     mark.clearRect(0,0,960,800)
     if(!showPath || !current?.classList.contains('show'))return
-    const frame=Math.min(119,Math.floor(time*30+.0001))
-    const k=Math.max(0,Math.min(54,first?frame-5:119-frame))
+    const local = item.timing ? frame-start : Math.max(0,Math.min(54,phase===0?frame-5:119-frame))
     const tint=darkInk[item.group]
-    for(const track of paths()){
-        curve(track,54,'rgba(255,255,255,0.78)',7.2,[])
-        curve(track,54,'rgba(0,0,0,0.42)',3.8,[7,11])
+    for(const path of paths()){
+        const track=item.timing ? path.slice(start,end) : path
+        const last=track.length-1
+        if(item.timing && phase===1)track.reverse()
+        const k=item.timing && phase===1 ? last-local : local
+        curve(track,last,'rgba(255,255,255,0.78)',7.2,[])
+        curve(track,last,'rgba(0,0,0,0.42)',3.8,[7,11])
         curve(track,k,'rgba(255,255,255,0.82)',9.2,[])
         curve(track,k,tint,5.4,[])
-        for(const p of [track[0],track[54]]){
+        for(const p of [track[0],track[last]]){
             dot(p[0],p[1],8,'rgba(255,255,255,0.92)');dot(p[0],p[1],5,tint)
         }
         const [x,y] = track[k]
@@ -168,6 +178,20 @@ function move(index,at=0){
     drawnPhase=-1
     const serial=++switchSerial
     const item=lifts[selected]
+    clock = item.timing || symmetric
+    for(const span of document.querySelectorAll('.strip span'))span.remove()
+    let frame=0
+    rail=clock.frames.map(count=>{
+        const span=document.createElement('span'), fill=document.createElement('i')
+        span.style.flexGrow=String(count)
+        span.appendChild(fill)
+        by('scrub').before(span)
+        const start=frame
+        frame+=count
+        return {start,end:frame,fill}
+    })
+    duration=frame/clock.fps
+    by('scrub').max=String(Math.round(duration*1000))
     if(search) {
         const row=buttons[selected].parentElement
         const relative=row.getBoundingClientRect().top-catalog.getBoundingClientRect().top
@@ -229,7 +253,7 @@ if(search){
 }
 by('tempo').onclick=()=>{speed=speed===1?.5:1;current.playbackRate=speed;updateControls();say(speed===1?'Normal speed':'Half speed')}
 by('repeat').onclick=()=>{loop=!loop;updateControls();say(loop?'Repeat this lift':'Play all lifts')}
-by('camera').onclick=()=>{camera=1-camera;move(selected,Math.min(current.currentTime,3.95));say(lifts[selected].angles[camera]+' view')}
+by('camera').onclick=()=>{camera=1-camera;move(selected,Math.min(current.currentTime,duration-1/clock.fps));say(lifts[selected].angles[camera]+' view')}
 by('trace').onclick=()=>{showPath=!showPath;updateControls();paint(current.currentTime);say(showPath?'Path on':'Path off')}
 by('touch').onclick=()=>toggle(true)
 by('playback').onclick=()=>toggle(false)
@@ -239,7 +263,7 @@ buttons.forEach((b,i)=>b.onclick=()=>move(i))
 const scrub=by('scrub')
 scrub.addEventListener('pointerdown',e=>{dragging=true;scrub.setPointerCapture(e.pointerId);play()})
 function scrubTo(t){
-    const time=Math.min(3.99,Math.max(0,t))
+    const time=Math.min(duration-1/clock.fps,Math.max(0,t))
     current.currentTime=time;paint(time)
 }
 scrub.addEventListener('input',()=>scrubTo(Number(scrub.value)/1000))

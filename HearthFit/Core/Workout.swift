@@ -55,6 +55,7 @@ struct PlannedLift: Codable, Equatable, Identifiable {
             unit: gym.unit,
             goal: goal,
             plates: exercise.tier == .heavyCompound ? gym.effectiveBarPlates : nil,
+            pairs: gym.barPlatePairs,
             strictPlates: strictPlates
         )
         let warmups: [SetTarget]
@@ -65,6 +66,7 @@ struct PlannedLift: Codable, Equatable, Identifiable {
                 in: range,
                 plates: gym.effectiveBarPlates,
                 unit: gym.unit,
+                pairs: gym.barPlatePairs,
                 strictPlates: strictPlates
             )
         } else if heroWarmup, exercise.isDumbbellHero, !light, let range, let firstWork = working.first?.load {
@@ -230,6 +232,7 @@ struct PlannedLift: Codable, Equatable, Identifiable {
                     in: range,
                     plates: gym.effectiveBarPlates,
                     unit: gym.unit,
+                    pairs: gym.barPlatePairs,
                     strictPlates: strictPlates
                 )
             } else {
@@ -246,6 +249,7 @@ struct PlannedLift: Codable, Equatable, Identifiable {
                     in: range,
                     plates: gym.effectiveBarPlates,
                     unit: gym.unit,
+                    pairs: gym.barPlatePairs,
                     strictPlates: strictPlates
                 )
                 : scaledWarmups(warmups, for: exercise, topLoad: snappedTop, end: end, in: range)
@@ -258,11 +262,13 @@ struct PlannedLift: Codable, Equatable, Identifiable {
                 for: exercise, topLoad: snappedTop, in: range,
                 scheme: scheme ?? .rampPyramid, light: false, history: [], unit: gym.unit,
                 plates: gym.effectiveBarPlates,
+                pairs: gym.barPlatePairs,
                 strictPlates: strictPlates
             )
             let rampWarmups = LoadingSchemeBuilder.warmups(
                 for: exercise, firstWorkingLoad: standard.first?.load ?? snappedTop, in: range,
                 plates: gym.effectiveBarPlates, unit: gym.unit,
+                pairs: gym.barPlatePairs,
                 strictPlates: strictPlates
             )
             if working.isEmpty || working.map(\.reps) == [5, 4, 3] {
@@ -644,37 +650,24 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 
     mutating func adjustRest(by deltaSeconds: Int, at date: Date = .now) {
         guard finishedAt == nil, next != nil, let currentUntil = restUntil else { return }
+        // A tap can arrive after zero, including on a cold launch from the
+        // Lock Screen. Expiration wins even if the UI hasn't cleared yet.
+        guard currentUntil > date else {
+            skipRest()
+            return
+        }
         if deltaSeconds == 0 { return }
-        if deltaSeconds < 0 && currentUntil <= date {
-            restUntil = nil
-            restStartedAt = nil
-            return
-        }
-        let base = max(date, currentUntil)
-        var proposed = base.addingTimeInterval(TimeInterval(deltaSeconds))
-        if proposed <= date {
-            restUntil = nil
-            restStartedAt = nil
-            return
-        }
-        proposed = min(
-            proposed,
-            min(
-                date.addingTimeInterval(Self.maximumRestDuration),
-                startedAt.addingTimeInterval(86_400 * 30 - 1)
-            )
+        let proposed = min(
+            currentUntil.addingTimeInterval(TimeInterval(deltaSeconds)),
+            date.addingTimeInterval(Self.maximumRestDuration),
+            startedAt.addingTimeInterval(86_400 * 30 - 1)
         )
         guard proposed > date else {
-            restUntil = nil
-            restStartedAt = nil
+            skipRest()
             return
         }
         restUntil = proposed
-        if currentUntil <= date {
-            restStartedAt = date
-        } else {
-            restStartedAt = min(restStartedAt ?? completed.last?.loggedAt ?? date, date)
-        }
+        restStartedAt = min(restStartedAt ?? completed.last?.loggedAt ?? date, date)
     }
 
     mutating func skipRest() {

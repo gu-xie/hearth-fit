@@ -1,14 +1,14 @@
 # Exercise previews
 
-The HearthFit app includes a four-second demonstration of each of the 100 exercises. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
+Hearth Fit includes 100 exercise demos lasting 2.6 to 7.2 seconds. Every exercise has two silent camera angles, a thumbnail, a two-part cue and a path traced from the same 3D scene. The movies play offline. Their speed is illustrative and has no effect on the workout estimate, rest timer or journal.
 
-- Tap **Today → Preview** for one rep of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
+- Tap **Today → Guide** for one cycle of each lift in the current order. The filmstrip reflects swaps and changes to the draft. A focused preview starts on the selected lift and repeats it.
 - Use the camera button to switch angles at the same point in the rep. Drag the progress bar to inspect a pose. The path button hides or shows the trace. Choose **0.5×** to slow down.
 - Tap a play button beside a swap candidate, in weight review or in the muscle list. During a workout the current lift loops inline. Pause, switch cameras, choose half speed or expand the demo. Moving to a different lift or undoing the last set of a lift updates the film automatically. The live rest countdown continues while you watch. Closing the player returns you to the same screen.
 - Tap an image in **Training settings → Exercise preferences** to watch any exercise. Watching leaves ratings, notes and selections intact.
 - Revisit a logged exercise from a day in **Week**, a muscle's history or a **Journal** entry. Use **Use again** separately to bring the session back to Today.
 
-With Reduce Motion turned on, the player waits for Play. VoiceOver can adjust the progress bar in 0.2-second steps. Backgrounding the app pauses the player. Demonstrations of unilateral movements show a representative side. The cues indicate when to switch. These are visual examples without camera tracking or personalized feedback.
+With Reduce Motion turned on, the player waits for Play. VoiceOver can adjust the progress bar in 0.2-second steps. Backgrounding the app pauses the player. Bicycle crunches, dead bugs, mountain climbers, plank shoulder taps, cross-body hammer curls, side lunges, bird dogs and prone swimmers show both sides in one loop. **1/2** and **2/2** mark the active side. Other single-side exercises can show a representative side. These are visual examples without camera tracking or personalized feedback.
 
 The parallel bars and both dip movements are original 3D scenes. Both hands stay fixed on the rails through the whole rep. Compare the forward lean in the [chest dip](https://www.muscleandstrength.com/exercises/chest-dip.html) with the more upright [triceps dip](https://www.muscleandstrength.com/exercises/tricep-dip.html). Both tracks follow a shoulder.
 
@@ -28,13 +28,14 @@ The library offers search and Push, Pull and Legs filters. The smaller file show
 ## How a rep works
 
 1. [studio.py](studio.py) builds the figure, equipment, materials, lighting and cameras. [push.py](push.py), [pull.py](pull.py), [legs.py](legs.py), [stations.py](stations.py) and [core.py](core.py) extend the original five scenes. [assets.py](assets.py) maps scene names to stable Swift exercise IDs. In particular, the original `squat` scene is the goblet squat, and `bodySquat` is the bodyweight squat.
-2. [track.py](track.py) projects one or two equipment or body landmarks into each camera at the 55 rendered poses. It writes normalized coordinates, view labels and cues to `ExerciseGuides.json`.
-3. [encode.py](encode.py) makes two 960 × 800 H.264 movies at 30 fps and a 360 × 300 JPEG for each exercise. Each direction starts with five held frames followed by the 55 poses. The return half reverses the poses. Each complete loop contains 120 frames.
-4. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
+2. [timeline.py](timeline.py) defines the frame rate, side and phase of each pose. Fifteen scenes have separately timed outward and return phases. Eight of these include a second pair of phases on the other side. The remaining 85 scenes use a symmetric four-second loop.
+3. [track.py](track.py) projects one or two equipment or body landmarks into each camera for every source frame. It writes normalized coordinates, view labels, cues and any custom timing to `ExerciseGuides.json`.
+4. [encode.py](encode.py) makes two 960 × 800 H.264 movies and a 360 × 300 JPEG per exercise. Mountain climbers use 60 fps and the others use 30 fps. Timed scenes play every frame in order. For symmetric loops, the encoder plays 55 poses in each direction and adds five held frames at each end.
+5. [MovementGuide.swift](../../HearthFit/Core/MovementGuide.swift) maps time to the same frame sequence and snapshots the plan without editing it. [MovementPlayer.swift](../../HearthFit/UI/MovementPlayer.swift) owns one AVPlayer per open preview. [RoutinePreview.swift](../../HearthFit/UI/RoutinePreview.swift) uses the player's current time for both the cue and the overlay in [MovementStage.swift](../../HearthFit/UI/MovementStage.swift).
 
 ## Regenerate and verify
 
-These steps are only needed when changing the scenes. The production renders used Python 3.11, Blender 4.5 LTS and FFmpeg 7.1 with libx264. Set `FF` to the path to FFmpeg if it is outside the shell path. On machines without Metal, add `--engine CPU` to the render command. The renderer resumes an existing directory. Use a fresh frame directory after editing a rig or camera.
+These steps are only needed when changing the scenes. The production renders used Python 3.11, Blender 4.5 LTS and FFmpeg with libx264. Set `FF` to the path to FFmpeg if it is outside the shell path. For the Cycles command on machines without Metal, add `--engine CPU`. The renderer resumes an existing directory by skipping finished frames. Use a fresh frame directory after editing a rig or camera.
 
 ```sh
 cd design/motion
@@ -44,16 +45,25 @@ uv pip install bpy==4.5.18 numpy==1.26.4 scipy==1.17.1
 export PYTHONDONTWRITEBYTECODE=1
 python track.py
 python continuity.py
-python studio.py --out ../../build/motion-frames --lifts all --view 0,1 --width 960 --samples 20 --half 54
+timed=$(python -c 'from timeline import PHASE_FRAMES; print(",".join(PHASE_FRAMES))')
+python studio.py --out ../../build/motion-frames --lifts "$timed" --view 0,1 --width 960 --samples 24 --engine EEVEE --production
+# Render the remaining symmetric scenes with Cycles.
+python studio.py --out ../../build/motion-frames --lifts all --view 0,1 --width 960 --samples 20 --production
 python encode.py ../../build/motion-frames
 python verify.py --frames ../../build/motion-frames
 ```
 
-Use `--lifts barbellRow,birdDog` to render only selected scenes. For a quick pose study, omit `--half` and use `--poses 0,.5,1` with a separate output directory. Full regeneration creates 11,000 source frames. Only the encoded resources and manifest belong in the app.
+Use `--lifts press,squat` to render selected scenes. For that subset, run `python track.py --only press squat`, `python continuity.py press squat` and `python encode.py ../../build/motion-frames --only press squat`. Verification uses the app's exercise IDs, so run `python verify.py --frames ../../build/motion-frames --only shoulderPress gobletSquat`. For a pose study, replace `--production` with `--poses 0,.5,1` and use a separate output directory. Add `--side -1` for the second side or `--returning` for the recovery. Full regeneration creates 13,698 source frames. Only the encoded resources and manifest belong in the app.
 
-- `continuity.py` checks joint lengths, finite coordinates, vertex continuity, camera framing and alignment with the saved paths.
+- `continuity.py` checks joint lengths, finite coordinates, vertex continuity, camera framing and alignment with the saved paths. Timed poses also have checks for movement range, contact points and transitions between sides.
 - `verify.py` can run without the source frames. It decodes all covers and movies, checks their format, timing, motion, loop seams and distinct views. With `--frames`, it also compares every decoded frame with the expected source pose.
 - Run `swift test` from the repository root for catalog coverage, plan integrity and frame alignment. The **MovementPreviewTests** UI tests exercise the player inside the app.
+
+## Comparing motion
+
+The build 16 review compared both local camera views with pose landmarks from public MoveKit previews where a similar exercise was available. A projected angle depends on the camera. We checked the joint angles in the 3D scene before changing the rig. Hearth Fit keeps a standing overhead extension and a braced kettlebell row. The [seated extension](https://movekit.com/exercises/dumbbell-seated-overhead-tricep-extension) and [wide-stance row](https://movekit.com/exercises/kettlebell-single-arm-row) use different setups.
+
+The local checks run offline. `continuity.py` measures the seven revised ranges at both ends of the rep and checks the working limbs at both peaks of each alternating exercise. For example, a [dead bug](https://movekit.com/exercises/dead-bug) needs to extend each hand with the opposite foot. `verify.py` also checks that the two encoded peaks look different. This catches an export that repeats the first side even if the cue says to switch.
 
 ## Movement references
 

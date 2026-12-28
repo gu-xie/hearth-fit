@@ -1,12 +1,14 @@
-Hearth Fit 0.1.0 (15) · Internal testing
+Hearth Fit 0.1.0 (16) · Internal testing
 
-Today and exercise demos
-Check the new lift list, thumbnails and starting weights. Scroll a longer workout and confirm Guide and Start stay within reach. Pin a lift, tap Mix unpinned, then Undo. Open a lift and try Swap. Check both camera angles for black bars or cropped movement. Undo the swap and confirm the original lift and pin return.
+Exercise demos
+In Training settings → Exercise preferences, tap an exercise picture. Watch both sides of a bicycle crunch, dead bug, mountain climber, plank shoulder tap, cross-body hammer curl, side lunge, bird dog or prone swimmer. Pause on side two, change the angle and try half speed. The pose, cue and path should stay together.
 
-Time and gym changes
-Load a saved routine or replay a workout from Journal. Select the same duration, then try a shorter one. Check the estimate and confirm your lifts stay in place. Try a gym with different equipment. Cancel once, then review a replacement, adjust its weight and accept. Switch back and check the original lifts. Your saved routine and next scheduled day should stay the same.
+Check the grip and elbow motion in the overhead triceps extension. Try the shoulder press, goblet squat, hanging knee raise, kettlebell row, cable curl and pushdown. Check the start, finish and return in both views.
 
-Rest and recap
-Log a warm-up and a work set. Try the existing rest timer, time adjustments and Skip rest. End early and save your sets. Expand the recap and compare it with Journal. Warm-ups should appear in the log while only work sets count toward the weekly goal. The first strength score should show a baseline. Try Rate workout, Save routine and the sharing menu.
+Barbell plates
+Choose a gym with a barbell. Enter the plate sizes you have and set pair counts if supplies are limited. Try a custom size. Check that warm-ups, suggestions and the weight controls use totals you can load. Between sets, compare the per-side instructions with your plates.
 
-If anything looks off, please include your device, text size, gym and the steps you took.
+Rest and logging
+A warm-up starts a 30-second rest. Work sets have longer rests. Adjust the countdown, skip it or let it finish while watching a demo. Rest should clear automatically and keep the next set ready. On a closed iPhone Duo, check that you can see and change both weight and reps above Log set.
+
+Please include the exercise, camera angle, device and steps if anything looks off.
