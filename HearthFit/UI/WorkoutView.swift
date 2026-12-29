@@ -843,7 +843,7 @@ struct WorkoutView: View {
 
     private func subtitle(_ lift: Exercise, plan: PlannedLift?) -> String {
         let unit = gym.unit.rawValue + (lift.perHand ? " each" : "")
-        let muscleLabel = lift.isCore ? "Core" : lift.muscle.rawValue
+        let muscleLabel = lift.muscle.rawValue
         let scheme = store.log.loadingScheme(for: lift)
         let schemeSuffix = scheme != lift.defaultScheme ? " · \(scheme.label)" : ""
         if let plan {

@@ -61,6 +61,24 @@ Use `--lifts press,squat` to render selected scenes. For that subset, run `pytho
 - `verify.py` uses [composite.swift](composite.swift) to check transparency and timestamps with Apple's decoder. It checks the backdrop along all four edges and inside each frame, matches each cover with its intended pose and checks motion, loop seams and distinct views. Use `--frames` to compare every decoded frame with its source pose on gray. Run a second pass with `--background RRGGBB` to exercise the same files against another color.
 - Run `swift test` from the repository root for catalog coverage, plan integrity and frame alignment. The **MovementPreviewTests** UI tests exercise the player inside the app.
 
+## Recovery map
+
+The **Muscles** tab uses a separate standing pose of the exercise rig. [recovery.py](recovery.py) shapes the neutral, female and male models in 3D before joining the articulated surfaces. Each model has a front and rear view and eleven transparent muscle layers. The abdominals and obliques share a single Core layer. Both sides use the same shoulder estimate. The 39 PNGs in [HearthFit/Recovery](../../HearthFit/Recovery) are sufficient to build the app.
+
+Blender renders the training gear and each muscle from the same mesh and camera. A separate pass for the fabric keeps highlights visible across the top and shorts. The hairstyles stop above the shoulders to leave the neck and back visible. The adult figures have a slight weight shift and head turn. The neutral figure faces straight ahead. A change to this artwork leaves the exercise movies and recovery calculations alone.
+
+[RecoveryMap.swift](../../HearthFit/UI/RecoveryMap.swift) applies the current recovery colors, draws the legend and crops the same layers for the row portraits. A missing estimate leaves the figure gray. [RecoveryRegions.swift](../../HearthFit/Core/RecoveryRegions.swift) uses each layer’s alpha for hit testing. Changing the colors only requires editing the SwiftUI palette.
+
+To change the pose, use the Python environment described above. From the repository root, run the following commands and inspect the output before replacing the app assets.
+
+```sh
+build/motion-venv/bin/python -B design/motion/recovery.py build/recovery
+cp build/recovery/recovery-*.png HearthFit/Recovery/
+swift test --filter 'anatomy|sortingRecovery|coreCoversAbs|independentlyColoredMuscles'
+```
+
+The tests check the file inventory, layer dimensions and sorting. On macOS they also decode the masks, verify that adjacent regions can be colored independently and test taps at five display sizes for all three figures. The Core coverage test follows the visible waist from the abs to both obliques, accounting for each stance. **RecoveryMapUITests** covers both views, switching profiles, logging a Core workout, Week and Journal, adjustment and reset, large text and the enlarged map. It also sets all ten estimates by tapping the figures and checks their colors and saved values after relaunch.
+
 ## Comparing motion
 
 The build 16 review compared both local camera views with pose landmarks from public MoveKit previews where a similar exercise was available. A projected angle depends on the camera. We checked the joint angles in the 3D scene before changing the rig. Hearth Fit keeps a standing overhead extension and a braced kettlebell row. The [seated extension](https://movekit.com/exercises/dumbbell-seated-overhead-tricep-extension) and [wide-stance row](https://movekit.com/exercises/kettlebell-single-arm-row) use different setups.

@@ -178,7 +178,7 @@ struct ActiveWorkoutView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("Exercise \(number) of \(session.plan.lifts.count), \(exercise.title)")
             .accessibilityAddTraits(.isHeader)
-        Text(exercise.equipmentLabel + " · " + (exercise.isCore ? "Core" : exercise.muscle.rawValue))
+        Text(exercise.equipmentLabel + " · " + exercise.muscle.rawValue)
             .font(.footnote.weight(.medium))
             .foregroundStyle(Brand.text)
             .fixedSize(horizontal: false, vertical: true)

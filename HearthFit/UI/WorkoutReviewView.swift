@@ -357,6 +357,7 @@ struct WorkoutReviewEditor: View {
         let trained = draft.muscles.isEmpty ? defaultMuscles : draft.muscles
         let visible = trained.isEmpty || showAll ? Muscle.allCases : Muscle.allCases.filter {
             trained.contains($0) || draft.feelings[$0] != nil
+                || ($0 == .core && !target.isImported && defaultMuscles.contains(.core))
         }
         return VStack(alignment: .leading, spacing: 8) {
             SectionHeading("How do your muscles feel?")

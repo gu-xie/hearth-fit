@@ -32,7 +32,10 @@ enum JournalWorkout: Identifiable {
             return session.review?.matches(term) == true
                 || session.plan.split.rawValue.localizedCaseInsensitiveContains(term)
                 || session.plan.gym.name.localizedCaseInsensitiveContains(term)
-                || session.completed.contains { $0.exercise.title.localizedCaseInsensitiveContains(term) }
+                || session.completed.contains {
+                    $0.exercise.title.localizedCaseInsensitiveContains(term)
+                        || $0.exercise.muscle.rawValue.localizedCaseInsensitiveContains(term)
+                }
         case .imported(let workout):
             return workout.review?.matches(term) == true
                 || workout.title.localizedCaseInsensitiveContains(term)

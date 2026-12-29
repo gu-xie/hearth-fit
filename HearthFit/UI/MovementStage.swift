@@ -36,6 +36,7 @@ enum MovementStagePalette {
         case .push: Color(red: 0x69 / 255.0, green: 0xCE / 255.0, blue: 0xFF / 255.0)
         case .pull: Color(red: 0xBC / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0)
         case .legs: Color(red: 0xFF / 255.0, green: 0xB4 / 255.0, blue: 0x7E / 255.0)
+        case .core: Color(red: 0x72 / 255.0, green: 0xDD / 255.0, blue: 0xB6 / 255.0)
         }
     }
 
@@ -45,6 +46,7 @@ enum MovementStagePalette {
         case .push: Color(red: 0x09 / 255.0, green: 0x64 / 255.0, blue: 0xBB / 255.0)
         case .pull: Color(red: 0x68 / 255.0, green: 0x51 / 255.0, blue: 0xB7 / 255.0)
         case .legs: Color(red: 0x9E / 255.0, green: 0x51 / 255.0, blue: 0x1C / 255.0)
+        case .core: Color(red: 0x0A / 255.0, green: 0x71 / 255.0, blue: 0x56 / 255.0)
         }
     }
 }

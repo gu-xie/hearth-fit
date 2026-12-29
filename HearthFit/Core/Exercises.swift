@@ -4,17 +4,24 @@ enum TrainingGroup: String, CaseIterable, Codable {
     case push = "Push"
     case pull = "Pull"
     case legs = "Legs"
+    case core = "Core"
+
+    /// Core finishers can accompany any split. They don't add a training
+    /// day or require a new weekly target in an existing log.
+    static let splitGroups: [Self] = [.push, .pull, .legs]
 }
 
 enum Muscle: String, CaseIterable, Codable {
     case chest = "Chest", shoulders = "Shoulders", triceps = "Triceps"
     case back = "Back", biceps = "Biceps"
+    case core = "Core"
     case quads = "Quads", glutes = "Glutes", hamstrings = "Hamstrings", calves = "Calves"
 
     var group: TrainingGroup {
         switch self {
         case .chest, .shoulders, .triceps: .push
         case .back, .biceps: .pull
+        case .core: .core
         case .quads, .glutes, .hamstrings, .calves: .legs
         }
     }
@@ -73,7 +80,7 @@ enum Split: String, Codable, CaseIterable {
         case .pull: [.pull]
         case .legs, .lower: [.legs]
         case .upper: [.push, .pull]
-        case .full, .fresh, .light: [.push, .pull, .legs]
+        case .full, .fresh, .light: TrainingGroup.splitGroups
         }
     }
 }
@@ -221,19 +228,19 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .benchPress, .floorPress, .pushUp, .chestFly, .wallPushUp, .kneePushUp, .chestDip,
              .machineChestPress, .dumbbellBenchPress, .floorFly, .bandChestPress: .chest
-        case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .plankUpDown, .scapularPushUp,
-             .plankShoulderTap, .sidePlankDip, .bandPallofPress, .arnoldPress, .frontRaise, .uprightRow,
-             .kettlebellPress, .cableLateralRaise: .shoulders
+        case .shoulderPress, .overheadPress, .lateralRaise, .pikePushUp, .scapularPushUp,
+             .arnoldPress, .frontRaise, .uprightRow, .kettlebellPress, .cableLateralRaise: .shoulders
         case .closeGripPushUp, .tricepsKickback, .tricepsExtension, .wallTricepsExtension, .tricepsDip,
              .cablePushdown, .closeGripBenchPress, .skullCrusher: .triceps
         case .barbellRow, .pullUp, .dumbbellRow, .reverseFly, .pronePull, .reverseSnowAngel, .proneT,
-             .shrug, .pullover, .floorRow, .swimmer, .birdDog, .proneY, .latPulldown, .seatedRow,
-             .bandPullApart, .crunch, .deadBug, .russianTwist, .hangingKneeRaise, .singleArmRow,
+             .shrug, .pullover, .floorRow, .proneY, .latPulldown, .seatedRow, .bandPullApart, .singleArmRow,
              .rearDeltRow, .superman, .kettlebellRow, .facePull: .back
         case .curl, .hammerCurl, .selfResistedCurl, .cableCurl, .bandCurl,
              .chinUp, .concentrationCurl, .reverseCurl, .crossBodyCurl: .biceps
-        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge, .kettlebellSquat, .legPress,
-             .legExtension, .bicycleCrunch, .lyingLegRaise, .vUp, .mountainClimber,
+        case .plankUpDown, .birdDog, .swimmer, .crunch, .bicycleCrunch, .deadBug, .lyingLegRaise,
+             .vUp, .russianTwist, .plankShoulderTap, .sidePlankDip, .mountainClimber, .hangingKneeRaise,
+             .bandPallofPress: .core
+        case .backSquat, .gobletSquat, .squat, .lunge, .lateralLunge, .kettlebellSquat, .legPress, .legExtension,
              .frontSquat, .bulgarianSplitSquat, .dumbbellLunge, .bandSquat: .quads
         case .deadlift, .dumbbellHinge, .hamstringWalkout, .singleLegHinge, .kettlebellDeadlift, .legCurl,
              .barbellRDL, .dumbbellSingleLegRDL: .hamstrings
@@ -272,14 +279,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
     }
 
     /// Non-weighted high-rep core finisher woven into the end of each workout.
-    var isCore: Bool {
-        switch self {
-        case .plankUpDown, .birdDog, .swimmer,
-             .crunch, .bicycleCrunch, .deadBug, .lyingLegRaise, .vUp, .russianTwist,
-             .plankShoulderTap, .sidePlankDip, .mountainClimber, .hangingKneeRaise, .bandPallofPress: true
-        default: false
-        }
-    }
+    var isCore: Bool { muscle == .core }
 
     var heavy: Bool { gear.contains(.barbell) }
     var isDumbbellHero: Bool { gear.contains(.dumbbells) && movement.heavy }
@@ -357,7 +357,7 @@ enum Exercise: String, CaseIterable, Codable, Identifiable {
         // the movement without pulling in bench and overhead presses.
         var fields = [title, muscle.rawValue, equipmentLabel]
         if isCore {
-            fields += ["Core", "Abs", "Abdominals", "Core finisher"]
+            fields += ["Abs", "Abdominals", "Core finisher"]
         }
         if gear.contains(.dipBar) {
             fields += [title + "s", "Dip bars", "Parallel bars", "Weighted dips"]

@@ -24,7 +24,7 @@ The rotation continues across weeks. On a four-day schedule starting at Push, th
 
 Change **Days per week** in Training settings, or choose a split from Today, Week or Training settings. Each split remembers its own next day. Week counts work sets by group independently of your rotation.
 
-Tap any day in your current split to train it now. For example, if Pull is due and you pick Legs, saving at least one working set makes Push next. Closing an unstarted draft leaves Pull due. Logging only warm-ups, undoing every work set or discarding an empty session leaves the rotation where it was.
+Tap any day in your current split to train it now. For example, if Pull is due and you pick Legs, saving at least one leg work set makes Push next. Closing an unstarted draft leaves Pull due. Logging only warm-ups or core exercises, undoing every work set or discarding an empty session leaves the rotation where it was.
 
 The Standard menu offers two one-off sessions. Fresh muscles favors less fatigued groups. Light day leaves out barbell work and uses two sets per lift (six reps for regular lifts and twelve reps for bodyweight core finishers). Both return to the scheduled day. Saved routines and sessions repeated from Journal also preserve the rotation.
 
@@ -57,7 +57,7 @@ The planner first reserves room for the entire ramp. A standard lift has three w
 
 Tap the lift count on Today for the breakdown. The estimate allows three seconds per rep for regular lifts (two seconds per rep for bodyweight core finishers) and one minute for setup at each station, including the first. The timer allows 30 seconds after each warm-up, 45 seconds between core sets and 150 seconds between heavy working sets. A regular rest is 60–90 seconds, in five-second steps chosen to fit the session. The last set of a lift starts the changeover to the next station. The final set has no timer.
 
-Each generated plan (including 20-minute Light days and 20-minute single-group barbell days) finishes with one rotated high-rep bodyweight core exercise (**Plank up-down**, **Bird dog** or **Prone swimmer**) unless core movements are excluded or a 20-minute barbell Upper body day needs both Push and Pull slots. Core finishers prescribe no added weight by default: `2 × 12` on Light days, `3 × 20` in Balanced mode, `3 × 15` in Strength mode and `15–25` double-progression reps in Hypertrophy mode.
+Generated plans rotate through 14 core finishers, including **Crunch**, **Bird dog** and **Plank shoulder tap**. The planner reserves a final slot when equipment, exclusions and the time limit allow. Core finishers use no added weight by default. Light days use `2 × 12`, Balanced uses `3 × 20`, Strength uses `3 × 15` and Hypertrophy uses `15–25` double-progression reps.
 
 A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 9 minutes 42 seconds including setup. Four regular 3 × 10 lifts with 75-second breaks add 20 minutes. That makes **29 minutes 42 seconds**. Shorter ramps and manual replacements update the estimate. If a hand-edited plan runs over, Today flags the extra time. Rest longer whenever you need to.
 
@@ -125,6 +125,16 @@ While resting between sets, tap **-15s** or **+15s** (up to 15 minutes) to adjus
 ## Stable identifiers and deferred sync
 
 Newly logged sets carry stable UUIDs (`LoggedSet.id`) validated for uniqueness alongside session UUIDs (legacy logs omitting `LoggedSet.id` continue to decode cleanly). Sessions also record optional `restStartedAt` timestamps alongside `restUntil` (legacy logs omitting `restStartedAt` remain valid). Private iCloud sync (CloudKit container transport and multi-device merge) remains deferred until the Apple Developer Portal container is registered. Register the `app.hearthfit.ios.widgets` Widget Extension App ID before the next TestFlight release.
+
+## Core recovery
+
+Open **Muscles** and tap the abs or obliques on the front figure, or select **Abs & obliques** under **Core**. Every core work set in your log contributes to this estimate, including sets saved before Core had its own section. The effect fades over 48 hours. Mark Core **Sore** or **Fine** in Journal to adjust that workout’s contribution. A manual override lasts until you reset it, record another Core work set or reach 48 hours.
+
+With Health imports and **Use for recovery** enabled, Apple’s **Core Training** workouts count toward Core automatically. A matched local session supplies the work sets so the same workout counts once. Use **Choose specific muscles** in Journal to classify other workouts as Core.
+
+Search **Core** in Journal to find logged workouts by muscle, including older sessions without a review. **Week** counts Core separately from the Push, Pull and Legs targets.
+
+The figure follows the optional **Sex** choice in **Training settings → Strength profile**. **Skip** shows a neutral model. Changing the figure preserves your sets, estimates and check-ins.
 
 ## Post-session progress and reward recap
 

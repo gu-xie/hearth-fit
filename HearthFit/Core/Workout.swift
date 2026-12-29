@@ -460,6 +460,9 @@ struct TrainingSession: Codable, Equatable, Identifiable {
 
     var workingSets: [LoggedSet] { completed.filter { !$0.actual.isWarmup } }
 
+    /// A Core finisher can accompany any split, but can't complete a split by itself.
+    var hasSplitWork: Bool { completed.contains { !$0.actual.isWarmup && !$0.exercise.isCore } }
+
     /// Deterministic identifier for the active rest period so stale Lock Screen
     /// or Dynamic Island button taps cannot mutate a newer rest or session.
     var currentRestToken: String? {

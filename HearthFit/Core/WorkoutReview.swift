@@ -73,8 +73,10 @@ struct WorkoutReview: Codable, Equatable, Sendable {
         let loggedMuscles = Set(logged.map(\.exercise.muscle))
         let reviewSplits: Set<Split> = [.push, .pull, .legs, .upper, .lower, .full]
 
-        if reviewSplits.contains(session.plan.split)
-            && (nonCoreGroups.isEmpty || nonCoreGroups.isSubset(of: Set(session.plan.split.groups))) {
+        if loggedMuscles == [.core] {
+            review.customMuscles = [.core]
+        } else if reviewSplits.contains(session.plan.split)
+            && nonCoreGroups.isSubset(of: Set(session.plan.split.groups)) {
             review.split = session.plan.split
         } else {
             switch nonCoreGroups {

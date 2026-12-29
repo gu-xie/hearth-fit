@@ -8,7 +8,7 @@ struct SplitMark: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(TrainingGroup.allCases, id: \.self) { group in
+            ForEach(TrainingGroup.splitGroups, id: \.self) { group in
                 let separate = method == .pushPullLegs || (method == .upperLower && group == .legs)
                 Plate(cut: 2.5 * scale)
                     .fill(Brand.color(for: group))

@@ -14,7 +14,7 @@ struct HealthMatches {
         }
         let sessions = sessions.filter { !$0.completed.isEmpty && $0.elapsed > 0 }
             .sorted { $0.startedAt < $1.startedAt }
-        let strength = imports.filter { $0.activity == .strength && $0.endedAt > $0.startedAt }
+        let strength = imports.filter { ($0.activity == .strength || $0.activity == .core) && $0.endedAt > $0.startedAt }
             .sorted { $0.startedAt < $1.startedAt }
         var candidates: [UUID: [HealthWorkout]] = [:]
         var counts: [UUID: Int] = [:]
@@ -29,6 +29,9 @@ struct HealthMatches {
                 let overlap = min(end, workout.endedAt).timeIntervalSince(max(local.startedAt, workout.startedAt))
                 let longest = max(local.elapsed, workout.endedAt.timeIntervalSince(workout.startedAt))
                 guard overlap >= longest * 0.60 else { continue }
+                // A timed Core Training workout cannot stand in for unrelated
+                // lifting. Only suppress its contribution if we logged Core work.
+                if workout.activity == .core && !local.workingSets.contains(where: { $0.exercise.isCore }) { continue }
                 candidates[local.id, default: []].append(workout)
                 counts[workout.id, default: 0] += 1
             }

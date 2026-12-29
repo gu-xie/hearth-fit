@@ -18,7 +18,8 @@ extension WorkoutReview {
     /// ratings and the muscles inferred for recovery don't complete a day.
     var trainingFocus: Split? {
         if let split { return split }
-        let groups = Set(customMuscles.map(\.group))
+        // A finisher can accompany any split and doesn't complete a day alone.
+        let groups = Set(customMuscles.map(\.group)).subtracting([.core])
         if groups == [.push] { return .push }
         if groups == [.pull] { return .pull }
         if groups == [.legs] { return .legs }
@@ -59,7 +60,7 @@ extension TrainingLog {
         for session in history {
             guard let end = session.finishedAt, end <= date, end > latest,
                   session.plan.isReplay != true, session.plan.split.method == selection,
-                  !session.workingSets.isEmpty else { continue }
+                  session.hasSplitWork else { continue }
             latest = end
             rotation = nil
             // Use the same single review Journal displays for a matched pair.

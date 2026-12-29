@@ -20,6 +20,7 @@ enum Brand {
         case .push: Color("HearthPush")
         case .pull: Color("HearthPull")
         case .legs: Color("HearthLegs")
+        case .core: success
         }
     }
 }

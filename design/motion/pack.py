@@ -2,11 +2,11 @@
 
 import argparse
 import base64
-from concurrent.futures import ThreadPoolExecutor
 import html
 import json
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from assets import STUDIO_COLOR
@@ -106,7 +106,9 @@ if library:
     nav = """<div class="tools">
 <input type="search" id="findLift" placeholder="Exercise, muscle or equipment" aria-label="Search exercises">
 <div class="families" role="group" aria-label="Exercise group">"""
-    groups = ["All"] + [key for key in ("Push", "Pull", "Legs") if any(row["group"] == key for row in lifts)]
+    groups = ["All"] + [
+        key for key in ("Push", "Pull", "Legs", "Core") if any(row["group"] == key for row in lifts)
+    ]
     nav += "".join(
         f'<button type="button" data-group="{group}" aria-pressed="{str(group == "All").lower()}">{group}</button>'
         for group in groups
