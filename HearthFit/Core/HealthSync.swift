@@ -14,7 +14,7 @@ struct HealthSettings: Codable, Equatable {
 struct HealthWorkout: Equatable, Identifiable, Sendable {
     /// These are product estimates for planning, never measured readiness.
     enum Activity: Sendable {
-        case run, walk, ride, swim, row, legs, upper, mixed, strength, other
+        case run, walk, ride, swim, row, legs, upper, mixed, strength, core, other
 
         var symbol: String {
             switch self {
@@ -27,6 +27,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .upper: "figure.hand.cycling"
             case .mixed: "figure.mixed.cardio"
             case .strength: "figure.strengthtraining.traditional"
+            case .core: "figure.core.training"
             case .other: "figure.cooldown"
             }
         }
@@ -39,6 +40,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .row: [.back, .biceps, .quads, .glutes, .hamstrings]
             case .upper: [.shoulders, .triceps, .biceps, .back]
             case .mixed: Muscle.allCases
+            case .core: [.core]
             case .strength, .other: []
             }
         }
@@ -49,7 +51,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             case .walk: 8
             case .ride, .swim, .row, .upper, .legs: 20
             case .mixed: 12
-            case .strength: 24
+            case .strength, .core: 24
             case .other: 0
             }
         }

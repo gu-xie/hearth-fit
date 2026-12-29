@@ -29,12 +29,21 @@ struct WeekView: View {
                 }
                 columns {
                     VStack(alignment: .leading, spacing: 15) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("\(week.credited) of \(week.target) sets")
-                                .font(.title3.bold().monospacedDigit()).tracking(-0.4)
-                            Spacer()
-                            Text((Double(week.credited) / Double(max(week.target, 1))).formatted(.percent.precision(.fractionLength(0))))
-                                .font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.accent)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("\(week.credited) of \(week.target) sets")
+                                    .font(.title3.bold().monospacedDigit()).tracking(-0.4)
+                                Spacer()
+                                let progress = Double(week.credited) / Double(max(week.target, 1))
+                                Text(progress.formatted(.percent.precision(.fractionLength(0))))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.accent)
+                            }
+                            if let count = week.totals[.core] {
+                                Text(count == 1 ? "1 Core set tracked separately" : "\(count) Core sets tracked separately")
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(Brand.color(for: .core))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("weekCoreTotal")
+                            }
                         }
                         if type > .xxLarge {
                             readableDays(week)
@@ -61,7 +70,7 @@ struct WeekView: View {
                                 .font(.subheadline.weight(.medium)).foregroundStyle(Brand.accent).frame(minHeight: 44)
                         }
                         Rule()
-                        ForEach(TrainingGroup.allCases, id: \.self) { group in
+                        ForEach(TrainingGroup.splitGroups, id: \.self) { group in
                             let goal = week.goals[group, default: 12]
                             let done = week.totals[group, default: 0]
                             VStack(spacing: 10) {
@@ -81,7 +90,13 @@ struct WeekView: View {
                             .accessibilityElement(children: .combine)
                             Rule()
                         }
-                        Text("Warm-ups don’t count. Extra sets stay with their group.")
+                        if let count = week.totals[.core] {
+                            LabeledContent("Core", value: count == 1 ? "1 set" : "\(count) sets")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.vertical, 13)
+                            Rule()
+                        }
+                        Text("Warm-ups don’t count. Core sets are tracked separately from split goals.")
                             .font(.caption).foregroundStyle(Brand.secondary).padding(.top, 14)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -114,7 +129,7 @@ struct WeekView: View {
                     .accessibilityIdentifier("weeklyTrainingDays")
             }
             if days.count == 1 {
-                Text("Train all three groups each session.")
+                Text("Train push, pull and legs each session.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
             } else {
                 let layout = type > .xxLarge || days.count > 3
@@ -312,7 +327,7 @@ private struct TargetEditor: View {
         NavigationStack {
             Form {
                 Section("Working sets per week") {
-                    ForEach(TrainingGroup.allCases, id: \.self) { group in
+                    ForEach(TrainingGroup.splitGroups, id: \.self) { group in
                         Stepper("\(group.rawValue) · \(goals[group, default: 12])", value: Binding(
                             get: { goals[group, default: 12] },
                             set: { goals[group] = $0 }

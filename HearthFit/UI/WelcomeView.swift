@@ -51,7 +51,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             if (input == nil && !naming) || height != .compact { progress }
-            TrainingPage(spacing: 18) { columns in
+            TrainingPage(spacing: step == .profile ? 12 : 18) { columns in
                 Text(heading)
                     .font(.title.bold()).tracking(-0.7)
                     .fixedSize(horizontal: false, vertical: true)
@@ -125,7 +125,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             if type <= .xxLarge && !naming {
                 SteelBar(draftingLines: true, assembly: assembled || reduced ? 1 : 0)
-                    .frame(height: 70).clipped()
+                    .frame(height: 50).clipped()
                     .animation(reduced ? nil : .spring(duration: 0.65), value: assembled)
                     .onAppear { assembled = true }
             }
@@ -150,17 +150,14 @@ struct WelcomeView: View {
             level(.regular, "I lift consistently and know the basics.", "calendar")
             level(.experienced, "I’m comfortable planning my own lifts.", "dumbbell")
             VStack(alignment: .leading, spacing: 6) {
-                IndexLabel("Optional details")
-                ProfileContextChoices(profile: $setup.details)
-                    .pickerStyle(.menu)
-                    .frame(minHeight: 44)
+                ProfileContextChoices(profile: $setup.details, sideBySide: type <= .xxLarge)
                 Text(setup.details.age == .under18
-                     ? "Use weights you already know or choose your own. First-time estimates are for adults."
-                     : "These details and your experience help estimate starting weights. Your familiar lifts and logged sets take priority.")
+                     ? "Enter familiar weights. Estimates are for adults. Sex selects the figure in Muscles. Skip shows a neutral figure."
+                     : "These optional details help estimate starting weights. Sex also selects the figure in Muscles. Skip shows a neutral figure.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("setup.profileGuidance")
-            }.panel(padding: 14)
+            }.panel(padding: 12)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

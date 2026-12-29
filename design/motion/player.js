@@ -11,8 +11,8 @@ let clock = symmetric, duration = 4
 const stage = by('screen')
 const mark = by('pathCanvas').getContext('2d')
 const motionPreference = matchMedia('(prefers-reduced-motion:reduce)')
-const colors = {Push:'#69CEFF',Pull:'#BCA6FF',Legs:'#FFB47E'}
-const darkInk = {Push:'#0964BB',Pull:'#6851B7',Legs:'#9E511C'}
+const colors = {Push:'#69CEFF',Pull:'#BCA6FF',Legs:'#FFB47E',Core:'#72DDB6'}
+const darkInk = {Push:'#0964BB',Pull:'#6851B7',Legs:'#9E511C',Core:'#0A7156'}
 const darkMedia = matchMedia('(prefers-color-scheme: dark)')
 let selected = 0, camera = 0, showPath = true, loop = Boolean(search), speed = 1
 let running = !motionPreference.matches, dragging = false, current = null, drawnPhase = -1

@@ -1,12 +1,12 @@
-Hearth Fit 0.1.0 (17) · Internal testing
+Hearth Fit 0.1.0 (18) · Internal testing
 
-Softer exercise demos
-Your iPhone now draws the background separately from the movement. All 100 exercises use a softer gray in both camera angles and their thumbnails. Try a demo in Light and Dark Mode, especially in a dim room. Does the background feel comfortable? Can you still see the hands, equipment, muscle highlights and path clearly?
+Explore the new Muscles map
+Tap a muscle on either figure to see its history. Enlarge the map, switch between Front and Back, and try sorting by Lowest first or Most recent. Does each tap open the muscle you expected?
 
-Changing views
-Open Guide from Today. Pause a bench press and switch cameras. Try the overhead triceps extension and prone swimmer in Training settings → Exercise preferences. Watch for a bright flash, dark bars, clipped equipment or a jump in the rep.
+Check Core recovery
+Log a work set of crunches or leg raises. Tap the abs or obliques on the front figure and look for your set in Core. Try a Sore or Fine check-in in Journal, then check Muscles again. Week counts Core separately from Push, Pull and Legs.
 
-During a workout
-Preview a swap, expand a demo and return to the set. On iPhone Duo, open and close the phone during a paused rep. Thumbnails should keep their shape and the same pose and camera should stay selected.
+Try the profile options
+In Training settings → Strength profile, change Sex or choose Skip for a neutral figure. Both views should change while your recovery values stay the same.
 
-If something looks off, please include the exercise, camera angle, device, appearance and a screenshot.
+Try light and dark mode, larger text, and both displays on iPhone Duo. If something looks off, please tell us the device, view and muscle you tapped. Leave personal workout details out of screenshots.

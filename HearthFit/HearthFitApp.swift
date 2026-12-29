@@ -53,6 +53,7 @@ struct HearthFitApp: App {
         let environment = ProcessInfo.processInfo.environment
         if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil {
             if environment["HEARTH_TEST_HEALTH"] == "fixture" { return FixtureHealthClient() }
+            if environment["HEARTH_TEST_HEALTH"] == "fixture-core" { return FixtureHealthClient(strengthType: .coreTraining) }
             #if targetEnvironment(simulator)
             if environment["HEARTH_TEST_HEALTH"] != "simulator" { return nil }
             #else

@@ -195,8 +195,7 @@ struct TrainingLog: Codable, Equatable {
         if !session.completed.isEmpty {
             try session.finish(at: date)
             history.insert(session, at: 0)
-            if session.plan.isReplay != true, session.plan.split.method == method,
-               !session.workingSets.isEmpty {
+            if session.plan.isReplay != true, session.plan.split.method == method, session.hasSplitWork {
                 defaultSplit = method.after(session.plan.split)
             }
         }
@@ -304,7 +303,8 @@ struct TrainingLog: Codable, Equatable {
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
             && (setupGymID == nil || (selectedGymID == nil && gyms.contains { $0.id == setupGymID }))
-            && TrainingGroup.allCases.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
+            && weeklyGoal.count == TrainingGroup.splitGroups.count
+            && TrainingGroup.splitGroups.allSatisfy { (1...100).contains(weeklyGoal[$0] ?? 0) }
             && [20, 30, 45, 60].contains(minutes)
             && {
                 let allSessions = history + [active].compactMap { $0 }

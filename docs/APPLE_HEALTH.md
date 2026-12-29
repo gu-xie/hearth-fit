@@ -33,7 +33,7 @@ The recommendation is derived on this device. The saved rotation and its JSON ba
 
 ### When both apps recorded the same workout
 
-Hearth Fit filters its own older Health records, repeated Health IDs, future workouts and invalid durations. A traditional or functional strength workout can link to a finished local session with logged sets when their overlap covers at least 60% of the longer interval. Each must have exactly one match. When timing is ambiguous, the records stay separate.
+Hearth Fit filters its own older Health records, repeated Health IDs, future workouts and invalid durations. A traditional or functional strength workout can link to a finished local session with logged sets when their overlap covers at least 60% of the longer interval. Core Training follows the same rule and also requires a local Core work set. Each must have exactly one match. When timing is ambiguous, the records stay separate.
 
 A linked entry shows Apple’s metrics alongside the logged sets. The calendar, duration and recovery count the local session once. A review entered on the local session belongs to the local log. If the import already had a review and the local session has none, Journal keeps editing that private imported review. A local review takes precedence. Health records never create sets, PRs, strength scores, progression history or weekly credits.
 
@@ -49,7 +49,7 @@ These are planning estimates. Contributions decline linearly to zero over 48 hou
 | Activity | Points per hour |
 | --- | ---: |
 | Running | 30 |
-| Strength with a selected focus | 24 |
+| Core Training or strength with a selected focus | 24 |
 | Cycling, swimming, rowing, stairs, hiking and upper-body cardio | 20 |
 | Mixed cardio, intervals and cross-training | 12 |
 | Walking and social dance | 8 |

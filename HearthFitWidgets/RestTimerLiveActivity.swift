@@ -25,6 +25,7 @@ private enum BlueSteel {
             switch rawValue {
             case "Pull": pull
             case "Legs": legs
+            case "Core": success
             default: push
             }
         }

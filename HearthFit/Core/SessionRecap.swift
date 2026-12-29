@@ -348,7 +348,7 @@ struct SessionRecap: Equatable {
         let sessionGroups = Set(workSets.map(\.exercise.muscle.group))
         var groupProgress: [GroupGoalProgress] = []
         var goalMilestones: [SessionMilestone] = []
-        for group in TrainingGroup.allCases where sessionGroups.contains(group) {
+        for group in TrainingGroup.splitGroups where sessionGroups.contains(group) {
             let entry = GroupGoalProgress(
                 group: group,
                 beforeSets: weekBefore.totals[group, default: 0],
@@ -397,7 +397,7 @@ struct SessionRecap: Equatable {
         var stimulatedMuscles: [String] = []
         var seenMuscles: Set<String> = []
         for exercise in orderedExercises {
-            let label = exercise.isCore ? "Core" : exercise.muscle.rawValue
+            let label = exercise.muscle.rawValue
             if seenMuscles.insert(label).inserted {
                 stimulatedMuscles.append(label)
             }

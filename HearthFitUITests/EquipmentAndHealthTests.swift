@@ -283,6 +283,34 @@ final class EquipmentAndHealthTests: XCTestCase {
         tap(app.buttons["syncHealth"])
     }
 
+    func testCoreTrainingImportFeedsCoreAndRespectsRecoveryOptOut() throws {
+        let app = launch(health: "fixture-core")
+        app.finishSetup("Bodyweight")
+        enableImports(app)
+        tap(app.buttons["closeHealth"])
+        tap(app.buttons["Muscles"])
+        tap(app.descendants(matching: .any)["sortMuscles"].firstMatch)
+        tap(app.buttons["Most recent"])
+        let core = app.buttons["muscle.Core"]
+        XCTAssertTrue(core.waitForExistence(timeout: 6))
+        let estimate = try XCTUnwrap(core.value as? String)
+        XCTAssertTrue(estimate.contains("82%"), estimate)
+        XCTAssertTrue((app.buttons["muscle.Back"].value as? String)?.contains("No estimate") == true)
+        capture("Core-import")
+        tap(core)
+        XCTAssertTrue(app.staticTexts["Core training"].waitForExistence(timeout: 6))
+        tap(app.buttons["Done"])
+        tap(app.buttons["Journal"])
+        tap(app.buttons["appleHealth"])
+        toggle(app, "healthRecovery")
+        tap(app.buttons["closeHealth"])
+        XCTAssertTrue(app.buttons["healthHistory.0"].waitForExistence(timeout: 6))
+        tap(app.buttons["Muscles"])
+        XCTAssertTrue(core.waitForExistence(timeout: 6))
+        XCTAssertTrue((core.value as? String)?.contains("No estimate") == true)
+        XCTAssertFalse(app.staticTexts["healthRecoveryNote"].exists)
+    }
+
     func testFitnessStrengthReviewPersistsAndFeedsMuscles() throws {
         let app = launch()
         app.finishSetup("Bodyweight")

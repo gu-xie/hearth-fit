@@ -22,7 +22,9 @@ private let familiarSets: [Exercise: StrengthReference] = [
                 draft.profile = StrengthProfile(references: familiarSets)
                 let preview = try #require(SetupPlan(setup: draft, log: log, date: .now, activities: []))
                 #expect(preview.day == method.days[0])
-                #expect(Set(preview.rows.map(\.id.muscle.group)) == Set(preview.day.groups))
+                let mainGroups = preview.rows.filter { !$0.id.isCore }.map(\.id.muscle.group)
+                #expect(Set(mainGroups) == Set(preview.day.groups))
+                #expect(preview.rows.last?.id.muscle == .core)
                 #expect(preview.rows.allSatisfy { gym.supports($0.id) })
                 #expect(log.gym == nil && log.strengthProfile == nil && log.trainingDaysPerWeek == nil)
                 var saved = log

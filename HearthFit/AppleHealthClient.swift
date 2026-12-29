@@ -133,7 +133,7 @@ private extension HKWorkoutActivityType {
         case .highIntensityIntervalTraining: ("High intensity intervals", .mixed)
         case .crossTraining: ("Cross training", .mixed)
         case .mixedCardio: ("Mixed cardio", .mixed)
-        case .coreTraining: ("Core training", .other)
+        case .coreTraining: ("Core training", .core)
         case .yoga: ("Yoga", .other)
         case .pilates: ("Pilates", .other)
         case .flexibility: ("Flexibility", .other)
@@ -210,6 +210,11 @@ final class FixtureHealthClient: WorkoutHealthClient {
     private let ride = UUID(uuidString: "00000000-0000-4000-8000-000000000003")!
     private let own = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
     private let now = Date.now
+    private let strengthType: HKWorkoutActivityType
+
+    init(strengthType: HKWorkoutActivityType = .traditionalStrengthTraining) {
+        self.strengthType = strengthType
+    }
 
     func workoutReadPrompt() async -> WorkoutReadPrompt { .unnecessary }
     func authorize(includeMetrics: Bool) async throws {}
@@ -218,11 +223,12 @@ final class FixtureHealthClient: WorkoutHealthClient {
         let recent = now.addingTimeInterval(-1200)
         let date = now.addingTimeInterval(-7200)
         let lastWeek = date.addingTimeInterval(-7 * 86400)
+        let (title, activity) = strengthType.hearthActivity
         let running = HealthWorkout(id: run, title: "Running", activity: .run, source: "Test Watch",
                                     startedAt: date.addingTimeInterval(-1800), endedAt: date,
                                     duration: 1800, distanceMeters: 5000, kilocalories: includeMetrics ? 320 : nil)
         return [
-            HealthWorkout(id: strength, title: "Strength training", activity: .strength, source: "Test Watch",
+            HealthWorkout(id: strength, title: title, activity: activity, source: "Test Watch",
                           startedAt: recent.addingTimeInterval(-2700), endedAt: recent, duration: 2700,
                           kilocalories: includeMetrics ? 285 : nil, averageHeartRate: includeMetrics ? 132 : nil,
                           maximumHeartRate: includeMetrics ? 165 : nil, effortScore: includeMetrics ? 7 : nil),

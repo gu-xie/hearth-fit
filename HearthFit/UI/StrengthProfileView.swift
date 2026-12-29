@@ -22,28 +22,64 @@ struct PreferredNameField: View {
 
 struct ProfileContextChoices: View {
     @Binding var profile: StrengthProfile
+    var sideBySide = false
 
     var body: some View {
-        LabeledContent("Age range") {
-            Picker("Age range", selection: $profile.age) {
-                Text("Skip").tag(nil as StrengthProfile.AgeBand?)
-                ForEach(StrengthProfile.AgeBand.allCases, id: \.self) { age in
-                    Text(age.rawValue).tag(Optional(age))
-                }
-            }
-            .labelsHidden()
+        if sideBySide {
+            HStack(spacing: 16) { fields }
+        } else {
+            fields
+        }
+    }
+
+    @ViewBuilder private var fields: some View {
+        choice("Age range", selection: $profile.age)
             .accessibilityIdentifier("profile.age")
+        if sideBySide {
+            Rectangle().fill(Brand.separator).frame(width: 1, height: 40).accessibilityHidden(true)
         }
-        LabeledContent("Sex") {
-            Picker("Sex", selection: $profile.sex) {
-                Text("Skip").tag(nil as StrengthProfile.Sex?)
-                ForEach(StrengthProfile.Sex.allCases, id: \.self) { sex in
-                    Text(sex.rawValue).tag(Optional(sex))
+        choice("Sex", selection: $profile.sex)
+            .accessibilityIdentifier("profile.sex")
+    }
+
+    private func choice<Value: CaseIterable & RawRepresentable & Hashable>(
+        _ label: String, selection: Binding<Value?>
+    ) -> some View where Value.RawValue == String {
+        let value = selection.wrappedValue?.rawValue ?? "Skip"
+        return Menu {
+            Picker(label, selection: selection) {
+                Text("Skip").tag(nil as Value?)
+                ForEach(Array(Value.allCases), id: \.self) { option in
+                    Text(option.rawValue).tag(Optional(option))
                 }
             }
-            .labelsHidden()
-            .accessibilityIdentifier("profile.sex")
+            .pickerStyle(.inline)
+        } label: {
+            let selectionLabel = HStack(spacing: 5) {
+                Text(value)
+                Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.medium))
+            }
+            .foregroundStyle(Brand.accent)
+            Group {
+                if sideBySide {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(label).font(.footnote.weight(.medium)).foregroundStyle(Brand.secondary)
+                        selectionLabel
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    LabeledContent {
+                        selectionLabel
+                    } label: {
+                        Text(label).foregroundStyle(Brand.text)
+                    }
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
@@ -76,9 +112,12 @@ struct StrengthProfileView: View {
                 } header: {
                     Text("Starting weights")
                 } footer: {
-                    Text(profile.age == .under18
-                         ? "Enter familiar weights or choose them yourself. First-time estimates are for adults."
-                         : "These details only adjust first-time estimates. Your own lifting history takes priority.")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(profile.age == .under18
+                             ? "Enter familiar weights or choose them yourself. First-time estimates are for adults."
+                             : "Your lifting history takes priority over first-time weight estimates.")
+                        Text("Sex also selects the figure in Muscles. Choose Skip for a neutral figure.")
+                    }
                 }
                 Section {
                     ForEach(Exercise.allCases.filter { profile.references[$0] != nil }) { lift in
