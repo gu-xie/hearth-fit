@@ -36,6 +36,14 @@ struct WorkoutView: View {
             header
         } leading: { wide in
             VStack(alignment: .leading, spacing: 12) {
+                if let priority = store.log.coachPriority, priority.split == store.split, !store.isReplay {
+                    HStack {
+                        Label("Next \(priority.split.shortTitle) · \(priority.exercise.title)", systemImage: "arrow.up")
+                            .font(.footnote.weight(.semibold))
+                        Spacer()
+                        Button("Clear") { _ = store.savePriority(nil) }.font(.footnote.weight(.semibold))
+                    }
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     if method.days.count == 1 && !oneOff {
                         methodControls
@@ -281,10 +289,16 @@ struct WorkoutView: View {
                 }
             }
             Spacer(minLength: 0)
+            LiveCoachButton()
             Button { sheet = .routines } label: {
-                HStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    if type <= .xLarge {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
+                            Text("Routines")
+                        }.fixedSize()
+                    }
                     Image(systemName: store.savedRoutines.isEmpty ? "bookmark" : "bookmark.fill")
-                    if type <= .xLarge { Text("Routines") }
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Brand.accent)

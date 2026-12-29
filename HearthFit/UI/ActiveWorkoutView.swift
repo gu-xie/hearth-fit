@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ActiveWorkoutView: View {
     @Environment(WorkoutStore.self) private var store
+    @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: TrainingSession
@@ -148,6 +149,13 @@ struct ActiveWorkoutView: View {
         VStack(alignment: .leading, spacing: compact ? 3 : 10) {
             controls.id("activeTop")
             progress
+            if let next = session.next, next.set == 0 {
+                ForEach(store.log.notes(for: next.exercise)) { note in
+                    Label("\(note.station) · Seat \(note.seat) · \(note.grip.rawValue) grip", systemImage: "bookmark")
+                        .font(.footnote.weight(.medium)).foregroundStyle(Brand.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if store.fitnessReminder && session.completed.isEmpty {
                 Label("Start Strength Training in Fitness or Workout on your Apple Watch.", systemImage: "applewatch")
                     .font(.footnote.weight(.medium))
@@ -310,19 +318,27 @@ struct ActiveWorkoutView: View {
     }
 
     private var controls: some View {
-        let layout = type.isAccessibilitySize
+        let stacked = type.isAccessibilitySize || (liveAccess.configured && (viewportSize.width < 380 || type > .large))
+        let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(spacing: 9))
         return layout {
             HStack(spacing: 8) {
-                Image("HearthMark").resizable().scaledToFit().frame(width: 22, height: 22)
-                    .foregroundStyle(Brand.accent).accessibilityHidden(true)
+                if liveAccess.configured, store.log.strengthProfile?.age != .under18 {
+                    LiveCoachButton(edited: adjustment.map { ($0.position, $0.set) })
+                } else {
+                    Image("HearthMark").resizable().scaledToFit().frame(width: 22, height: 22)
+                        .foregroundStyle(Brand.accent).accessibilityHidden(true)
+                }
                 Text(session.plan.split.rawValue).font(.subheadline.weight(.semibold))
-                if type.isAccessibilitySize { Spacer(minLength: 0) }
+                if stacked {
+                    Spacer(minLength: 0)
+                    if !type.isAccessibilitySize { sessionProgress }
+                }
             }
             if type.isAccessibilitySize { sessionProgress }
             HStack(spacing: type.isAccessibilitySize ? 18 : 9) {
-                if !type.isAccessibilitySize { sessionProgress }
+                if !stacked { sessionProgress }
                 Spacer(minLength: 0)
                 if !session.completed.isEmpty {
                     Button { store.save { try $0.undo() } } label: {

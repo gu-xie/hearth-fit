@@ -6,7 +6,7 @@ Ordered by value over effort. Work proceeds by phase. The [current build](../REA
 
 - Vision, competitive analysis, capabilities, PRD, roadmap. Done as drafts.
 - Discovery identified strength training, exercise preferences, flexible splits and heavy-lift warm-ups as priorities. The owner later replaced the original two-way Health plan with read-only history and independent recording in Apple Fitness.
-- Owner locked: purely iOS with on-device storage and private iCloud sync (no server, no web app, zero external data retention); injury-pattern filtering deferred past v1; TestFlight first; first-class iPhone Duo support; private iCloud sync in Phase 1 / v1.
+- The owner chose iOS with on-device storage, private iCloud sync planned for Phase 1, TestFlight first and first-class iPhone Duo support. There is no Hearth server or web app. Optional Live audio is subject to Google’s data terms. Injury-pattern filtering remains deferred past v1.
 - Remaining open questions in [PRD.md](PRD.md).
 - Turn v1 scope into tracked GitHub issues on this repo.
 
@@ -48,6 +48,10 @@ Goal: wrist logging and easy switching.
 6. Hybrid sticky-plus-generated mode, weekday scheduling, widgets.
 7. Progression rules per exercise, muscle balance analytics.
 
+## Live Coach pilot
+
+The [Gemini Live pilot](LIVE_COACH.md) brings forward voice control from Phase 3. Users enter a personal paid key in Settings. Google receives audio only during an explicit Live session. The local engine validates the request and a tap confirms each edit. Other providers and questions over workout history remain future work.
+
 ## Phase 3: Optional own-key coaching
 
 Goal: optional advisory coaching without a Hearth server.
@@ -64,7 +68,7 @@ Goal: optional advisory coaching without a Hearth server.
 | --- | --- |
 | Social feed, sharing, leaderboards | Needs servers and moderation; no value for a solo lifter who wants ownership. |
 | Nutrition and calorie tracking | Separate product problem; dilutes the workout focus. |
-| Web app, self-hosted sync server, Android, desktop | Owner decided purely iOS with no server, so no external data retention. |
+| Web app, self-hosted sync server, Android, desktop | Workouts stay on iPhone without a Hearth server. The optional voice service has separate data terms. |
 | Injury-pattern filtering in v1 | Owner deferred it; v1 preferences stay simple and reliable. |
 | Paid tiers or subscriptions | Contradicts the Hearth no-subscription principle. |
 | Generated cardio, HIIT, mobility | Owner: strength-first; do not compete with cardio apps. Cardio is imported from Apple Health. |

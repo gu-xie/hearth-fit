@@ -1,12 +1,11 @@
-Hearth Fit 0.1.0 (18) · Internal testing
+Hearth Fit 0.1.0 (19) · Internal testing
 
-Explore the new Muscles map
-Tap a muscle on either figure to see its history. Enlarge the map, switch between Front and Back, and try sorting by Lowest first or Most recent. Does each tap open the muscle you expected?
+Live Coach is optional. Keep logging offline as usual, or try voice controls if you are 18 or older and have your own paid Gemini API project.
 
-Check Core recovery
-Log a work set of crunches or leg raises. Tap the abs or obliques on the front figure and look for your set in Core. Try a Sore or Fine check-in in Journal, then check Muscles again. Week counts Core separately from Push, Pull and Legs.
+In Today → Training settings → Live Coach, save your own key once. Tap the waveform. The mic should stay off until you tap Start Live. Live sends nearby audio to Google and uses your project's billing. Use a private space. Never send us your key or include personal details in feedback.
 
-Try the profile options
-In Training settings → Strength profile, change Sex or choose Skip for a neutral figure. Both views should change while your recovery values stay the same.
+Try “I have 20 minutes, keep bench and triceps, no cables.” Review the changes, apply them and try Undo. During a workout, say the weight and reps, then correct the reps before tapping Log. Check the weight, unit and reps yourself. Ask for the lowering phase of bench from overhead at half speed. Rest should keep counting down.
 
-Try light and dark mode, larger text, and both displays on iPhone Duo. If something looks off, please tell us the device, view and muscle you tapped. Leave personal workout details out of screenshots.
+Try a busy station, a weight explanation, a one-time priority after a workout or a machine setup. For a travel workout, select a rack photo and confirm each pair and unit. Your regular gym should return when you finish.
+
+Check that Stop Live, closing the sheet and locking the phone turn off the mic. Try Forget key in settings. Verify normal logging, the Muscles map and Core recovery still work without a key.

@@ -42,7 +42,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 | Weekly target accuracy | Displayed completed, target, and remaining sets match fixture logs exactly | Unit tests on fixtures |
 | Cardio affects recovery | A seeded run in Apple Health lowers leg recovery versus the same history without the run | Fixture test |
 | Data loss on crash | 0 logged sets lost after force-quit or crash mid-workout, across 20 trials | Manual and automated kill test |
-| Offline | 100% of v1 features except syncing itself work in airplane mode or signed out of iCloud; queued changes sync after reconnecting | Manual checklist in airplane mode and signed out of iCloud |
+| Offline | Planning, logging and review work in airplane mode or signed out of iCloud. Sync and optional Live voice need a connection. | Manual checklist in airplane mode and signed out of iCloud |
 | Export round trip | Restore local workouts, sets, local reviews, routines, profiles and preferences. Exclude Health records and private imported reviews. | Automated record and field comparison |
 | Recovery accuracy vs spec | Recovery values match the documented formula for all fixture histories | Unit tests on fixtures |
 | Owner adoption | Owner logs every workout in Hearth Fit for 4 consecutive weeks and does not renew another workout subscription | Owner report after 4 weeks of dogfooding |
@@ -82,7 +82,7 @@ Targets are proposed acceptance bars for v1, not measured benchmarks. Each is me
 - Importers from Fitbod, Hevy, Strong (P2).
 - Injury-pattern filtering or warnings across related movements (Phase 2 / future).
 - Any Hearth server, account, or web app.
-- Optional own-key coaching (P3).
+- History-wide coaching and other model endpoints (P3). The pilot includes opt-in Gemini Live voice controls.
 - Hybrid sticky-plus-generated mode and weekday scheduling (P2).
 - Generated cardio, mobility, or HIIT sessions, and competing with dedicated cardio or running apps.
 - Social features, sharing, nutrition, Android, web, desktop.
@@ -111,9 +111,9 @@ Decided by the owner. Hearth Fit is purely iOS, native Apple only.
 
 - **Data home:** local-first on-device database (SQLite or SwiftData).
 - **Sync:** private iCloud (CloudKit) in the user's own account for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in iCloud.
-- **No Hearth server, no accounts, no web app, zero external data retention.**
+- **No Hearth server, account or web app.** Optional Live audio uses Google’s paid service and retention terms.
 - **Data portability.** Open JSON backup and restore for local training data, plus one CSV row per local set. Imported Health records, metrics and reviews remain excluded.
-- **Optional own-key coaching (Phase 3):** calls the user's chosen model endpoint directly from the device. No middleman server.
+- **[Live Coach](LIVE_COACH.md)** connects directly to Gemini with a personal key in the device-only Keychain. The local engine checks each proposed change and requires confirmation.
 - **Devices:** iPhone with first-class iPhone Duo support. Apple Watch in Phase 2.
 
 ## 6b. Distribution (locked)
@@ -160,7 +160,7 @@ v1 is accepted when all are true:
 10. After force-quit mid-workout, reopening restores the workout with every logged set, in 20 of 20 trials.
 11. All v1 features pass a manual checklist in airplane mode.
 12. A JSON round trip restores the local training log and resets Health access in the app. CSV has one row per local set with date, exercise, set type, weight, unit, reps and effort. Neither export contains imported workouts, metrics or private imported reviews.
-13. No analytics or tracking SDK is present; the app makes no network requests in v1 other than Apple Health and system services.
+13. No analytics or tracking SDK is present. The optional Gemini connection opens only after a user starts Live. The app never attaches Health records or the training log.
 14. README and docs describe only shipped behavior.
 15. **Exercise preferences:** any exercise can be set to Preferred / Favorite, Neutral, Deprioritize, or Exclude / Never Recommend in one tap, with an optional short tag or note. Preferred exercises appear more often than Neutral and Deprioritize less often, measured over 1,000 seeded generations. The preference manager lists every preference with its level and tag or note. v1 does not warn about or filter related movements.
 16. **Split and day selection.** Switch among three methods without losing the next day in any rotation. Saving working sets advances the selected method from the day performed. An abandoned draft, warm-up-only workout, journal replay, Light day or Fresh muscles session preserves the rotation. A Light day uses fewer work sets without heavy barbell lifts. When recovery is enabled, labeling the latest eligible imported workout in setup or Journal should also guide the next day. Editing a label updates the recommendation while preserving an active workout, manual selection or customized draft.
@@ -170,7 +170,7 @@ v1 is accepted when all are true:
 20. **iPhone Duo:** every v1 screen is usable on iPhone Duo in its supported postures, with no clipped controls or unreadable layouts, checked on the Duo simulator or device.
 21. **No workout server.** During a session the app makes no requests to a Hearth-run server. Training records leave the app only through user-initiated export or planned private iCloud sync.
 22. **Private iCloud sync:** with two devices signed into the same iCloud account, a workout with all its sets, an equipment profile, a saved routine, and an exercise preference created or changed on one device appear on the other with identical contents, with 0 lost logged sets and 0 duplicate workouts, across 20 trials.
-23. **Offline and signed out:** signed out of iCloud or in airplane mode, every v1 feature except syncing works; changes made offline sync after reconnecting with 0 lost sets.
+23. **Offline and signed out.** Signed out of iCloud or in airplane mode, every v1 feature except syncing and optional Live voice works. Changes made offline sync after reconnecting with 0 lost sets.
 24. **Conflict merge:** when both devices log sets in the same workout while offline, reconnecting keeps every set from both devices, and both devices end with the same data.
 25. **Navigation.** Today, Week, Muscles and Journal show the information in scope item 13. Opening or closing iPhone Duo preserves the active set, its unlogged edits and the rest deadline.
 26. **Today.** Gym and time changes regenerate within the current method. Pick a day, rate or pin lifts in place and mix without losing pins. Show the estimated minutes and work sets, accounting for warm-ups and rest. Keep the primary action visible during scrolling.
@@ -192,12 +192,12 @@ Marked as assumptions until the owner confirms.
 
 - A1. Confirmed by owner: strength training first; cardio is imported from Apple Health, not generated.
 - A2. The owner chose Apple Fitness for recording and read-only HealthKit access in Hearth Fit, superseding the initial two-way plan. Live logging in a separate Hearth Fit Watch app remains deferred.
-- A3. Locked by owner: purely iOS, on-device storage plus private iCloud sync; no server, no accounts, no web app, zero external data retention.
+- A3. The owner chose iOS, on-device storage and planned private iCloud sync. There is no Hearth server, account or web app. Users who enable Live send audio directly to Google under its data terms.
 - A8. Locked by owner: injury-pattern filtering deferred past v1.
 - A9. Locked by owner: v1 distribution is TestFlight; iPhone Duo support is first class.
 - A10. Strength score formula (Overall and Push / Pull / Legs, 0 to 100) is defined during design from the user's own estimated 1RM history, with no population comparison. Assumption until reviewed.
 - A11. Moving body composition from P2 to v1 remains a proposal. The current workout metrics cover heart rate, active energy and Apple effort when shared.
-- A4. Workout engine is deterministic and on device. Optional own-key coaching is P3 and advisory only.
+- A4. Workout engine is deterministic and on device. The Live Coach pilot brings voice controls forward from Phase 3. It remains advisory and requires explicit confirmation.
 - A5. License AGPL-3.0, matching Hearth Mail and Hearth Money.
 - A6. Free and open source, no paid tier.
 - A7. Repo is public, like the other Hearth repos, so docs contain no personal details.

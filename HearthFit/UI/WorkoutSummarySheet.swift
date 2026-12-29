@@ -50,6 +50,7 @@ struct WorkoutSummarySheet: View {
                     Label("Workout saved", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(Brand.success).font(.headline)
                     Spacer()
+                    LiveCoachButton(recap: current.plan.split)
                     Button { exporting = true } label: {
                         Image(systemName: "ellipsis").font(.title3.bold())
                             .frame(width: 44, height: 44).contentShape(Rectangle())

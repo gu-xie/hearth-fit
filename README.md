@@ -18,6 +18,7 @@ Hearth Fit is a native, local-first iPhone strength log. Pick how you train acro
 
 ## In the app
 
+- **[Live Coach](docs/LIVE_COACH.md)** adds optional voice controls to Today, the active workout and the recap. Use your own paid Gemini project in **Training settings → Live Coach**. The mic stays off until you start Live. Review each proposed change on your phone. [Try the eight offline examples](design/hearth-fit-coach-concept.html) by opening the HTML file locally.
 - **Setup** starts with your preferred name, lifting experience and optional age range and sex. Next choose a training goal, available days and 20, 30, 45 or 60 minutes per session. One day a week gives Full body, two give Upper / Lower and three to seven give Push / Pull / Legs. Choose your gym, optionally enter comfortable bench press, back squat and deadlift sets, and preview your first workout.
 - **Training split** remembers where you left off, even across weeks. Switch from Today, Week or Training settings. Save a work set for a split group to advance from the day you trained. Core-only sessions, Light day, Fresh muscles, saved routines and journal replays leave the cycle alone.
 - **Equipment** lets you save a different inventory for each gym. Choose individual machines, high and low cables, a long band, dumbbells, kettlebells and barbell equipment. A dip bar unlocks chest and triceps dips with optional added weight. Tap a weight range to record even steps or the exact weights available. Choose a single dumbbell to omit lifts that need a pair.
@@ -68,9 +69,9 @@ Time and starting weights are estimates. Exclusions and equipment can leave fewe
 
 These principles guide the family as the apps develop.
 
-- **Local-first.** Your data lives on your devices, not on a vendor's servers.
+- **Local-first.** Your training log and Apple Health history stay on your devices. You can plan, log and review workouts offline.
 - **No subscription lock-in.** Core features are not rented month to month.
-- **Bring your own systems.** Sync uses your own private iCloud. Optional smart features later call a model endpoint you choose, with your own key, directly from the device.
+- **Bring your own systems.** Live Coach connects directly to Google with a personal key in the device-only Keychain. Google receives live audio and brief tool acknowledgments. Your project pays for API usage.
 - **You own your data.** Full export in open formats, and importers so you can bring history in and take it out again.
 - **Open source.** Licensed AGPL-3.0, like Hearth Mail and Hearth Money.
 
@@ -91,6 +92,7 @@ These principles guide the family as the apps develop.
 | --- | --- |
 | [Blue Steel identity](design/brand/README.md) | Logo sources, palette, typography, copy, campaign still and iOS asset workflow |
 | [Exercise animations](design/motion/README.md) | How to preview a lift, check the bundled clips, and rebuild the Blue Steel figures and paths |
+| [Live Coach](docs/LIVE_COACH.md) | Personal key setup, voice requests, data handling and pilot checks |
 | [Training guide](docs/TRAINING.md) | Setup, routines, weight estimates, progression and controls |
 | [Apple Health](docs/APPLE_HEALTH.md) | Read permissions, linked workouts, reviews, soreness and privacy |
 | [docs/VISION.md](docs/VISION.md) | Thesis, philosophy applied to fitness, target user, design principles, anti-goals |

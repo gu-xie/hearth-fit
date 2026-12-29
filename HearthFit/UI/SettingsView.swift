@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(WorkoutStore.self) private var store
+    @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
     @State private var importing = false
@@ -90,6 +91,20 @@ struct SettingsView: View {
                     Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary). \(anchorNote)")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
+                    NavigationLink {
+                        LiveSettingsView()
+                    } label: {
+                        HStack {
+                            Label("Live Coach", systemImage: "waveform")
+                            Spacer()
+                            Text(liveAccess.configured ? "Key saved" : "Off").foregroundStyle(Brand.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("liveSettings")
+                } footer: {
+                    Text("Optional voice controls with your own Google Gemini key.")
                 }
                 Section {
                     ForEach(store.log.gyms) { gym in
@@ -202,12 +217,16 @@ struct SettingsView: View {
             }
             .confirmationDialog("Reset app & clear local data?", isPresented: $confirmResetAll, titleVisibility: .visible) {
                 Button("Reset everything", role: .destructive) {
+                    guard liveAccess.forget() else {
+                        store.message = "Couldn’t remove your Live key. Unlock this iPhone and try again."
+                        return
+                    }
                     if store.resetAllLocalData() { dismiss() }
                 }
                 .accessibilityIdentifier("confirmResetAllData")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This erases local workouts, reviews, gyms, routines and settings. A log export excludes your private reviews of Health workouts. Apple Health stays unchanged.")
+                Text("This erases local workouts, reviews, gyms, routines, settings and the Live Coach key on this iPhone. Apple Health stays unchanged.")
             }
             .formSurface()
             .navigationTitle("Training settings")

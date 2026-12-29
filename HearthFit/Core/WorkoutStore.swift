@@ -215,7 +215,7 @@ final class WorkoutStore {
                 return
             }
         }
-        let target = planner?.exercises(keeping: keptSlots) ?? []
+        let target = plannedLineup
         if target != exercises { refresh() }
     }
 
@@ -535,6 +535,7 @@ final class WorkoutStore {
     /// templates and pairing must come back with the exercises.
     private struct LineupChange {
         let label: String
+        let minutes: Int
         let exercises: [Exercise]
         let held: Set<Exercise>
         let variation: Int
@@ -549,7 +550,7 @@ final class WorkoutStore {
 
     private func rememberLineup(_ label: String) {
         previousLineup = LineupChange(
-            label: label, exercises: exercises, held: held, variation: variation,
+            label: label, minutes: minutes, exercises: exercises, held: held, variation: variation,
             customized: draftCustomized, sets: routineSets, unconfirmed: routineUnconfirmed,
             supersets: draftSupersets
         )
@@ -557,6 +558,7 @@ final class WorkoutStore {
 
     func undoLineupChange() {
         guard let previousLineup, log.active == nil else { return }
+        minutes = previousLineup.minutes
         exercises = previousLineup.exercises
         held = previousLineup.held
         variation = previousLineup.variation
@@ -636,7 +638,7 @@ final class WorkoutStore {
         routineUnconfirmed = []
         draftSupersets = [:]
         pendingHealthReplan = false
-        exercises = planner?.exercises(keeping: keptSlots) ?? []
+        exercises = plannedLineup
         held.formIntersection(exercises)
         updateSuggestions()
     }
@@ -1213,6 +1215,60 @@ final class WorkoutStore {
         completedSummarySessionID = nil
         clearHealthData()
         resetDraft()
+        return true
+    }
+}
+
+extension WorkoutStore {
+    var coachDate: Date { now() }
+
+    private var plannedLineup: [Exercise] {
+        guard let planner else { return [] }
+        let generated = planner.exercises(keeping: keptSlots)
+        guard let priority = log.coachPriority, priority.split == split, !held.contains(priority.exercise),
+              planner.candidates.contains(priority.exercise), generated.first != priority.exercise,
+              let slot = generated.indices.first(where: { $0 > 0 && keptSlots[$0] == nil })
+        else { return generated }
+        // Leave the opening lift and pins in place. Move a later accessory
+        // forward without reranking the rest of the session.
+        if let from = generated.firstIndex(of: priority.exercise) {
+            var reordered = generated
+            let free = Array((slot...from).filter { keptSlots[$0] == nil })
+            for (a, b) in zip(free, free.dropFirst()).reversed() { reordered.swapAt(a, b) }
+            return reordered
+        }
+        var fixed = keptSlots
+        fixed[0] = generated.first
+        fixed[slot] = priority.exercise
+        return planner.exercises(keeping: fixed)
+    }
+
+    @discardableResult
+    func savePriority(_ priority: CoachPriority?) -> Bool {
+        if let priority {
+            guard priority.isValid, log.preferences[priority.exercise] != .excluded else { return false }
+        }
+        guard save({ $0.coachPriority = priority }) else { return false }
+        if log.active == nil, !hasCustomizedDraft { refresh() }
+        return true
+    }
+
+    func applyCoachPlan(_ reviewed: CoachPlan) throws {
+        guard try coachPlan(reviewed.request) == reviewed, routineSets.isEmpty else { throw TrainingError.staleSet }
+        rememberLineup("Adjusted for today")
+        exercises = reviewed.exercises
+        minutes = reviewed.request.minutes
+        draftCustomized = true
+        updateSuggestions()
+    }
+
+    func startTravel(_ draft: TravelDraft) throws -> Bool {
+        guard split == draft.planner.split, minutes == draft.planner.minutes else { throw TrainingError.staleSet }
+        let plan = try draft.plan(using: log)
+        guard save({ try $0.beginTravel(plan, from: draft.home, at: now()) }) else { return false }
+        completedSummarySessionID = nil
+        draftSheetCount = 0
+        pendingHealthReplan = false
         return true
     }
 }

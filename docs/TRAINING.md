@@ -2,6 +2,12 @@
 
 Your set log stays on this iPhone unless you export it. The planner uses your equipment, preferences, recent work, available time, goal and training split. You can train offline without granting any Health permissions.
 
+## Optional Live Coach
+
+[Set up a personal Gemini key](LIVE_COACH.md) in **Today → Training settings → Live Coach**. Tap the waveform to open controls with the mic off. **Start Live** streams mic audio to Google and uses your own paid project. **Stop Live** ends the connection. Your phone checks every proposed edit. Review the numbers and tap to save.
+
+A shorter day uses the actual ramp and rest estimate to see whether another existing accessory fits. It leaves the default duration alone. Travel rack photos are read locally. Choose the unit and verify the pairs and working weights before starting. Ending that session restores your usual gym.
+
 ## Set up your first workout
 
 1. Add a preferred name if you want a greeting on Today. Choose your lifting experience. Age range and sex are optional. You can edit these answers later in **Training settings → Strength profile**.
@@ -10,7 +16,7 @@ Your set log stays on this iPhone unless you export it. The planner uses your eq
 4. Optionally enter one recent, comfortable set for bench press, back squat and deadlift. Include the bar in the weight and choose lb or kg for each entry. Provide both weight and reps or leave that lift blank. No maximum attempt is required.
 5. Tap **See my plan**. Check the first day, lifts, suggested loads and sources. Tap a lift for a demonstration. The [Apple Health](APPLE_HEALTH.md) card checks whether iOS would ask to read workouts. **Connect** enables import and **Check again** refreshes visible history. If you have a separate imported strength session and use it for recovery, open **Latest strength workout → What did you train?** to label it and see the suggested day update. You can skip Health entirely. **Finish setup** saves the training choices and opens Today.
 
-**Training settings → Replay setup** returns to these steps without deleting workouts, gyms or routines. Finish or end an active session first. **Reset app & clear local data** erases the local log and imported reviews after confirmation.
+**Training settings → Replay setup** returns to these steps without deleting workouts, gyms or routines. Finish or end an active session first. **Reset app & clear local data** erases the local log, imported reviews and personal Live Coach key after confirmation.
 
 ## How days per week select a split
 
@@ -152,7 +158,7 @@ Each [exercise example](../design/motion/README.md) has two views. The time bar 
 
 The player uses bundled, silent movies. Watching requires no network, camera, microphone or fitness-data access. During rest the player shows the countdown from the active session. Closing it preserves the next set and any pending edit.
 
-**JSON export** includes your strength profile (including any preferred name), familiar sets, saved routines, private exercise notes, local sessions and local workout reviews. **CSV export** writes one chronological row per logged local set (`date,exercise,set_type,weight,unit,reps,effort`), preserving each session’s original unit.
+**JSON export** includes your strength profile (including any preferred name), familiar sets, saved routines, private exercise notes, saved machine setups, one-time priorities, local sessions and local workout reviews. Credentials, microphone audio, transcripts and photos stay out of exports. **CSV export** writes one chronological row per logged local set (`date,exercise,set_type,weight,unit,reps,effort`), preserving each session’s original unit.
 
 **JSON import** validates the file and previews what it will replace. Finish an active workout first. Import switches Health access off in the app and clears private reviews of imported workouts. Health workouts, metrics and those reviews stay out of both exports. See [Apple Health and recovery](APPLE_HEALTH.md) for matching and privacy details.
 

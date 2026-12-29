@@ -30,6 +30,10 @@ struct TrainingLog: Codable, Equatable {
     var restAlertsEnabled: Bool?
     // Optional so earlier v1 snapshots default to anchoring a heavy barbell lift first.
     var anchorHeavyBarbellFirst: Bool?
+    // Optional v1 additions. Only explicitly confirmed choices are persisted.
+    var coachPriority: CoachPriority?
+    var stationNotes: [StationNote]?
+    var temporaryGymReturnID: UUID?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -195,11 +199,20 @@ struct TrainingLog: Codable, Equatable {
         if !session.completed.isEmpty {
             try session.finish(at: date)
             history.insert(session, at: 0)
+            if session.plan.isReplay != true, session.plan.split == coachPriority?.split,
+               session.workingSets.contains(where: { $0.exercise == coachPriority?.exercise }) {
+                coachPriority = nil
+            }
             if session.plan.isReplay != true, session.plan.split.method == method, session.hasSplitWork {
                 defaultSplit = method.after(session.plan.split)
             }
         }
         active = nil
+        if let previous = temporaryGymReturnID {
+            gyms.removeAll { $0.id == session.plan.gym.id }
+            selectedGymID = previous
+            temporaryGymReturnID = nil
+        }
     }
 
     func week(at date: Date, calendar: Calendar = .current) -> [TrainingGroup: Int] {
@@ -212,6 +225,11 @@ struct TrainingLog: Codable, Equatable {
         var copy = self
         copy.history = snapshot
         copy.active = nil
+        if let previous = copy.temporaryGymReturnID {
+            copy.gyms.removeAll { $0.id == selectedGymID }
+            copy.selectedGymID = previous
+            copy.temporaryGymReturnID = nil
+        }
         return copy
     }
 
@@ -293,7 +311,7 @@ struct TrainingLog: Codable, Equatable {
     }
 
     var isValid: Bool {
-        version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid)
+        version == 1 && !gyms.isEmpty && gyms.allSatisfy(\.isValid) && validCoachData
             && (trainingDaysPerWeek.map(TrainingSetup.dayOptions.contains) ?? true)
             && (strengthProfile?.isValid ?? true)
             && (recoveryOverrides?.values.allSatisfy(\.isValid) ?? true)

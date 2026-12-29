@@ -90,7 +90,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | Rest timer | Starts automatically after a set; per-exercise default; adjustable. | v1 |
 | Live Activity and Dynamic Island | Rest timer and current exercise on Lock Screen and Dynamic Island. | v1 |
 | Haptics | Rest complete, PR, set logged. | v1 |
-| Offline-first | All features work with no network. | v1 |
+| Offline-first | Planning, logging, recovery, rest timers and demos work offline. Live voice needs a network connection. | v1 |
 | Crash safety | Each set persisted on entry; in-progress workout restored after crash or force-quit. | v1 |
 | Supersets and circuits | Group exercises; rest after the group. | v1 |
 | Reorder, add, remove | During a workout. | v1 |
@@ -116,6 +116,7 @@ Full inventory by pillar. Sections marked **Differentiator** are the three Fitbo
 | iCloud sync | Private iCloud database across the user's own Apple devices: workouts, equipment profiles, routines, preferences. Locked architecture; owner moved it into Phase 1. Works offline and catches up when connected. | v1 |
 | iCloud sync status | Shows last sync time and errors (signed out, iCloud storage full, offline). Never blocks logging. | v1 |
 | Self-hosted sync or web app | | Cut |
+| [Live Coach](LIVE_COACH.md) | Personal Gemini key, explicit audio controls and local review of voice requests. No log, rack photo or Health attachments. | Internal pilot |
 | Optional own-key coaching | Calls the chosen endpoint directly from the device, no middleman server. User supplies a model endpoint and key. Used for plan critique, weekly review, and plain-language questions about history. Output is advisory; any change to a workout needs confirmation and passes the same equipment and increment checks as the engine. | P3 |
 | Network log | List of outbound requests, as in Hearth Money's "What Left My Server". Only needed once sync or own-key features exist. | P3 |
 | Social, sharing, feeds | | Cut |

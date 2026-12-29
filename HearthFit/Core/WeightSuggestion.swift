@@ -18,6 +18,8 @@ struct WeightSuggestion: Equatable {
     let load: Double?
     let roundedDown: Bool
     let light: Bool
+    // Only populated if a qualified increase was blocked by the 10% rule.
+    var cappedStep: Double? = nil
 }
 
 private struct PreviousLift {
@@ -175,13 +177,17 @@ extension TrainingLog {
             let canProgress = !light && strengthProfile?.age != .under18
                 && records.count == 2
                 && next <= gym.addedWeightMaximum + 1e-7
-                && next <= weight * 1.10 + 1e-7
                 && records.allSatisfy {
                     $0.top.reps >= targetReps && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
                         && date.timeIntervalSince($0.date) <= returnInterval
                         && (isDoubleProgression ? $0.hitUpperBound : $0.roomToAdd)
                 }
             if canProgress {
+                if next > weight * 1.10 + 1e-7 {
+                    var held = proposeAdded(weight)
+                    held.cappedStep = next
+                    return held
+                }
                 return proposeAdded(next, change: .progress)
             }
             return proposeAdded(weight)
@@ -218,7 +224,12 @@ extension TrainingLog {
                 (isDoubleProgression ? $0.hitUpperBound : $0.roomToAdd)
                     && $0.top.reps >= targetReps && $0.top.unit == gym.unit && abs($0.top.load - weight) < 1e-7
                     && date.timeIntervalSince($0.date) <= returnInterval
-            }), let next = range.next(after: weight), next <= weight * 1.10 + 1e-7 {
+            }), let next = range.next(after: weight) {
+                if next > weight * 1.10 + 1e-7 {
+                    var held = propose(weight, from: basis)
+                    held.cappedStep = next
+                    return held
+                }
                 return propose(next, from: basis, change: .progress)
             }
             return propose(weight, from: basis)

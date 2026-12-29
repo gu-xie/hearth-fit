@@ -184,7 +184,11 @@ struct SuggestionDetail: View {
         case .missedReps: details.append("Lighter to allow for the target reps.")
         case .highEffort: details.append("Lighter after a set with no reps left.")
         case .returning: details.append("Lighter after eight weeks away.")
-        case .repeatLoad: break
+        case .repeatLoad:
+            if let step = suggestion.cappedStep, let load = suggestion.load, load > 0 {
+                let percent = (step / load - 1).formatted(.percent.precision(.fractionLength(1)))
+                details.append("Two sessions qualified. The next step is \(step.loadLabel), a \(percent) increase. The planner caps increases at 10%.")
+            }
         }
         if suggestion.light { details.append("Reduced for a light day.") }
         if suggestion.roundedDown { details.append("Rounded down to fit this gym.") }

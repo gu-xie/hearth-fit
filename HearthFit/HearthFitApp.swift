@@ -5,6 +5,7 @@ import UIKit
 @main
 struct HearthFitApp: App {
     @State private var store: WorkoutStore
+    @State private var liveAccess = LiveAccess()
 
     init() {
         let store = WorkoutStore(
@@ -93,6 +94,7 @@ struct HearthFitApp: App {
             RootView()
                 .tint(Brand.accent)
                 .environment(store)
+                .environment(liveAccess)
                 #if DEBUG
                 .preferredColorScheme(Self.testAppearance)
                 #endif
@@ -162,10 +164,11 @@ struct RootView: View {
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
+    @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.scenePhase) private var scene
 
-    private var shouldConcealHealth: Bool {
-        scene != .active && (store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
+    private var shouldConcealDetails: Bool {
+        scene != .active && (liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
     }
 
     var body: some View {
@@ -217,8 +220,9 @@ struct RootView: View {
         }
         .sensoryFeedback(.success, trigger: restCompleted)
         .onChange(of: scene, initial: true) {
-            privacyShield.setVisible(shouldConcealHealth)
+            privacyShield.setVisible(shouldConcealDetails)
             if scene == .active {
+                liveAccess.refresh()
                 if !store.expireRestIfNeeded() { store.syncRestActivity() }
                 store.replanForHealth()
                 refreshHealth()
@@ -230,8 +234,8 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
             tab = .today
         }
-        .onChange(of: shouldConcealHealth) {
-            privacyShield.setVisible(shouldConcealHealth)
+        .onChange(of: shouldConcealDetails) {
+            privacyShield.setVisible(shouldConcealDetails)
         }
         .onChange(of: store.log.history.first?.id) { refreshHealth() }
         .onChange(of: tab) { if tab == .journal { refreshHealth() } }

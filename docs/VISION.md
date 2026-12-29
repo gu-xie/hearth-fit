@@ -63,7 +63,7 @@ Hearth Fit focuses on strength training. A lifter can track in Apple Fitness or 
 - **No required account or Hearth-run cloud.**
 - **No generated coaching advice that changes loads without the user confirming.**
 - **No web app, Android, or desktop app.** Purely iOS by decision; iPhone first, Apple Watch later.
-- **No Hearth server or account.** No external data retention.
+- **No Hearth server or account.** The local log stays on device. Optional Live audio is subject to Google’s retention terms.
 - **No competition with cardio or running apps.** No generated cardio, pace, or route tracking. Cardio enters through Apple Health.
 - **Offline exercise guidance.** Original 3D demonstrations and short cues ship with the app. Playback needs no account, camera access or network connection.
 - **No medical or injury-rehab claims.** Recovery values are estimates, labeled as such.
@@ -76,10 +76,10 @@ Decided by the owner: Hearth Fit is a purely iOS app, native Apple only. There i
 | --- | --- |
 | Data home | Local-first on-device database on the iPhone. |
 | Sync | Private iCloud (CloudKit) in v1, in the user's own iCloud account, for workouts, equipment profiles, routines, and preferences. Preferences stay on the device or in the user's iCloud, nowhere else. |
-| Server, accounts, web | None. No Hearth backend, no sign-in, no browser app, zero external data retention. |
+| Server, accounts, web | No Hearth backend, sign-in or browser app. [Live Coach](LIVE_COACH.md) connects directly to Gemini with a personal key. |
 | Apple Health | Read permitted workouts and optional metrics on device. Keep imported workouts and private reviews out of exports. |
 | Export | Full open JSON and CSV export and import, so data can leave at any time. |
 | Optional own-key coaching (Phase 3) | Calls the user's chosen model endpoint directly from the device with the user's key. No middleman server. |
 | Devices | iPhone, including first-class iPhone Duo layouts. Apple Watch later. |
 
-Why: a purely iOS app keeps privacy intact with no further data retention. HealthKit is on device anyway, and most workout use happens on the phone in the gym. Giving up a web app and Android does not cost the core experience.
+The iPhone handles workout logic and HealthKit locally. Network access is optional for voice requests.
