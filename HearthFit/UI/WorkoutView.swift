@@ -233,7 +233,7 @@ struct WorkoutView: View {
                     onAdd: { store.addDraftExercise($0) },
                     onRemove: { store.removeDraftExercise($0) }
                 )
-            case .exercise(let lift): ExerciseView(gym: gym, exercise: lift)
+            case .exercise(let lift, let swap): ExerciseView(gym: gym, exercise: lift, startInSwaps: swap)
             }
         }
         .fullScreenCover(item: $preview) { routine in
@@ -864,20 +864,38 @@ struct WorkoutView: View {
                             store.setPreference(value, for: exercise, keepOrder: true)
                         }
                     } else {
-                        if editingPlan && store.exercises.count > 1 {
-                            firstLiftControl(exercise)
-                                .layoutPriority(1)
+                        HStack(spacing: 0) {
+                            if editingPlan && store.exercises.count > 1 {
+                                firstLiftControl(exercise)
+                                    .layoutPriority(1)
+                            } else if !editingPlan {
+                                Button {
+                                    spotlight = exercise
+                                    sheet = .exercise(exercise, swap: true)
+                                } label: {
+                                    Text("Swap")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(Brand.accent)
+                                        .padding(.horizontal, 8)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .fixedSize()
+                                .accessibilityLabel("Swap \(exercise.title)")
+                                .accessibilityIdentifier("today.swap.\(exercise.rawValue)")
+                            }
+                            Button { store.toggleHold(exercise) } label: {
+                                Image(systemName: held ? "pin.fill" : "pin")
+                                    .rotationEffect(.degrees(held ? 0 : 15))
+                                    .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel((held ? "Release " : "Hold ") + exercise.title)
+                            .accessibilityIdentifier("hold.\(exercise.rawValue)")
+                            .sensoryFeedback(.selection, trigger: held)
                         }
-                        Button { store.toggleHold(exercise) } label: {
-                            Image(systemName: held ? "pin.fill" : "pin")
-                                .rotationEffect(.degrees(held ? 0 : 15))
-                                .animation(reduceMotion ? nil : .spring(duration: 0.27, bounce: 0.28), value: held)
-                                .font(.subheadline.weight(.medium)).foregroundStyle(held ? Brand.accent : Brand.secondary)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel((held ? "Release " : "Hold ") + exercise.title)
-                        .accessibilityIdentifier("hold.\(exercise.rawValue)")
-                        .sensoryFeedback(.selection, trigger: held)
                     }
                 }
             }
@@ -979,7 +997,7 @@ struct WorkoutView: View {
 
 private enum WorkoutSheet: Identifiable {
     case reason, duration, changeGym(GymChange)
-    case settings, method, timing, weights, plates, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise)
+    case settings, method, timing, weights, plates, equipment, newGym, routines, saveRoutine, addExercise, exercise(Exercise, swap: Bool = false)
     var id: String {
         switch self {
         case .reason: "reason"
@@ -995,7 +1013,7 @@ private enum WorkoutSheet: Identifiable {
         case .routines: "routines"
         case .saveRoutine: "saveRoutine"
         case .addExercise: "addExercise"
-        case .exercise(let lift): lift.rawValue
+        case .exercise(let lift, let swap): swap ? "\(lift.rawValue).swap" : lift.rawValue
         }
     }
 }

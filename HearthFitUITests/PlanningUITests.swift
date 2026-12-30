@@ -104,7 +104,7 @@ final class PlanningUITests: XCTestCase {
 
     func testReorderedDraftSurvivesReselectingSplitAndCancellingScheduleChange() {
         let app = launch()
-        tap(app.buttons["setup.workout.Bodyweight"])
+        app.finishSetup("Bodyweight", requireReview: false)
         tap(app.buttons["editPlan"])
         tap(app.buttons["makeFirst.squat"])
         XCTAssertTrue(app.buttons["undoLineupChange"].waitForExistence(timeout: 6))

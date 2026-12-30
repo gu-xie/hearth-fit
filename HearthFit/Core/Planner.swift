@@ -18,11 +18,14 @@ struct Planner {
     }
 
     func replacements(for exercise: Exercise, in draft: [Exercise]) -> [Exercise] {
+        let pool = Exercise.allCases.filter { lift in
+            gym.supports(lift) && preferences[lift] != .excluded && !(split == .light && lift.heavy)
+        }
         if exercise.isCore {
-            return candidates.filter { $0.isCore && !draft.contains($0) }
+            return pool.filter { $0.isCore && !draft.contains($0) }
                 .sorted { rank($0, replacing: exercise) < rank($1, replacing: exercise) }
         }
-        return candidates.filter { !$0.isCore && $0.muscle.group == exercise.muscle.group && !draft.contains($0) }
+        return pool.filter { !$0.isCore && $0.muscle.group == exercise.muscle.group && !draft.contains($0) }
             .sorted { rank($0, replacing: exercise) < rank($1, replacing: exercise) }
     }
 
@@ -37,7 +40,18 @@ struct Planner {
     /// A stable sort preserves catalog order for equally suitable movements.
     private func rank(_ lift: Exercise, replacing other: Exercise? = nil) -> Int {
         let preference = (preferences[lift] ?? .neutral).rank
-        let pattern = other.map { $0.muscle == lift.muscle ? 0 : 1 } ?? 0
+        let pattern: Int
+        if let other {
+            if other.movement == lift.movement {
+                pattern = 0
+            } else if other.muscle == lift.muscle {
+                pattern = 1
+            } else {
+                pattern = 2
+            }
+        } else {
+            pattern = 0
+        }
         // With otherwise equal choices, put the equipment the lifter
         // selected to use. Bodyweight movements still fill missing patterns.
         let noEquipment = lift.gear.isEmpty ? 1 : 0

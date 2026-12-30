@@ -19,8 +19,6 @@ struct WelcomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.verticalSizeClass) private var height
-    private let isFirstSetup: Bool
-    @State private var choosingWorkout: Bool
     @State private var step: Step = .profile
     @State private var setup: TrainingSetup
     @State private var gyms: [Gym]
@@ -35,9 +33,6 @@ struct WelcomeView: View {
 
     init(log: TrainingLog) {
         let draft = TrainingSetup(log: log)
-        // Replay keeps the last gym even if the lifter hasn't logged a set yet.
-        isFirstSetup = log.setupGymID == nil && log.trainingDaysPerWeek == nil && log.history.isEmpty
-        _choosingWorkout = State(initialValue: isFirstSetup)
         _setup = State(initialValue: draft)
         _gyms = State(initialValue: log.gyms)
         _sets = State(initialValue: TrainingSetup.benchmarks.map {
@@ -46,122 +41,19 @@ struct WelcomeView: View {
     }
 
     var body: some View {
-        Group {
-            if choosingWorkout { firstWorkout }
-            else { personalizedSetup }
-        }
-        .pageSurface()
-        .sheet(item: $editingGym) { gym in
-            GymEditorSheet(gym: gym, onUse: stageGym)
-        }
-        .sheet(isPresented: $editingPlates) {
-            InventoryEditor(item: .barbell, gym: setup.gym) { updated in
-                stageGym(updated)
-                editingPlates = false
+        personalizedSetup
+            .pageSurface()
+            .sheet(item: $editingGym) { gym in
+                GymEditorSheet(gym: gym, onUse: stageGym)
             }
-        }
-        .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
-        .onChange(of: step) { headingFocused = true }
-        .onChange(of: choosingWorkout) { headingFocused = true }
-    }
-
-    private var firstWorkout: some View {
-        DuoSplitPane(spacing: 18) {
-            HearthSignature(scale: 0.9)
-                .frame(minHeight: 44)
-        } leading: { wide in
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Where are you lifting?")
-                    .font(.title.bold()).tracking(-0.7)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($headingFocused)
-                Text("Preview a workout with the equipment you have. You can change the lifts and weights.")
-                    .foregroundStyle(Brand.secondary)
-                if wide {
-                    SteelBar(draftingLines: true).frame(height: 96).clipped()
-                }
-                HStack(spacing: 8) {
-                    SplitMark(method: setup.method)
-                    Text("\(setup.method.rawValue) · \(setup.minutes) min · \(setup.goal.label)")
-                        .font(.headline)
-                        .accessibilityIdentifier("setup.workoutDefaults")
+            .sheet(isPresented: $editingPlates) {
+                InventoryEditor(item: .barbell, gym: setup.gym) { updated in
+                    stageGym(updated)
+                    editingPlates = false
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
-        } trailing: { _ in
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(gyms) { gym in
-                    workoutChoice(gym)
-                }
-                Button {
-                    choosingWorkout = false
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.title2).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Personalize my plan").font(.headline)
-                            Text("Set your schedule, equipment and starting weights.")
-                                .font(.subheadline).foregroundStyle(Brand.secondary)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").accessibilityHidden(true)
-                    }
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(14)
-                    .background(Brand.raised, in: Plate(cut: 12))
-                    .contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("setup.personalize")
-                Label("Saved on this iPhone. No account required.", systemImage: "lock")
-                    .font(.footnote).foregroundStyle(Brand.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-            }
-        }
-    }
-
-    private func workoutChoice(_ gym: Gym) -> some View {
-        // Use the same draft for the preview and Today, including any profile
-        // changes made before coming back here from personalized setup.
-        var draft = setup
-        draft.gym = gym
-        let plan = store.setupPlan(for: draft)
-        return Button {
-            store.finishSetup(draft)
-        } label: {
-            HStack(spacing: 12) {
-                if let first = plan?.rows.first, !type.isAccessibilitySize {
-                    MovementThumbnail(exercise: first.id)
-                        .frame(width: 84, height: 70)
-                        .clipShape(Plate(cut: 7))
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(gym.name).font(.title3.bold()).tracking(-0.4)
-                    Text(gym.equipmentSummary)
-                        .font(.footnote).foregroundStyle(Brand.secondary)
-                    if let plan, let first = plan.rows.first {
-                        Text("\(plan.rows.count) \(plan.rows.count == 1 ? "lift" : "lifts") · \(first.id.title) first")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Brand.accent)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "arrow.right")
-                    .font(.headline).foregroundStyle(Brand.accent)
-                    .accessibilityHidden(true)
-            }
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
-            .background(Brand.surface, in: Plate(cut: 12))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("setup.workout.\(gym.name)")
-        .accessibilityHint("Opens this workout on Today for review.")
+            .fullScreenCover(item: $preview) { RoutinePreview(routine: $0) }
+            .onChange(of: step) { headingFocused = true }
     }
 
     private var personalizedSetup: some View {
@@ -304,12 +196,9 @@ struct WelcomeView: View {
         .background(Brand.surface)
     }
 
-    // Bodyweight, bands and unweighted stations need no barbell benchmarks.
-    // Use one route for both navigation directions and the progress display.
-    private var steps: [Step] {
-        let usesWeights = setup.gym.equipment.contains(where: \.isWeighted)
-        return Step.allCases.filter { $0 != .strength || usesWeights }
-    }
+    // Always walk through all five steps, including optional strength benchmarks
+    // for every gym (including Bodyweight), before preview and confirmation.
+    private var steps: [Step] { Step.allCases }
 
     private var nextStep: Step? { steps.first { $0.rawValue > step.rawValue } }
 
@@ -349,13 +238,10 @@ struct WelcomeView: View {
         VStack(spacing: 8) {
             Rule()
             HStack(spacing: 12) {
-                if step != .profile || isFirstSetup {
+                if step != .profile {
                     Button {
                         if let previous = steps.last(where: { $0.rawValue < step.rawValue }) {
                             step = previous
-                        } else {
-                            naming = false
-                            choosingWorkout = true
                         }
                     } label: {
                         Label("Back", systemImage: "chevron.left")

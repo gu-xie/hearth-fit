@@ -10,6 +10,7 @@ struct ActiveWorkoutView: View {
     @State private var confirmEnd = false
     @State private var editor: SetEdit?
     @State private var showingPlan = false
+    @State private var swapTarget: Exercise?
     @State private var preview: MovementRoutine?
     @State private var previewPlayback: MovementPlaybackState?
     @State private var pendingPlayback: MovementPlaybackState?
@@ -149,6 +150,13 @@ struct ActiveWorkoutView: View {
         .sheet(isPresented: $showingPlan) {
             ActivePlanSheet()
         }
+        .sheet(item: $swapTarget) { exercise in
+            ActiveLiftPickerSheet(
+                gym: session.plan.gym,
+                light: session.plan.split == .light,
+                replacing: exercise
+            )
+        }
         // Keep the editor mounted if a rest expires while the sheet is open.
         .sheet(item: $editor) { edit in
             EditSetView(edit: edit, gym: session.plan.gym) { adjustment = nil }
@@ -243,18 +251,37 @@ struct ActiveWorkoutView: View {
     private func activeLeading(lift: PlannedLift, position: SetPosition, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 12) {
             if restingExercise == nil {
-                ViewThatFits(in: .horizontal) {
-                    if compact {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        if compact {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                liftTitle(lift.exercise, number: position.lift + 1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
                             liftTitle(lift.exercise, number: position.lift + 1)
                         }
-                        .fixedSize(horizontal: true, vertical: false)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
-                        liftTitle(lift.exercise, number: position.lift + 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if session.canSwapLift(at: position.lift),
+                       !store.eligibleActiveReplacements(for: lift.exercise).isEmpty {
+                        Button {
+                            swapTarget = lift.exercise
+                        } label: {
+                            Text("Swap")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Brand.accent)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .accessibilityLabel("Swap \(lift.exercise.title)")
+                        .accessibilityIdentifier("active.swap")
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let roundLabel = session.plan.supersetRoundLabel(at: position) {
                 let partnerTitle = session.plan.supersetPartner(of: position.lift)
@@ -276,7 +303,7 @@ struct ActiveWorkoutView: View {
             }
             ActiveMovement(
                 exercise: lift.exercise,
-                covered: preview != nil || editor != nil || confirmEnd || showingPlan,
+                covered: preview != nil || editor != nil || confirmEnd || showingPlan || swapTarget != nil,
                 syncedPlayback: $pendingPlayback,
                 maxStageWidth: stageWidth(for: position, wide: wide)
             ) { playback in
@@ -414,6 +441,20 @@ struct ActiveWorkoutView: View {
                     }.accessibilityLabel("Undo last set")
                 }
                 if session.next != nil {
+                    if let exercise = restingExercise,
+                       let position = session.next,
+                       session.canSwapLift(at: position.lift),
+                       !store.eligibleActiveReplacements(for: exercise).isEmpty {
+                        Button { swapTarget = exercise } label: {
+                            Text("Swap")
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Brand.accent)
+                        .accessibilityLabel("Swap \(exercise.title)")
+                        .accessibilityIdentifier("active.swap")
+                    }
                     Button { showingPlan = true } label: {
                         Text("Plan")
                             .frame(minWidth: 44, minHeight: 44)

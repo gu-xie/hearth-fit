@@ -22,18 +22,15 @@ extension XCUIApplication {
     }
 
     func openSetupProfile() {
-        let personalize = buttons["setup.personalize"]
-        XCTAssertTrue(personalize.waitForExistence(timeout: 8))
-        for _ in 0..<4 where !personalize.isHittable { swipeUp() }
-        personalize.tap()
-        XCTAssertTrue(textFields["profile.name"].waitForExistence(timeout: 5))
+        let name = textFields["profile.name"]
+        XCTAssertTrue(name.exists || name.waitForExistence(timeout: 8))
     }
 
     func openTrainingChoices() {
         let next = buttons["setup.next"]
-        // Replay starts on the profile, and some tests already edited it.
-        if !next.exists { openSetupProfile() }
-        if textFields["profile.name"].exists { next.tap() }
+        if textFields["profile.name"].waitForExistence(timeout: 6) {
+            next.tap()
+        }
         XCTAssertTrue(buttons["setup.goal.balanced"].waitForExistence(timeout: 5))
     }
 
@@ -48,10 +45,9 @@ extension XCUIApplication {
     func finishSetupFromGym(requireReview: Bool = true) {
         let next = buttons["setup.next"]
         XCTAssertTrue(next.exists || next.waitForExistence(timeout: 6))
-        if next.label == "Continue" {
-            next.tap()
-            XCTAssertTrue(textFields["setup.weight.benchPress"].waitForExistence(timeout: 5))
-        }
+        XCTAssertEqual(next.label, "Continue")
+        next.tap()
+        XCTAssertTrue(textFields["setup.weight.benchPress"].waitForExistence(timeout: 5))
         XCTAssertEqual(next.label, "See my plan")
         next.tap()
         if requireReview {
@@ -61,6 +57,7 @@ extension XCUIApplication {
                 (nested.exists ? nested : toggle).tap()
             }
         }
+        XCTAssertEqual(next.label, "Finish setup")
         next.tap()
         let settings = buttons["settings"]
         XCTAssertTrue(settings.exists || settings.waitForExistence(timeout: 8))

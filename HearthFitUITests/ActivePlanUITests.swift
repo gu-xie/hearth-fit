@@ -187,4 +187,98 @@ final class ActivePlanUITests: XCTestCase {
         tap(closePlan)
         XCTAssertTrue(planButton.waitForExistence(timeout: 6), "Expected return to ActiveWorkoutView after closing plan sheet")
     }
+
+    func testSwapOnTodayActiveWorkoutAndPlanPreservesSetsRestPinsAndAutoplay() {
+        let app = launch()
+        app.finishSetup("Bodyweight", requireReview: false)
+
+        // 1. Verify immediate pin/unpin redraw on Today and pin retention on draft swap.
+        let holdPushUp = app.buttons["hold.pushUp"]
+        XCTAssertTrue(holdPushUp.waitForExistence(timeout: 6))
+        XCTAssertEqual(holdPushUp.label, "Hold Push-up")
+        holdPushUp.tap()
+        XCTAssertEqual(holdPushUp.label, "Release Push-up")
+        holdPushUp.tap()
+        XCTAssertEqual(holdPushUp.label, "Hold Push-up")
+        holdPushUp.tap()
+        XCTAssertEqual(holdPushUp.label, "Release Push-up")
+
+        // 2. Tap visible Swap button on Today for Push-up and replace with Wall push-up.
+        tap(app.buttons["today.swap.pushUp"])
+        tap(app.buttons["replace.wallPushUp"])
+        XCTAssertTrue(app.buttons["exercise.wallPushUp"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
+        XCTAssertEqual(app.buttons["hold.wallPushUp"].label, "Release Wall push-up")
+
+        // 3. Start workout, verify inline autoplay, log 1 set (starts rest timer), then tap active Swap.
+        tap(app.buttons["start"])
+        let inlinePlay = app.buttons["inlinePlay"]
+        XCTAssertTrue(inlinePlay.wait(for: \.label, toEqual: "Pause demo", timeout: 6))
+        tap(app.buttons["logSet"])
+        XCTAssertTrue(app.otherElements["restingBanner"].waitForExistence(timeout: 6))
+        let progress = app.staticTexts["sessionProgress"]
+        XCTAssertTrue(progress.label.hasPrefix("1 of "))
+
+        tap(app.buttons["active.swap"])
+        let pickQuery = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pickActiveLift.'"))
+        let firstChoice = pickQuery.firstMatch
+        XCTAssertTrue(firstChoice.waitForExistence(timeout: 6))
+        let replacementRaw = firstChoice.identifier.replacingOccurrences(of: "pickActiveLift.", with: "")
+        firstChoice.tap()
+
+        // Completed set, rest timer, and inline autoplay must all survive the mid-lift swap.
+        XCTAssertTrue(app.descendants(matching: .any)["inlineGuide.\(replacementRaw)"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(progress.label.hasPrefix("1 of "))
+        XCTAssertTrue(app.otherElements["restingBanner"].exists)
+        XCTAssertTrue(inlinePlay.wait(for: \.label, toEqual: "Pause demo", timeout: 6))
+
+        // 4. Open Plan, verify upcoming Swap buttons exist, and swap an upcoming exercise.
+        tap(app.buttons["activePlanEditor"])
+        let closePlan = app.buttons["closeActivePlan"]
+        XCTAssertTrue(closePlan.waitForExistence(timeout: 6))
+        let swapReplacement = app.buttons["active.swap.\(replacementRaw)"]
+        XCTAssertTrue(swapReplacement.waitForExistence(timeout: 6))
+        let upcomingSwap = app.buttons["active.swap.squat"]
+        scrollTo(upcomingSwap, in: app, maxSwipes: 6)
+        tap(upcomingSwap)
+        let pickLunge = app.buttons["pickActiveLift.lunge"]
+        scrollTo(pickLunge, in: app, maxSwipes: 6)
+        tap(pickLunge)
+        let swappedUpcoming = app.buttons["active.swap.lunge"]
+        scrollTo(swappedUpcoming, in: app, maxSwipes: 6)
+        XCTAssertTrue(swappedUpcoming.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["active.swap.squat"].exists)
+
+        // 5. Pair the current unstarted lift with the next lift, close Plan, log 1 set, and verify started superset locks swap.
+        let togglePair = app.buttons["toggleSuperset.\(replacementRaw)"]
+        for _ in 0..<5 where !togglePair.exists || !togglePair.isHittable { app.swipeDown() }
+        tap(togglePair)
+        tap(closePlan)
+        tap(app.buttons["logSet"])
+        XCTAssertTrue(app.descendants(matching: .any)["supersetRoundBadge"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["active.swap"].exists)
+        tap(app.buttons["activePlanEditor"])
+        XCTAssertTrue(closePlan.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["active.swap.\(replacementRaw)"].exists)
+        tap(closePlan)
+    }
+
+    func testActiveSwapWeightedConfirmation() {
+        let app = launch()
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        tap(app.buttons["start"])
+
+        // Tap visible Swap next to Bench press and choose Dumbbell bench press (weighted -> confirmation required).
+        tap(app.buttons["active.swap"])
+        let pickDBBench = app.buttons["pickActiveLift.dumbbellBenchPress"]
+        XCTAssertTrue(pickDBBench.waitForExistence(timeout: 6))
+        pickDBBench.tap()
+
+        let confirmSwap = app.buttons["confirmAddActiveLift"]
+        XCTAssertTrue(confirmSwap.waitForExistence(timeout: 6))
+        XCTAssertEqual(confirmSwap.label, "Swap")
+        confirmSwap.tap()
+
+        XCTAssertTrue(app.descendants(matching: .any)["inlineGuide.dumbbellBenchPress"].firstMatch.waitForExistence(timeout: 6))
+    }
 }

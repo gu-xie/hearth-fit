@@ -401,3 +401,48 @@ private let familiarSets: [Exercise: StrengthReference] = [
     #expect(!String(decoding: data, as: UTF8.self).contains("preferredName"))
     #expect(try JSONDecoder().decode(StrengthProfile.self, from: data) == legacy)
 }
+
+@MainActor @Test func bodyweightOnboardingAndReplayKeepOptionalBenchmarksAndPreserveHistory() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = LocalLog(url: dir.appending(path: "bw-replay.json"))
+    let store = WorkoutStore(file: file)
+
+    let bw = try #require(store.log.gyms.first { $0.name == "Bodyweight" })
+    var draft = TrainingSetup(log: store.log)
+    draft.days = 2
+    draft.gym = bw
+    draft.details.preferredName = "Sam"
+    draft.details.references = [.benchPress: .init(load: 155, unit: .lb, reps: 5)]
+
+    // Previewing before saving leaves the log untouched.
+    let preview = try #require(store.setupPlan(for: draft))
+    #expect(preview.gym == bw)
+    #expect(!preview.rows.isEmpty)
+    #expect(store.log.gym == nil)
+
+    #expect(store.finishSetup(draft))
+    #expect(store.log.gym == bw)
+    #expect(store.log.strengthProfile?.references[.benchPress]?.load == 155)
+
+    // Log a workout so we have history to preserve across onboarding replay.
+    store.start()
+    let pos = try #require(store.log.active?.next)
+    let startedAt = try #require(store.log.active?.startedAt)
+    #expect(store.save { try $0.record(pos, load: 0, reps: pos.target.reps, effort: 2, at: startedAt) })
+    store.end()
+    let savedHistory = store.log.history
+    #expect(savedHistory.count == 1)
+
+    // Replay onboarding with Bodyweight and empty benchmarks -> history preserved.
+    #expect(store.replayOnboarding())
+    var replayed = TrainingSetup(log: store.log)
+    #expect(replayed.gym == bw)
+    #expect(replayed.details.preferredName == "Sam")
+    #expect(replayed.details.references[.benchPress]?.load == 155)
+    replayed.details.references = [:]
+    #expect(store.setupPlan(for: replayed) != nil)
+    #expect(store.finishSetup(replayed))
+    #expect(store.log.history == savedHistory)
+    #expect(store.log.strengthProfile?.references.isEmpty == true)
+}
