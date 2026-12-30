@@ -147,6 +147,7 @@ struct HealthOverviewView: View {
                         .accessibilityIdentifier("health.banner.conflict.resolve")
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("health.banner.conflict")
         }
 
@@ -168,6 +169,7 @@ struct HealthOverviewView: View {
                         .accessibilityIdentifier("health.banner.triage.review")
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("health.banner.triage")
         }
 
@@ -208,6 +210,7 @@ struct HealthOverviewView: View {
                     .accessibilityIdentifier("health.banner.permission.grant")
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("health.banner.permission")
         }
 

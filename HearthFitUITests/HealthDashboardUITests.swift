@@ -88,8 +88,21 @@ final class HealthDashboardUITests: XCTestCase {
         continueAfterFailure = false
         let app = launchApp(extraArgs: ["-health-demo-gym", "-health-state", "conflict", "-health-tab"])
 
+        let healthTab = app.buttons["Health"].firstMatch
+        XCTAssertTrue(healthTab.waitForExistence(timeout: 6))
+        XCTAssertEqual(healthTab.value as? String, "!")
+
         XCTAssertTrue(app.staticTexts["Offline triage conflict · 1 item"].waitForExistence(timeout: 6))
         app.buttons["health.banner.conflict.resolve"].tap()
         XCTAssertTrue(app.staticTexts["OFFLINE TRIAGE CONFLICT"].waitForExistence(timeout: 5))
+
+        let keepLocal = app.buttons["health.triage.conflict.keepLocal"]
+        XCTAssertTrue(keepLocal.waitForExistence(timeout: 4))
+        keepLocal.tap()
+
+        let undo = app.buttons["health.triage.conflict.undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        undo.tap()
+        XCTAssertTrue(keepLocal.waitForExistence(timeout: 4))
     }
 }
