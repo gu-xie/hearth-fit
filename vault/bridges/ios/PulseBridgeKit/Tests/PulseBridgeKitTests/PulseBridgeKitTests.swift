@@ -83,7 +83,7 @@ final class PulseBridgeKitTests: XCTestCase {
         try q2.removeBatch(batchId: "ios-batch-1")
         XCTAssertTrue(try q2.pendingBatches().isEmpty)
 
-        // H6b-1: SQLite read errors (injected SQLITE_INTERRUPT) MUST throw instead of returning nil / []!
+        // SQLite read errors (injected SQLITE_INTERRUPT) MUST throw instead of returning nil / []!
         XCTAssertEqual(try q2.listMirrorComponents(targetId: "tgt_strength_1").count, 1)
         sqlite3_progress_handler(q2.rawHandleForTesting, 1, { _ in 1 }, nil)
         XCTAssertThrowsError(try q2.lookupMirrorUUID(targetId: "tgt_strength_1", componentKind: "workout"))
@@ -144,7 +144,6 @@ final class PulseBridgeKitTests: XCTestCase {
         }
         let ownerToken = ProcessInfo.processInfo.environment["PULSEBRIDGE_OWNER_TOKEN"] ?? ""
 
-        // 1. Initialize pairing on live Rust Vault using owner token (C1)
         var initReq = URLRequest(url: baseURL.appendingPathComponent("/api/v1/devices/pair/init"))
         initReq.httpMethod = "POST"
         initReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -155,7 +154,6 @@ final class PulseBridgeKitTests: XCTestCase {
         let pairingCode = initObj["code"] as! String
         let expectedVaultPub = initObj["vault_pubkey_x25519"] as! String
 
-        // 2a. Mismatched pinned pubkey MUST fail with SyncClientError.vaultPubkeyMismatch (C2)
         let client = SyncClient()
         let phoneKP = E2EECrypto.generateKeypair()
         let wrongPub = String(repeating: "ff", count: 32)
@@ -174,7 +172,6 @@ final class PulseBridgeKitTests: XCTestCase {
             XCTAssertEqual(err, .vaultPubkeyMismatch)
         }
 
-        // 2b. Fresh pairing code with matching pinned Vault pubkey succeeds
         let (initData2, _) = try await URLSession.shared.data(for: initReq)
         let initObj2 = try JSONSerialization.jsonObject(with: initData2) as! [String: Any]
         let pairingCode2 = initObj2["code"] as! String
@@ -188,7 +185,6 @@ final class PulseBridgeKitTests: XCTestCase {
             devicePrivateKey: phoneKP
         )
 
-        // 3. Seal & push a workout batch with Swift v2 authenticated E2EE -> Rust Vault verifies sender & decrypts -> Swift decrypts!
         let creds = SyncCredentials(
             baseURL: baseURL,
             deviceId: paired.deviceId,
@@ -218,373 +214,269 @@ final class PulseBridgeKitTests: XCTestCase {
         let respObj = try JSONSerialization.jsonObject(with: decryptedResp) as! [String: Any]
         XCTAssertEqual(respObj["accepted_workouts"] as? Int, 1)
 
-        // 4. Encrypted v2 pull verifies payload deserialization too
         let pulled = try await client.pullTargets(credentials: creds, afterSeq: 0)
-        XCTAssertGreaterThanOrEqual(pulled.nextSeq, 0)
+        XCTAssertTrue(pulled.operations.isEmpty)
+        XCTAssertFalse(pulled.hasMore)
     }
 
-    func testRouteReplacementCrashRecoveryAndZeroSurvivingRoutesOnRetract() async throws {
-        final class MockHKStore: HealthKitSyncStore, @unchecked Sendable {
-            struct Entry {
-                let uuid: UUID
-                let kind: String
-                let syncIdentifier: String
-                let syncVersion: Int
-            }
-            var entries: [UUID: Entry] = [:]
-            var attachCount = 0
-            var failNextDeleteUUID: UUID?
-            var onAfterAttach: (() -> Void)?
+    func testReadOnlyCutoverBlocksQueuedUpsertsAndRetractionsWithZeroHealthKitWritesAndPreservesMirrors() async throws {
+        actor SpyHealthKitSyncStore: HealthKitSyncStore {
+            private(set) var workoutWrites = 0
+            private(set) var routeWrites = 0
+            private(set) var intervalWrites = 0
+            private(set) var singleDeletes = 0
+            private(set) var bulkDeletes = 0
+            private(set) var readLookups = 0
 
-            func supportsComponentKind(_ kind: String) -> Bool {
+            var totalMutations: Int {
+                workoutWrites + routeWrites + intervalWrites + singleDeletes + bulkDeletes
+            }
+
+            nonisolated func supportsComponentKind(_ kind: String) -> Bool {
                 ["workout", "route", "steps", "distance", "active_energy", "heart_rate"].contains(kind)
             }
 
             func materializeWorkout(
-                start: Date, end: Date, activeCaloriesKcal: Double?, distanceMeters: Double?,
-                syncIdentifier: String, syncVersion: Int
+                start _: Date, end _: Date, activeCaloriesKcal _: Double?, distanceMeters _: Double?,
+                syncIdentifier _: String, syncVersion _: Int
             ) async throws -> WorkoutMaterializationUUIDs {
-                let w = UUID()
-                entries[w] = Entry(uuid: w, kind: "workout", syncIdentifier: syncIdentifier, syncVersion: syncVersion)
-                return WorkoutMaterializationUUIDs(workoutUUID: w, distanceUUID: nil, activeEnergyUUID: nil)
+                workoutWrites += 1
+                throw ReadOnlyCutoverError.outboundHealthWritesDisabled
             }
 
             func attachRoute(
-                parentWorkoutUUID: UUID, locations: [RouteLocationPoint],
-                routeSyncIdentifier: String, routeRevision: Int
+                parentWorkoutUUID _: UUID, locations _: [RouteLocationPoint],
+                routeSyncIdentifier _: String, routeRevision _: Int
             ) async throws -> UUID {
-                attachCount += 1
-                let r = UUID()
-                entries[r] = Entry(uuid: r, kind: "route", syncIdentifier: routeSyncIdentifier, syncVersion: routeRevision)
-                onAfterAttach?()
-                return r
+                routeWrites += 1
+                throw ReadOnlyCutoverError.outboundHealthWritesDisabled
             }
 
             func materializeInterval(
-                componentKind: String, value: Double, start: Date, end: Date,
-                syncIdentifier: String, syncVersion: Int
+                componentKind _: String, value _: Double, start _: Date, end _: Date,
+                syncIdentifier _: String, syncVersion _: Int
             ) async throws -> UUID {
-                let id = UUID()
-                entries[id] = Entry(uuid: id, kind: componentKind, syncIdentifier: syncIdentifier, syncVersion: syncVersion)
-                return id
+                intervalWrites += 1
+                throw ReadOnlyCutoverError.outboundHealthWritesDisabled
             }
 
-            func deleteObject(uuid: UUID, componentKind: String) async throws {
-                if failNextDeleteUUID == uuid {
-                    failNextDeleteUUID = nil
-                    throw NSError(domain: "MockHK", code: 1, userInfo: [NSLocalizedDescriptionKey: "injected delete failure"])
-                }
-                entries.removeValue(forKey: uuid)
+            func deleteObject(uuid _: UUID, componentKind _: String) async throws {
+                singleDeletes += 1
+                throw ReadOnlyCutoverError.outboundHealthWritesDisabled
             }
 
-            func findObjectInfos(syncIdentifier: String, componentKind: String) async throws -> [MirroredObjectInfo] {
-                entries.values
-                    .filter { $0.kind == componentKind && $0.syncIdentifier == syncIdentifier }
-                    .map { MirroredObjectInfo(uuid: $0.uuid, syncVersion: $0.syncVersion) }
+            func findObjectInfos(syncIdentifier _: String, componentKind _: String) async throws -> [MirroredObjectInfo] {
+                readLookups += 1
+                return []
             }
 
-            func deleteObjects(syncIdentifier: String, componentKind: String, excludingUUID: UUID?) async throws {
-                let victims = try await findObjectInfos(syncIdentifier: syncIdentifier, componentKind: componentKind)
-                    .map(\.uuid)
-                for v in victims where v != excludingUUID {
-                    try await deleteObject(uuid: v, componentKind: componentKind)
-                }
+            func deleteObjects(syncIdentifier _: String, componentKind _: String, excludingUUID _: UUID?) async throws {
+                bulkDeletes += 1
+                throw ReadOnlyCutoverError.outboundHealthWritesDisabled
             }
         }
 
-        func makeRouteOp(seq: Int64, rev: Int64, opKind: String, routeRev: Int, serverUUID: String?) -> OutboxItem {
-            let payload: JSONValue = .object([
-                "parent_workout_sync_id": .string("pb:w:w1:workout"),
-                "route_revision": .number(Double(routeRev)),
-                "gps_points": .array([
-                    .object(["offset_sec": .number(0), "lat": .number(37.77), "lon": .number(-122.41), "alt_m": .number(10)])
-                ]),
-            ])
-            return OutboxItem(
-                seq: seq,
-                targetId: "tgt_rt_1",
-                opKind: opKind,
-                entityType: "route",
-                canonicalId: "w1",
-                desiredRevision: rev,
-                payload: payload,
-                components: [
-                    OutboxComponentSpec(
-                        componentKind: "route",
-                        syncIdentifier: "pb:w:w1:route",
-                        destinationRecordType: "HKWorkoutRoute",
-                        destinationLocalId: serverUUID,
-                        desiredRevision: rev
-                    )
-                ]
-            )
-        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = try DurableSyncQueue(path: dir.appendingPathComponent("readonly_cutover.sqlite").path)
 
-        // Failure Path 1: Old-route deletion throws AFTER replacement UUID B is created -> Rev 3 retract leaves 0 routes!
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let q = try DurableSyncQueue(path: dir.appendingPathComponent("q1.sqlite").path)
-            try q.saveBlob(key: "sync:pb:w:w1:workout", data: Data(UUID().uuidString.utf8))
-            let store = MockHKStore()
+        let preservedWorkoutUUID = "8F1B9D62-1111-4444-8888-AABBCCDDEEFF"
+        let preservedRouteUUID = "9A2C8E73-2222-4444-8888-112233445566"
 
-            let r1 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 1, rev: 1, opKind: "upsert", routeRev: 1, serverUUID: nil)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r1.allApplied)
-            let uuidAStr = try XCTUnwrap(r1.acks[0].components[0].destinationLocalId)
-            let uuidA = try XCTUnwrap(UUID(uuidString: uuidAStr))
+        try queue.saveMirrorComponentWithSyncMapping(
+            targetId: "tgt_workout_legacy",
+            componentKind: "workout",
+            syncIdentifier: "pb:w:w1:workout",
+            hkUUID: preservedWorkoutUUID,
+            revision: 1
+        )
+        try queue.recordJournalUUID(
+            targetId: "tgt_workout_legacy",
+            componentKind: "workout",
+            syncIdentifier: "pb:w:w1:workout",
+            hkUUID: preservedWorkoutUUID,
+            revision: 1
+        )
+        try queue.saveMirrorComponent(
+            targetId: "tgt_route_legacy",
+            componentKind: "route",
+            hkUUID: preservedRouteUUID,
+            revision: 1
+        )
 
-            // Inject failure when deleting old route A during rev 2 replacement!
-            store.failNextDeleteUUID = uuidA
-            let r2 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 2, rev: 2, opKind: "upsert", routeRev: 2, serverUUID: uuidAStr)],
-                store: store,
-                queue: q
-            )
-            XCTAssertFalse(r2.allApplied)
-            XCTAssertEqual(r2.acks[0].status, "failed")
-            XCTAssertEqual(store.entries.count, 2, "Both A and replacement B exist before retraction")
-
-            // Rev 3 route-only retraction MUST delete BOTH A and journaled B!
-            let r3 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 3, rev: 3, opKind: "retract", routeRev: 2, serverUUID: uuidAStr)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r3.allApplied)
-            XCTAssertEqual(r3.acks[0].status, "retracted")
-            XCTAssertEqual(r3.acks[0].components[0].destinationLocalId, uuidAStr)
-            XCTAssertTrue(store.entries.isEmpty, "H6: replacement route B must NOT survive retraction")
-        }
-
-        // Failure Path 2: SQLite persistence throws IMMEDIATELY after replacement UUID B is created!
-        // Test BOTH (2a) Rev 3 retraction leaves 0 routes AND (2b) Rev 2 retry recovers B without creating C!
-        for testRetry in [false, true] {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let q = try DurableSyncQueue(path: dir.appendingPathComponent("q2.sqlite").path)
-            try q.saveBlob(key: "sync:pb:w:w1:workout", data: Data(UUID().uuidString.utf8))
-            let store = MockHKStore()
-
-            let r1 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 1, rev: 1, opKind: "upsert", routeRev: 1, serverUUID: nil)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r1.allApplied)
-            let uuidAStr = try XCTUnwrap(r1.acks[0].components[0].destinationLocalId)
-
-            // Inject SQLITE_INTERRUPT immediately after HealthKit attaches UUID B (before journaling B!)
-            store.onAfterAttach = {
-                sqlite3_progress_handler(q.rawHandleForTesting, 1, { _ in 1 }, nil)
-            }
-            let r2Fail = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 2, rev: 2, opKind: "upsert", routeRev: 2, serverUUID: uuidAStr)],
-                store: store,
-                queue: q
-            )
-            store.onAfterAttach = nil
-            sqlite3_progress_handler(q.rawHandleForTesting, 0, nil, nil)
-            XCTAssertFalse(r2Fail.allApplied)
-            XCTAssertEqual(r2Fail.acks[0].status, "failed")
-            XCTAssertEqual(store.entries.count, 2, "Unpersisted replacement B is live in HealthKit")
-
-            if testRetry {
-                // 2b: Retrying rev 2 recovers UUID B by (syncIdentifier, routeRev) without attaching UUID C!
-                let attachesBeforeRetry = store.attachCount
-                let r2Retry = await OutboxSyncExecutor.apply(
-                    operations: [makeRouteOp(seq: 2, rev: 2, opKind: "upsert", routeRev: 2, serverUUID: uuidAStr)],
-                    store: store,
-                    queue: q
-                )
-                XCTAssertTrue(r2Retry.allApplied)
-                XCTAssertEqual(store.attachCount, attachesBeforeRetry, "Must recover B without attaching duplicate C")
-                XCTAssertEqual(store.entries.count, 1, "Old route A must be deleted, leaving only recovered B")
-                let uuidBStr = try XCTUnwrap(r2Retry.acks[0].components[0].destinationLocalId)
-                XCTAssertNotEqual(uuidBStr, uuidAStr)
-            } else {
-                // 2a: Rev 3 retraction sweeps BOTH A and unpersisted B via HKMetadataKeySyncIdentifier!
-                let r3 = await OutboxSyncExecutor.apply(
-                    operations: [makeRouteOp(seq: 3, rev: 3, opKind: "retract", routeRev: 2, serverUUID: uuidAStr)],
-                    store: store,
-                    queue: q
-                )
-                XCTAssertTrue(r3.allApplied)
-                XCTAssertEqual(r3.acks[0].status, "retracted")
-                XCTAssertEqual(r3.acks[0].components[0].destinationLocalId, uuidAStr)
-                XCTAssertTrue(store.entries.isEmpty, "H6: unpersisted replacement B must NOT survive retraction")
-            }
-        }
-
-        // Changed GPS with unchanged source `route_revision = 1` (desiredRevision 1 -> 2)
-        // MUST attach a fresh route B (syncVersion=2) and delete A rather than falsely reusing A!
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let q = try DurableSyncQueue(path: dir.appendingPathComponent("q3.sqlite").path)
-            try q.saveBlob(key: "sync:pb:w:w1:workout", data: Data(UUID().uuidString.utf8))
-            let store = MockHKStore()
-
-            let r1 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 1, rev: 1, opKind: "upsert", routeRev: 1, serverUUID: nil)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r1.allApplied)
-            let uuidAStr = try XCTUnwrap(r1.acks[0].components[0].destinationLocalId)
-
-            // Vault emits desiredRevision = 2 while payload still carries source route_revision = 1
-            let r2 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 2, rev: 2, opKind: "upsert", routeRev: 1, serverUUID: uuidAStr)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r2.allApplied)
-            let uuidBStr = try XCTUnwrap(r2.acks[0].components[0].destinationLocalId)
-            XCTAssertNotEqual(uuidBStr, uuidAStr, "H6-A: changed GPS must attach fresh route B, never reuse A")
-            XCTAssertEqual(store.entries.count, 1)
-            XCTAssertEqual(store.entries.values.first?.syncVersion, 2)
-        }
-
-        // Missing parent lookup blob after restart is repaired during workout reuse
-        // AND atomic `saveMirrorComponentWithSyncMapping` never commits a mirror without its parent blob!
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let dbPath = dir.appendingPathComponent("q4.sqlite").path
-            let store = MockHKStore()
-
-            let workoutOp = OutboxItem(
+        let legacyOperations: [OutboxItem] = [
+            OutboxItem(
                 seq: 10,
-                targetId: "tgt_w_atomic",
+                targetId: "tgt_workout_new",
                 opKind: "upsert",
                 entityType: "workout",
-                canonicalId: "w1",
+                canonicalId: "w2",
                 desiredRevision: 1,
                 payload: .object([
                     "start_time": .string("2026-12-30T10:00:00Z"),
-                    "end_time": .string("2026-12-30T10:20:00Z"),
+                    "end_time": .string("2026-12-30T10:30:00Z"),
+                    "active_calories_kcal": .number(250),
                 ]),
                 components: [
                     OutboxComponentSpec(
                         componentKind: "workout",
-                        syncIdentifier: "pb:w:w1:workout",
+                        syncIdentifier: "pb:w:w2:workout",
                         destinationRecordType: "HKWorkout",
                         destinationLocalId: nil,
                         desiredRevision: 1
                     )
                 ]
-            )
+            ),
+            OutboxItem(
+                seq: 11,
+                targetId: "tgt_route_legacy",
+                opKind: "upsert",
+                entityType: "route",
+                canonicalId: "w1",
+                desiredRevision: 2,
+                payload: .object([
+                    "parent_workout_sync_id": .string("pb:w:w1:workout"),
+                    "route_revision": .number(2),
+                    "gps_points": .array([
+                        .object(["offset_sec": .number(0), "lat": .number(41.88), "lon": .number(-87.63), "alt_m": .number(180)])
+                    ]),
+                ]),
+                components: [
+                    OutboxComponentSpec(
+                        componentKind: "route",
+                        syncIdentifier: "pb:w:w1:route",
+                        destinationRecordType: "HKWorkoutRoute",
+                        destinationLocalId: preservedRouteUUID,
+                        desiredRevision: 2
+                    )
+                ]
+            ),
+            OutboxItem(
+                seq: 12,
+                targetId: "tgt_interval_steps",
+                opKind: "upsert",
+                entityType: "interval",
+                canonicalId: "iv:steps:1:2",
+                desiredRevision: 1,
+                payload: .object([
+                    "start_time": .string("2026-12-30T11:00:00Z"),
+                    "end_time": .string("2026-12-30T11:10:00Z"),
+                    "int_value": .number(450),
+                ]),
+                components: [
+                    OutboxComponentSpec(
+                        componentKind: "steps",
+                        syncIdentifier: "pb:iv:ios:steps:1:2",
+                        destinationRecordType: "steps",
+                        destinationLocalId: nil,
+                        desiredRevision: 1
+                    )
+                ]
+            ),
+            OutboxItem(
+                seq: 13,
+                targetId: "tgt_workout_legacy",
+                opKind: "retract",
+                entityType: "workout",
+                canonicalId: "w1",
+                desiredRevision: 2,
+                payload: .object(["reason": .string("legacy_retract")]),
+                components: [
+                    OutboxComponentSpec(
+                        componentKind: "workout",
+                        syncIdentifier: "pb:w:w1:workout",
+                        destinationRecordType: "HKWorkout",
+                        destinationLocalId: preservedWorkoutUUID,
+                        desiredRevision: 2
+                    )
+                ]
+            ),
+            OutboxItem(
+                seq: 14,
+                targetId: "tgt_route_legacy",
+                opKind: "retract",
+                entityType: "route",
+                canonicalId: "w1",
+                desiredRevision: 3,
+                payload: .object(["reason": .string("legacy_retract")]),
+                components: []
+            ),
+        ]
 
-            // 1. Atomic write succeeds -> reopen DB -> BOTH mirror AND sync:<id> blob exist, route attaches cleanly!
-            do {
-                let q = try DurableSyncQueue(path: dbPath)
-                let wr = await OutboxSyncExecutor.apply(operations: [workoutOp], store: store, queue: q)
-                XCTAssertTrue(wr.allApplied)
-            }
-            do {
-                let qReopened = try DurableSyncQueue(path: dbPath)
-                XCTAssertNotNil(try qReopened.loadBlob(key: "sync:pb:w:w1:workout"))
-                // Simulate pre-existing legacy DB missing the blob (mirror exists without kv_state blob):
-                var stmt: OpaquePointer?
-                XCTAssertEqual(
-                    sqlite3_prepare_v2(qReopened.rawHandleForTesting, "DELETE FROM kv_state WHERE key = 'sync:pb:w:w1:workout'", -1, &stmt, nil),
-                    SQLITE_OK
-                )
-                XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
-                sqlite3_finalize(stmt)
-                XCTAssertNil(try qReopened.loadBlob(key: "sync:pb:w:w1:workout"))
+        XCTAssertTrue(OutboxSyncExecutor.outboundHealthWritesDisabled)
 
-                // Retry workout + route -> workout reuse repairs missing blob AND route attaches on first try!
-                let combined = await OutboxSyncExecutor.apply(
-                    operations: [
-                        workoutOp,
-                        makeRouteOp(seq: 11, rev: 1, opKind: "upsert", routeRev: 1, serverUUID: nil),
-                    ],
-                    store: store,
-                    queue: qReopened
-                )
-                XCTAssertTrue(combined.allApplied, "H6-B: workout reuse must repair missing parent blob so route attaches")
-                XCTAssertEqual(combined.acks[0].status, "synced")
-                XCTAssertEqual(combined.acks[1].status, "synced")
-                XCTAssertNotNil(try qReopened.loadBlob(key: "sync:pb:w:w1:workout"))
-            }
-        }
+        let spy = SpyHealthKitSyncStore()
+        let result = await OutboxSyncExecutor.apply(
+            operations: legacyOperations,
+            store: spy,
+            queue: queue
+        )
 
-        // Legacy route A (desiredRevision=1, syncVersion=2) followed by Replacement B
-        // (desiredRevision=2, routeRev=3) MUST NOT falsely reuse A; MUST attach fresh B with syncVersion >= 3!
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let q = try DurableSyncQueue(path: dir.appendingPathComponent("q5.sqlite").path)
-            try q.saveBlob(key: "sync:pb:w:w1:workout", data: Data(UUID().uuidString.utf8))
-            let store = MockHKStore()
+        XCTAssertTrue(result.allApplied)
+        XCTAssertTrue(result.acks.isEmpty)
+        XCTAssertEqual(result.blockedOperations, legacyOperations.count)
+        let workoutWrites = await spy.workoutWrites
+        let routeWrites = await spy.routeWrites
+        let intervalWrites = await spy.intervalWrites
+        let singleDeletes = await spy.singleDeletes
+        let bulkDeletes = await spy.bulkDeletes
+        let totalMutations = await spy.totalMutations
+        XCTAssertEqual(workoutWrites, 0)
+        XCTAssertEqual(routeWrites, 0)
+        XCTAssertEqual(intervalWrites, 0)
+        XCTAssertEqual(singleDeletes, 0)
+        XCTAssertEqual(bulkDeletes, 0)
+        XCTAssertEqual(totalMutations, 0)
 
-            // Seed legacy route A with desiredRevision=1 in SQLite and syncVersion=2 in HealthKit!
-            let legacyUUID = UUID()
-            store.entries[legacyUUID] = MockHKStore.Entry(
-                uuid: legacyUUID,
-                kind: "route",
-                syncIdentifier: "pb:w:w1:route",
-                syncVersion: 2
-            )
-            try q.saveMirrorComponent(
-                targetId: "tgt_rt_1",
-                componentKind: "route",
-                hkUUID: legacyUUID.uuidString,
-                revision: 1
-            )
+        // All existing DurableSyncQueue mirror mappings must remain completely untouched!
+        XCTAssertEqual(
+            try queue.lookupMirrorUUID(targetId: "tgt_workout_legacy", componentKind: "workout"),
+            preservedWorkoutUUID
+        )
+        XCTAssertEqual(
+            try queue.lookupMirrorUUID(targetId: "tgt_route_legacy", componentKind: "route"),
+            preservedRouteUUID
+        )
+        XCTAssertEqual(
+            try queue.listJournalUUIDs(targetId: "tgt_workout_legacy", componentKind: "workout"),
+            [preservedWorkoutUUID]
+        )
+        XCTAssertEqual(
+            try queue.loadBlob(key: "sync:pb:w:w1:workout"),
+            Data(preservedWorkoutUUID.utf8)
+        )
+    }
 
-            let r2 = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 2, rev: 2, opKind: "upsert", routeRev: 3, serverUUID: legacyUUID.uuidString)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(r2.allApplied)
-            let uuidBStr = try XCTUnwrap(r2.acks[0].components[0].destinationLocalId)
-            XCTAssertNotEqual(uuidBStr, legacyUUID.uuidString, "H6-A: legacy syncVersion=2 route A must NOT be reused")
-            XCTAssertEqual(store.entries.count, 1)
-            XCTAssertGreaterThan(store.entries.values.first?.syncVersion ?? 0, 2)
-        }
+    func testHealthKitBridgeSourceIsStrictlyReadOnly() throws {
+        let testFileURL = URL(fileURLWithPath: #filePath)
+        let packageRoot = testFileURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let bridgePath = packageRoot
+            .appendingPathComponent("Sources/PulseBridgeKit/HealthKitBridge.swift")
+        let source = try String(contentsOf: bridgePath, encoding: .utf8)
 
-        // Route-only operation AFTER parent workout is already behind cursor with missing kv_state blob
-        // MUST recover parent UUID from durable journal / HealthKit and attach route on first try!
-        do {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let q = try DurableSyncQueue(path: dir.appendingPathComponent("q6.sqlite").path)
-            let store = MockHKStore()
-
-            // Parent workout exists in HealthKit ONLY (kv_state blob missing, workout behind cursor!)
-            let parentWorkoutUUID = UUID()
-            store.entries[parentWorkoutUUID] = MockHKStore.Entry(
-                uuid: parentWorkoutUUID,
-                kind: "workout",
-                syncIdentifier: "pb:w:w1:workout",
-                syncVersion: 1
-            )
-            XCTAssertNil(try q.loadBlob(key: "sync:pb:w:w1:workout"))
-
-            let routeOnly = await OutboxSyncExecutor.apply(
-                operations: [makeRouteOp(seq: 20, rev: 1, opKind: "upsert", routeRev: 1, serverUUID: nil)],
-                store: store,
-                queue: q
-            )
-            XCTAssertTrue(routeOnly.allApplied, "H6-B: route-only op must recover missing parent UUID behind cursor")
-            XCTAssertEqual(routeOnly.acks[0].status, "synced")
-            XCTAssertEqual(
-                try q.loadBlob(key: "sync:pb:w:w1:workout"),
-                Data(parentWorkoutUUID.uuidString.utf8),
-                "Recovered parent mapping must be repaired in kv_state"
+        XCTAssertTrue(
+            source.contains("requestAuthorization(toShare: [], read:"),
+            "HealthKitBridge.swift must request read-only authorization with toShare: []"
+        )
+        let forbiddenWriteTokens = [
+            "HKWorkoutBuilder",
+            "HKWorkoutRouteBuilder",
+            "store.save(",
+            "deleteObjects(",
+            "beginCollection(",
+            "finishWorkout(",
+            "finishRoute(",
+            "addSamples(",
+            "insertRouteData(",
+        ]
+        for token in forbiddenWriteTokens {
+            XCTAssertFalse(
+                source.contains(token),
+                "HealthKitBridge.swift must not contain HealthKit write/delete API '\(token)'"
             )
         }
     }

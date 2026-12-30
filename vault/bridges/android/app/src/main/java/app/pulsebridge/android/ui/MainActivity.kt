@@ -164,10 +164,10 @@ fun PulseBridgeAndroidHome() {
                     )
                     Text(
                         text = when {
-                            routeModel == null -> "No pending GPS route approvals"
+                            routeModel == null -> "No pending GPS route approvals · Read-only Health Connect sync"
                             routeModel!!.pendingApprovalCount > 0 ->
                                 "${routeModel!!.pendingApprovalCount} GPS route needs foreground Health Connect consent"
-                            else -> "Route attached · Parent Apple Health UUID preserved"
+                            else -> "Route stored in Mac mini Vault · Read-only Health Connect sync"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -195,7 +195,7 @@ fun PulseBridgeAndroidHome() {
                                 RouteConsentState.SENDING_E2EE ->
                                     uploadStatus ?: "Encrypting and uploading consented GPS route via E2EE v2…"
                                 RouteConsentState.ATTACHED_COMPLETE ->
-                                    uploadStatus ?: "GPS route confirmed attached by Vault without changing parent HKWorkout UUID."
+                                    uploadStatus ?: "GPS route confirmed stored in Mac mini Vault."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -225,11 +225,11 @@ fun PulseBridgeAndroidHome() {
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "Apple Watch → Google Health Capability Note",
+                        text = "Read-Only Health Connect Mode",
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        text = "Steps, distance, heart rate, elevation gain, and workouts write natively to Health Connect. Google Health reports total calories (not active calories) and hides third-party GPS maps in-app.",
+                        text = "PulseBridge requests read-only Health Connect permissions and uploads workouts, routes, steps, distance, calories, and heart rate to your encrypted Mac mini Vault. Outbound writes and deletions to Health Connect are permanently disabled.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }

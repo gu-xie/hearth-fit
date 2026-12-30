@@ -50,12 +50,24 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
-        db: Database,
+        mut db: Database,
         master_key: &MasterKey,
         db_path: Option<PathBuf>,
         static_dir: Option<PathBuf>,
         keychain_active: bool,
     ) -> Result<Self> {
+        let cutover = pulsebridge_reconcile::cutover::enforce_readonly_cutover(&mut db)?;
+        if cutover.newly_blocked_outbox_ops > 0 {
+            let _ = db.append_audit(
+                "info",
+                "cutover",
+                &format!(
+                    "Read-only cutover enforced: blocked {} legacy outbox ops, preserved {} mirror components",
+                    cutover.newly_blocked_outbox_ops, cutover.preserved_mirror_components
+                ),
+            );
+        }
+
         let db_arc = Arc::new(Mutex::new(db));
         let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);
 
