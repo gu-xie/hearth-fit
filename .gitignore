@@ -38,6 +38,37 @@ site/node_modules/
 *.mobileprovision
 Config.local.xcconfig
 
+# Android project files, signing material and distribution credentials
+android/**/.gradle/
+android/**/.kotlin/
+android/**/.cxx/
+android/**/.externalNativeBuild/
+android/**/captures/
+android/**/release/
+android/**/*.tmp.mp4
+android/**/*.log
+android/**/*.pass
+android/**/*.iml
+android/**/secrets.properties
+android/**/apikey.properties
+android/**/api-keys.properties
+android/**/signing.properties
+android/**/key.properties
+local.properties
+keystore.properties
+google-services.json
+*.jks
+*.keystore
+*.apk
+*.aab
+*.apks
+.firebase/
+.firebaserc
+firebase-debug*.log
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
+
 # OS / Editor
 .DS_Store
 .vscode/

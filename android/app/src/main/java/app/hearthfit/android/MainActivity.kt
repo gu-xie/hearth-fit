@@ -1,0 +1,389 @@
+package app.hearthfit.android
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.lifecycleScope
+import app.hearthfit.android.platform.HealthConnectAdapter
+import app.hearthfit.android.platform.RestTimerBridge
+import app.hearthfit.android.ui.RootView
+import app.hearthfit.android.ui.theme.HearthFitTheme
+import app.hearthfit.core.LogImportPreview
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+
+    private val hearthApp: HearthFitApplication
+        get() = application as HearthFitApplication
+
+    private var openTodaySignal by mutableIntStateOf(0)
+    private var openHealthSettingsSignal by mutableIntStateOf(0)
+    private var appearanceOverride by mutableStateOf<Boolean?>(null)
+    private var storeEpoch by mutableIntStateOf(0)
+
+    private var pendingHealthDeferred: CompletableDeferred<Set<String>>? = null
+    private var pendingHealthCallback: ((Boolean) -> Unit)? = null
+    private var pendingHealthRequested: Set<String> = emptySet()
+
+    private var pendingNotificationDeferred: CompletableDeferred<Boolean>? = null
+    private var pendingNotificationCallback: ((Boolean) -> Unit)? = null
+
+    private var pendingImportCallback: ((ByteArray) -> Unit)? = null
+
+    private val healthPermissionLauncher = registerForActivityResult(
+        PermissionController.createRequestPermissionResultContract(),
+    ) { granted ->
+        pendingHealthDeferred?.complete(granted)
+        pendingHealthDeferred = null
+
+        val callback = pendingHealthCallback
+        val requested = pendingHealthRequested
+        pendingHealthCallback = null
+        pendingHealthRequested = emptySet()
+        callback?.invoke(requested.isNotEmpty() && requested.all { it in granted })
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        pendingNotificationDeferred?.complete(granted)
+        pendingNotificationDeferred = null
+
+        val callback = pendingNotificationCallback
+        pendingNotificationCallback = null
+        callback?.invoke(granted)
+    }
+
+    private val exportJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val payload = hearthApp.store.jsonExport.toByteArray(Charsets.UTF_8)
+                contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload)
+                    stream.flush()
+                } ?: error("Couldn’t open export destination.")
+            }
+            if (result.isFailure) {
+                withContext(Dispatchers.Main) {
+                    hearthApp.store.message = "Couldn’t export training log."
+                }
+            }
+        }
+    }
+
+    private val exportCsvLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val payload = hearthApp.store.csvExport.toByteArray(Charsets.UTF_8)
+                contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(payload)
+                    stream.flush()
+                } ?: error("Couldn’t open export destination.")
+            }
+            if (result.isFailure) {
+                withContext(Dispatchers.Main) {
+                    hearthApp.store.message = "Couldn’t export sets CSV."
+                }
+            }
+        }
+    }
+
+    private val importJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val callback = pendingImportCallback
+        pendingImportCallback = null
+        if (uri == null || callback == null) return@registerForActivityResult
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    readUpTo(input, LogImportPreview.maxImportBytes + 1)
+                } ?: error("Couldn’t read selected file.")
+            }
+            withContext(Dispatchers.Main) {
+                result.onSuccess { bytes ->
+                    callback(bytes)
+                }.onFailure {
+                    hearthApp.store.message = "Couldn’t read the selected file."
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        bindPlatformRequesters()
+        handleLaunchIntent(intent)
+
+        setContent {
+            val epoch = storeEpoch
+            val activeStore = hearthApp.store
+            val activeLiveAccess = hearthApp.liveAccess
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = appearanceOverride ?: systemDark
+
+            SideEffect {
+                val barStyle = if (darkTheme) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+            }
+
+            HearthFitTheme(darkTheme = darkTheme) {
+                // Reference epoch so test intent switches recompose cleanly.
+                if (epoch >= 0) {
+                    RootView(
+                        store = activeStore,
+                        liveAccess = activeLiveAccess,
+                        onRequestHealthPermissions = ::requestHealthPermissions,
+                        onRequestNotificationPermission = ::requestNotificationPermission,
+                        onExportJsonBackup = ::exportJsonBackup,
+                        onExportCsvSets = ::exportCsvSets,
+                        onPickImportJson = ::pickImportJson,
+                        onShareText = ::shareText,
+                        openTodaySignal = openTodaySignal,
+                        openHealthSettingsSignal = openHealthSettingsSignal,
+                        onSecureWindowChange = ::applySecureWindowFlag,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        RestTimerBridge.isAppForeground = true
+    }
+
+    override fun onPause() {
+        RestTimerBridge.isAppForeground = false
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        hearthApp.healthConnectAdapter.bindPermissionRequester(null)
+        hearthApp.restAlertClient.bindPermissionRequester(null)
+        pendingHealthDeferred?.complete(emptySet())
+        pendingHealthDeferred = null
+        pendingHealthCallback = null
+        pendingNotificationDeferred?.complete(false)
+        pendingNotificationDeferred = null
+        pendingNotificationCallback = null
+        pendingImportCallback = null
+        super.onDestroy()
+    }
+
+    private fun bindPlatformRequesters() {
+        hearthApp.healthConnectAdapter.bindPermissionRequester { requested ->
+            val deferred = CompletableDeferred<Set<String>>()
+            withContext(Dispatchers.Main.immediate) {
+                pendingHealthDeferred?.complete(emptySet())
+                pendingHealthDeferred = deferred
+                healthPermissionLauncher.launch(requested)
+            }
+            deferred.await()
+        }
+
+        hearthApp.restAlertClient.bindPermissionRequester {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                NotificationManagerCompat.from(this@MainActivity).areNotificationsEnabled()
+            } else if (ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                true
+            } else {
+                val deferred = CompletableDeferred<Boolean>()
+                withContext(Dispatchers.Main.immediate) {
+                    pendingNotificationDeferred?.complete(false)
+                    pendingNotificationDeferred = deferred
+                    runCatching {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }.onFailure {
+                        if (pendingNotificationDeferred === deferred) {
+                            pendingNotificationDeferred = null
+                        }
+                        deferred.complete(false)
+                    }
+                }
+                deferred.await()
+            }
+        }
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent == null) return
+
+        val previousStore = hearthApp.store
+        hearthApp.configureForLaunchIntent(intent)
+        if (hearthApp.store !== previousStore) {
+            storeEpoch += 1
+        }
+
+        if (BuildConfig.DEBUG) {
+            val testStoreKey = intent.getStringExtra(HearthFitApplication.EXTRA_UI_TEST_STORE)
+            val hasTestStore = testStoreKey != null && runCatching { UUID.fromString(testStoreKey) }.isSuccess
+            val rawAppearance = intent.getStringExtra(HearthFitApplication.EXTRA_TEST_APPEARANCE)
+            if (hasTestStore || rawAppearance != null) {
+                appearanceOverride = when (rawAppearance?.lowercase(Locale.ROOT)) {
+                    "light" -> false
+                    "dark" -> true
+                    else -> if (hasTestStore) null else appearanceOverride
+                }
+            }
+        }
+
+        val scheme = intent.data?.scheme
+        val openActiveExtra = intent.getBooleanExtra(EXTRA_OPEN_ACTIVE_WORKOUT, false)
+        if (scheme == "hearthfit" || openActiveExtra) {
+            openTodaySignal += 1
+        }
+
+        when (intent.action) {
+            ACTION_SHOW_PERMISSIONS_RATIONALE,
+            ACTION_VIEW_PERMISSION_USAGE -> {
+                openHealthSettingsSignal += 1
+            }
+        }
+    }
+
+    private fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit) {
+        if (!hearthApp.healthConnectAdapter.available) {
+            onResult(false)
+            return
+        }
+        val requested = HealthConnectAdapter.readPermissions(includeMetrics)
+        pendingHealthRequested = requested
+        pendingHealthCallback = onResult
+        healthPermissionLauncher.launch(requested)
+    }
+
+    private fun requestNotificationPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onResult(NotificationManagerCompat.from(this).areNotificationsEnabled())
+            return
+        }
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            onResult(NotificationManagerCompat.from(this).areNotificationsEnabled())
+            return
+        }
+        pendingNotificationCallback = onResult
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun exportJsonBackup() {
+        runCatching {
+            exportJsonLauncher.launch("hearth-fit-training-log.json")
+        }.onFailure {
+            hearthApp.store.message = "Couldn’t open the file saver on this device."
+        }
+    }
+
+    private fun exportCsvSets() {
+        runCatching {
+            exportCsvLauncher.launch("Hearth Fit Sets.csv")
+        }.onFailure {
+            hearthApp.store.message = "Couldn’t open the file saver on this device."
+        }
+    }
+
+    private fun pickImportJson(onBytes: (ByteArray) -> Unit) {
+        pendingImportCallback = onBytes
+        runCatching {
+            importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        }.onFailure {
+            pendingImportCallback = null
+            hearthApp.store.message = "Couldn’t open the file picker on this device."
+        }
+    }
+
+    private fun shareText(title: String, text: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        runCatching {
+            startActivity(Intent.createChooser(shareIntent, title))
+        }
+    }
+
+    private fun applySecureWindowFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_ACTIVE_WORKOUT = "extra_open_active_workout"
+        private const val ACTION_SHOW_PERMISSIONS_RATIONALE =
+            "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"
+        private const val ACTION_VIEW_PERMISSION_USAGE =
+            "android.intent.action.VIEW_PERMISSION_USAGE"
+
+        private fun readUpTo(input: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (total < maxBytes) {
+                val toRead = minOf(buffer.size, maxBytes - total)
+                val read = input.read(buffer, 0, toRead)
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                total += read
+            }
+            return out.toByteArray()
+        }
+    }
+}
