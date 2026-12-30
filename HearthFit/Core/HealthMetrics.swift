@@ -15,11 +15,35 @@ struct HRVKey: Hashable {
     let method: Method
 }
 
-/// The vault normalizes these components. Raw measurements only establish
-/// availability and provide context for the displayed values.
+/// The vault supplies all scores, including the final result. Missing inputs
+/// cannot be filled from raw readings or from a different HRV series.
 struct VaultReadinessComponents {
+    enum MissingReason: String {
+        case sleep = "sleep_missing"
+        case hrv = "hrv_missing"
+        case restingHeartRate = "rhr_missing"
+        case hrvBaseline = "hrv_baseline_insufficient"
+        case restingBaseline = "rhr_baseline_insufficient"
+        case unavailable
+
+        var message: String {
+            switch self {
+            case .sleep: "Missing sleep"
+            case .hrv: "Missing HRV"
+            case .restingHeartRate: "Missing resting heart rate"
+            case .hrvBaseline: "Not enough HRV baseline data"
+            case .restingBaseline: "Not enough resting heart rate baseline data"
+            case .unavailable: "Readiness unavailable"
+            }
+        }
+    }
+
     var hrvScores: [HRVKey: Int] = [:]
     var restingScore: Int?
+    var sleepScore: Int?
+    var finalScore: Int?
+    var sleepGoalMinutes: Int?
+    var missingReasons: [MissingReason] = []
 }
 
 /// One slot per calendar day, oldest first. A missing day is an empty slot,
@@ -66,16 +90,23 @@ struct HealthMeasurements {
     }
 
     func readiness(goal: SleepGoal) -> Readiness {
+        if !components.missingReasons.isEmpty {
+            return .unavailable(components.missingReasons.map(\.message).joined(separator: " · "))
+        }
         guard let sleep = today.sleepMinutes, sleep > 0 else { return .unavailable("Missing sleep") }
         guard let key = selectedHRV, let hrv = today.hrv[key], hrv > 0 else { return .unavailable("Missing HRV") }
         guard let bpm = today.restingBPM, bpm > 0 else { return .unavailable("Missing resting heart rate") }
         guard baselineDays >= 7 else { return .unavailable("Not enough data · \(baselineDays)/7 nights") }
         guard let h = components.hrvScores[key], (0...100).contains(h) else { return .unavailable("Missing HRV score") }
         guard let r = components.restingScore, (0...100).contains(r) else { return .unavailable("Missing resting heart rate score") }
-        // Integer tenths preserve exact half points at every quarter-hour goal.
-        let vitals = 4 * h + 3 * r
-        let numerator = vitals * goal.minutes + 300 * min(sleep, goal.minutes)
-        return .score((numerator + 5 * goal.minutes) / (10 * goal.minutes))
+        guard let s = components.sleepScore, (0...100).contains(s) else { return .unavailable("Missing sleep score") }
+        guard let score = components.finalScore, (0...100).contains(score) else {
+            return .unavailable("Missing readiness score")
+        }
+        guard components.sleepGoalMinutes == goal.minutes else {
+            return .unavailable("Waiting for the vault to refresh the sleep goal")
+        }
+        return .score(score)
     }
 }
 
@@ -104,6 +135,7 @@ struct SleepRecord {
     let minutes: Int
     let stageCount: Int
     let watch: Bool
+    var isActiveWatch = false
 }
 
 struct SleepEntry {
@@ -123,10 +155,11 @@ struct SleepEntry {
         }
         return groups.compactMap { group in
             guard let best = group.min(by: { a, b in
-                let first = a.endMinute - a.startMinute
-                let second = b.endMinute - b.startMinute
-                if first != second { return first > second }
+                if (a.stageCount > 0) != (b.stageCount > 0) { return a.stageCount > 0 }
+                if a.minutes != b.minutes { return a.minutes > b.minutes }
                 if a.watch != b.watch { return a.watch }
+                if a.watch && a.isActiveWatch != b.isActiveWatch { return a.isActiveWatch }
+                if a.startMinute != b.startMinute { return a.startMinute < b.startMinute }
                 return a.id < b.id
             }) else { return nil }
             return Self(primary: best, originals: group)
@@ -167,7 +200,9 @@ extension HealthDashboard {
         let today = HealthDay(hrv: [.watchSDNN: low ? 44 : 64, .trackerRMSSD: 71], restingBPM: low ? 59 : 51,
                               steps: low ? 5480 : 9420)
         let components = VaultReadinessComponents(hrvScores: [.watchSDNN: low ? 30 : 80],
-                                                  restingScore: low ? 30 : 70)
+                                                  restingScore: low ? 30 : 70,
+                                                  sleepScore: low ? 66 : 96,
+                                                  finalScore: low ? 41 : 82, sleepGoalMinutes: 480)
         let metrics = HealthMeasurements(today: today, history: history,
                                          selectedHRV: .watchSDNN, components: components)
         var push = UnifiedWorkout(id: "push", title: "Push A", recordings: [

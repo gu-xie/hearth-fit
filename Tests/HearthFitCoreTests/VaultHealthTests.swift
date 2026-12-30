@@ -3,15 +3,29 @@ import Testing
 @testable import HearthFitCore
 
 struct VaultHealthTests {
-    @Test func onlyVaultComponentsAffectVitalScores() throws {
+    @Test func vaultSuppliesFinalReadinessWithoutLocalRecalculation() throws {
         var metrics = try #require(HealthDashboard.sample().measurements)
         metrics.today.hrv[.watchSDNN] = 30
         metrics.today.restingBPM = 90
         #expect(metrics.readiness(goal: SleepGoal()) == .score(82))
-        metrics.components = VaultReadinessComponents(hrvScores: [.watchSDNN: 50], restingScore: 50)
-        #expect(metrics.readiness(goal: SleepGoal()) == .score(64))
+        metrics.components = VaultReadinessComponents(hrvScores: [.watchSDNN: 50], restingScore: 50,
+                                                      sleepScore: 50, finalScore: 73, sleepGoalMinutes: 480)
+        #expect(metrics.readiness(goal: SleepGoal()) == .score(73))
+        metrics.components.finalScore = nil
+        #expect(metrics.readiness(goal: SleepGoal()) == .unavailable("Missing readiness score"))
+        metrics.components.finalScore = 73
         metrics.components.hrvScores[.watchSDNN] = nil
         #expect(metrics.readiness(goal: SleepGoal()) == .unavailable("Missing HRV score"))
+    }
+
+    @Test func vaultReasonsOverrideOtherwiseCompleteReadings() throws {
+        var state = HealthDashboard.sample()
+        state.measurements?.components.missingReasons = [.sleep, .restingHeartRate]
+        #expect(state.readinessReason == "Missing sleep · Missing resting heart rate")
+        #expect(state.value(for: .readiness) == nil)
+        #expect(state.readinessText == "—")
+        #expect(state.value(for: .hrv) == "64 ms")
+        #expect(!state.suggestLightDay)
     }
 
     @Test func independentBaselineWindows() throws {
@@ -23,6 +37,7 @@ struct VaultHealthTests {
         #expect(metrics.readiness(goal: SleepGoal()) == .score(82))
         metrics.history += Array(repeating: HealthDay(), count: 8)
         #expect(metrics.baselineDays == 6)
+        #expect(metrics.readiness(goal: SleepGoal()) == .unavailable("Not enough data · 6/7 nights"))
         #expect(metrics.medianHRV(for: .watchSDNN) == nil)
     }
 
@@ -42,15 +57,36 @@ struct VaultHealthTests {
         #expect(metrics.readiness(goal: SleepGoal()) == .unavailable("Missing HRV score"))
     }
 
-    @Test func longerSessionWinsDespiteFewerStages() throws {
+    @Test func minutesAsleepOutrankElapsedInterval() {
         let long = SleepRecord(id: "long", source: "Tracker", startMinute: 0, endMinute: 500,
                                minutes: 435, stageCount: 1, watch: false)
         let short = SleepRecord(id: "short", source: "Watch", startMinute: 10, endMinute: 490,
                                 minutes: 450, stageCount: 4, watch: true)
         let entries = SleepEntry.grouped([short, long])
         #expect(entries.count == 1)
-        #expect(entries.first?.primary.id == "long")
+        #expect(entries.first?.primary.id == "short")
         #expect(entries.first?.originals.count == 2)
+    }
+
+    @Test func stagesThenMinutesAsleepThenDeviceBreakSleepTies() {
+        func record(_ id: String, _ minutes: Int, _ stages: Int, watch: Bool = false) -> SleepRecord {
+            SleepRecord(id: id, source: id, startMinute: 0, endMinute: 500,
+                        minutes: minutes, stageCount: stages, watch: watch)
+        }
+        let staged = record("a", 435, 1)
+        let unstaged = record("b", 480, 0, watch: true)
+        let moreStages = record("c", 420, 4, watch: true)
+        let tiedWatch = record("d", 435, 1, watch: true)
+        let lateWatch = SleepRecord(id: "a", source: "Watch", startMinute: 10, endMinute: 500,
+                                    minutes: 435, stageCount: 1, watch: true)
+        var active = lateWatch
+        active.isActiveWatch = true
+        let finalTie = record("z", 435, 1, watch: true)
+        for (winner, other) in [(staged, unstaged), (staged, moreStages), (tiedWatch, staged),
+                                (active, tiedWatch), (tiedWatch, lateWatch), (tiedWatch, finalTie)] {
+            #expect(SleepEntry.grouped([winner, other]).first?.primary.id == winner.id)
+            #expect(SleepEntry.grouped([other, winner]).first?.primary.id == winner.id)
+        }
     }
 
     @Test func vaultRichnessDeterminesPrimaryAcrossWorkoutTypes() {
@@ -82,5 +118,25 @@ struct VaultHealthTests {
         #expect(days.dropFirst().dropLast().allSatisfy { $0.readings == nil })
         #expect(days.last?.date == end)
         #expect(days.last?.readings?.steps == 900)
+    }
+}
+
+extension VaultHealthTests {
+    @Test func canonicalFeedDecodesScoresAndMissingReasons() throws {
+        let json = """
+        {"health_summary":{"date":"2028-01-10","readiness":{"status":"ready","score":86.5,
+        "components":{"hrv_score":85.0,"rhr_score":85.0,"sleep_score":90.0},
+        "inputs":{"hrv_device_id":"watch","hrv_method":"sdnn","sleep_goal_hours":8.0},
+        "missing_reasons":[]}}}
+        """
+        var state = HealthDashboard.sample()
+        try state.measurements?.applyCanonicalReadiness(Data(json.utf8), forDate: "2028-01-10")
+        #expect(state.readinessText == "87")
+        let missing = json.replacingOccurrences(of: "86.5", with: "null")
+            .replacingOccurrences(of: "ready", with: "not_enough_data")
+            .replacingOccurrences(of: "[]", with: #"["hrv_baseline_insufficient","rhr_missing"]"#)
+        try state.measurements?.applyCanonicalReadiness(Data(missing.utf8), forDate: "2028-01-10")
+        #expect(state.readinessText == "—")
+        #expect(state.readinessReason == "Not enough HRV baseline data · Missing resting heart rate")
     }
 }

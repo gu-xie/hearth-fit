@@ -38,6 +38,8 @@ struct HealthDashboard {
         return measurements?.readiness(goal: goal) ?? .unavailable("No health data yet")
     }
 
+    var readinessText: String { value(for: .readiness) ?? "—" }
+
     var readinessReason: String? {
         if case .unavailable(let reason) = readiness { return reason }
         return nil

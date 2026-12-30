@@ -23,14 +23,16 @@ struct HealthDashboardTests {
 
     @Test func missingInputsNeverProducePartialScores() {
         let sample = HealthDashboard.sample()
-        for missing in 0..<5 {
+        for missing in 0..<7 {
             var state = sample
             switch missing {
             case 0: state.measurements?.today.sleepMinutes = nil
             case 1: state.measurements?.today.hrv[.watchSDNN] = nil
             case 2: state.measurements?.today.restingBPM = nil
             case 3: state.measurements?.components.hrvScores[.watchSDNN] = nil
-            default: state.measurements?.components.restingScore = nil
+            case 4: state.measurements?.components.restingScore = nil
+            case 5: state.measurements?.components.sleepScore = nil
+            default: state.measurements?.components.finalScore = nil
             }
             state.goal = SleepGoal(minutes: 390)
             #expect(state.value(for: .readiness) == nil)
@@ -50,6 +52,10 @@ struct HealthDashboardTests {
         #expect(state.sleepEntries.last?.primary.minutes == 28)
         #expect(state.value(for: .sleep) == "7h 42m")
         state.goal = SleepGoal(minutes: 600)
+        #expect(state.value(for: .readiness) == nil)
+        #expect(state.readinessReason?.contains("sleep goal") == true)
+        state.measurements?.components.sleepGoalMinutes = 600
+        state.measurements?.components.finalScore = 76
         #expect(state.readiness == .score(76))
         state.measurements?.selectedHRV = .trackerRMSSD
         #expect(state.value(for: .hrv) == "71 ms")
