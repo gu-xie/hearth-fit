@@ -1,0 +1,285 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  --blue: #69ceff;
+  --green: #72ddb6;
+  --purple: #bca6ff;
+  --orange: #ffb47e;
+  --warn: #f6c567;
+  --muted: #aab9cd;
+  --edge: #304055;
+  --panel: #151e2c;
+  --raised: #202d40;
+}
+body {
+  margin: 0;
+  background: #060910;
+  color: #f4f8ff;
+  font:
+    15px/1.36 Roboto,
+    Arial,
+    sans-serif;
+}
+main {
+  background: #0b111b;
+  width: min(100%, 412px);
+  min-height: 915px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+}
+header,
+nav,
+.row,
+.line,
+.spread,
+.pair,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+header {
+  justify-content: space-between;
+  padding: 10px 23px;
+  font-weight: 600;
+  font-size: 14px;
+}
+article {
+  padding: 8px 18px 16px;
+  display: grid;
+  gap: 12px;
+}
+nav {
+  background: var(--panel);
+  margin-top: auto;
+  padding: 10px 6px 28px;
+  gap: 0;
+  position: relative;
+}
+nav:after {
+  content: "";
+  position: absolute;
+  background: #f4f8ff;
+  height: 4px;
+  width: 118px;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 4px;
+}
+nav a {
+  flex: 1;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+nav svg {
+  display: block;
+  margin: 0 auto 4px;
+  padding: 4px;
+  width: 58px;
+  height: 32px;
+}
+nav .active {
+  color: var(--blue);
+}
+.active svg {
+  background: var(--raised);
+  border-radius: 30px;
+}
+a {
+  color: var(--blue);
+  text-decoration: none;
+  font-weight: 600;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 32px;
+  letter-spacing: -1px;
+}
+h2 {
+  font-size: 18px;
+  letter-spacing: -0.4px;
+}
+p,
+small {
+  font-size: 14px;
+  color: var(--muted);
+  display: block;
+  font-weight: 400;
+}
+small {
+  margin-top: 3px;
+  font-size: 13px;
+}
+em {
+  font:
+    700 12px/1.5 Roboto,
+    Arial,
+    sans-serif;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: var(--tone, var(--blue));
+}
+strong {
+  font-size: 38px;
+  letter-spacing: -1.4px;
+  line-height: 1.2;
+}
+b {
+  font-size: 16px;
+}
+section,
+.button,
+.chip {
+  clip-path: polygon(
+    9px 0,
+    100% 0,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    0 100%,
+    0 9px
+  );
+}
+section {
+  background: var(--panel);
+  padding: 15px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.spread {
+  justify-content: space-between;
+}
+.line {
+  padding: 10px 0;
+  min-height: 52px;
+}
+.line + .line {
+  border-top: 1px solid var(--edge);
+}
+.line:first-child {
+  padding-top: 0;
+}
+.line:last-child {
+  padding-bottom: 0;
+}
+.grow {
+  flex: 1;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+}
+.pair section {
+  gap: 6px;
+}
+.pair strong {
+  font-size: 29px;
+}
+.chip,
+.button {
+  background: var(--raised);
+  color: var(--blue);
+  padding: 7px 12px;
+  font-size: 14px;
+  text-align: center;
+  font-weight: 600;
+}
+.button {
+  padding: 14px;
+  flex: 1;
+  font-size: 15px;
+  display: block;
+}
+.primary {
+  background: var(--blue);
+  color: #071828;
+}
+.warn {
+  background: #30271d;
+  --tone: var(--warn);
+}
+.warn p,
+.amber {
+  color: var(--warn);
+}
+.track {
+  background: var(--edge);
+  height: 8px;
+  display: flex;
+  gap: 2px;
+}
+.track i {
+  background: var(--tone, var(--blue));
+}
+.hero {
+  background: linear-gradient(110deg, #162d40, #151e2c);
+}
+.ring {
+  position: relative;
+  width: 116px;
+  height: 116px;
+  display: grid;
+  place-items: center;
+}
+.ring svg {
+  position: absolute;
+  inset: 0;
+}
+.chart {
+  width: 100%;
+  display: block;
+  color: var(--tone, var(--blue));
+}
+.axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.value {
+  font-size: 22px;
+  font-weight: bold;
+}
+.icon {
+  color: var(--tone, var(--blue));
+  display: flex;
+}
+.arrow {
+  color: var(--blue);
+  font-size: 24px;
+  line-height: 1;
+}
+.toggle {
+  width: 46px;
+  border-radius: 20px;
+  padding: 4px;
+  background: var(--edge);
+}
+.toggle:before {
+  content: "";
+  display: block;
+  background: var(--muted);
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+}
+.on {
+  background: var(--blue);
+}
+.on:before {
+  margin-left: auto;
+  background: #071828;
+}
+:is(#readiness, #sleep, #workout) section {
+  gap: 9px;
+  padding: 13px 15px;
+}
