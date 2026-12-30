@@ -93,6 +93,7 @@ These principles guide the family as the apps develop.
 | --- | --- |
 | [Blue Steel identity](design/brand/README.md) | Logo sources, palette, typography, copy, campaign still and iOS asset workflow |
 | [Exercise animations](design/motion/README.md) | How to preview a lift, check the bundled clips, and rebuild the Blue Steel figures and paths |
+| [Workout walkthrough](design/hearth-fit-workout-ux.html) | Open locally to compare first workouts, reorder lifts, correct sets and adjust targets during rest. Includes iPhone Duo and large-text examples. |
 | [Live Coach](docs/LIVE_COACH.md) | Personal key setup, voice requests, data handling and pilot checks |
 | [Training guide](docs/TRAINING.md) | Setup, routines, weight estimates, progression and controls |
 | [Apple Health](docs/APPLE_HEALTH.md) | Read permissions, linked workouts, reviews, soreness and privacy |
