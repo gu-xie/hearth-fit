@@ -1,0 +1,165 @@
+use anyhow::Result;
+use pulsebridge_core::db::{Database, MasterKey};
+use pulsebridge_core::e2ee::{generate_token_hex, sha256_hex, E2eeKeypair};
+use pulsebridge_core::vault::EncryptedSqlVault;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SseEvent {
+    pub event: String,
+    pub data: serde_json::Value,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayRuntimeStatus {
+    pub mode: String, // "local" | "connected" | "connecting" | "reconnecting" | "paused"
+    pub relay_url: Option<String>,
+    pub latency_ms: Option<u64>,
+}
+
+impl Default for RelayRuntimeStatus {
+    fn default() -> Self {
+        Self {
+            mode: "local".to_string(),
+            relay_url: None,
+            latency_ms: Some(18),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Arc<Mutex<Database>>,
+    pub vault: Arc<EncryptedSqlVault>,
+    pub e2ee: E2eeKeypair,
+    pub owner_token: String,
+    owner_token_hash: String,
+    pub db_path: Option<PathBuf>,
+    pub static_dir: Option<PathBuf>,
+    pub events_tx: broadcast::Sender<SseEvent>,
+    pub sync_paused: Arc<AtomicBool>,
+    pub relay_status: Arc<RwLock<RelayRuntimeStatus>>,
+    pub keychain_active: bool,
+    pub version: String,
+}
+
+impl AppState {
+    pub fn new(
+        db: Database,
+        master_key: &MasterKey,
+        db_path: Option<PathBuf>,
+        static_dir: Option<PathBuf>,
+        keychain_active: bool,
+    ) -> Result<Self> {
+        let db_arc = Arc::new(Mutex::new(db));
+        let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);
+
+        // Load or create persistent X25519 identity keypair in SQLCipher secret vault.
+        let e2ee = if let Some(hex_priv) = vault.get("vault.x25519_priv")? {
+            E2eeKeypair::from_secret_hex(hex_priv.as_str())?
+        } else {
+            let kp = E2eeKeypair::generate();
+            vault.set("vault.x25519_priv", &kp.secret_hex())?;
+            kp
+        };
+
+        // Load or create persistent 256-bit owner admin token (or honor PULSEBRIDGE_OWNER_TOKEN override).
+        let owner_token = if let Ok(env_tok) = std::env::var("PULSEBRIDGE_OWNER_TOKEN") {
+            let trimmed = env_tok.trim().to_string();
+            if !trimmed.is_empty() {
+                trimmed
+            } else {
+                Self::load_or_create_owner_token(&vault)?
+            }
+        } else {
+            Self::load_or_create_owner_token(&vault)?
+        };
+        let owner_token_hash = sha256_hex(owner_token.as_bytes());
+
+        let (events_tx, _) = broadcast::channel(128);
+        Ok(Self {
+            db: db_arc,
+            vault,
+            e2ee,
+            owner_token,
+            owner_token_hash,
+            db_path,
+            static_dir,
+            events_tx,
+            sync_paused: Arc::new(AtomicBool::new(false)),
+            relay_status: Arc::new(RwLock::new(RelayRuntimeStatus::default())),
+            keychain_active,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        })
+    }
+
+    fn load_or_create_owner_token(vault: &EncryptedSqlVault) -> Result<String> {
+        if let Some(existing) = vault.get("vault.owner_token")? {
+            let s = existing.as_str().trim().to_string();
+            if !s.is_empty() {
+                return Ok(s);
+            }
+        }
+        let fresh = generate_token_hex();
+        vault.set("vault.owner_token", &fresh)?;
+        Ok(fresh)
+    }
+
+    /// Constant-time comparison against the owner token hash.
+    pub fn verify_owner_token(&self, candidate: &str) -> bool {
+        let cand_hash = sha256_hex(candidate.trim().as_bytes());
+        let a = cand_hash.as_bytes();
+        let b = self.owner_token_hash.as_bytes();
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.sync_paused.load(Ordering::SeqCst)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.sync_paused.store(paused, Ordering::SeqCst);
+        self.emit_event(
+            "vault_pause_changed",
+            serde_json::json!({ "paused": paused }),
+        );
+    }
+
+    pub fn emit_event(&self, event: &str, data: serde_json::Value) {
+        let _ = self.events_tx.send(SseEvent {
+            event: event.to_string(),
+            data,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+        });
+    }
+
+    pub fn db_size_bytes(&self) -> u64 {
+        let Some(ref p) = self.db_path else {
+            return 0;
+        };
+        let base = p.to_string_lossy();
+        let mut total = 0u64;
+        for candidate in [
+            p.clone(),
+            PathBuf::from(format!("{base}-wal")),
+            PathBuf::from(format!("{base}-shm")),
+        ] {
+            if let Ok(meta) = std::fs::metadata(candidate) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+        total
+    }
+}

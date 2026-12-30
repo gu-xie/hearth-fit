@@ -1,0 +1,11 @@
+[package]
+name = "pulsebridge-compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PulseBridge deterministic 1 Hz HR agreement, normalized cross-correlation lag, symmetric GPS divergence, and per-km split comparison engine"
+
+[dependencies]
+pulsebridge-core.workspace = true
+serde.workspace = true

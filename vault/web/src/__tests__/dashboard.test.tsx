@@ -1,0 +1,256 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+
+function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean }) {
+  let unpaired = overrides?.unpaired ?? false;
+  let triageResolved = overrides?.triageResolved ?? false;
+  let policyVersion = 2;
+  let primaryWatch = "apple_watch_ultra_3";
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      const json = (data: unknown) =>
+        new Response(JSON.stringify(data), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+
+      if (url.includes("/api/v1/healthz")) {
+        return json({
+          ok: true,
+          service: "pulsebridge-vault",
+          version: "0.2.0",
+          paused: false,
+          keychain_active: true,
+          db_size_bytes: 102400,
+          vault_pubkey_x25519: "abcd".repeat(16),
+          relay: { mode: "local", relay_url: null, latency_ms: 12 },
+        });
+      }
+      if (url.includes("/api/v1/overview")) {
+        return json({
+          date: "2026-12-30",
+          unified: {
+            steps: 11420,
+            apple_steps: 7960,
+            fitbit_steps: 3460,
+            distance_km: 11.84,
+            active_kcal: 702,
+            active_kcal_partial_coverage: true,
+            active_kcal_note: "Apple Watch 07:00–12:00 · Fitbit active energy unavailable",
+          },
+          policy: { version: policyVersion, primary_watch_id: primaryWatch },
+          counts: { pending_gps: 1, needs_review: triageResolved ? 0 : 1, active_pairs: unpaired ? 0 : 1 },
+          workouts: [],
+        });
+      }
+      if (url.includes("/api/v1/triage/decision") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        triageResolved = body.decision !== "undo";
+        return json({ ok: true, decision: body.decision });
+      }
+      if (url.includes("/api/v1/triage")) {
+        return json({
+          needs_review_count: triageResolved ? 0 : 1,
+          pairs: [
+            {
+              pair_id: "p_cool",
+              ios_workout_id: "w_run",
+              android_workout_id: "w_walk",
+              match_status: triageResolved ? "rejected_separate" : "needs_review",
+              overlap_ios_ratio: 0.27,
+              overlap_android_ratio: 1.0,
+              reason: "Containment overlap held for review",
+              ios_title: "Evening Endurance Run",
+              ios_start_time: "2026-12-30T00:24:00Z",
+              ios_duration_sec: 3120,
+              android_title: "Evening Cooldown Walk",
+              android_start_time: "2026-12-30T01:02:00Z",
+              android_duration_sec: 840,
+            },
+          ],
+        });
+      }
+      if (url.includes("/unpair") && method === "POST") {
+        unpaired = true;
+        return json({ ok: true, unpaired: true });
+      }
+      if (url.includes("/api/v1/comparisons/restore") && method === "POST") {
+        unpaired = false;
+        return json({ ok: true, pair_id: "pair_sprint" });
+      }
+      if (url.includes("/api/v1/comparisons/pair_sprint")) {
+        return json({
+          pair_id: "pair_sprint",
+          ios_workout_id: "w_ios_sprint",
+          android_workout_id: "w_and_sprint",
+          title: "Morning Sprint Intervals",
+          start_time: "2026-12-30T13:12:00Z",
+          duration_sec: 2535,
+          hr_stats: {
+            algo_version: "compare-v2.0",
+            duration_sec: 2535,
+            valid_seconds: 2469,
+            excluded_seconds: 66,
+            mutual_coverage_pct: 97.4,
+            apple_avg_bpm: 152.2,
+            fitbit_avg_bpm: 149.8,
+            apple_peak_bpm: 186,
+            fitbit_peak_bpm: 181,
+            mean_bias_bpm: -2.4,
+            mae_bpm: 3.0,
+            rmse_bpm: 3.7,
+            estimated_lag_sec: 2,
+          },
+          gps_stats: {
+            matched_points: 80,
+            median_offset_m: 3.3,
+            p95_offset_m: 4.5,
+            max_drift_m: 4.6,
+            max_drift_offset_sec: 821,
+            apple_gps_distance_m: 8010,
+            fitbit_gps_distance_m: 8120,
+          },
+          exclusions: [],
+          hr_trace: [
+            { t: 0, apple_bpm: 120, fitbit_bpm: 118 },
+            { t: 1200, apple_bpm: 175, fitbit_bpm: 171 },
+          ],
+          ramp_1hz: [
+            { t: 1265, apple_bpm: 142, fitbit_bpm: 140 },
+            { t: 1285, apple_bpm: 184, fitbit_bpm: 178 },
+          ],
+          splits: [
+            { segment: 1, start_sec: 0, end_sec: 316, apple_hr_bpm: 145, fitbit_hr_bpm: 143, drift_m: 2.1, lat: 41.88, lon: -87.63 },
+            { segment: 2, start_sec: 316, end_sec: 632, apple_hr_bpm: 155, fitbit_hr_bpm: 152, drift_m: 3.4, lat: 41.882, lon: -87.628 },
+          ],
+          apple_gps: [
+            { offset_sec: 0, lat: 41.88, lon: -87.63 },
+            { offset_sec: 316, lat: 41.882, lon: -87.628 },
+          ],
+          fitbit_gps: [
+            { offset_sec: 0, lat: 41.88002, lon: -87.63002 },
+            { offset_sec: 316, lat: 41.88203, lon: -87.62802 },
+          ],
+        });
+      }
+      if (url.includes("/api/v1/comparisons")) {
+        return json({
+          comparisons: unpaired
+            ? []
+            : [
+                {
+                  pair_id: "pair_sprint",
+                  ios_workout_id: "w_ios_sprint",
+                  android_workout_id: "w_and_sprint",
+                  match_status: "auto_matched",
+                  title: "Morning Sprint Intervals",
+                  start_time: "2026-12-30T13:12:00Z",
+                  duration_sec: 2535,
+                  apple: {
+                    reported_distance_m: 8050,
+                    gps_distance_m: 8010,
+                    avg_hr_bpm: 152,
+                    max_hr_bpm: 186,
+                    active_calories_kcal: 584,
+                    total_calories_kcal: null,
+                  },
+                  fitbit: {
+                    reported_distance_m: 8190,
+                    gps_distance_m: 8120,
+                    avg_hr_bpm: 150,
+                    max_hr_bpm: 181,
+                    active_calories_kcal: null,
+                    total_calories_kcal: 642,
+                  },
+                },
+              ],
+        });
+      }
+      if (url.includes("/api/v1/audit")) {
+        return json({
+          intervals: [],
+          raw_dual_minutes: [
+            { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
+            { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
+          ],
+        });
+      }
+      if (url.includes("/api/v1/policy") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        policyVersion += 1;
+        primaryWatch = body.primary_watch_id;
+        return json({ version: policyVersion, primary_watch_id: primaryWatch, effective_from: "2026-12-30T21:00:00Z" });
+      }
+      if (url.includes("/api/v1/policy")) {
+        return json({
+          current: { version: policyVersion, primary_watch_id: primaryWatch, effective_from: "2026-12-28T06:00:00Z", created_at: "2026-12-28T06:00:00Z", note: "" },
+          history: [],
+        });
+      }
+      if (url.includes("/api/v1/devices")) {
+        return json({ devices: [], verified_keys_count: 2, vault_pubkey_x25519: "abcd".repeat(16) });
+      }
+      if (url.includes("/api/v1/diagnostics")) {
+        return json({ sensitive_values_hidden: true, outbox_pending: 0, logs: [] });
+      }
+      return json({});
+    }),
+  );
+}
+
+describe("PulseBridge Web Dashboard", () => {
+  it("renders unified totals, comparison studio unpair/undo consistency, and triage resolution", async () => {
+    mockFetch();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("unified-steps")).toHaveTextContent("11,420");
+    });
+
+    // Navigate to Comparison Studio, verify HR stats, then Unpair and verify Overview & Audit stay consistent
+    fireEvent.click(screen.getByTestId("nav-compare"));
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-hr-avg")).toHaveTextContent("152 / 150 bpm");
+      expect(screen.getByTestId("studio-hr-lag")).toHaveTextContent("+2s lag");
+    });
+
+    fireEvent.click(screen.getByTestId("unpair-open-btn"));
+    fireEvent.click(screen.getByTestId("unpair-confirm-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("unpaired-studio-banner")).toBeInTheDocument();
+    });
+
+    // Overview & Interval Audit must both reflect queued cross-sync!
+    fireEvent.click(screen.getByTestId("nav-overview"));
+    expect(screen.getByTestId("overview-sprint-status")).toHaveTextContent("Unpaired");
+
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByTestId("audit-apple-lane-status")).toHaveTextContent("Queued");
+    expect(screen.getByTestId("audit-hc-lane-status")).toHaveTextContent("Queued");
+
+    // Restore pair via Undo
+    fireEvent.click(screen.getByTestId("nav-compare"));
+    fireEvent.click(screen.getByTestId("restore-pair-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("studio-hr-avg")).toHaveTextContent("152 / 150 bpm");
+    });
+
+    // Triage resolve & undo
+    fireEvent.click(screen.getByTestId("nav-triage"));
+    fireEvent.click(screen.getByTestId("triage-confirm-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("triage-resolved-banner")).toBeInTheDocument();
+      expect(screen.getByTestId("triage-needs-review-count")).toHaveTextContent("0 needs review");
+    });
+    fireEvent.click(screen.getByTestId("triage-undo-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("triage-needs-review-count")).toHaveTextContent("1 needs review");
+    });
+  });
+});

@@ -1,0 +1,206 @@
+use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use rusqlite::{Connection, OptionalExtension};
+use std::path::Path;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
+
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct MasterKey([u8; 32]);
+
+impl MasterKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn from_hex(hex_str: &str) -> Result<Self> {
+        let trimmed = hex_str.trim();
+        let bytes = hex::decode(trimmed).context("decoding 64-character hex master key")?;
+        if bytes.len() != 32 {
+            bail!(
+                "master key must be exactly 32 bytes (64 hex chars), got {} bytes",
+                bytes.len()
+            );
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&bytes);
+        Ok(Self(arr))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+}
+
+pub struct Database {
+    conn: Connection,
+}
+
+impl Database {
+    pub fn open_file(path: &Path, master_key: &MasterKey) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating db directory {}", parent.display()))?;
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("opening SQLCipher database {}", path.display()))?;
+        Self::configure_and_migrate(conn, master_key, true)
+    }
+
+    pub fn open_in_memory(master_key: &MasterKey) -> Result<Self> {
+        let conn = Connection::open_in_memory().context("opening in-memory SQLCipher database")?;
+        Self::configure_and_migrate(conn, master_key, false)
+    }
+
+    fn configure_and_migrate(
+        conn: Connection,
+        master_key: &MasterKey,
+        file_backed: bool,
+    ) -> Result<Self> {
+        let hex_key = master_key.to_hex();
+        conn.pragma_update(None, "key", format!("x'{hex_key}'"))
+            .context("setting SQLCipher PRAGMA key")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        if file_backed {
+            let _: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| {
+                row.get(0)
+            })?;
+        }
+        // Verify key validity on existing database by reading sqlite_master.
+        let _: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .context("verifying SQLCipher database key")?;
+
+        let db = Self { conn };
+        db.apply_migrations()?;
+        Ok(db)
+    }
+
+    fn apply_migrations(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
+        )?;
+        let applied: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if applied.is_none() {
+            self.conn
+                .execute_batch(MIGRATION_0001)
+                .context("applying 0001_initial.sql")?;
+            self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                [Utc::now().to_rfc3339()],
+            )?;
+        }
+        let applied_v2: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 2",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if applied_v2.is_none() {
+            // Track external source_route_revision separately from internal monotonic route_revision.
+            self.conn.execute_batch(
+                "ALTER TABLE raw_workouts ADD COLUMN source_route_revision INTEGER NOT NULL DEFAULT 0;
+                 UPDATE raw_workouts SET source_route_revision = route_revision;",
+            )?;
+            self.conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+                [Utc::now().to_rfc3339()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub fn append_audit(&self, level: &str, category: &str, message: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO audit_log (level, category, message, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![level, category, message, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlcipher_file_rejects_wrong_key_and_enforces_partial_pair_uniqueness() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vault.db");
+        let key1 = MasterKey::from_bytes([7u8; 32]);
+        let key2 = MasterKey::from_bytes([9u8; 32]);
+
+        {
+            let db = Database::open_file(&db_path, &key1).unwrap();
+            let now = Utc::now().to_rfc3339();
+            db.conn()
+                .execute(
+                    "INSERT INTO raw_workouts (id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype, title, start_time, end_time, elapsed_duration_sec, active_duration_sec, route_status, ingested_at)
+                     VALUES ('w_ios_1','ios','hk-1','apple_watch_ultra_3','running','running','Run','2026-12-30T07:12:00Z','2026-12-30T07:54:15Z',2535,2535,'complete',?1),
+                            ('w_and_1','android','hc-1','fitbit_air','running','running','Run','2026-12-30T07:12:00Z','2026-12-30T07:54:15Z',2535,2535,'complete',?1),
+                            ('w_and_2','android','hc-2','fitbit_air','walking','walking','Walk','2026-12-30T07:40:00Z','2026-12-30T07:54:00Z',840,840,'none',?1)",
+                    [&now],
+                )
+                .unwrap();
+
+            // Active pair succeeds
+            db.conn()
+                .execute(
+                    "INSERT INTO workout_pairs (id, ios_workout_id, android_workout_id, match_status, overlap_a_ratio, overlap_b_ratio, created_at, updated_at)
+                     VALUES ('p1','w_ios_1','w_and_1','auto_matched',0.98,0.98,?1,?1)",
+                    [&now],
+                )
+                .unwrap();
+
+            // Second active pair for same iOS workout must fail partial unique index
+            let dup = db.conn().execute(
+                "INSERT INTO workout_pairs (id, ios_workout_id, android_workout_id, match_status, overlap_a_ratio, overlap_b_ratio, created_at, updated_at)
+                 VALUES ('p2','w_ios_1','w_and_2','manual_paired',0.3,0.9,?1,?1)",
+                [&now],
+            );
+            assert!(dup.is_err());
+
+            // Non-active 'needs_review' candidate can coexist without violating active uniqueness
+            db.conn()
+                .execute(
+                    "INSERT INTO workout_pairs (id, ios_workout_id, android_workout_id, match_status, overlap_a_ratio, overlap_b_ratio, created_at, updated_at)
+                     VALUES ('p3','w_ios_1','w_and_2','needs_review',0.3,0.9,?1,?1)",
+                    [&now],
+                )
+                .unwrap();
+        }
+
+        // Opening with wrong key must fail
+        assert!(Database::open_file(&db_path, &key2).is_err());
+        // Opening with original key succeeds
+        let db = Database::open_file(&db_path, &key1).unwrap();
+        let cnt: i64 = db
+            .conn()
+            .query_row("SELECT count(*) FROM workout_pairs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt, 2);
+    }
+}
