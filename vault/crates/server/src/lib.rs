@@ -1,3 +1,4 @@
+pub mod canonical_feed_routes;
 pub mod routes;
 pub mod seed;
 pub mod state;

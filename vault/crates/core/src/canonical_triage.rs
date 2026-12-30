@@ -1,0 +1,1776 @@
+//! Serialized canonical triage decision sync, offline conflict handling (where neither
+//! offline decision wins automatically), read-only sleep/HRV/RHR health ingest, and
+//! canonical feed assembly for the Vault SQLCipher database.
+
+use crate::db::Database;
+use crate::dedupe_bridge::{
+    deserialize_engine_snapshot, get_canonical_revision, load_dedupe_engine,
+    serialize_engine_snapshot, sync_vault_to_dedupe_engine,
+};
+use crate::health_summary::{
+    compute_health_summary, date_from_timestamp_ms, normalize_hrv_method,
+    CanonicalWorkoutSummaryInput, DailyActivityInput, HealthDeviceKind, HealthSummary,
+    HealthSummaryConfig, HealthSummaryInput, HrvSampleInput, RestingHrSampleInput, SleepEntryInput,
+    SleepStageKind as SummarySleepStageKind, SleepStageSegmentInput, WatchPriorityPolicy,
+    WatchPriorityPolicyVersion,
+};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{Duration, NaiveDate, Utc};
+use hearth_dedupe::{
+    CanonicalWorkout, CanonicalWorkoutId, DecisionId, DedupeEngine, Ecosystem as DedupeEcosystem,
+    EngineStateSnapshot, MemoryStore, OrphanedReview, PassiveMetricKind, RecordKey,
+    SleepStageKind as DedupeSleepStageKind, SleepStageSegment, TriageAction, TriageItem,
+    TriageStatus,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalTriageSubmitRequest {
+    pub mutation_id: String,
+    pub base_revision: i64,
+    pub action: TriageAction,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanonicalTriageSubmitOutcome {
+    Applied,
+    Convergent,
+    ConflictDetected,
+    AlreadyConflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriageConflictProposal {
+    pub device_id: String,
+    pub mutation_id: String,
+    pub action: TriageAction,
+    pub decided_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanonicalTriageConflictStatus {
+    Open,
+    ResolvedFirst,
+    ResolvedSecond,
+    ResolvedKeepUnresolved,
+    ResolvedCustom,
+}
+
+impl CanonicalTriageConflictStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::ResolvedFirst => "resolved_first",
+            Self::ResolvedSecond => "resolved_second",
+            Self::ResolvedKeepUnresolved => "resolved_keep_unresolved",
+            Self::ResolvedCustom => "resolved_custom",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "open" => Ok(Self::Open),
+            "resolved_first" => Ok(Self::ResolvedFirst),
+            "resolved_second" => Ok(Self::ResolvedSecond),
+            "resolved_keep_unresolved" => Ok(Self::ResolvedKeepUnresolved),
+            "resolved_custom" => Ok(Self::ResolvedCustom),
+            other => bail!("unknown canonical triage conflict status: {other}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalTriageConflict {
+    pub conflict_id: String,
+    pub target_key: String,
+    pub base_revision: i64,
+    pub proposal_a: TriageConflictProposal,
+    pub proposal_b: TriageConflictProposal,
+    pub status: CanonicalTriageConflictStatus,
+    pub resolved_action: Option<TriageAction>,
+    pub resolved_by_device_id: Option<String>,
+    pub created_revision: i64,
+    pub resolved_revision: Option<i64>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalTriageSubmitResponse {
+    pub mutation_id: String,
+    pub outcome: CanonicalTriageSubmitOutcome,
+    pub vault_revision: i64,
+    pub decision_id: Option<String>,
+    pub conflict: Option<CanonicalTriageConflict>,
+    pub idempotent_replay: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "resolution", rename_all = "snake_case")]
+pub enum CanonicalTriageResolutionChoice {
+    ApplyFirst,
+    ApplySecond,
+    KeepUnresolved,
+    Custom { action: TriageAction },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveCanonicalTriageConflictRequest {
+    #[serde(default)]
+    pub mutation_id: Option<String>,
+    #[serde(flatten)]
+    pub choice: CanonicalTriageResolutionChoice,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveCanonicalTriageConflictResponse {
+    pub vault_revision: i64,
+    pub conflict: CanonicalTriageConflict,
+    pub applied_decision_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalSleepIngestItem {
+    pub origin_record_id: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub asleep_duration_ms: i64,
+    #[serde(default)]
+    pub in_bed_duration_ms: Option<i64>,
+    #[serde(default)]
+    pub stages: Vec<SleepStageSegment>,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
+    #[serde(default)]
+    pub is_deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalHrvIngestItem {
+    pub origin_record_id: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    pub method: String,
+    pub recorded_date: String,
+    pub recorded_at_ms: i64,
+    pub value_ms: f64,
+    #[serde(default)]
+    pub is_deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalRhrIngestItem {
+    pub origin_record_id: String,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    pub recorded_date: String,
+    pub recorded_at_ms: i64,
+    pub bpm: f64,
+    #[serde(default)]
+    pub is_deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CanonicalHealthIngestRequest {
+    #[serde(default)]
+    pub batch_id: Option<String>,
+    #[serde(default)]
+    pub sleep_sessions: Vec<CanonicalSleepIngestItem>,
+    #[serde(default)]
+    pub hrv_samples: Vec<CanonicalHrvIngestItem>,
+    #[serde(default)]
+    pub rhr_samples: Vec<CanonicalRhrIngestItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalHealthIngestResponse {
+    pub vault_revision: i64,
+    pub read_only_health: bool,
+    pub accepted_sleep: usize,
+    pub accepted_hrv: usize,
+    pub accepted_rhr: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonicalFeedResponse {
+    pub vault_revision: i64,
+    pub read_only_health: bool,
+    pub canonical_workouts: Vec<CanonicalWorkout>,
+    pub health_summary: HealthSummary,
+    pub triage_items: Vec<TriageItem>,
+    pub orphaned_reviews: Vec<OrphanedReview>,
+    pub triage_conflicts: Vec<CanonicalTriageConflict>,
+}
+
+struct StoredTriageDecision {
+    target_key: String,
+    decision_id: String,
+    action_json: String,
+    decided_by_device_id: String,
+    base_revision: i64,
+    applied_revision: i64,
+    decided_at: String,
+}
+
+fn normalize_action(action: &TriageAction) -> TriageAction {
+    match action {
+        TriageAction::Merge {
+            keys,
+            manual_primary,
+        } => {
+            let unique: BTreeSet<RecordKey> = keys.iter().cloned().collect();
+            TriageAction::Merge {
+                keys: unique.into_iter().collect(),
+                manual_primary: manual_primary.clone(),
+            }
+        }
+        TriageAction::KeepSeparate { keys } => {
+            let unique: BTreeSet<RecordKey> = keys.iter().cloned().collect();
+            TriageAction::KeepSeparate {
+                keys: unique.into_iter().collect(),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn parse_record_keys_from_target_key(target_key: &str) -> BTreeSet<RecordKey> {
+    let mut keys = BTreeSet::new();
+    let Some(rest) = target_key.strip_prefix("records:") else {
+        return keys;
+    };
+    for part in rest.split(',') {
+        let Some((eco_s, origin)) = part.split_once(':') else {
+            continue;
+        };
+        let eco = match eco_s {
+            "apple_health" => Some(DedupeEcosystem::AppleHealth),
+            "health_connect" => Some(DedupeEcosystem::HealthConnect),
+            "hearth_fit" => Some(DedupeEcosystem::HearthFit),
+            _ => None,
+        };
+        if let Some(eco) = eco {
+            if !origin.is_empty() {
+                keys.insert(RecordKey::new(eco, origin));
+            }
+        }
+    }
+    keys
+}
+
+fn format_record_target_key(keys: &BTreeSet<RecordKey>) -> String {
+    let parts: Vec<String> = keys.iter().map(RecordKey::stable_key).collect();
+    format!("records:{}", parts.join(","))
+}
+
+fn keys_for_canonical_id(
+    engine: &DedupeEngine<MemoryStore>,
+    canonical_id: &CanonicalWorkoutId,
+) -> BTreeSet<RecordKey> {
+    if let Some(cw) = engine
+        .canonical_workouts()
+        .iter()
+        .find(|w| &w.id == canonical_id)
+    {
+        return cw.source_keys.iter().cloned().collect();
+    }
+    let mut from_hints = BTreeSet::new();
+    for (rk, cid) in &engine.state_snapshot().canonical_id_hints {
+        if cid == canonical_id {
+            from_hints.insert(rk.clone());
+        }
+    }
+    from_hints
+}
+
+fn action_target_and_keys(
+    engine: &DedupeEngine<MemoryStore>,
+    action: &TriageAction,
+) -> (String, BTreeSet<RecordKey>, Option<CanonicalWorkoutId>) {
+    match action {
+        TriageAction::Merge { keys, .. } | TriageAction::KeepSeparate { keys } => {
+            let set: BTreeSet<RecordKey> = keys.iter().cloned().collect();
+            (format_record_target_key(&set), set, None)
+        }
+        TriageAction::Split { canonical_id } => {
+            let set = keys_for_canonical_id(engine, canonical_id);
+            let target = if set.is_empty() {
+                format!("canonical:{}", canonical_id.0)
+            } else {
+                format_record_target_key(&set)
+            };
+            (target, set, Some(canonical_id.clone()))
+        }
+        TriageAction::SetManualPrimary {
+            canonical_id,
+            primary_key,
+        } => {
+            let mut set = keys_for_canonical_id(engine, canonical_id);
+            set.insert(primary_key.clone());
+            let target = format_record_target_key(&set);
+            (target, set, Some(canonical_id.clone()))
+        }
+        TriageAction::Undo { decision_id } => {
+            (format!("undo:{}", decision_id.0), BTreeSet::new(), None)
+        }
+    }
+}
+
+fn action_canonical_id(action: &TriageAction) -> Option<&CanonicalWorkoutId> {
+    match action {
+        TriageAction::Split { canonical_id }
+        | TriageAction::SetManualPrimary { canonical_id, .. } => Some(canonical_id),
+        _ => None,
+    }
+}
+
+fn keys_overlap_or_match(
+    existing_target: &str,
+    existing_action: Option<&TriageAction>,
+    incoming_target: &str,
+    incoming_keys: &BTreeSet<RecordKey>,
+    incoming_cid: Option<&CanonicalWorkoutId>,
+) -> bool {
+    if existing_target == incoming_target {
+        return true;
+    }
+    let existing_keys = parse_record_keys_from_target_key(existing_target);
+    if !existing_keys.is_empty()
+        && !incoming_keys.is_empty()
+        && existing_keys.iter().any(|k| incoming_keys.contains(k))
+    {
+        return true;
+    }
+    if let (Some(in_cid), Some(ex_act)) = (incoming_cid, existing_action) {
+        if action_canonical_id(ex_act) == Some(in_cid) {
+            return true;
+        }
+    }
+    false
+}
+
+fn load_engine_on_conn(conn: &Connection) -> Result<(DedupeEngine<MemoryStore>, i64)> {
+    let row: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT state_json, canonical_revision FROM dedupe_engine_state WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (snapshot, rev) = match row {
+        Some((json, rev)) => (
+            deserialize_engine_snapshot(&json)
+                .map_err(|e| anyhow!("deserializing dedupe snapshot: {e}"))?,
+            rev,
+        ),
+        None => (EngineStateSnapshot::default(), 0),
+    };
+    let mut mem = MemoryStore::new();
+    hearth_dedupe::DedupeStore::save_snapshot(&mut mem, &snapshot)
+        .map_err(|e| anyhow!("seeding memory dedupe store: {e}"))?;
+    let engine = DedupeEngine::new(mem).map_err(|e| anyhow!("initializing dedupe engine: {e}"))?;
+    Ok((engine, rev))
+}
+
+fn persist_engine_and_bump_revision(
+    conn: &Connection,
+    snapshot: &EngineStateSnapshot,
+    min_next_revision: i64,
+    now: &str,
+) -> Result<i64> {
+    let encoded = serialize_engine_snapshot(snapshot)
+        .map_err(|e| anyhow!("serializing dedupe snapshot: {e}"))?;
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT canonical_revision FROM dedupe_engine_state WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let next_rev = match existing {
+        Some(old_rev) => (old_rev + 1).max(min_next_revision),
+        None => min_next_revision.max(1),
+    };
+    if existing.is_some() {
+        conn.execute(
+            "UPDATE dedupe_engine_state
+             SET state_json = ?1, canonical_revision = ?2, updated_at = ?3
+             WHERE id = 1",
+            params![encoded, next_rev, now],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT INTO dedupe_engine_state (id, state_json, canonical_revision, updated_at)
+             VALUES (1, ?1, ?2, ?3)",
+            params![encoded, next_rev, now],
+        )?;
+    }
+    Ok(next_rev)
+}
+
+fn bump_revision_without_snapshot_change(conn: &Connection, now: &str) -> Result<i64> {
+    let existing: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT state_json, canonical_revision FROM dedupe_engine_state WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match existing {
+        Some((_, old_rev)) => {
+            let next_rev = old_rev + 1;
+            conn.execute(
+                "UPDATE dedupe_engine_state SET canonical_revision = ?1, updated_at = ?2 WHERE id = 1",
+                params![next_rev, now],
+            )?;
+            Ok(next_rev)
+        }
+        None => {
+            let encoded = serialize_engine_snapshot(&EngineStateSnapshot::default())
+                .map_err(|e| anyhow!("serializing default dedupe snapshot: {e}"))?;
+            conn.execute(
+                "INSERT INTO dedupe_engine_state (id, state_json, canonical_revision, updated_at)
+                 VALUES (1, ?1, 1, ?2)",
+                params![encoded, now],
+            )?;
+            Ok(1)
+        }
+    }
+}
+
+fn row_to_conflict(row: &rusqlite::Row<'_>) -> rusqlite::Result<CanonicalTriageConflict> {
+    let conflict_id: String = row.get(0)?;
+    let target_key: String = row.get(1)?;
+    let base_revision: i64 = row.get(2)?;
+    let prop_a_device: String = row.get(3)?;
+    let prop_a_mut: String = row.get(4)?;
+    let prop_a_action_json: String = row.get(5)?;
+    let prop_a_decided_at: String = row.get(6)?;
+    let prop_b_device: String = row.get(7)?;
+    let prop_b_mut: String = row.get(8)?;
+    let prop_b_action_json: String = row.get(9)?;
+    let prop_b_decided_at: String = row.get(10)?;
+    let status_s: String = row.get(11)?;
+    let resolved_action_json: Option<String> = row.get(12)?;
+    let resolved_by_device_id: Option<String> = row.get(13)?;
+    let created_revision: i64 = row.get(14)?;
+    let resolved_revision: Option<i64> = row.get(15)?;
+    let created_at: String = row.get(16)?;
+    let resolved_at: Option<String> = row.get(17)?;
+
+    let action_a: TriageAction = serde_json::from_str(&prop_a_action_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let action_b: TriageAction = serde_json::from_str(&prop_b_action_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let status = CanonicalTriageConflictStatus::parse(&status_s).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(
+            11,
+            rusqlite::types::Type::Text,
+            e.into_boxed_dyn_error(),
+        )
+    })?;
+    let resolved_action = match resolved_action_json {
+        Some(raw) => Some(serde_json::from_str(&raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(12, rusqlite::types::Type::Text, Box::new(e))
+        })?),
+        None => None,
+    };
+
+    Ok(CanonicalTriageConflict {
+        conflict_id,
+        target_key,
+        base_revision,
+        proposal_a: TriageConflictProposal {
+            device_id: prop_a_device,
+            mutation_id: prop_a_mut,
+            action: action_a,
+            decided_at: prop_a_decided_at,
+        },
+        proposal_b: TriageConflictProposal {
+            device_id: prop_b_device,
+            mutation_id: prop_b_mut,
+            action: action_b,
+            decided_at: prop_b_decided_at,
+        },
+        status,
+        resolved_action,
+        resolved_by_device_id,
+        created_revision,
+        resolved_revision,
+        created_at,
+        resolved_at,
+    })
+}
+
+fn list_conflicts_on_conn(
+    conn: &Connection,
+    status_filter: Option<CanonicalTriageConflictStatus>,
+) -> Result<Vec<CanonicalTriageConflict>> {
+    let mut out = Vec::new();
+    let base_sql = "SELECT conflict_id, target_key, base_revision,
+                           proposal_a_device_id, proposal_a_mutation_id, proposal_a_action_json, proposal_a_decided_at,
+                           proposal_b_device_id, proposal_b_mutation_id, proposal_b_action_json, proposal_b_decided_at,
+                           status, resolved_action_json, resolved_by_device_id,
+                           created_revision, resolved_revision, created_at, resolved_at
+                    FROM canonical_triage_conflicts";
+    if let Some(status) = status_filter {
+        let mut stmt = conn.prepare(&format!(
+            "{base_sql} WHERE status = ?1 ORDER BY created_revision ASC, conflict_id ASC"
+        ))?;
+        let rows = stmt.query_map([status.as_str()], row_to_conflict)?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let mut stmt = conn.prepare(&format!(
+            "{base_sql} ORDER BY created_revision ASC, conflict_id ASC"
+        ))?;
+        let rows = stmt.query_map([], row_to_conflict)?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
+}
+
+/// Lists canonical triage conflicts (optionally filtered by status).
+pub fn list_canonical_triage_conflicts(
+    db: &Database,
+    status_filter: Option<CanonicalTriageConflictStatus>,
+) -> Result<Vec<CanonicalTriageConflict>> {
+    list_conflicts_on_conn(db.conn(), status_filter)
+}
+
+fn find_mutation_id_for_decision(
+    conn: &Connection,
+    device_id: &str,
+    decision_id: &str,
+) -> Result<String> {
+    let mut stmt = conn.prepare(
+        "SELECT mutation_id, response_json
+         FROM canonical_triage_mutations
+         WHERE device_id = ?1
+         ORDER BY received_at DESC",
+    )?;
+    let rows = stmt.query_map([device_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (mid, resp_json) = row?;
+        if let Ok(parsed) = serde_json::from_str::<CanonicalTriageSubmitResponse>(&resp_json) {
+            if parsed.decision_id.as_deref() == Some(decision_id) {
+                return Ok(mid);
+            }
+        }
+    }
+    Ok(decision_id.to_string())
+}
+
+fn record_triage_mutation(
+    conn: &Connection,
+    mutation_id: &str,
+    device_id: &str,
+    response: &CanonicalTriageSubmitResponse,
+    now: &str,
+) -> Result<()> {
+    let resp_json = serde_json::to_string(response)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO canonical_triage_mutations (mutation_id, device_id, response_json, received_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![mutation_id, device_id, resp_json, now],
+    )?;
+    Ok(())
+}
+
+/// Submits a serialized canonical triage decision from an enrolled phone.
+///
+/// Offline conflict invariant:
+/// If another device previously applied a DIFFERENT decision on the same or overlapping
+/// records after `req.base_revision`, NEITHER offline decision wins automatically:
+/// - The first device's tentative decision is surgically reverted via `TriageAction::Undo`
+///   (preserving all unrelated later decisions).
+/// - An `open` `CanonicalTriageConflict` carrying both proposals is persisted and exposed
+///   to BOTH phones until explicitly resolved via [`resolve_canonical_triage_conflict`].
+/// - Original source records are NEVER deleted.
+pub fn submit_canonical_triage_decision(
+    db: &mut Database,
+    device_id: &str,
+    req: &CanonicalTriageSubmitRequest,
+) -> Result<CanonicalTriageSubmitResponse> {
+    let mutation_id = req.mutation_id.trim();
+    if mutation_id.is_empty() {
+        bail!("invalid_triage_request: mutation_id must not be empty");
+    }
+    let now = Utc::now().to_rfc3339();
+    let decided_at = req
+        .decided_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&now)
+        .to_string();
+
+    let tx = db.conn_mut().transaction()?;
+
+    // 1. Idempotency check by `mutation_id`.
+    if let Some((stored_device, resp_json)) = tx
+        .query_row(
+            "SELECT device_id, response_json FROM canonical_triage_mutations WHERE mutation_id = ?1",
+            [mutation_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    {
+        if stored_device != device_id {
+            bail!("mutation_id_conflict: mutation_id already used by another device");
+        }
+        let mut resp: CanonicalTriageSubmitResponse = serde_json::from_str(&resp_json)
+            .context("parsing cached canonical triage mutation response")?;
+        resp.idempotent_replay = true;
+        return Ok(resp);
+    }
+
+    let (mut engine, current_rev) = load_engine_on_conn(&tx)?;
+    let normalized = normalize_action(&req.action);
+    let (target_key, incoming_keys, incoming_cid) = action_target_and_keys(&engine, &normalized);
+
+    // 2. If there is already an open conflict on the same/overlapping target, surface it without overwriting.
+    if !matches!(normalized, TriageAction::Undo { .. }) {
+        let open_conflicts =
+            list_conflicts_on_conn(&tx, Some(CanonicalTriageConflictStatus::Open))?;
+        if let Some(existing_conflict) = open_conflicts.into_iter().find(|c| {
+            keys_overlap_or_match(
+                &c.target_key,
+                Some(&c.proposal_a.action),
+                &target_key,
+                &incoming_keys,
+                incoming_cid.as_ref(),
+            ) || keys_overlap_or_match(
+                &c.target_key,
+                Some(&c.proposal_b.action),
+                &target_key,
+                &incoming_keys,
+                incoming_cid.as_ref(),
+            )
+        }) {
+            let resp = CanonicalTriageSubmitResponse {
+                mutation_id: mutation_id.to_string(),
+                outcome: CanonicalTriageSubmitOutcome::AlreadyConflicted,
+                vault_revision: current_rev,
+                decision_id: None,
+                conflict: Some(existing_conflict),
+                idempotent_replay: false,
+            };
+            record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+            tx.commit()?;
+            return Ok(resp);
+        }
+
+        // 3. Check active ('applied') decisions for concurrent offline conflict (`base_revision < applied_revision`).
+        let mut applied_decisions: Vec<StoredTriageDecision> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT target_key, decision_id, action_json, decided_by_device_id,
+                        base_revision, applied_revision, decided_at
+                 FROM canonical_triage_decisions
+                 WHERE status = 'applied'
+                 ORDER BY applied_revision DESC, target_key ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(StoredTriageDecision {
+                    target_key: r.get(0)?,
+                    decision_id: r.get(1)?,
+                    action_json: r.get(2)?,
+                    decided_by_device_id: r.get(3)?,
+                    base_revision: r.get(4)?,
+                    applied_revision: r.get(5)?,
+                    decided_at: r.get(6)?,
+                })
+            })?;
+            for r in rows {
+                applied_decisions.push(r?);
+            }
+        }
+
+        let overlapping = applied_decisions.into_iter().find(|d| {
+            let ex_action = serde_json::from_str::<TriageAction>(&d.action_json).ok();
+            keys_overlap_or_match(
+                &d.target_key,
+                ex_action.as_ref(),
+                &target_key,
+                &incoming_keys,
+                incoming_cid.as_ref(),
+            )
+        });
+
+        if let Some(existing) = overlapping {
+            if req.base_revision < existing.applied_revision {
+                let existing_action: TriageAction = serde_json::from_str(&existing.action_json)
+                    .context("parsing existing canonical triage action")?;
+                let existing_normalized = normalize_action(&existing_action);
+
+                if existing_normalized == normalized {
+                    // Convergent offline decision: both phones chose the exact same action.
+                    let resp = CanonicalTriageSubmitResponse {
+                        mutation_id: mutation_id.to_string(),
+                        outcome: CanonicalTriageSubmitOutcome::Convergent,
+                        vault_revision: current_rev,
+                        decision_id: Some(existing.decision_id),
+                        conflict: None,
+                        idempotent_replay: false,
+                    };
+                    record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+                    tx.commit()?;
+                    return Ok(resp);
+                }
+
+                if existing.decided_by_device_id == device_id {
+                    bail!(
+                        "stale_revision: base_revision {} is behind applied_revision {} for this device",
+                        req.base_revision,
+                        existing.applied_revision
+                    );
+                }
+
+                // Divergent offline decision from a DIFFERENT device!
+                // NEITHER decision wins automatically: surgically revert Proposal A via Undo!
+                engine
+                    .apply_triage_action(TriageAction::Undo {
+                        decision_id: DecisionId(existing.decision_id.clone()),
+                    })
+                    .map_err(|e| anyhow!("reverting tentative decision for conflict: {e}"))?;
+
+                let new_rev = persist_engine_and_bump_revision(
+                    &tx,
+                    engine.state_snapshot(),
+                    current_rev + 1,
+                    &now,
+                )?;
+
+                tx.execute(
+                    "UPDATE canonical_triage_decisions
+                     SET status = 'reverted_for_conflict', updated_at = ?1
+                     WHERE target_key = ?2",
+                    params![now, existing.target_key],
+                )?;
+
+                let prop_a_mutation_id = find_mutation_id_for_decision(
+                    &tx,
+                    &existing.decided_by_device_id,
+                    &existing.decision_id,
+                )?;
+                let conflict_id = format!("triage_conflict_{}", Uuid::new_v4());
+                let conflict_base_rev = existing.base_revision.min(req.base_revision);
+                let prop_b_action_json = serde_json::to_string(&normalized)?;
+
+                tx.execute(
+                    "INSERT INTO canonical_triage_conflicts (
+                        conflict_id, target_key, base_revision,
+                        proposal_a_device_id, proposal_a_mutation_id, proposal_a_action_json, proposal_a_decided_at,
+                        proposal_b_device_id, proposal_b_mutation_id, proposal_b_action_json, proposal_b_decided_at,
+                        status, created_revision, created_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'open', ?12, ?13)",
+                    params![
+                        conflict_id,
+                        existing.target_key,
+                        conflict_base_rev,
+                        existing.decided_by_device_id,
+                        prop_a_mutation_id,
+                        existing.action_json,
+                        existing.decided_at,
+                        device_id,
+                        mutation_id,
+                        prop_b_action_json,
+                        decided_at,
+                        new_rev,
+                        now,
+                    ],
+                )?;
+
+                let conflict = CanonicalTriageConflict {
+                    conflict_id,
+                    target_key: existing.target_key,
+                    base_revision: conflict_base_rev,
+                    proposal_a: TriageConflictProposal {
+                        device_id: existing.decided_by_device_id,
+                        mutation_id: prop_a_mutation_id,
+                        action: existing_normalized,
+                        decided_at: existing.decided_at,
+                    },
+                    proposal_b: TriageConflictProposal {
+                        device_id: device_id.to_string(),
+                        mutation_id: mutation_id.to_string(),
+                        action: normalized,
+                        decided_at,
+                    },
+                    status: CanonicalTriageConflictStatus::Open,
+                    resolved_action: None,
+                    resolved_by_device_id: None,
+                    created_revision: new_rev,
+                    resolved_revision: None,
+                    created_at: now.clone(),
+                    resolved_at: None,
+                };
+
+                let resp = CanonicalTriageSubmitResponse {
+                    mutation_id: mutation_id.to_string(),
+                    outcome: CanonicalTriageSubmitOutcome::ConflictDetected,
+                    vault_revision: new_rev,
+                    decision_id: None,
+                    conflict: Some(conflict),
+                    idempotent_replay: false,
+                };
+                record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+                tx.commit()?;
+                return Ok(resp);
+            }
+        }
+    }
+
+    // 4. No conflict — apply triage action cleanly to `DedupeEngine`.
+    let applied_id = engine
+        .apply_triage_action(normalized.clone())
+        .map_err(|e| anyhow!("triage_action_failed: {e}"))?;
+    let new_rev =
+        persist_engine_and_bump_revision(&tx, engine.state_snapshot(), current_rev + 1, &now)?;
+
+    if let TriageAction::Undo { ref decision_id } = normalized {
+        tx.execute(
+            "UPDATE canonical_triage_decisions
+             SET status = 'superseded', updated_at = ?1
+             WHERE decision_id = ?2 AND status = 'applied'",
+            params![now, decision_id.0],
+        )?;
+    } else {
+        let action_json = serde_json::to_string(&normalized)?;
+        tx.execute(
+            "INSERT INTO canonical_triage_decisions (
+                target_key, decision_id, action_json, decided_by_device_id,
+                base_revision, applied_revision, status, decided_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'applied', ?7, ?8)
+             ON CONFLICT(target_key) DO UPDATE SET
+                decision_id = excluded.decision_id,
+                action_json = excluded.action_json,
+                decided_by_device_id = excluded.decided_by_device_id,
+                base_revision = excluded.base_revision,
+                applied_revision = excluded.applied_revision,
+                status = 'applied',
+                decided_at = excluded.decided_at,
+                updated_at = excluded.updated_at",
+            params![
+                target_key,
+                applied_id.0,
+                action_json,
+                device_id,
+                req.base_revision,
+                new_rev,
+                decided_at,
+                now,
+            ],
+        )?;
+    }
+
+    let resp = CanonicalTriageSubmitResponse {
+        mutation_id: mutation_id.to_string(),
+        outcome: CanonicalTriageSubmitOutcome::Applied,
+        vault_revision: new_rev,
+        decision_id: Some(applied_id.0),
+        conflict: None,
+        idempotent_replay: false,
+    };
+    record_triage_mutation(&tx, mutation_id, device_id, &resp, &now)?;
+    tx.commit()?;
+    Ok(resp)
+}
+
+/// Explicitly resolves an open [`CanonicalTriageConflict`] via `apply_first`, `apply_second`,
+/// `keep_unresolved`, or `custom`. Original source records are NEVER deleted.
+pub fn resolve_canonical_triage_conflict(
+    db: &mut Database,
+    conflict_id: &str,
+    resolver_device_id: &str,
+    req: &ResolveCanonicalTriageConflictRequest,
+) -> Result<ResolveCanonicalTriageConflictResponse> {
+    let now = Utc::now().to_rfc3339();
+    let decided_at = req
+        .decided_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&now)
+        .to_string();
+
+    let tx = db.conn_mut().transaction()?;
+
+    let existing: Option<CanonicalTriageConflict> = tx
+        .query_row(
+            "SELECT conflict_id, target_key, base_revision,
+                    proposal_a_device_id, proposal_a_mutation_id, proposal_a_action_json, proposal_a_decided_at,
+                    proposal_b_device_id, proposal_b_mutation_id, proposal_b_action_json, proposal_b_decided_at,
+                    status, resolved_action_json, resolved_by_device_id,
+                    created_revision, resolved_revision, created_at, resolved_at
+             FROM canonical_triage_conflicts
+             WHERE conflict_id = ?1",
+            [conflict_id],
+            row_to_conflict,
+        )
+        .optional()?;
+
+    let Some(mut conflict) = existing else {
+        bail!("conflict_not_found: canonical triage conflict '{conflict_id}' not found");
+    };
+    if conflict.status != CanonicalTriageConflictStatus::Open {
+        bail!(
+            "conflict_already_resolved: canonical triage conflict '{conflict_id}' is already {}",
+            conflict.status.as_str()
+        );
+    }
+
+    let (mut engine, current_rev) = load_engine_on_conn(&tx)?;
+
+    let (new_status, action_to_apply) = match &req.choice {
+        CanonicalTriageResolutionChoice::ApplyFirst => (
+            CanonicalTriageConflictStatus::ResolvedFirst,
+            Some(normalize_action(&conflict.proposal_a.action)),
+        ),
+        CanonicalTriageResolutionChoice::ApplySecond => (
+            CanonicalTriageConflictStatus::ResolvedSecond,
+            Some(normalize_action(&conflict.proposal_b.action)),
+        ),
+        CanonicalTriageResolutionChoice::KeepUnresolved => {
+            (CanonicalTriageConflictStatus::ResolvedKeepUnresolved, None)
+        }
+        CanonicalTriageResolutionChoice::Custom { action } => (
+            CanonicalTriageConflictStatus::ResolvedCustom,
+            Some(normalize_action(action)),
+        ),
+    };
+
+    let (new_rev, applied_decision_id, resolved_action_json) = if let Some(ref action) =
+        action_to_apply
+    {
+        let applied_id = engine
+            .apply_triage_action(action.clone())
+            .map_err(|e| anyhow!("triage_resolve_action_failed: {e}"))?;
+        let rev =
+            persist_engine_and_bump_revision(&tx, engine.state_snapshot(), current_rev + 1, &now)?;
+        let action_json = serde_json::to_string(action)?;
+        tx.execute(
+            "INSERT INTO canonical_triage_decisions (
+                    target_key, decision_id, action_json, decided_by_device_id,
+                    base_revision, applied_revision, status, decided_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'applied', ?7, ?8)
+                 ON CONFLICT(target_key) DO UPDATE SET
+                    decision_id = excluded.decision_id,
+                    action_json = excluded.action_json,
+                    decided_by_device_id = excluded.decided_by_device_id,
+                    base_revision = excluded.base_revision,
+                    applied_revision = excluded.applied_revision,
+                    status = 'applied',
+                    decided_at = excluded.decided_at,
+                    updated_at = excluded.updated_at",
+            params![
+                conflict.target_key,
+                applied_id.0,
+                action_json,
+                resolver_device_id,
+                current_rev,
+                rev,
+                decided_at,
+                now,
+            ],
+        )?;
+        (rev, Some(applied_id.0), Some(action_json))
+    } else {
+        let rev = bump_revision_without_snapshot_change(&tx, &now)?;
+        tx.execute(
+            "UPDATE canonical_triage_decisions
+                 SET status = 'superseded', updated_at = ?1
+                 WHERE target_key = ?2",
+            params![now, conflict.target_key],
+        )?;
+        (rev, None, None)
+    };
+
+    tx.execute(
+        "UPDATE canonical_triage_conflicts
+         SET status = ?1,
+             resolved_action_json = ?2,
+             resolved_by_device_id = ?3,
+             resolved_revision = ?4,
+             resolved_at = ?5
+         WHERE conflict_id = ?6",
+        params![
+            new_status.as_str(),
+            resolved_action_json,
+            resolver_device_id,
+            new_rev,
+            now,
+            conflict_id,
+        ],
+    )?;
+
+    tx.commit()?;
+
+    conflict.status = new_status;
+    conflict.resolved_action = action_to_apply;
+    conflict.resolved_by_device_id = Some(resolver_device_id.to_string());
+    conflict.resolved_revision = Some(new_rev);
+    conflict.resolved_at = Some(now);
+
+    Ok(ResolveCanonicalTriageConflictResponse {
+        vault_revision: new_rev,
+        conflict,
+        applied_decision_id,
+    })
+}
+
+/// Read-only ingest of sleep sessions, HRV samples (preserving strict `(method, device_id)`
+/// separation), and resting heart rate samples into Schema v5 tables, followed by syncing
+/// sleep into `hearth-dedupe`. NEVER writes to `sync_outbox`.
+pub fn ingest_canonical_health_batch(
+    db: &mut Database,
+    ecosystem: &str,
+    default_device_id: &str,
+    req: &CanonicalHealthIngestRequest,
+) -> Result<CanonicalHealthIngestResponse> {
+    let now = Utc::now().to_rfc3339();
+    let mut accepted_sleep = 0usize;
+    let mut accepted_hrv = 0usize;
+    let mut accepted_rhr = 0usize;
+
+    {
+        let tx = db.conn_mut().transaction()?;
+
+        for item in &req.sleep_sessions {
+            let origin = item.origin_record_id.trim();
+            if origin.is_empty() {
+                bail!("invalid_sleep_session: origin_record_id must not be empty");
+            }
+            if !item.is_deleted && item.end_ms <= item.start_ms {
+                bail!(
+                    "invalid_sleep_session: end_ms ({}) must be greater than start_ms ({})",
+                    item.end_ms,
+                    item.start_ms
+                );
+            }
+            let dev_id = item
+                .device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_device_id);
+            let dev_kind = item
+                .device_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            let stages_json = serde_json::to_string(&item.stages)?;
+            let row_id = format!("sleep:{ecosystem}:{origin}");
+            let source_rev = item.source_revision.unwrap_or(1).max(1);
+
+            tx.execute(
+                "INSERT INTO raw_sleep_sessions (
+                    id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                    start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json,
+                    source_revision, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
+                    device_id = excluded.device_id,
+                    device_kind = excluded.device_kind,
+                    originating_app = excluded.originating_app,
+                    start_ms = excluded.start_ms,
+                    end_ms = excluded.end_ms,
+                    asleep_duration_ms = excluded.asleep_duration_ms,
+                    in_bed_duration_ms = excluded.in_bed_duration_ms,
+                    stages_json = excluded.stages_json,
+                    source_revision = excluded.source_revision,
+                    is_deleted = excluded.is_deleted,
+                    updated_at = excluded.updated_at",
+                params![
+                    row_id,
+                    ecosystem,
+                    origin,
+                    dev_id,
+                    dev_kind,
+                    item.originating_app,
+                    item.start_ms,
+                    item.end_ms,
+                    item.asleep_duration_ms,
+                    item.in_bed_duration_ms,
+                    stages_json,
+                    source_rev,
+                    i64::from(item.is_deleted),
+                    now,
+                ],
+            )?;
+            accepted_sleep += 1;
+        }
+
+        for item in &req.hrv_samples {
+            let origin = item.origin_record_id.trim();
+            if origin.is_empty() {
+                bail!("invalid_hrv_sample: origin_record_id must not be empty");
+            }
+            let method = normalize_hrv_method(&item.method);
+            if method.is_empty() {
+                bail!("invalid_hrv_sample: method must not be empty");
+            }
+            NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d")
+                .with_context(|| format!("invalid HRV recorded_date '{}'", item.recorded_date))?;
+            if !item.is_deleted && (!item.value_ms.is_finite() || item.value_ms <= 0.0) {
+                bail!("invalid_hrv_sample: value_ms must be finite and positive");
+            }
+            let dev_id = item
+                .device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_device_id);
+            let dev_kind = item
+                .device_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            let row_id = format!("hrv:{ecosystem}:{origin}");
+
+            tx.execute(
+                "INSERT INTO raw_hrv_samples (
+                    id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                    method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
+                    device_id = excluded.device_id,
+                    device_kind = excluded.device_kind,
+                    originating_app = excluded.originating_app,
+                    method = excluded.method,
+                    recorded_date = excluded.recorded_date,
+                    recorded_at_ms = excluded.recorded_at_ms,
+                    value_ms = excluded.value_ms,
+                    is_deleted = excluded.is_deleted,
+                    updated_at = excluded.updated_at",
+                params![
+                    row_id,
+                    ecosystem,
+                    origin,
+                    dev_id,
+                    dev_kind,
+                    item.originating_app,
+                    method,
+                    item.recorded_date.trim(),
+                    item.recorded_at_ms,
+                    item.value_ms,
+                    i64::from(item.is_deleted),
+                    now,
+                ],
+            )?;
+            accepted_hrv += 1;
+        }
+
+        for item in &req.rhr_samples {
+            let origin = item.origin_record_id.trim();
+            if origin.is_empty() {
+                bail!("invalid_rhr_sample: origin_record_id must not be empty");
+            }
+            NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d")
+                .with_context(|| format!("invalid RHR recorded_date '{}'", item.recorded_date))?;
+            if !item.is_deleted && (!item.bpm.is_finite() || item.bpm <= 0.0) {
+                bail!("invalid_rhr_sample: bpm must be finite and positive");
+            }
+            let dev_id = item
+                .device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(default_device_id);
+            let dev_kind = item
+                .device_kind
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            let row_id = format!("rhr:{ecosystem}:{origin}");
+
+            tx.execute(
+                "INSERT INTO raw_rhr_samples (
+                    id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                    recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
+                    device_id = excluded.device_id,
+                    device_kind = excluded.device_kind,
+                    originating_app = excluded.originating_app,
+                    recorded_date = excluded.recorded_date,
+                    recorded_at_ms = excluded.recorded_at_ms,
+                    bpm = excluded.bpm,
+                    is_deleted = excluded.is_deleted,
+                    updated_at = excluded.updated_at",
+                params![
+                    row_id,
+                    ecosystem,
+                    origin,
+                    dev_id,
+                    dev_kind,
+                    item.originating_app,
+                    item.recorded_date.trim(),
+                    item.recorded_at_ms,
+                    item.bpm,
+                    i64::from(item.is_deleted),
+                    now,
+                ],
+            )?;
+            accepted_rhr += 1;
+        }
+
+        tx.commit()?;
+    }
+
+    let sync_summary = sync_vault_to_dedupe_engine(db)?;
+    let vault_revision = if !sync_summary.state_changed && (accepted_hrv > 0 || accepted_rhr > 0) {
+        bump_revision_without_snapshot_change(db.conn(), &now)?
+    } else {
+        sync_summary.canonical_revision
+    };
+
+    Ok(CanonicalHealthIngestResponse {
+        vault_revision,
+        read_only_health: true,
+        accepted_sleep,
+        accepted_hrv,
+        accepted_rhr,
+    })
+}
+
+fn map_sleep_stage_kind(kind: DedupeSleepStageKind) -> SummarySleepStageKind {
+    match kind {
+        DedupeSleepStageKind::Awake => SummarySleepStageKind::Awake,
+        DedupeSleepStageKind::Rem => SummarySleepStageKind::Rem,
+        DedupeSleepStageKind::Core => SummarySleepStageKind::Core,
+        DedupeSleepStageKind::Deep => SummarySleepStageKind::Deep,
+        DedupeSleepStageKind::Unspecified => SummarySleepStageKind::Unspecified,
+    }
+}
+
+fn format_sample_source_label(originating_app: Option<&str>, device_id: &str) -> String {
+    match originating_app.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(app) => format!("{app} ({device_id})"),
+        None => device_id.to_string(),
+    }
+}
+
+/// Assembles the deterministic canonical feed payload for an enrolled phone.
+/// Both phones receive identical canonical workouts, §11 health summaries, triage items,
+/// orphaned reviews, and open/resolved triage conflicts.
+pub fn build_canonical_feed(
+    db: &Database,
+    target_date: NaiveDate,
+    tz_offset_minutes: i32,
+    sleep_goal_hours: f64,
+) -> Result<CanonicalFeedResponse> {
+    let engine = load_dedupe_engine(db)?;
+    let vault_revision = get_canonical_revision(db)?;
+
+    let canonical_workouts = engine.canonical_workouts().to_vec();
+    let triage_items = engine.triage_items().to_vec();
+    let orphaned_reviews: Vec<OrphanedReview> =
+        engine.orphaned_reviews().into_iter().cloned().collect();
+    let reconciled_sleep = engine.reconcile_sleep();
+    let reconciled_passive = engine.reconcile_passive();
+    let triage_conflicts = list_canonical_triage_conflicts(db, None)?;
+
+    let policy = WatchPriorityPolicy {
+        versions: engine
+            .state_snapshot()
+            .policy
+            .versions
+            .iter()
+            .map(|v| WatchPriorityPolicyVersion {
+                version: v.version,
+                effective_from_ms: v.effective_from_ms,
+                primary_watch_device_id: v.primary_watch_device_id.clone(),
+            })
+            .collect(),
+    };
+
+    let sleep_entries: Vec<SleepEntryInput> = reconciled_sleep
+        .iter()
+        .map(|entry| SleepEntryInput {
+            sleep_date: date_from_timestamp_ms(entry.end_ms, tz_offset_minutes),
+            start_ms: entry.start_ms,
+            end_ms: entry.end_ms,
+            asleep_duration_ms: entry.asleep_duration_ms,
+            in_bed_duration_ms: entry.in_bed_duration_ms,
+            stages: entry
+                .stages
+                .iter()
+                .map(|s| SleepStageSegmentInput {
+                    start_ms: s.start_ms,
+                    end_ms: s.end_ms,
+                    stage: map_sleep_stage_kind(s.stage),
+                })
+                .collect(),
+            source_label: entry.winner_source_label.clone(),
+        })
+        .collect();
+
+    let window_start = (target_date - Duration::days(28))
+        .format("%Y-%m-%d")
+        .to_string();
+    let window_end = target_date.format("%Y-%m-%d").to_string();
+
+    let mut hrv_samples = Vec::new();
+    {
+        let mut stmt = db.conn().prepare(
+            "SELECT device_id, device_kind, originating_app, method, recorded_date, recorded_at_ms, value_ms
+             FROM raw_hrv_samples
+             WHERE is_deleted = 0 AND recorded_date >= ?1 AND recorded_date <= ?2
+             ORDER BY recorded_date ASC, recorded_at_ms ASC, device_id ASC, method ASC",
+        )?;
+        let rows = stmt.query_map(params![window_start, window_end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, f64>(6)?,
+            ))
+        })?;
+        for row in rows {
+            let (dev_id, dev_kind, app, method, date_s, ts_ms, val) = row?;
+            let Ok(recorded_date) = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d") else {
+                continue;
+            };
+            let source_label = format_sample_source_label(app.as_deref(), &dev_id);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date,
+                recorded_at_ms: ts_ms,
+                device_id: dev_id,
+                device_kind: HealthDeviceKind::parse_lossy(&dev_kind),
+                method,
+                value_ms: val,
+                source_label: Some(source_label),
+            });
+        }
+    }
+
+    let mut resting_hr_samples = Vec::new();
+    {
+        let mut stmt = db.conn().prepare(
+            "SELECT device_id, device_kind, originating_app, recorded_date, recorded_at_ms, bpm
+             FROM raw_rhr_samples
+             WHERE is_deleted = 0 AND recorded_date >= ?1 AND recorded_date <= ?2
+             ORDER BY recorded_date ASC, recorded_at_ms ASC, device_id ASC",
+        )?;
+        let rows = stmt.query_map(params![window_start, window_end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, f64>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (dev_id, dev_kind, app, date_s, ts_ms, bpm) = row?;
+            let Ok(recorded_date) = NaiveDate::parse_from_str(&date_s, "%Y-%m-%d") else {
+                continue;
+            };
+            let source_label = format_sample_source_label(app.as_deref(), &dev_id);
+            resting_hr_samples.push(RestingHrSampleInput {
+                recorded_date,
+                recorded_at_ms: ts_ms,
+                device_id: dev_id,
+                device_kind: HealthDeviceKind::parse_lossy(&dev_kind),
+                bpm,
+                source_label: Some(source_label),
+            });
+        }
+    }
+
+    let workout_inputs: Vec<CanonicalWorkoutSummaryInput> = canonical_workouts
+        .iter()
+        .map(|cw| {
+            let review_effort = cw
+                .attached_reviews
+                .iter()
+                .find_map(|r| r.effort.filter(|&e| (1..=10).contains(&e)));
+            let subtype_str = serde_json::to_value(cw.subtype)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "other".to_string());
+            CanonicalWorkoutSummaryInput {
+                canonical_id: cw.id.0.clone(),
+                date: date_from_timestamp_ms(cw.start_ms, tz_offset_minutes),
+                title: cw.title.clone(),
+                subtype: subtype_str,
+                duration_ms: cw.duration_ms,
+                review_effort,
+                source_label: cw.primary_source_label.clone(),
+            }
+        })
+        .collect();
+
+    // Aggregate watch-first reconciled passive intervals by local calendar date (missing stays None!).
+    struct ActivityAccum {
+        steps: Option<i64>,
+        distance_meters: Option<f64>,
+        active_energy_kcal: Option<f64>,
+        sources: BTreeSet<String>,
+    }
+    let mut activity_by_date: BTreeMap<NaiveDate, ActivityAccum> = BTreeMap::new();
+    for iv in &reconciled_passive {
+        let d = date_from_timestamp_ms(iv.start_ms, tz_offset_minutes);
+        let entry = activity_by_date.entry(d).or_insert_with(|| ActivityAccum {
+            steps: None,
+            distance_meters: None,
+            active_energy_kcal: None,
+            sources: BTreeSet::new(),
+        });
+        entry.sources.insert(iv.source_attribution.display_label());
+        match iv.metric {
+            PassiveMetricKind::Steps => {
+                if let Some(v) = iv.int_value {
+                    entry.steps = Some(entry.steps.unwrap_or(0).saturating_add(v));
+                }
+            }
+            PassiveMetricKind::DistanceWalkingRunningMeters
+            | PassiveMetricKind::DistanceCyclingMeters
+            | PassiveMetricKind::DistanceSwimmingMeters => {
+                if let Some(v) = iv.real_value.filter(|v| v.is_finite() && *v >= 0.0) {
+                    entry.distance_meters = Some(entry.distance_meters.unwrap_or(0.0) + v);
+                }
+            }
+            PassiveMetricKind::ActiveEnergyKcal => {
+                if let Some(v) = iv.real_value.filter(|v| v.is_finite() && *v >= 0.0) {
+                    entry.active_energy_kcal = Some(entry.active_energy_kcal.unwrap_or(0.0) + v);
+                }
+            }
+            PassiveMetricKind::HeartRateBpm => {}
+        }
+    }
+
+    let daily_activity: Vec<DailyActivityInput> = activity_by_date
+        .into_iter()
+        .map(|(date, acc)| DailyActivityInput {
+            date,
+            steps: acc.steps,
+            distance_meters: acc.distance_meters,
+            active_energy_kcal: acc.active_energy_kcal,
+            sources: acc.sources.into_iter().collect(),
+        })
+        .collect();
+
+    let unresolved_triage_ids: Vec<String> = triage_items
+        .iter()
+        .filter(|t| t.status == TriageStatus::Unresolved)
+        .map(|t| t.id.0.clone())
+        .collect();
+
+    let health_summary = compute_health_summary(
+        target_date,
+        &HealthSummaryInput {
+            config: HealthSummaryConfig { sleep_goal_hours },
+            policy,
+            sleep_entries,
+            hrv_samples,
+            resting_hr_samples,
+            canonical_workouts: workout_inputs,
+            daily_activity,
+            unresolved_triage_ids,
+        },
+    );
+
+    Ok(CanonicalFeedResponse {
+        vault_revision,
+        read_only_health: true,
+        canonical_workouts,
+        health_summary,
+        triage_items,
+        orphaned_reviews,
+        triage_conflicts,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::MasterKey;
+    use crate::dedupe_bridge::{get_canonical_triage_items, get_canonical_workouts};
+
+    fn seed_two_review_workouts(db: &mut Database) -> (RecordKey, RecordKey) {
+        let now = "2026-12-30T20:00:00Z";
+        db.conn()
+            .execute(
+                "INSERT INTO devices (id, ecosystem, device_tier, display_name, created_at)
+                 VALUES ('watch_a', 'ios', 'watch', 'Watch A', ?1),
+                        ('watch_b', 'android', 'watch', 'Watch B', ?1)",
+                [now],
+            )
+            .unwrap();
+        // Start times differ by 20 minutes (> 15m auto window) with >50% overlap -> enters NeedsReview triage!
+        db.conn()
+            .execute(
+                "INSERT INTO raw_workouts (
+                    id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
+                    is_indoor, title, start_time, end_time, elapsed_duration_sec, active_duration_sec,
+                    reported_distance_m, active_calories_kcal, avg_hr_bpm, route_status, route_revision,
+                    source_route_revision, ingested_at, originating_app, device_kind
+                 ) VALUES
+                    ('w_ios_rev', 'ios', 'hk-rev-1', 'watch_a', 'running', 'running',
+                     0, 'Morning Run', '2026-12-30T07:00:00Z', '2026-12-30T08:00:00Z', 3600, 3600,
+                     10000.0, 620.0, 152.0, 'none', 0, 0, ?1, 'Health App', 'watch_or_wearable'),
+                    ('w_and_rev', 'android', 'hc-rev-1', 'watch_b', 'EXERCISE_TYPE_RUNNING', 'running',
+                     0, 'Morning Run', '2026-12-30T07:20:00Z', '2026-12-30T08:20:00Z', 3600, 3600,
+                     9800.0, 600.0, 150.0, 'none', 0, 0, ?1, 'Tracker App', 'watch_or_wearable')",
+                [now],
+            )
+            .unwrap();
+        sync_vault_to_dedupe_engine(db).unwrap();
+        (
+            RecordKey::new(DedupeEcosystem::AppleHealth, "hk-rev-1"),
+            RecordKey::new(DedupeEcosystem::HealthConnect, "hc-rev-1"),
+        )
+    }
+
+    #[test]
+    fn concurrent_offline_triage_decisions_revert_tentative_decision_and_expose_conflict_to_both_phones(
+    ) {
+        let key = MasterKey::from_bytes([0x33; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let (k_ios, k_and) = seed_two_review_workouts(&mut db);
+
+        // Also seed a second unrelated pair so we prove surgical Undo preserves unrelated decisions!
+        let now = "2026-12-30T20:00:00Z";
+        db.conn()
+            .execute(
+                "INSERT INTO raw_workouts (
+                    id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
+                    is_indoor, title, start_time, end_time, elapsed_duration_sec, active_duration_sec,
+                    route_status, route_revision, source_route_revision, ingested_at, originating_app, device_kind
+                 ) VALUES
+                    ('w_ios_2', 'ios', 'hk-rev-2', 'watch_a', 'cycling', 'cycling',
+                     0, 'Afternoon Ride', '2026-12-30T14:00:00Z', '2026-12-30T15:00:00Z', 3600, 3600,
+                     'none', 0, 0, ?1, 'Health App', 'watch_or_wearable'),
+                    ('w_and_2', 'android', 'hc-rev-2', 'watch_b', 'EXERCISE_TYPE_BIKING', 'cycling',
+                     0, 'Afternoon Ride', '2026-12-30T14:20:00Z', '2026-12-30T15:20:00Z', 3600, 3600,
+                     'none', 0, 0, ?1, 'Tracker App', 'watch_or_wearable')",
+                [now],
+            )
+            .unwrap();
+        sync_vault_to_dedupe_engine(&mut db).unwrap();
+        let k_ios_2 = RecordKey::new(DedupeEcosystem::AppleHealth, "hk-rev-2");
+        let k_and_2 = RecordKey::new(DedupeEcosystem::HealthConnect, "hc-rev-2");
+
+        let base_rev = get_canonical_revision(&db).unwrap();
+        assert_eq!(get_canonical_workouts(&db).unwrap().len(), 4);
+        assert_eq!(
+            get_canonical_triage_items(&db)
+                .unwrap()
+                .iter()
+                .filter(|t| t.status == TriageStatus::Unresolved)
+                .count(),
+            2
+        );
+
+        // Phone A submits Merge on pair 1 at base_rev -> applied tentatively!
+        let r_a = submit_canonical_triage_decision(
+            &mut db,
+            "iphone_a",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "mut-a-1".to_string(),
+                base_revision: base_rev,
+                action: TriageAction::Merge {
+                    keys: vec![k_ios.clone(), k_and.clone()],
+                    manual_primary: None,
+                },
+                decided_at: Some("2026-12-30T20:05:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r_a.outcome, CanonicalTriageSubmitOutcome::Applied);
+        assert_eq!(get_canonical_workouts(&db).unwrap().len(), 3);
+
+        // Phone A ALSO merges unrelated pair 2!
+        let r_a2 = submit_canonical_triage_decision(
+            &mut db,
+            "iphone_a",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "mut-a-2".to_string(),
+                base_revision: r_a.vault_revision,
+                action: TriageAction::Merge {
+                    keys: vec![k_ios_2.clone(), k_and_2.clone()],
+                    manual_primary: None,
+                },
+                decided_at: Some("2026-12-30T20:06:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r_a2.outcome, CanonicalTriageSubmitOutcome::Applied);
+        assert_eq!(get_canonical_workouts(&db).unwrap().len(), 2);
+
+        // Phone B was offline at `base_rev` and submits KeepSeparate on pair 1!
+        let r_b = submit_canonical_triage_decision(
+            &mut db,
+            "pixel_b",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "mut-b-1".to_string(),
+                base_revision: base_rev,
+                action: TriageAction::KeepSeparate {
+                    keys: vec![k_ios.clone(), k_and.clone()],
+                },
+                decided_at: Some("2026-12-30T20:07:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r_b.outcome, CanonicalTriageSubmitOutcome::ConflictDetected);
+        let conflict = r_b.conflict.expect("conflict must be returned");
+        assert_eq!(conflict.status, CanonicalTriageConflictStatus::Open);
+        assert_eq!(conflict.proposal_a.device_id, "iphone_a");
+        assert_eq!(conflict.proposal_b.device_id, "pixel_b");
+
+        // NEITHER decision won automatically: pair 1 is back to 2 separate workouts in unresolved triage,
+        // while unrelated pair 2's merge SURVIVED intact! Total = 3 canonical workouts.
+        let workouts_after_conflict = get_canonical_workouts(&db).unwrap();
+        assert_eq!(workouts_after_conflict.len(), 3);
+        let unresolved: Vec<_> = get_canonical_triage_items(&db)
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.status == TriageStatus::Unresolved)
+            .collect();
+        assert_eq!(unresolved.len(), 1);
+        assert!(unresolved[0].record_keys.contains(&k_ios));
+        assert!(unresolved[0].record_keys.contains(&k_and));
+
+        // Idempotent replay of mut-b-1 returns the exact same conflict response without duplicating.
+        let replay = submit_canonical_triage_decision(
+            &mut db,
+            "pixel_b",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "mut-b-1".to_string(),
+                base_revision: base_rev,
+                action: TriageAction::KeepSeparate {
+                    keys: vec![k_ios.clone(), k_and.clone()],
+                },
+                decided_at: None,
+            },
+        )
+        .unwrap();
+        assert!(replay.idempotent_replay);
+        assert_eq!(
+            replay.conflict.as_ref().unwrap().conflict_id,
+            conflict.conflict_id
+        );
+
+        // Explicit resolution: ApplyFirst (Merge pair 1).
+        let resolved = resolve_canonical_triage_conflict(
+            &mut db,
+            &conflict.conflict_id,
+            "iphone_a",
+            &ResolveCanonicalTriageConflictRequest {
+                mutation_id: Some("res-1".to_string()),
+                choice: CanonicalTriageResolutionChoice::ApplyFirst,
+                decided_at: Some("2026-12-30T20:10:00Z".to_string()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.conflict.status,
+            CanonicalTriageConflictStatus::ResolvedFirst
+        );
+        assert_eq!(get_canonical_workouts(&db).unwrap().len(), 2);
+        assert_eq!(
+            get_canonical_triage_items(&db)
+                .unwrap()
+                .iter()
+                .filter(|t| t.status == TriageStatus::Unresolved)
+                .count(),
+            0
+        );
+        // Original raw_workouts records are NEVER deleted!
+        let raw_count: i64 = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM raw_workouts WHERE is_deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_count, 4);
+    }
+
+    #[test]
+    fn identical_offline_triage_decisions_converge_without_conflict() {
+        let key = MasterKey::from_bytes([0x34; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let (k_ios, k_and) = seed_two_review_workouts(&mut db);
+        let base_rev = get_canonical_revision(&db).unwrap();
+
+        let r_a = submit_canonical_triage_decision(
+            &mut db,
+            "iphone_a",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "conv-a".to_string(),
+                base_revision: base_rev,
+                action: TriageAction::Merge {
+                    keys: vec![k_ios.clone(), k_and.clone()],
+                    manual_primary: None,
+                },
+                decided_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r_a.outcome, CanonicalTriageSubmitOutcome::Applied);
+
+        // Phone B submits the exact same Merge (even with reversed key order!) offline at base_rev.
+        let r_b = submit_canonical_triage_decision(
+            &mut db,
+            "pixel_b",
+            &CanonicalTriageSubmitRequest {
+                mutation_id: "conv-b".to_string(),
+                base_revision: base_rev,
+                action: TriageAction::Merge {
+                    keys: vec![k_and, k_ios],
+                    manual_primary: None,
+                },
+                decided_at: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r_b.outcome, CanonicalTriageSubmitOutcome::Convergent);
+        assert!(r_b.conflict.is_none());
+        assert!(list_canonical_triage_conflicts(&db, None)
+            .unwrap()
+            .is_empty());
+        assert_eq!(get_canonical_workouts(&db).unwrap().len(), 1);
+    }
+}
