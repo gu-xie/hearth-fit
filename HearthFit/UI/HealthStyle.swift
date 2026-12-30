@@ -213,6 +213,7 @@ struct HealthChip: View {
     var body: some View {
         Text(text)
             .font((compact ? Font.system(size: 10, weight: .semibold, design: .monospaced) : Font.caption2.monospaced().weight(.semibold)))
+            .lineLimit(1)
             .foregroundStyle(tone.foreground)
             .padding(.horizontal, compact ? 7 : 8)
             .padding(.vertical, compact ? 3 : 4)

@@ -164,7 +164,7 @@ struct HealthDashboardView: View {
                 wide: false,
                 onOpenWhy: { activeWhy = $0 }
             )
-            .navigationTitle("Readiness")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
 
         case .sleep:
@@ -173,7 +173,7 @@ struct HealthDashboardView: View {
                 wide: false,
                 onOpenWhy: { activeWhy = $0 }
             )
-            .navigationTitle("Sleep")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
 
         case .strain:
@@ -184,7 +184,7 @@ struct HealthDashboardView: View {
                 onOpenEffort: { activeEffortID = $0 },
                 onOpenWorkout: { navigationPath.append(.workout($0)) }
             )
-            .navigationTitle("Strain")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
 
         case .trends:
@@ -194,7 +194,7 @@ struct HealthDashboardView: View {
                 initialWindow: initialTrendWindow,
                 wide: false
             )
-            .navigationTitle("Clarity Trends")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
 
         case .vitals:
@@ -204,7 +204,7 @@ struct HealthDashboardView: View {
                 wide: false,
                 onOpenWhy: { activeWhy = $0 }
             )
-            .navigationTitle("HRV & Resting HR")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
 
         case .workout(let id):
@@ -217,7 +217,7 @@ struct HealthDashboardView: View {
                     onOpenEffort: { activeEffortID = $0 },
                     onToast: { showToast($0, canUndoEffort: false) }
                 )
-                .navigationTitle(dashboard.workouts[index].title)
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView("Workout unavailable", systemImage: "figure.strengthtraining.traditional")
@@ -231,7 +231,7 @@ struct HealthDashboardView: View {
                 onOpenWorkout: { navigationPath.append(.workout($0)) },
                 onToast: { showToast($0, canUndoEffort: false) }
             )
-            .navigationTitle("Duplicate Triage")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
     }

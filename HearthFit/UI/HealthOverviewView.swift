@@ -69,46 +69,68 @@ struct HealthOverviewView: View {
 
     // MARK: - 1. Header
 
-    private var headerRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                IndexLabel(dashboard.dateHeaderText)
-                Text("Health")
-                    .font(.system(size: 26, weight: .bold))
-                    .tracking(-0.5)
-                    .foregroundStyle(Brand.text)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            Spacer(minLength: 4)
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
-                        dashboard.morningBriefOpen.toggle()
-                    }
-                } label: {
-                    Text("Morning Brief")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(dashboard.morningBriefOpen ? Brand.onAccent : Brand.accent)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 28)
-                        .background(
-                            dashboard.morningBriefOpen ? Brand.accent : HealthTheme.accentSubtle,
-                            in: Capsule()
-                        )
-                        .overlay {
-                            Capsule().stroke(HealthTheme.accentBorder, lineWidth: 1)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("health.morningBriefPill")
+    private var headerTitleBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            IndexLabel(dashboard.dateHeaderText)
+            Text("Health")
+                .font(.system(size: 26, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(Brand.text)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
 
-                HealthChip(
-                    text: dashboard.syncChipLabel,
-                    tone: syncChipTone,
-                    compact: true
-                )
-                .accessibilityIdentifier("health.syncChip")
+    private var headerPills: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
+                    dashboard.morningBriefOpen.toggle()
+                }
+            } label: {
+                Text("Morning Brief")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(dashboard.morningBriefOpen ? Brand.onAccent : Brand.accent)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(
+                        dashboard.morningBriefOpen ? Brand.accent : HealthTheme.accentSubtle,
+                        in: Capsule()
+                    )
+                    .overlay {
+                        Capsule().stroke(HealthTheme.accentBorder, lineWidth: 1)
+                    }
             }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("health.morningBriefPill")
+
+            HealthChip(
+                text: dashboard.syncChipLabel,
+                tone: syncChipTone,
+                compact: true
+            )
+            .accessibilityIdentifier("health.syncChip")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var headerRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .bottom, spacing: 8) {
+                headerTitleBlock
+                Spacer(minLength: 8)
+                headerPills
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                headerTitleBlock
+                headerPills
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
