@@ -1,7 +1,13 @@
 //! `pulsebridge-vault` CLI, headless server daemon, and macOS Menu Bar app entrypoint.
 
 use anyhow::{bail, Context, Result};
+use pulsebridge_core::backup::{
+    create_encrypted_migration_backup, restore_encrypted_migration_backup, PhoneSnapshotSpec,
+};
 use pulsebridge_core::db::Database;
+use pulsebridge_core::migration::{
+    migrate_vault_and_hearthfit_snapshots, MigrationInput, PhoneTrainingExport,
+};
 use pulsebridge_server::{build_router, seed_canonical_scenario, AppState};
 use pulsebridge_vault::storage::{default_data_dir, VaultPaths};
 use pulsebridge_vault::tunnel::run_tunnel_with_shutdown;
@@ -18,6 +24,8 @@ USAGE:
   pulsebridge-vault status [--data-dir PATH]
   pulsebridge-vault export-recovery-key [--data-dir PATH]
   pulsebridge-vault backup --out DIR [--data-dir PATH]
+  pulsebridge-vault migrate --backup-dir DIR [--data-dir PATH] [--ios-training FILE] [--ios-reviews FILE] [--ios-review-namespace UUID] [--ios-device-id ID] [--android-training FILE] [--android-reviews FILE] [--android-review-namespace UUID] [--android-device-id ID] [--skip-backup] [--json]
+  pulsebridge-vault rollback --backup-dir DIR [--data-dir PATH] [--json]
   pulsebridge-vault --smoke-test",
         env!("CARGO_PKG_VERSION")
     );
@@ -33,6 +41,17 @@ struct Opts {
     relay_url: Option<String>,
     relay_token: Option<String>,
     out_dir: Option<PathBuf>,
+    backup_dir: Option<PathBuf>,
+    ios_training: Option<PathBuf>,
+    ios_reviews: Option<PathBuf>,
+    ios_review_namespace: Option<String>,
+    ios_device_id: Option<String>,
+    android_training: Option<PathBuf>,
+    android_reviews: Option<PathBuf>,
+    android_review_namespace: Option<String>,
+    android_device_id: Option<String>,
+    skip_backup: bool,
+    json_output: bool,
 }
 
 fn default_cmd() -> String {
@@ -76,6 +95,17 @@ fn parse_args() -> Result<Opts> {
         relay_url: None,
         relay_token: None,
         out_dir: None,
+        backup_dir: None,
+        ios_training: None,
+        ios_reviews: None,
+        ios_review_namespace: None,
+        ios_device_id: None,
+        android_training: None,
+        android_reviews: None,
+        android_review_namespace: None,
+        android_device_id: None,
+        skip_backup: false,
+        json_output: false,
     };
 
     while let Some(arg) = args.next() {
@@ -83,11 +113,54 @@ fn parse_args() -> Result<Opts> {
             "--port" => opts.port = Some(args.next().context("missing --port")?.parse()?),
             "--bind" => opts.bind = args.next().context("missing --bind")?,
             "--demo" => opts.demo = true,
-            "--data-dir" => opts.data_dir = Some(PathBuf::from(args.next().context("missing --data-dir")?)),
-            "--static-dir" => opts.static_dir = Some(PathBuf::from(args.next().context("missing --static-dir")?)),
+            "--data-dir" => {
+                opts.data_dir = Some(PathBuf::from(args.next().context("missing --data-dir")?))
+            }
+            "--static-dir" => {
+                opts.static_dir = Some(PathBuf::from(args.next().context("missing --static-dir")?))
+            }
             "--relay-url" => opts.relay_url = Some(args.next().context("missing --relay-url")?),
-            "--relay-token" => opts.relay_token = Some(args.next().context("missing --relay-token")?),
+            "--relay-token" => {
+                opts.relay_token = Some(args.next().context("missing --relay-token")?)
+            }
             "--out" => opts.out_dir = Some(PathBuf::from(args.next().context("missing --out")?)),
+            "--backup-dir" => {
+                opts.backup_dir = Some(PathBuf::from(args.next().context("missing --backup-dir")?))
+            }
+            "--ios-training" => {
+                opts.ios_training =
+                    Some(PathBuf::from(args.next().context("missing --ios-training")?))
+            }
+            "--ios-reviews" => {
+                opts.ios_reviews =
+                    Some(PathBuf::from(args.next().context("missing --ios-reviews")?))
+            }
+            "--ios-review-namespace" => {
+                opts.ios_review_namespace =
+                    Some(args.next().context("missing --ios-review-namespace")?)
+            }
+            "--ios-device-id" => {
+                opts.ios_device_id = Some(args.next().context("missing --ios-device-id")?)
+            }
+            "--android-training" => {
+                opts.android_training = Some(PathBuf::from(
+                    args.next().context("missing --android-training")?,
+                ))
+            }
+            "--android-reviews" => {
+                opts.android_reviews = Some(PathBuf::from(
+                    args.next().context("missing --android-reviews")?,
+                ))
+            }
+            "--android-review-namespace" => {
+                opts.android_review_namespace =
+                    Some(args.next().context("missing --android-review-namespace")?)
+            }
+            "--android-device-id" => {
+                opts.android_device_id = Some(args.next().context("missing --android-device-id")?)
+            }
+            "--skip-backup" => opts.skip_backup = true,
+            "--json" => opts.json_output = true,
             "-h" | "--help" => {
                 opts.command = "help".to_string();
                 return Ok(opts);
@@ -96,6 +169,137 @@ fn parse_args() -> Result<Opts> {
         }
     }
     Ok(opts)
+}
+
+fn cmd_migrate(paths: &VaultPaths, opts: &Opts) -> Result<()> {
+    paths.ensure_dir()?;
+    let (master_key, _, _) = paths.load_or_create_master_key()?;
+
+    let mut phone_specs = Vec::new();
+    let mut exports = Vec::new();
+
+    if let Some(ref ios_training) = opts.ios_training {
+        phone_specs.push(PhoneSnapshotSpec {
+            id: "ios-training".to_string(),
+            platform: "ios".to_string(),
+            kind: "training_log".to_string(),
+            source_path: ios_training.clone(),
+        });
+        if let Some(ref ios_reviews) = opts.ios_reviews {
+            phone_specs.push(PhoneSnapshotSpec {
+                id: "ios-reviews".to_string(),
+                platform: "ios".to_string(),
+                kind: "imported_reviews".to_string(),
+                source_path: ios_reviews.clone(),
+            });
+        }
+        exports.push(PhoneTrainingExport::from_files(
+            "ios",
+            opts.ios_device_id
+                .clone()
+                .unwrap_or_else(|| "ios-phone".to_string()),
+            ios_training,
+            opts.ios_reviews.as_deref(),
+            opts.ios_review_namespace.clone(),
+        )?);
+    } else if opts.ios_reviews.is_some() {
+        bail!("--ios-reviews requires --ios-training");
+    }
+
+    if let Some(ref android_training) = opts.android_training {
+        phone_specs.push(PhoneSnapshotSpec {
+            id: "android-training".to_string(),
+            platform: "android".to_string(),
+            kind: "training_log".to_string(),
+            source_path: android_training.clone(),
+        });
+        if let Some(ref android_reviews) = opts.android_reviews {
+            phone_specs.push(PhoneSnapshotSpec {
+                id: "android-reviews".to_string(),
+                platform: "android".to_string(),
+                kind: "imported_reviews".to_string(),
+                source_path: android_reviews.clone(),
+            });
+        }
+        exports.push(PhoneTrainingExport::from_files(
+            "android",
+            opts.android_device_id
+                .clone()
+                .unwrap_or_else(|| "android-phone".to_string()),
+            android_training,
+            opts.android_reviews.as_deref(),
+            opts.android_review_namespace.clone(),
+        )?);
+    } else if opts.android_reviews.is_some() {
+        bail!("--android-reviews requires --android-training");
+    }
+
+    let backup_manifest = if opts.skip_backup {
+        None
+    } else {
+        let backup_dir = opts
+            .backup_dir
+            .as_ref()
+            .context("missing --backup-dir DIR (or pass --skip-backup explicitly)")?;
+        let manifest = create_encrypted_migration_backup(
+            &paths.db_path,
+            &master_key,
+            backup_dir,
+            &phone_specs,
+        )?;
+        Some(manifest)
+    };
+
+    // Open without auto-migrating so MigrationReport captures the exact pre-migration schema version.
+    let mut db = Database::open_file_up_to_version(&paths.db_path, &master_key, 0)?;
+    let input = MigrationInput {
+        exports,
+        explicit_links: Vec::new(),
+    };
+    let report = migrate_vault_and_hearthfit_snapshots(&mut db, &input)?;
+
+    if opts.json_output {
+        let payload = serde_json::json!({
+            "backup": backup_manifest,
+            "migration": report,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!(
+            "Migration complete: schema v{} -> v{} (inserted={}, updated={}, unchanged={})",
+            report.from_schema_version,
+            report.to_schema_version,
+            report.total_inserted(),
+            report.total_updated(),
+            report.total_unchanged()
+        );
+        if let Some(ref b) = backup_manifest {
+            println!(
+                "Encrypted pre-migration backup verified (schema v{}, {} tables, {} phone snapshots)",
+                b.pre_migration_state.schema_version,
+                b.pre_migration_state.tables.len(),
+                b.phone_snapshots.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_rollback(paths: &VaultPaths, opts: &Opts) -> Result<()> {
+    let backup_dir = opts.backup_dir.as_ref().context("missing --backup-dir DIR")?;
+    let (master_key, _, _) = paths.load_or_create_master_key()?;
+    let report = restore_encrypted_migration_backup(backup_dir, &paths.db_path, &master_key, None)?;
+    if opts.json_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Rollback complete: restored schema v{} ({} verified tables, {} phone snapshots)",
+            report.restored_schema_version,
+            report.verified_tables,
+            report.restored_phone_snapshots
+        );
+    }
+    Ok(())
 }
 
 async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
@@ -218,6 +422,8 @@ fn main() -> Result<()> {
             println!("Encrypted backup written to {} (plaintext keys excluded)", saved.display());
             Ok(())
         }
+        "migrate" => cmd_migrate(&paths, &opts),
+        "rollback" => cmd_rollback(&paths, &opts),
         _ => {
             print_usage();
             Ok(())

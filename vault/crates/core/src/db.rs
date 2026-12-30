@@ -1,10 +1,13 @@
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+pub const LATEST_SCHEMA_VERSION: i64 = 3;
+
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MasterKey([u8; 32]);
@@ -43,24 +46,58 @@ pub struct Database {
 
 impl Database {
     pub fn open_file(path: &Path, master_key: &MasterKey) -> Result<Self> {
+        Self::open_file_up_to_version(path, master_key, LATEST_SCHEMA_VERSION)
+    }
+
+    /// Opens a file-backed SQLCipher database and applies schema migrations only up to
+    /// `max_version`. Passing `0` opens an existing database without applying any migrations,
+    /// which allows inspecting pre-migration or rolled-back databases without auto-upgrading.
+    pub fn open_file_up_to_version(
+        path: &Path,
+        master_key: &MasterKey,
+        max_version: i64,
+    ) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating db directory {}", parent.display()))?;
         }
         let conn = Connection::open(path)
             .with_context(|| format!("opening SQLCipher database {}", path.display()))?;
-        Self::configure_and_migrate(conn, master_key, true)
+        Self::configure_and_migrate(conn, master_key, true, max_version)
+    }
+
+    /// Opens an existing file-backed SQLCipher database strictly read-only without mutating
+    /// journal mode, creating WAL/SHM sidecars, or applying schema migrations.
+    pub fn open_file_readonly(path: &Path, master_key: &MasterKey) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .with_context(|| format!("opening read-only SQLCipher database {}", path.display()))?;
+        let hex_key = master_key.to_hex();
+        conn.pragma_update(None, "key", format!("x'{hex_key}'"))
+            .context("setting SQLCipher PRAGMA key")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        let _: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .context("verifying SQLCipher database key")?;
+        Ok(Self { conn })
     }
 
     pub fn open_in_memory(master_key: &MasterKey) -> Result<Self> {
+        Self::open_in_memory_up_to_version(master_key, LATEST_SCHEMA_VERSION)
+    }
+
+    pub fn open_in_memory_up_to_version(master_key: &MasterKey, max_version: i64) -> Result<Self> {
         let conn = Connection::open_in_memory().context("opening in-memory SQLCipher database")?;
-        Self::configure_and_migrate(conn, master_key, false)
+        Self::configure_and_migrate(conn, master_key, false, max_version)
     }
 
     fn configure_and_migrate(
         conn: Connection,
         master_key: &MasterKey,
         file_backed: bool,
+        max_version: i64,
     ) -> Result<Self> {
         let hex_key = master_key.to_hex();
         conn.pragma_update(None, "key", format!("x'{hex_key}'"))
@@ -78,49 +115,92 @@ impl Database {
             .context("verifying SQLCipher database key")?;
 
         let db = Self { conn };
-        db.apply_migrations()?;
+        db.apply_migrations_up_to(max_version)?;
         Ok(db)
     }
 
-    fn apply_migrations(&self) -> Result<()> {
+    pub fn schema_version(&self) -> Result<i64> {
+        let has_table: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_table {
+            return Ok(0);
+        }
+        let version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(version)
+    }
+
+    pub fn apply_migrations_up_to(&self, max_version: i64) -> Result<()> {
+        if max_version <= 0 {
+            return Ok(());
+        }
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
         )?;
-        let applied: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE version = 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if applied.is_none() {
-            self.conn
-                .execute_batch(MIGRATION_0001)
-                .context("applying 0001_initial.sql")?;
-            self.conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
-                [Utc::now().to_rfc3339()],
-            )?;
+        if max_version >= 1 {
+            let applied: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied.is_none() {
+                self.conn
+                    .execute_batch(MIGRATION_0001)
+                    .context("applying 0001_initial.sql")?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
         }
-        let applied_v2: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT version FROM schema_migrations WHERE version = 2",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if applied_v2.is_none() {
-            // Track external source_route_revision separately from internal monotonic route_revision.
-            self.conn.execute_batch(
-                "ALTER TABLE raw_workouts ADD COLUMN source_route_revision INTEGER NOT NULL DEFAULT 0;
-                 UPDATE raw_workouts SET source_route_revision = route_revision;",
-            )?;
-            self.conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
-                [Utc::now().to_rfc3339()],
-            )?;
+        if max_version >= 2 {
+            let applied_v2: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 2",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied_v2.is_none() {
+                // Track external source_route_revision separately from internal monotonic route_revision.
+                self.conn.execute_batch(
+                    "ALTER TABLE raw_workouts ADD COLUMN source_route_revision INTEGER NOT NULL DEFAULT 0;
+                     UPDATE raw_workouts SET source_route_revision = route_revision;",
+                )?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+        }
+        if max_version >= 3 {
+            let applied_v3: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 3",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied_v3.is_none() {
+                self.conn
+                    .execute_batch(MIGRATION_0003)
+                    .context("applying 0003_hearthfit_training.sql")?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
         }
         Ok(())
     }
