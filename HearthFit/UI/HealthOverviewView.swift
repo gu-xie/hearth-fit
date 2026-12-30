@@ -326,7 +326,12 @@ struct HealthOverviewView: View {
             return nil
         }()
 
-        return HealthPlate(cut: 9, tone: heroTone, padding: 14) {
+        return HealthPlate(
+            cut: 9,
+            tone: heroTone,
+            selected: wide && selectedRoute == .readiness,
+            padding: 14
+        ) {
             VStack(alignment: .leading, spacing: 10) {
                 // Part A: One-Call Morning Answer
                 VStack(alignment: .leading, spacing: 4) {

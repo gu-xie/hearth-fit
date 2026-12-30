@@ -41,6 +41,29 @@ final class WorkoutUITests: XCTestCase {
         }
     }
 
+    func testFiveTabsAreOneTapAway() {
+        let app = launch()
+        app.finishSetup("Full gym", requireReview: false)
+        let wide = app.otherElements["wideTabs"]
+        let native = app.tabBars.firstMatch.exists ? app.tabBars.buttons : app.toolbars.buttons
+        let tabs = wide.exists ? wide.buttons : native
+        let frame = app.workoutTabFrame
+        if wide.exists {
+            XCTAssertGreaterThan(frame.width, frame.height)
+        } else if !app.tabBars.firstMatch.exists {
+            XCTAssertGreaterThan(frame.height, frame.width)
+        }
+        let titles = ["Today", "Week", "Muscles", "Journal", "Health"]
+        for destination in titles.dropFirst() + ["Today"] {
+            for title in titles {
+                XCTAssertTrue(tabs[title].isHittable, "Missing tab: \(title)")
+            }
+            let button = tabs[destination]
+            button.tap()
+            XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 3))
+        }
+    }
+
     func testReviewAndReuseWorkoutWithLessTimeAndDifferentEquipment() {
         let app = launch()
         app.openSetupProfile()

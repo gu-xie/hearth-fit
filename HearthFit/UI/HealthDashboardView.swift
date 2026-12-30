@@ -11,7 +11,9 @@ struct HealthDashboardView: View {
 
     @Environment(WorkoutStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var navigationPath: [HealthRoute] = []
+    @State private var wideRoute: HealthRoute?
     @State private var activeWhy: HealthDashboard.WhyTopic?
     @State private var activeEffortID: String?
     @State private var toastText: String?
@@ -40,40 +42,28 @@ struct HealthDashboardView: View {
         store.split.shortTitle
     }
 
+    private var defaultWideRoute: HealthRoute {
+        if dashboard.hasConflict || dashboard.pendingCount > 0 {
+            return .triage
+        }
+        return .readiness
+    }
+
+    private var activeWideRoute: HealthRoute {
+        wideRoute ?? navigationPath.last ?? defaultWideRoute
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            NavigationStack(path: $navigationPath) {
-                HealthOverviewView(
-                    dashboard: $dashboard,
-                    selectedRoute: navigationPath.last,
-                    wide: false,
-                    plannedDayTitle: plannedDayTitle,
-                    canApplyLighterPlan: store.canApplyLighterPlanFromHealth,
-                    onSelectRoute: { route in
-                        navigationPath.append(route)
-                    },
-                    onOpenWhy: { topic in
-                        openWhy(topic)
-                    },
-                    onOpenEffort: { contributorID in
-                        activeEffortID = contributorID
-                    },
-                    onOpenToday: onOpenToday,
-                    onUseLighterPlan: {
-                        if store.applyLighterPlanFromHealth() {
-                            onOpenToday()
-                        }
-                    },
-                    onOpenMuscles: onOpenMuscles
-                )
-                .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: HealthRoute.self) { route in
-                    detailView(for: route)
-                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
+            GeometryReader { bounds in
+                let wide = bounds.size.width >= HealthTheme.Pane.breakpoint && dynamicTypeSize <= .xxLarge
+                if wide {
+                    wideSplitLayout(width: bounds.size.width)
+                } else {
+                    compactStackLayout
                 }
             }
-            .tint(Brand.accent)
+            .background(Brand.canvas.ignoresSafeArea())
 
             if let toastText {
                 HealthToastBar(
@@ -104,6 +94,7 @@ struct HealthDashboardView: View {
             appliedInitialState = true
             if let initialRoute {
                 navigationPath = [initialRoute]
+                wideRoute = initialRoute
             }
             if let initialWhy, dashboard.canExplain(initialWhy) {
                 activeWhy = initialWhy
@@ -143,6 +134,110 @@ struct HealthDashboardView: View {
         }
     }
 
+    private func wideSplitLayout(width availableWidth: CGFloat) -> some View {
+        let totalWidth = min(availableWidth, HealthTheme.Pane.maximum)
+        let dividerWidth = HealthTheme.Pane.dividerWidth
+        let usableWidth = max(0, totalWidth - dividerWidth)
+        let leadingWidth = (usableWidth * HealthTheme.Pane.leadingFraction).rounded(.down)
+        let trailingWidth = max(0, usableWidth - leadingWidth)
+        let currentRoute = activeWideRoute
+
+        return HStack(spacing: 0) {
+            HealthOverviewView(
+                dashboard: $dashboard,
+                selectedRoute: currentRoute,
+                wide: true,
+                plannedDayTitle: plannedDayTitle,
+                canApplyLighterPlan: store.canApplyLighterPlanFromHealth,
+                onSelectRoute: { route in
+                    selectWideRoute(route)
+                },
+                onOpenWhy: { topic in
+                    openWhy(topic)
+                },
+                onOpenEffort: { contributorID in
+                    activeEffortID = contributorID
+                },
+                onOpenToday: onOpenToday,
+                onUseLighterPlan: {
+                    if store.applyLighterPlanFromHealth() {
+                        onOpenToday()
+                    }
+                },
+                onOpenMuscles: onOpenMuscles
+            )
+            .frame(width: leadingWidth)
+            .frame(maxHeight: .infinity)
+            .clipped()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("health.duo.leading")
+
+            Rectangle()
+                .fill(Brand.separator)
+                .frame(width: dividerWidth)
+                .frame(maxHeight: .infinity)
+                .accessibilityHidden(true)
+
+            detailView(for: currentRoute, wide: true)
+                .id(currentRoute)
+                .frame(width: trailingWidth)
+                .frame(maxHeight: .infinity)
+                .clipped()
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("health.duo.trailing")
+        }
+        .frame(width: totalWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Brand.canvas.ignoresSafeArea())
+        .tint(Brand.accent)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("health.duo.split")
+    }
+
+    private var compactStackLayout: some View {
+        NavigationStack(path: $navigationPath) {
+            HealthOverviewView(
+                dashboard: $dashboard,
+                selectedRoute: navigationPath.last,
+                wide: false,
+                plannedDayTitle: plannedDayTitle,
+                canApplyLighterPlan: store.canApplyLighterPlanFromHealth,
+                onSelectRoute: { route in
+                    navigationPath.append(route)
+                    wideRoute = route
+                },
+                onOpenWhy: { topic in
+                    openWhy(topic)
+                },
+                onOpenEffort: { contributorID in
+                    activeEffortID = contributorID
+                },
+                onOpenToday: onOpenToday,
+                onUseLighterPlan: {
+                    if store.applyLighterPlanFromHealth() {
+                        onOpenToday()
+                    }
+                },
+                onOpenMuscles: onOpenMuscles
+            )
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: HealthRoute.self) { route in
+                detailView(for: route, wide: false)
+                    .navigationTitle("")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
+            }
+        }
+        .tint(Brand.accent)
+    }
+
+    private func selectWideRoute(_ route: HealthRoute) {
+        withAnimation(HealthTheme.transitionAnimation(reduceMotion: reduceMotion)) {
+            wideRoute = route
+        }
+    }
+
     private var effortSheetBinding: Binding<HealthDashboard.StrainContributor?> {
         Binding(
             get: {
@@ -156,56 +251,52 @@ struct HealthDashboardView: View {
     }
 
     @ViewBuilder
-    private func detailView(for route: HealthRoute) -> some View {
+    private func detailView(for route: HealthRoute, wide: Bool) -> some View {
         switch route {
         case .readiness:
             HealthReadinessDetailView(
                 dashboard: $dashboard,
-                wide: false,
+                wide: wide,
                 onOpenWhy: { openWhy($0) }
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
 
         case .sleep:
             HealthSleepDetailView(
                 dashboard: $dashboard,
-                wide: false,
+                wide: wide,
                 onOpenWhy: { openWhy($0) }
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
 
         case .strain:
             HealthStrainDetailView(
                 dashboard: $dashboard,
-                wide: false,
+                wide: wide,
                 onOpenWhy: { openWhy($0) },
                 onOpenEffort: { activeEffortID = $0 },
-                onOpenWorkout: { navigationPath.append(.workout($0)) }
+                onOpenWorkout: { workoutID in
+                    if wide {
+                        selectWideRoute(.workout(workoutID))
+                    } else {
+                        navigationPath.append(.workout(workoutID))
+                    }
+                }
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
 
         case .trends:
             HealthTrendsDetailView(
                 dashboard: dashboard,
                 trendsRepository: trendsRepository,
                 initialWindow: initialTrendWindow,
-                wide: false
+                wide: wide
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
 
         case .vitals:
             HealthVitalsDetailView(
                 dashboard: dashboard,
                 trendsRepository: trendsRepository,
-                wide: false,
+                wide: wide,
                 onOpenWhy: { openWhy($0) }
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
 
         case .workout(let id):
             if let index = dashboard.workouts.firstIndex(where: { $0.id == id }) {
@@ -213,12 +304,10 @@ struct HealthDashboardView: View {
                 HealthWorkoutDetailView(
                     workout: $dashboard.workouts[index],
                     contributor: contributor,
-                    wide: false,
+                    wide: wide,
                     onOpenEffort: { activeEffortID = $0 },
                     onToast: { showToast($0, canUndoEffort: false) }
                 )
-                .navigationTitle("")
-                .navigationBarTitleDisplayMode(.inline)
             } else {
                 ContentUnavailableView("Workout unavailable", systemImage: "figure.strengthtraining.traditional")
                     .pageSurface()
@@ -227,12 +316,16 @@ struct HealthDashboardView: View {
         case .triage:
             HealthTriageInboxView(
                 dashboard: $dashboard,
-                wide: false,
-                onOpenWorkout: { navigationPath.append(.workout($0)) },
+                wide: wide,
+                onOpenWorkout: { workoutID in
+                    if wide {
+                        selectWideRoute(.workout(workoutID))
+                    } else {
+                        navigationPath.append(.workout(workoutID))
+                    }
+                },
                 onToast: { showToast($0, canUndoEffort: false) }
             )
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 
@@ -264,6 +357,9 @@ private struct HealthDashboardPreviewHost: View {
 }
 
 #Preview("Health · Normal") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.normal), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Duo Wide", traits: .fixedLayout(width: 840, height: 780)) {
     HealthDashboardPreviewHost(dashboard: .fixture(.normal), repository: SyntheticVaultTrendsRepository())
 }
 #Preview("Health · Low Readiness") {

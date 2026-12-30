@@ -236,7 +236,7 @@ struct TrainingPage<Content: View>: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 4)
-                .padding(.bottom, 14)
+                .padding(.bottom, 18)
                 .frame(maxWidth: wide ? 1180 : 640)
                 .frame(maxWidth: .infinity)
             }
@@ -330,7 +330,7 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 4)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 18)
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
                 }

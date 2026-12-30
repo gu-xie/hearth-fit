@@ -199,7 +199,24 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal, health }
+    private enum Tab: String, CaseIterable {
+        case today = "Today"
+        case week = "Week"
+        case muscles = "Muscles"
+        case journal = "Journal"
+        case health = "Health"
+
+        var symbol: String {
+            switch self {
+            case .today: "dumbbell.fill"
+            case .week: "calendar"
+            case .muscles: "figure.arms.open"
+            case .journal: "book.closed"
+            case .health: "waveform.path.ecg"
+            }
+        }
+    }
+
     @State private var tab: Tab
     @State private var healthDashboard: HealthDashboard
     @State private var privacyShield = PrivacyShield()
@@ -263,10 +280,10 @@ struct RootView: View {
     }
     #endif
 
-    private var healthBadgeText: String? {
-        if healthDashboard.hasConflict { return "!" }
-        if healthDashboard.pendingCount > 0 { return "\(healthDashboard.pendingCount)" }
-        return nil
+    private var healthTabBadge: TabBadge {
+        if healthDashboard.hasConflict { return .conflict }
+        if healthDashboard.pendingCount > 0 { return .count(healthDashboard.pendingCount) }
+        return .none
     }
 
     private var shouldConcealDetails: Bool {
@@ -284,8 +301,15 @@ struct RootView: View {
                     Button("Try again") { store.reload() }
                 }
             } else if let gym = store.log.gym {
-                TabView(selection: $tab) {
-                    Group {
+                AdaptiveTabs(
+                    selection: $tab,
+                    destinations: Tab.allCases,
+                    badge: { $0 == .health ? healthTabBadge : .none },
+                    title: \.rawValue,
+                    symbol: \.symbol
+                ) { destination in
+                    switch destination {
+                    case .today:
                         if let session = store.log.active {
                             ActiveWorkoutView(session: session)
                         } else if let summary = store.completedSummarySession {
@@ -298,38 +322,23 @@ struct RootView: View {
                                 onDismissHealthSuggestion: { healthDashboard.dismissSuggestion() }
                             )
                         }
+                    case .week:
+                        WeekView()
+                    case .muscles:
+                        MusclesView()
+                    case .journal:
+                        JournalView { tab = .today }
+                    case .health:
+                        HealthDashboardView(
+                            dashboard: $healthDashboard,
+                            trendsRepository: healthTrendsRepository,
+                            initialRoute: initialHealthRoute,
+                            initialWhy: initialHealthWhy,
+                            initialTrendWindow: initialTrendWindow,
+                            onOpenToday: { tab = .today },
+                            onOpenMuscles: { tab = .muscles }
+                        )
                     }
-                    .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
-                    .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
-
-                    WeekView()
-                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
-
-                    MusclesView()
-                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
-
-                    JournalView { tab = .today }
-                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
-
-                    HealthDashboardView(
-                        dashboard: $healthDashboard,
-                        trendsRepository: healthTrendsRepository,
-                        initialRoute: initialHealthRoute,
-                        initialWhy: initialHealthWhy,
-                        initialTrendWindow: initialTrendWindow,
-                        onOpenToday: { tab = .today },
-                        onOpenMuscles: { tab = .muscles }
-                    )
-                    .tabItem { Label("Health", systemImage: "waveform.path.ecg") }
-                    .badge(healthBadgeText)
-                    .tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)
@@ -360,7 +369,9 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
-            if url.scheme == "hearthfit" { tab = .today }
+            if url.scheme == "hearthfit" {
+                tab = url.host == "health" ? .health : .today
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
             tab = .today
@@ -381,5 +392,116 @@ struct RootView: View {
     private func refreshHealth() {
         guard !store.loadFailed, store.log.health?.importWorkouts == true else { return }
         Task { await store.health.refresh(in: store) }
+    }
+}
+
+private enum TabBadge: Equatable {
+    case none
+    case count(Int)
+    case conflict
+
+    var text: String? {
+        switch self {
+        case .none: nil
+        case .count(let value): value > 0 ? "\(value)" : nil
+        case .conflict: "!"
+        }
+    }
+
+    var isConflict: Bool {
+        self == .conflict
+    }
+}
+
+/// Keep one tab hierarchy so folding/unfolding preserves selection and workout state.
+/// On wide Duo layouts (>= 720pt), replaces the native tab bar with a 100% opaque
+/// full-width 5-tab bar matching Health v2.
+private struct AdaptiveTabs<Destination: Hashable, Content: View>: View {
+    @Binding var selection: Destination
+    let destinations: [Destination]
+    let badge: (Destination) -> TabBadge
+    let title: (Destination) -> String
+    let symbol: (Destination) -> String
+    @ViewBuilder let content: (Destination) -> Content
+
+    var body: some View {
+        GeometryReader { bounds in
+            let wide = bounds.size.width >= HealthTheme.Pane.breakpoint
+            VStack(spacing: 0) {
+                TabView(selection: $selection) {
+                    ForEach(destinations, id: \.self) { destination in
+                        let tabBadge = badge(destination)
+                        content(destination)
+                            .toolbar(wide ? .hidden : .visible, for: .tabBar)
+                            .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                            .toolbarBackground(.visible, for: .tabBar)
+                            .tabItem { Label(title(destination), systemImage: symbol(destination)) }
+                            .badge(tabBadge.text)
+                            .tag(destination)
+                    }
+                }
+                .tint(Brand.accent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if wide {
+                    bottomBar
+                }
+            }
+            .background(HealthTheme.tabBarBackground.ignoresSafeArea())
+        }
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            ForEach(destinations, id: \.self) { destination in
+                let selected = destination == selection
+                let tabBadge = badge(destination)
+                Button {
+                    selection = destination
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: symbol(destination))
+                            .font(.system(size: 18, weight: selected ? .semibold : .medium))
+                            .frame(height: 20)
+                            .overlay(alignment: .topTrailing) {
+                                if let badgeText = tabBadge.text {
+                                    Text(badgeText)
+                                        .font(.system(size: 10, weight: .bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Brand.onAccent)
+                                        .padding(.horizontal, 5)
+                                        .frame(minWidth: 16, minHeight: 16)
+                                        .background(
+                                            tabBadge.isConflict ? Brand.danger : Brand.accent,
+                                            in: Capsule()
+                                        )
+                                        .offset(x: 11, y: -6)
+                                }
+                            }
+                        Text(title(destination))
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(selected ? Brand.accent : Brand.secondary)
+                    .frame(maxWidth: .infinity, minHeight: HealthTheme.Pane.tabBarMinHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title(destination))
+                .accessibilityValue(tabBadge.text ?? "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .frame(maxWidth: HealthTheme.Pane.maximum)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity)
+        .background(HealthTheme.tabBarBackground.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Brand.separator)
+                .frame(height: HealthTheme.Pane.dividerWidth)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("wideTabs")
     }
 }

@@ -70,6 +70,14 @@ enum HealthTheme {
 
     // MARK: - Layout & Motion (<200ms strict cap)
 
+    enum Pane {
+        static let breakpoint: CGFloat = 720
+        static let maximum: CGFloat = 1180
+        static let leadingFraction: CGFloat = 0.45
+        static let dividerWidth: CGFloat = 0.7
+        static let tabBarMinHeight: CGFloat = 54
+    }
+
     static let bottomClearance: CGFloat = 24
     static let microDuration: Double = 0.12
     static let transitionDuration: Double = 0.18
@@ -166,6 +174,7 @@ enum HealthTone: Equatable, Sendable {
 struct HealthPlate<Content: View>: View {
     var cut: CGFloat = 8
     var tone: HealthTone = .neutral
+    var selected: Bool = false
     var padding: CGFloat = 14
     @ViewBuilder let content: Content
 
@@ -176,7 +185,7 @@ struct HealthPlate<Content: View>: View {
             .background(Brand.surface, in: Plate(cut: cut))
             .overlay {
                 Plate(cut: cut)
-                    .stroke(tone.border, lineWidth: 1)
+                    .stroke(selected ? Brand.accent : tone.border, lineWidth: selected ? 1.5 : 1)
             }
     }
 }
@@ -435,7 +444,10 @@ struct HealthDetailHeader: View {
                 }
                 Spacer(minLength: 8)
                 if let whyTopic, let onOpenWhy {
-                    HealthWhyPill(action: { onOpenWhy(whyTopic) }, identifier: "health.why.\(whyTopic.rawValue)")
+                    HealthWhyPill(
+                        action: { onOpenWhy(whyTopic) },
+                        identifier: wide ? "health.inspector.why.\(whyTopic.rawValue)" : "health.why.\(whyTopic.rawValue)"
+                    )
                 }
             }
             Rule()

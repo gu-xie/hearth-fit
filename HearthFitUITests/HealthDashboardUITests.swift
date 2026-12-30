@@ -66,12 +66,107 @@ final class HealthDashboardUITests: XCTestCase {
 
         // Scroll to bottom and verify Muscle Recovery clears opaque tab bar by >= 16pt
         let muscleRow = app.buttons["health.muscleRecovery"]
-        for _ in 0..<6 where !muscleRow.isHittable {
-            app.swipeUp()
-        }
+        scrollOverviewUp(in: app, untilHittable: muscleRow)
         XCTAssertTrue(muscleRow.waitForExistence(timeout: 4))
         let tabFrame = app.workoutTabFrame
         XCTAssertGreaterThanOrEqual(tabFrame.minY - muscleRow.frame.maxY, 15.0)
+    }
+
+    func testDuoSplitPaneInspectorAndBottomClearance() {
+        continueAfterFailure = false
+        let app = launchApp(extraArgs: ["-health-demo-gym", "-health-state", "normal", "-health-tab"])
+        XCTAssertTrue(app.staticTexts["82"].waitForExistence(timeout: 6))
+
+        let wideTabs = app.otherElements["wideTabs"]
+        if wideTabs.exists {
+            XCTAssertGreaterThan(wideTabs.frame.width, wideTabs.frame.height)
+            for title in ["Today", "Week", "Muscles", "Journal", "Health"] {
+                XCTAssertTrue(wideTabs.buttons[title].isHittable, "Missing wide tab \(title)")
+            }
+
+            let leading = app.scrollViews["health.duo.leading"].firstMatch
+            let trailing = app.scrollViews["health.duo.trailing"].firstMatch
+            XCTAssertTrue(leading.waitForExistence(timeout: 4))
+            XCTAssertTrue(trailing.waitForExistence(timeout: 4))
+            XCTAssertGreaterThan(wideTabs.frame.width, 700)
+            XCTAssertLessThanOrEqual(leading.frame.maxX, trailing.frame.minX + 2.0)
+            XCTAssertGreaterThan(trailing.frame.width, leading.frame.width)
+            let leadingRatio = leading.frame.width / wideTabs.frame.width
+            XCTAssertGreaterThanOrEqual(leadingRatio, 0.43)
+            XCTAssertLessThanOrEqual(leadingRatio, 0.47)
+
+            let inspector = app.staticTexts["health.inspector"]
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Readiness", timeout: 4))
+
+            let sleep = app.otherElements["health.sleep"]
+            scrollOverviewUp(in: app, untilHittable: sleep)
+            sleep.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.55)).tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Sleep", timeout: 4))
+
+            let strain = app.otherElements["health.strain"]
+            scrollOverviewUp(in: app, untilHittable: strain)
+            strain.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Strain", timeout: 4))
+
+            let vitals = app.otherElements["health.vitals"]
+            scrollOverviewUp(in: app, untilHittable: vitals)
+            vitals.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "HRV & Resting HR", timeout: 4))
+
+            let trends = app.buttons["health.trends"]
+            scrollOverviewUp(in: app, untilHittable: trends)
+            trends.tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Clarity Trends", timeout: 4))
+
+            let triage = app.buttons["health.triage"]
+            scrollOverviewUp(in: app, untilHittable: triage)
+            triage.tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Duplicate Triage", timeout: 4))
+
+            let workout = app.buttons["health.workout.workout-push"]
+            scrollOverviewUp(in: app, untilHittable: workout)
+            workout.tap()
+            XCTAssertTrue(inspector.wait(for: \.label, toEqual: "Push A", timeout: 4))
+
+            let muscleRow = app.buttons["health.muscleRecovery"]
+            scrollOverviewUp(in: app, untilHittable: muscleRow)
+            XCTAssertTrue(muscleRow.waitForExistence(timeout: 4))
+            XCTAssertGreaterThanOrEqual(wideTabs.frame.minY - muscleRow.frame.maxY, 15.0)
+        } else {
+            let sleep = app.otherElements["health.sleep"]
+            scrollOverviewUp(in: app, untilHittable: sleep)
+            sleep.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.55)).tap()
+            XCTAssertTrue(app.staticTexts["Overnight stages & nap separation"].waitForExistence(timeout: 4))
+        }
+    }
+
+    private func scrollOverviewUp(in app: XCUIApplication, untilHittable element: XCUIElement, maxSwipes: Int = 10) {
+        let leading = app.scrollViews["health.duo.leading"].firstMatch
+        let container = leading.exists ? leading : app
+        let topLimit = leading.exists ? leading.frame.minY + 12 : 60
+        let bottomLimit = app.workoutTabFrame.minY - 12
+
+        for _ in 0..<maxSwipes {
+            if element.exists {
+                let frame = element.frame
+                if frame.minY >= topLimit && frame.maxY <= bottomLimit && element.isHittable {
+                    return
+                }
+                if frame.minY < topLimit {
+                    let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+                    let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+                    start.press(forDuration: 0.02, thenDragTo: end)
+                    continue
+                }
+                if frame.maxY > bottomLimit && frame.minY < bottomLimit {
+                    let start = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                    let end = container.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+                    start.press(forDuration: 0.02, thenDragTo: end)
+                    continue
+                }
+            }
+            container.swipeUp()
+        }
     }
 
     func testLowReadinessLighterPlanSwapAndOneTapUndo() {

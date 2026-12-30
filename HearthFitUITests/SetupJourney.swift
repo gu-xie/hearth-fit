@@ -5,9 +5,11 @@ import XCTest
 @MainActor
 extension XCUIApplication {
     var workoutTabFrame: CGRect {
+        let wide = otherElements["wideTabs"]
+        if wide.exists { return wide.frame }
         let bar = tabBars.firstMatch
         if bar.exists { return bar.frame }
-        // The closed Duo presents the tabs inside a full-screen toolbar.
+        // The Duo presents the tabs inside a full-screen toolbar.
         // Only the vertical strip of buttons is off limits to the workout.
         let tabs = toolbars.buttons
         return tabs["Today"].frame.union(tabs["Health"].frame)
