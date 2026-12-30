@@ -67,6 +67,7 @@ impl AppState {
                 ),
             );
         }
+        pulsebridge_reconcile::dedupe_bridge::sync_vault_to_dedupe_engine(&mut db)?;
 
         let db_arc = Arc::new(Mutex::new(db));
         let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);

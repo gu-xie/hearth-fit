@@ -154,6 +154,8 @@ async fn fresh_install_reports_readonly_cutover_and_returns_empty_outbox() {
             hr_samples: vec![],
             gps_points: vec![],
             pause_intervals: vec![],
+            originating_app: None,
+            device_kind: None,
         }],
         deletions: vec![],
     };
@@ -428,6 +430,8 @@ async fn upgrade_with_queued_writes_blocks_outbox_preserves_mirrors_and_collapse
             hr_samples: vec![],
             gps_points: vec![],
             pause_intervals: vec![],
+            originating_app: None,
+            device_kind: None,
         }],
         deletions: vec![],
     };

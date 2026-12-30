@@ -11,8 +11,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use futures_util::stream::Stream;
+use hearth_dedupe::TriageStatus;
 use pulsebridge_compare::{compute_gps_comparison, compute_hr_agreement};
 use pulsebridge_core::e2ee::{
     generate_pairing_code, generate_token_hex, normalize_pairing_code,
@@ -21,6 +22,10 @@ use pulsebridge_core::e2ee::{
 use pulsebridge_core::sync_conflicts::apply_triage_decision_with_revision;
 use pulsebridge_core::types::{Ecosystem, GpsPoint, HrSamplePoint};
 use pulsebridge_reconcile::cutover::{read_cutover_status, CutoverStatus};
+use pulsebridge_reconcile::dedupe_bridge::{
+    get_canonical_daily_totals, get_canonical_revision, get_canonical_triage_items,
+    get_canonical_workouts,
+};
 use pulsebridge_reconcile::engine::{
     AckRequest, PushBatchRequest, RouteAttachRequest, SyncEngine,
 };
@@ -930,6 +935,26 @@ async fn get_overview(
         )
         .unwrap_or((2, "apple_watch_ultra_3".to_string()));
 
+    let day_start_ms = DateTime::parse_from_rfc3339(&day_start)
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(0);
+    let day_end_ms = DateTime::parse_from_rfc3339(&day_end)
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(i64::MAX);
+    let canonical_revision = get_canonical_revision(&db).unwrap_or(0);
+    let canonical_workouts: Vec<_> = get_canonical_workouts(&db)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|cw| cw.start_ms >= day_start_ms && cw.start_ms < day_end_ms)
+        .collect();
+    let canonical_daily_totals =
+        get_canonical_daily_totals(&db, day_start_ms, day_end_ms).unwrap_or_default();
+    let canonical_triage_unresolved = get_canonical_triage_items(&db)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item.status == TriageStatus::Unresolved)
+        .count();
+
     Json(serde_json::json!({
         "date": req_date,
         "unified": {
@@ -952,8 +977,13 @@ async fn get_overview(
         "counts": {
             "pending_gps": pending_gps,
             "needs_review": needs_review,
-            "active_pairs": active_pairs
+            "active_pairs": active_pairs,
+            "canonical_workouts": canonical_workouts.len(),
+            "canonical_triage_unresolved": canonical_triage_unresolved
         },
+        "canonical_revision": canonical_revision,
+        "canonical_daily_totals": canonical_daily_totals,
+        "canonical_workouts": canonical_workouts,
         "workouts": workouts,
     }))
     .into_response()
@@ -1023,9 +1053,19 @@ async fn get_triage(State(state): State<AppState>) -> impl IntoResponse {
         .filter(|p| p["match_status"].as_str() == Some("needs_review"))
         .count();
 
+    let canonical_revision = get_canonical_revision(&db).unwrap_or(0);
+    let canonical_triage_items = get_canonical_triage_items(&db).unwrap_or_default();
+    let canonical_unresolved_count = canonical_triage_items
+        .iter()
+        .filter(|item| item.status == TriageStatus::Unresolved)
+        .count();
+
     Json(serde_json::json!({
         "needs_review_count": needs_review,
-        "pairs": pairs
+        "pairs": pairs,
+        "canonical_revision": canonical_revision,
+        "canonical_unresolved_count": canonical_unresolved_count,
+        "canonical_triage_items": canonical_triage_items
     }))
     .into_response()
 }

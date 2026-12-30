@@ -4,11 +4,12 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
 const MIGRATION_0004: &str = include_str!("../migrations/0004_sync_conflicts.sql");
+const MIGRATION_0005: &str = include_str!("../migrations/0005_dedupe_canonical.sql");
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MasterKey([u8; 32]);
@@ -221,6 +222,44 @@ impl Database {
                     [Utc::now().to_rfc3339()],
                 )?;
             }
+        }
+        if max_version >= 5 {
+            let applied_v5: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 5",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied_v5.is_none() {
+                self.ensure_column_exists("raw_workouts", "originating_app", "TEXT")?;
+                self.ensure_column_exists(
+                    "raw_workouts",
+                    "device_kind",
+                    "TEXT NOT NULL DEFAULT 'unknown'",
+                )?;
+                self.conn
+                    .execute_batch(MIGRATION_0005)
+                    .context("applying 0005_dedupe_canonical.sql")?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_column_exists(&self, table: &str, column: &str, definition: &str) -> Result<()> {
+        let query = format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)");
+        let exists: bool = self.conn.query_row(&query, [column], |r| r.get(0))?;
+        if !exists {
+            self.conn
+                .execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {column} {definition};"
+                ))
+                .with_context(|| format!("adding column {table}.{column}"))?;
         }
         Ok(())
     }

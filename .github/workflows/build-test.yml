@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -126,3 +125,11 @@ jobs:
       - name: Run Rust workspace tests
         if: steps.vault_check.outputs.exists == 'true'
         run: cargo test --manifest-path vault/Cargo.toml --workspace
+
+      - name: Run hearth-dedupe standalone (--no-default-features) tests
+        if: steps.vault_check.outputs.exists == 'true'
+        run: cargo test --manifest-path vault/Cargo.toml -p hearth-dedupe --no-default-features
+
+      - name: Run hearth-dedupe Deterministic Simulation Testing (2000 seeds)
+        if: steps.vault_check.outputs.exists == 'true'
+        run: cargo run --release --manifest-path vault/Cargo.toml -p hearth-dedupe --example dst -- --seeds 2000

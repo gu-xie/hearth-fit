@@ -9,6 +9,7 @@ description = "PulseBridge boundary-partitioned interval reconciliation, recipro
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+hearth-dedupe.workspace = true
 pulsebridge-core.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

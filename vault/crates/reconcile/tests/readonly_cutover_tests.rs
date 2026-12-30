@@ -47,6 +47,8 @@ fn make_workout(
         hr_samples: vec![],
         gps_points: vec![],
         pause_intervals: vec![],
+        originating_app: None,
+        device_kind: None,
     }
 }
 

@@ -246,6 +246,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: apple_hr_pts,
                 gps_points: apple_gps,
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
             PushWorkout {
                 origin_record_id: "hk-tempo-20261229".to_string(),
@@ -272,6 +274,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
             PushWorkout {
                 origin_record_id: "hk-evening-run-20261229".to_string(),
@@ -298,6 +302,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
         ],
         deletions: vec![],
@@ -335,6 +341,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: fitbit_hr_pts,
                 gps_points: fitbit_gps,
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
             PushWorkout {
                 origin_record_id: "hc-lunch-walk-20261230".to_string(),
@@ -361,6 +369,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
             PushWorkout {
                 origin_record_id: "hc-strength-20261229".to_string(),
@@ -387,6 +397,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
             PushWorkout {
                 origin_record_id: "hc-cooldown-20261229".to_string(),
@@ -413,6 +425,8 @@ pub fn seed_canonical_scenario(db: &mut Database) -> Result<()> {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: Some("watch_or_wearable".to_string()),
             },
         ],
         deletions: vec![],

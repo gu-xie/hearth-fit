@@ -3,11 +3,16 @@ use pulsebridge_core::backup::{
     restore_encrypted_migration_backup, PhoneSnapshotSpec, TableDigest,
 };
 use pulsebridge_core::db::{Database, MasterKey, LATEST_SCHEMA_VERSION};
+use pulsebridge_core::dedupe_bridge::{
+    get_canonical_revision, get_canonical_workouts, load_dedupe_snapshot,
+    sync_vault_to_dedupe_engine,
+};
 use pulsebridge_core::migration::{
     deterministic_legacy_set_id, imported_review_lookup_key, migrate_vault_and_hearthfit_snapshots,
     ExplicitWorkoutLink, MigrationInput, PhoneTrainingExport, APPLE_REFERENCE_EPOCH_SECONDS,
 };
 use pulsebridge_core::vault::EncryptedSqlVault;
+use hearth_dedupe::{Ecosystem as DedupeEcosystem, RecordKey};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -649,12 +654,11 @@ fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempoten
     assert_eq!(pref_scopes.get("coach_priority"), Some(&1));
     assert!(pref_scopes.get("setting").copied().unwrap_or(0) >= 8);
 
-    // Verify 100% verbatim preservation of all v0.2.0 tables (raw_workouts, workout_pairs,
-    // manual_unpair_rules, sync_targets, mirror_components, tombstones, devices, secrets).
+    // Verify 100% verbatim preservation of all unchanged v0.2.0 tables, and lossless additive
+    // schema v5 upgrade of `raw_workouts` (row count & original rows intact, new columns defaulted).
     let post_run1 = capture_vault_state_snapshot(&db).unwrap();
     for table in [
         "devices",
-        "raw_workouts",
         "workout_pairs",
         "manual_unpair_rules",
         "sync_targets",
@@ -668,6 +672,20 @@ fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempoten
             "v0.2.0 table '{table}' must be preserved verbatim during migration"
         );
     }
+    assert_eq!(
+        post_run1.tables.get("raw_workouts").unwrap().row_count,
+        pre_snapshot.tables.get("raw_workouts").unwrap().row_count,
+        "raw_workouts row count must be preserved verbatim during v2->v5 migration"
+    );
+    let default_v5_cols: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM raw_workouts WHERE originating_app IS NULL AND device_kind = 'unknown'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(default_v5_cols, 4);
 
     // Run 2 (Idempotency): Re-running with the exact same inputs creates 0 duplicates and 0 updates.
     let report2 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
@@ -679,6 +697,8 @@ fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempoten
 
     let post_run2 = capture_vault_state_snapshot(&db).unwrap();
     for table in [
+        "raw_workouts",
+        "dedupe_engine_state",
         "training_gyms",
         "training_routines",
         "training_workouts",
@@ -999,4 +1019,174 @@ fn invalid_hearthfit_inputs_fail_closed_without_upgrading_schema() {
     };
     assert!(migrate_vault_and_hearthfit_snapshots(&mut db, &bad_swift_map).is_err());
     assert_eq!(db.schema_version().unwrap(), 2);
+}
+
+#[test]
+fn v2_to_v5_migration_populates_hearth_dedupe_canonical_workouts_is_idempotent_and_rolls_back_to_v2()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let live_dir = tmp.path().join("live_v5");
+    let phones_dir = tmp.path().join("phones_v5");
+    let backup_dir = tmp.path().join("backup_v5");
+    fs::create_dir_all(&live_dir).unwrap();
+    fs::create_dir_all(&phones_dir).unwrap();
+
+    let db_path = live_dir.join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x88; 32]);
+    seed_v0_2_0_vault_db(&db_path, &key);
+
+    let ios_training_path = phones_dir.join("ios_training.json");
+    let ios_reviews_path = phones_dir.join(format!("{}.json", IOS_REVIEW_NAMESPACE.to_uppercase()));
+    fs::write(&ios_training_path, build_ios_training_json()).unwrap();
+    fs::write(&ios_reviews_path, build_ios_imported_reviews_json()).unwrap();
+
+    let phone_specs = vec![
+        PhoneSnapshotSpec {
+            id: "ios-training".to_string(),
+            platform: "ios".to_string(),
+            kind: "training_log".to_string(),
+            source_path: ios_training_path.clone(),
+        },
+        PhoneSnapshotSpec {
+            id: "ios-reviews".to_string(),
+            platform: "ios".to_string(),
+            kind: "imported_reviews".to_string(),
+            source_path: ios_reviews_path.clone(),
+        },
+    ];
+
+    let pre_v2_state = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 2);
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+
+    create_encrypted_migration_backup(&db_path, &key, &backup_dir, &phone_specs).unwrap();
+
+    // Upgrade v2 -> v5 and import iOS + Android Hearth Fit data.
+    let input = build_migration_input();
+    let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report1.from_schema_version, 2);
+    assert_eq!(report1.to_schema_version, 5);
+    assert_eq!(db.schema_version().unwrap(), 5);
+
+    // Verify all Schema v5 tables exist.
+    let v5_snap1 = capture_vault_state_snapshot(&db).unwrap();
+    for table in [
+        "dedupe_engine_state",
+        "raw_sleep_sessions",
+        "raw_hrv_samples",
+        "raw_rhr_samples",
+        "canonical_triage_decisions",
+        "canonical_triage_conflicts",
+        "canonical_triage_mutations",
+    ] {
+        assert!(
+            v5_snap1.tables.contains_key(table),
+            "expected v5 table '{table}' to exist after migration"
+        );
+    }
+
+    // Verify hearth-dedupe populated canonical workouts, legacy links, mirrors, reviews, and tombstones.
+    let rev1 = get_canonical_revision(&db).unwrap();
+    assert!(rev1 >= 1, "expected canonical_revision >= 1 after migration");
+
+    let canonical = get_canonical_workouts(&db).unwrap();
+    // 4 canonical workouts:
+    //  1) 3-source merged strength session (HearthFit + AppleHealth + HealthConnect via legacy link)
+    //  2) Standalone AppleHealth run (with resolved ImportedReview)
+    //  3) Standalone HealthConnect ride (with resolved ImportedReview)
+    //  4) Standalone HearthFit Android completed session (with attached set + review)
+    assert_eq!(canonical.len(), 4);
+
+    let hf_ios_key = RecordKey::new(DedupeEcosystem::HearthFit, WORKOUT_IOS_COMPLETED_ID);
+    let hk_strength_key = RecordKey::new(
+        DedupeEcosystem::AppleHealth,
+        HK_STRENGTH_UUID.to_uppercase(),
+    );
+    let hc_strength_key = RecordKey::new(
+        DedupeEcosystem::HealthConnect,
+        HC_STRENGTH_UUID.to_uppercase(),
+    );
+    let merged_strength = canonical
+        .iter()
+        .find(|cw| cw.source_keys.contains(&hf_ios_key))
+        .expect("merged Hearth Fit strength workout must exist");
+    assert_eq!(merged_strength.source_keys.len(), 3);
+    assert!(merged_strength.source_keys.contains(&hk_strength_key));
+    assert!(merged_strength.source_keys.contains(&hc_strength_key));
+    assert_eq!(
+        merged_strength.primary_key, hf_ios_key,
+        "Hearth Fit record with completed sets must win primary richness"
+    );
+    assert_eq!(merged_strength.attached_sets.len(), 2);
+    assert_eq!(merged_strength.attached_reviews.len(), 1);
+    assert_eq!(
+        merged_strength.attached_reviews[0].notes.as_deref(),
+        Some("Strong bar speed on top set.")
+    );
+
+    let hk_run_key = RecordKey::new(DedupeEcosystem::AppleHealth, HK_RUN_UUID.to_uppercase());
+    let run_cw = canonical
+        .iter()
+        .find(|cw| cw.source_keys.contains(&hk_run_key))
+        .expect("Apple Health run must exist");
+    assert_eq!(run_cw.attached_reviews.len(), 1);
+    assert_eq!(
+        run_cw.attached_reviews[0].notes.as_deref(),
+        Some("Steady aerobic tempo run.")
+    );
+
+    let hc_ride_key = RecordKey::new(DedupeEcosystem::HealthConnect, HC_RIDE_UUID.to_uppercase());
+    let ride_cw = canonical
+        .iter()
+        .find(|cw| cw.source_keys.contains(&hc_ride_key))
+        .expect("Health Connect ride must exist");
+    assert_eq!(ride_cw.attached_reviews.len(), 1);
+    assert_eq!(
+        ride_cw.attached_reviews[0].notes.as_deref(),
+        Some("Easy cadence endurance ride.")
+    );
+
+    // Verify legacy mirror mapping (`hc-mirror-run-99` -> `HK_RUN_UUID`) and passive tombstone preserved.
+    let engine_snap = load_dedupe_snapshot(&db).unwrap();
+    assert_eq!(
+        engine_snap
+            .mirror_map
+            .get(&RecordKey::new(
+                DedupeEcosystem::HealthConnect,
+                "hc-mirror-run-99"
+            )),
+        Some(&hk_run_key)
+    );
+    assert!(engine_snap.passive_tombstones.iter().any(|t| {
+        t.ecosystem == DedupeEcosystem::AppleHealth && t.origin_prefix == "hk-deleted-steps-12"
+    }));
+
+    // Re-running migration & dedupe sync must be 100% idempotent.
+    let report2 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report2.total_inserted(), 0);
+    assert_eq!(report2.total_updated(), 0);
+    let sync2 = sync_vault_to_dedupe_engine(&mut db).unwrap();
+    assert!(!sync2.state_changed);
+    assert_eq!(sync2.canonical_revision, rev1);
+    assert_eq!(get_canonical_workouts(&db).unwrap(), canonical);
+    let v5_snap2 = capture_vault_state_snapshot(&db).unwrap();
+    assert_eq!(
+        v5_snap2.tables.get("dedupe_engine_state"),
+        v5_snap1.tables.get("dedupe_engine_state")
+    );
+    drop(db);
+
+    // Roll back to v2 and verify identical pre-migration state.
+    let rollback = restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).unwrap();
+    assert_eq!(rollback.restored_schema_version, 2);
+    assert_eq!(rollback.restored_state, pre_v2_state);
+
+    let restored_db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    assert_eq!(restored_db.schema_version().unwrap(), 2);
+    let restored_snap = capture_vault_state_snapshot(&restored_db).unwrap();
+    assert_eq!(restored_snap, pre_v2_state);
+    assert!(!restored_snap.tables.contains_key("dedupe_engine_state"));
 }

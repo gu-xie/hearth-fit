@@ -1161,6 +1161,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hearth-dedupe"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "heck"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2392,6 +2403,7 @@ dependencies = [
  "base64",
  "chacha20poly1305",
  "chrono",
+ "hearth-dedupe",
  "hex",
  "hkdf",
  "rand 0.8.8",
@@ -2412,6 +2424,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "hearth-dedupe",
  "pulsebridge-core",
  "rusqlite",
  "serde",
@@ -2428,6 +2441,7 @@ dependencies = [
  "axum",
  "chrono",
  "futures-util",
+ "hearth-dedupe",
  "http",
  "http-body-util",
  "pulsebridge-compare",

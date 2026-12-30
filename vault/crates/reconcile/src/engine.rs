@@ -81,6 +81,10 @@ pub struct PushWorkout {
     pub gps_points: Vec<GpsPoint>,
     #[serde(default)]
     pub pause_intervals: Vec<(i64, i64)>,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    #[serde(default)]
+    pub device_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +240,7 @@ impl SyncEngine {
         let version = tx.last_insert_rowid();
         Self::reconcile_all_in_tx(&tx, &now)?;
         tx.commit()?;
+        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
         Ok(version)
     }
 
@@ -464,8 +469,10 @@ impl SyncEngine {
                         active_calories_kcal = ?12, total_calories_kcal = ?13,
                         avg_hr_bpm = ?14, max_hr_bpm = ?15, elevation_gain_m = COALESCE(?16, elevation_gain_m),
                         route_status = ?17, route_revision = ?18, source_route_revision = ?19,
-                        sync_version = sync_version + 1, source_revision = ?20
-                     WHERE id = ?21 AND is_deleted = 0",
+                        sync_version = sync_version + 1, source_revision = ?20,
+                        originating_app = COALESCE(?21, originating_app),
+                        device_kind = COALESCE(?22, device_kind)
+                     WHERE id = ?23 AND is_deleted = 0",
                     params![
                         w.device_id,
                         w.raw_activity_type,
@@ -487,6 +494,8 @@ impl SyncEngine {
                         next_route_rev,
                         next_source_route_rev,
                         w.source_revision,
+                        w.originating_app,
+                        w.device_kind,
                         id
                     ],
                 )?;
@@ -494,14 +503,16 @@ impl SyncEngine {
                 id
             } else {
                 let id = format!("w_{}", Uuid::new_v4().simple());
+                let device_kind = w.device_kind.as_deref().unwrap_or("unknown");
                 tx.execute(
                     "INSERT INTO raw_workouts (
                         id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
                         is_indoor, title, start_time, end_time, start_zone_offset_sec, end_zone_offset_sec,
                         elapsed_duration_sec, active_duration_sec, reported_distance_m, gps_distance_m,
                         active_calories_kcal, total_calories_kcal, avg_hr_bpm, max_hr_bpm, elevation_gain_m,
-                        route_status, route_revision, source_route_revision, sync_version, source_revision, is_deleted, ingested_at
-                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,1,?25,0,?26)",
+                        route_status, route_revision, source_route_revision, sync_version, source_revision, is_deleted, ingested_at,
+                        originating_app, device_kind
+                     ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,1,?25,0,?26,?27,?28)",
                     params![
                         id,
                         ecosystem.as_str(),
@@ -528,7 +539,9 @@ impl SyncEngine {
                         w.route_revision,
                         w.route_revision,
                         w.source_revision,
-                        now
+                        now,
+                        w.originating_app,
+                        device_kind
                     ],
                 )?;
                 Self::upsert_workout_streams(&tx, &id, w, w.route_revision, false, &now)?;
@@ -563,6 +576,7 @@ impl SyncEngine {
         let (active_pairs, needs_review_count, has_outbound_changes) =
             Self::summary_counts(&tx, ecosystem)?;
         tx.commit()?;
+        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
 
         Ok(PushBatchResponse {
             batch_id: req.batch_id.clone(),
@@ -673,6 +687,7 @@ impl SyncEngine {
         Self::reconcile_all_in_tx(&tx, &now)?;
 
         tx.commit()?;
+        crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
         Ok(RouteAttachResponse {
             workout_id,
             route_revision: req.route_revision,
@@ -1255,6 +1270,8 @@ mod tests {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: None,
             }],
             deletions: vec![],
         };
@@ -1294,6 +1311,8 @@ mod tests {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: None,
             }],
             deletions: vec![],
         };
@@ -1338,6 +1357,8 @@ mod tests {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: None,
             }],
             deletions: vec![],
         };
@@ -1443,6 +1464,8 @@ mod tests {
                     hr_samples: vec![],
                     gps_points: vec![],
                     pause_intervals: vec![],
+                    originating_app: None,
+                    device_kind: None,
                 }],
                 deletions: vec![],
             },

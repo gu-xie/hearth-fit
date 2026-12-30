@@ -16,6 +16,7 @@ use pulsebridge_core::sync_conflicts::{
     list_conflicts, pull_training_delta, push_training_batch, resolve_conflict,
     ConflictListFilter, ResolveConflictRequest, TrainingSyncPushRequest,
 };
+use pulsebridge_reconcile::dedupe_bridge::sync_vault_to_dedupe_engine;
 use pulsebridge_reconcile::engine::SyncEngine;
 use rusqlite::params;
 use serde::Deserialize;
@@ -129,6 +130,13 @@ async fn training_sync_push(
                         e.to_string(),
                     );
                 }
+            }
+            if let Err(e) = sync_vault_to_dedupe_engine(&mut db) {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dedupe_sync_failed",
+                    e.to_string(),
+                );
             }
             let _ = db.append_audit(
                 if resp.conflicts.is_empty() { "ok" } else { "warn" },
@@ -318,6 +326,13 @@ async fn device_resolve_conflict(
                     );
                 }
             }
+            if let Err(e) = sync_vault_to_dedupe_engine(&mut db) {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dedupe_sync_failed",
+                    e.to_string(),
+                );
+            }
             let _ = db.append_audit(
                 "info",
                 "conflict",
@@ -391,6 +406,13 @@ async fn owner_resolve_conflict(
                         e.to_string(),
                     );
                 }
+            }
+            if let Err(e) = sync_vault_to_dedupe_engine(&mut db) {
+                return json_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "dedupe_sync_failed",
+                    e.to_string(),
+                );
             }
             let _ = db.append_audit(
                 "info",
