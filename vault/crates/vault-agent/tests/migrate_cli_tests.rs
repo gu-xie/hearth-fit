@@ -183,7 +183,10 @@ fn cli_migrate_idempotent_rerun_and_verified_rollback() {
     );
     let payload1: serde_json::Value = serde_json::from_slice(&out1.stdout).unwrap();
     assert_eq!(payload1["migration"]["from_schema_version"], 2);
-    assert_eq!(payload1["migration"]["to_schema_version"], 3);
+    assert_eq!(
+        payload1["migration"]["to_schema_version"],
+        pulsebridge_core::db::LATEST_SCHEMA_VERSION
+    );
     assert_eq!(payload1["migration"]["gyms"]["inserted"], 2);
     assert_eq!(payload1["migration"]["workouts"]["inserted"], 1);
     assert_eq!(payload1["migration"]["sets"]["inserted"], 1);

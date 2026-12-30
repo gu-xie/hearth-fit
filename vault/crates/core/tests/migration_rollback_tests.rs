@@ -525,7 +525,7 @@ fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempoten
     let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
     assert_eq!(report1.from_schema_version, 2);
     assert_eq!(report1.to_schema_version, LATEST_SCHEMA_VERSION);
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
 
     // Verify counts on Run 1:
     // 3 unique gyms (shared deduplicated cleanly across iOS & Android + iOS home + Android travel)
@@ -671,8 +671,8 @@ fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempoten
 
     // Run 2 (Idempotency): Re-running with the exact same inputs creates 0 duplicates and 0 updates.
     let report2 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
-    assert_eq!(report2.from_schema_version, 3);
-    assert_eq!(report2.to_schema_version, 3);
+    assert_eq!(report2.from_schema_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(report2.to_schema_version, LATEST_SCHEMA_VERSION);
     assert_eq!(report2.total_inserted(), 0, "second run must insert 0 rows");
     assert_eq!(report2.total_updated(), 0, "second run must update 0 rows");
     assert_eq!(report2.total_unchanged(), report1.total_inserted());
@@ -806,21 +806,21 @@ fn encrypted_backup_and_verified_rollback_restores_exact_v0_2_0_state() {
         }
     }
 
-    // Perform full migration (schema v2 -> v3) and simulate subsequent mutations on live DB & phones.
+    // Perform full migration (schema v2 -> latest) and simulate subsequent mutations on live DB & phones.
     {
         let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
         let report = migrate_vault_and_hearthfit_snapshots(&mut db, &build_migration_input()).unwrap();
-        assert_eq!(report.to_schema_version, 3);
+        assert_eq!(report.to_schema_version, LATEST_SCHEMA_VERSION);
         db.append_audit("info", "post-migrate", "post-migration write")
             .unwrap();
     }
     fs::write(&ios_training_path, "{\"mutated\": true}").unwrap();
     fs::write(&android_reviews_path, "{}").unwrap();
 
-    // Verify live DB is indeed v3 prior to rollback.
+    // Verify live DB is at latest schema version prior to rollback.
     {
         let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 3);
+        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
     }
 
     // Execute rollback.
@@ -895,7 +895,7 @@ fn rollback_fails_closed_on_wrong_key_or_tampered_backup_without_mutating_live_d
         let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
         capture_vault_state_snapshot(&db).unwrap()
     };
-    assert_eq!(live_v3_state.schema_version, 3);
+    assert_eq!(live_v3_state.schema_version, LATEST_SCHEMA_VERSION);
     let mutated_phone = "{\"live_after_migration\": true}";
     fs::write(&ios_path, mutated_phone).unwrap();
 

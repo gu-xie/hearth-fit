@@ -1,4 +1,8 @@
 use crate::state::AppState;
+use crate::training_sync_routes::{
+    apply_reconcile_triage_if_workouts_exist, device_routes as training_device_routes,
+    owner_routes as training_owner_routes,
+};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -14,6 +18,7 @@ use pulsebridge_core::e2ee::{
     generate_pairing_code, generate_token_hex, normalize_pairing_code,
     open_authenticated_envelope, seal_authenticated_envelope, sha256_hex, E2eeEnvelope,
 };
+use pulsebridge_core::sync_conflicts::apply_triage_decision_with_revision;
 use pulsebridge_core::types::{Ecosystem, GpsPoint, HrSamplePoint};
 use pulsebridge_reconcile::cutover::{read_cutover_status, CutoverStatus};
 use pulsebridge_reconcile::engine::{
@@ -85,7 +90,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/sync/push", post(sync_push))
         .route("/api/v1/sync/pull", get(sync_pull))
         .route("/api/v1/sync/ack", post(sync_ack))
-        .route("/api/v1/workouts/{origin_id}/route", post(attach_route));
+        .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
+        .merge(training_device_routes());
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()
@@ -104,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/vault/pause", post(post_vault_pause))
         .route("/api/v1/diagnostics", get(get_diagnostics))
         .route("/api/v1/events", get(sse_events))
+        .merge(training_owner_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_owner_auth,
@@ -128,7 +135,7 @@ pub fn build_router(state: AppState) -> Router {
     }
 }
 
-fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(crate) fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     (
         status,
         Json(serde_json::json!({ "error": message.into(), "code": code })),
@@ -136,13 +143,13 @@ fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Respo
         .into_response()
 }
 
-struct AuthedDevice {
-    device_id: String,
-    ecosystem: Ecosystem,
-    e2ee_pubkey_hex: Option<String>,
+pub(crate) struct AuthedDevice {
+    pub(crate) device_id: String,
+    pub(crate) ecosystem: Ecosystem,
+    pub(crate) e2ee_pubkey_hex: Option<String>,
 }
 
-fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
+pub(crate) fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
     let auth = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -182,14 +189,14 @@ fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDe
     })
 }
 
-fn is_relayed_request(headers: &HeaderMap) -> bool {
+pub(crate) fn is_relayed_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-pulsebridge-relayed")
         .and_then(|v| v.to_str().ok())
         == Some("1")
 }
 
-fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(
+pub(crate) fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(
     state: &AppState,
     dev: &AuthedDevice,
     headers: &HeaderMap,
@@ -242,7 +249,7 @@ fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(
     }
 }
 
-fn encode_maybe_e2ee<T: Serialize>(
+pub(crate) fn encode_maybe_e2ee<T: Serialize>(
     state: &AppState,
     dev: &AuthedDevice,
     require_e2ee: bool,
@@ -1028,6 +1035,12 @@ struct TriageDecisionReq {
     ios_workout_id: String,
     android_workout_id: String,
     decision: String, // "keep_separate" | "pair" | "undo"
+    #[serde(default)]
+    base_revision: Option<i64>,
+    #[serde(default)]
+    mutation_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 async fn post_triage_decision(
@@ -1037,7 +1050,51 @@ async fn post_triage_decision(
     let Ok(mut db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
-    if let Err(e) = SyncEngine::resolve_triage(
+    let actor = req.device_id.as_deref().unwrap_or("vault_owner");
+    let result = match apply_triage_decision_with_revision(
+        &mut db,
+        &req.ios_workout_id,
+        &req.android_workout_id,
+        &req.decision,
+        req.base_revision,
+        req.mutation_id.as_deref(),
+        actor,
+    ) {
+        Ok(r) => r,
+        Err(e) => return json_err(StatusCode::BAD_REQUEST, "triage_failed", e.to_string()),
+    };
+
+    if !result.applied {
+        let _ = db.append_audit(
+            "warn",
+            "triage",
+            &format!(
+                "Concurrent triage decision '{}' conflicted with accepted '{}' at rev {}",
+                req.decision, result.accepted_decision, result.vault_revision
+            ),
+        );
+        state.emit_event(
+            "sync_conflict_created",
+            serde_json::json!({
+                "entity_type": "triage_decision",
+                "vault_revision": result.vault_revision,
+            }),
+        );
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "ok": false,
+                "applied": false,
+                "code": "triage_conflict",
+                "decision": result.accepted_decision,
+                "vault_revision": result.vault_revision,
+                "conflict": result.conflict,
+            })),
+        )
+            .into_response();
+    }
+
+    if let Err(e) = apply_reconcile_triage_if_workouts_exist(
         &mut db,
         &req.ios_workout_id,
         &req.android_workout_id,
@@ -1048,13 +1105,26 @@ async fn post_triage_decision(
     let _ = db.append_audit(
         "info",
         "triage",
-        &format!("Triage decision '{}' applied", req.decision),
+        &format!(
+            "Triage decision '{}' applied at rev {}",
+            req.decision, result.vault_revision
+        ),
     );
     state.emit_event(
         "triage_updated",
-        serde_json::json!({ "decision": req.decision }),
+        serde_json::json!({
+            "decision": req.decision,
+            "vault_revision": result.vault_revision,
+        }),
     );
-    Json(serde_json::json!({ "ok": true, "decision": req.decision })).into_response()
+    Json(serde_json::json!({
+        "ok": true,
+        "applied": true,
+        "decision": req.decision,
+        "vault_revision": result.vault_revision,
+        "conflict": serde_json::Value::Null,
+    }))
+    .into_response()
 }
 
 async fn list_comparisons(State(state): State<AppState>) -> impl IntoResponse {
