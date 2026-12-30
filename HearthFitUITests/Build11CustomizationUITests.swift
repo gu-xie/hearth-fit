@@ -95,6 +95,7 @@ final class Build11CustomizationUITests: XCTestCase {
 
     func testPlateInventoryDuringSetupDrivesLiveWeightSteps() {
         let app = launch()
+        app.openSetupProfile()
         tap(app.buttons["setup.experience.Training regularly"])
         app.openGymChoices(days: 3)
         tap(app.buttons["setup.Full gym"])
@@ -125,6 +126,7 @@ final class Build11CustomizationUITests: XCTestCase {
 
     func testConfirmCustomPlateFromTodayAndReopenTheGym() {
         let app = launch()
+        app.openSetupProfile()
         tap(app.buttons["setup.experience.Training regularly"])
         app.finishSetup("Full gym", days: 3, requireReview: false)
         let prompt = app.buttons["configurePlates"]

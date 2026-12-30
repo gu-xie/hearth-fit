@@ -2,13 +2,16 @@ import XCTest
 
 @MainActor
 final class SetupUITests: XCTestCase {
-    private func launch() -> XCUIApplication {
+    private func launch(largeText: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["setup.personalize"].waitForExistence(timeout: 10))
         return app
     }
 
@@ -29,8 +32,116 @@ final class SetupUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
     }
 
+    func testBodyweightFirstSetInThreeTaps() {
+        let app = launch()
+        let defaults = app.staticTexts["setup.workoutDefaults"]
+        XCTAssertTrue(defaults.label.contains("Full body"))
+        XCTAssertTrue(defaults.label.contains("30 min"))
+        XCTAssertFalse(app.textFields["profile.name"].exists)
+        XCTAssertFalse(app.buttons["setup.healthAction"].exists)
+        let choice = app.buttons["setup.workout.Bodyweight"]
+        XCTAssertTrue(choice.isHittable)
+        XCTAssertTrue(choice.label.contains("Push-up"))
+        photo("First workout choices")
+        choice.tap()
+
+        let start = app.buttons["start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        XCTAssertEqual(start.label, "Start workout")
+        XCTAssertTrue(app.buttons["gym"].label.contains("Bodyweight"))
+        XCTAssertTrue(app.buttons["duration"].label.contains("30 min"))
+        XCTAssertTrue(app.buttons["exercise.pushUp"].exists)
+        XCTAssertTrue(app.buttons["editPlan"].exists)
+        XCTAssertFalse(app.buttons["logSet"].exists)
+        start.tap()
+
+        let log = app.buttons["logSet"]
+        XCTAssertTrue(log.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["previewActive"].label.contains("Push-up"))
+        log.tap()
+        let progress = app.staticTexts["sessionProgress"]
+        XCTAssertTrue(progress.wait(for: \.label, toEqual: "1 of 18 sets", timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(progress.waitForExistence(timeout: 6))
+        XCTAssertEqual(progress.label, "1 of 18 sets")
+        XCTAssertFalse(choice.exists)
+    }
+
+    func testQuickHomeGymMatchesItsPreviewAndSavesOnlyTheSetup() {
+        let app = launch()
+        let home = app.buttons["setup.workout.Home gym"]
+        XCTAssertTrue(home.label.contains("Dumbbell floor press"))
+        home.tap()
+        XCTAssertTrue(app.buttons["exercise.floorPress"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["exercise.benchPress"].exists)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["gym"].label.contains("Home gym"))
+        XCTAssertFalse(app.buttons["logSet"].exists)
+        XCTAssertFalse(app.buttons["setup.personalize"].exists)
+    }
+
+    func testBackToWorkoutChoicesPreservesAgeAndRequiresMissingWeights() {
+        let app = launch()
+        app.openSetupProfile()
+        if !app.buttons["profile.age"].isHittable { app.swipeUp() }
+        app.buttons["profile.age"].tap()
+        app.buttons["Under 18"].tap()
+        app.buttons["setup.back"].tap()
+        let gym = app.buttons["setup.workout.Full gym"]
+        XCTAssertTrue(gym.waitForExistence(timeout: 5))
+        gym.tap()
+        let start = app.buttons["start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
+        XCTAssertEqual(start.label, "Review weights")
+        start.tap()
+        XCTAssertTrue(app.buttons["weightSwap.benchPress"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["reviewWeights"].isEnabled)
+        XCTAssertFalse(app.buttons["logSet"].exists)
+    }
+
+    func testPersonalizedBodyweightSkipsStrengthWithoutLosingScheduleOrBackNavigation() {
+        let app = launch()
+        app.openGymChoices(days: 2)
+        let next = app.buttons["setup.next"]
+        let bodyweight = app.buttons["setup.Bodyweight"]
+        bodyweight.tap()
+        XCTAssertEqual(next.label, "See my plan")
+        XCTAssertTrue(app.staticTexts["Step 3 of 4"].exists)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Step 4 of 4"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["setup.weight.benchPress"].exists)
+        XCTAssertTrue(app.staticTexts["setup.experienceSummary"].label.contains("2 days"))
+        app.buttons["setup.back"].tap()
+        XCTAssertTrue(bodyweight.isSelected)
+        app.buttons["setup.Full gym"].tap()
+        XCTAssertTrue(app.staticTexts["Step 3 of 5"].exists)
+        next.tap()
+        XCTAssertTrue(app.textFields["setup.weight.benchPress"].waitForExistence(timeout: 5))
+        app.buttons["setup.back"].tap()
+        bodyweight.tap()
+        app.finishSetupFromGym()
+        XCTAssertTrue(app.buttons["split.Upper body"].isSelected)
+        XCTAssertTrue(app.buttons["gym"].label.contains("Bodyweight"))
+    }
+
+    func testFirstWorkoutAtLargestTextSize() throws {
+        let app = launch(largeText: true)
+        let choice = app.buttons["setup.workout.Bodyweight"]
+        for _ in 0..<5 where !choice.isHittable { app.swipeUp() }
+        XCTAssertTrue(choice.isHittable)
+        XCTAssertGreaterThanOrEqual(choice.frame.height, 44)
+        XCTAssertTrue(choice.label.contains("Push-up"))
+        try app.performAccessibilityAudit(for: [.hitRegion, .textClipped])
+        app.openSetupProfile()
+        XCTAssertTrue(app.buttons["setup.back"].isHittable)
+    }
+
     func testPersonalProfileEditsChangePreviewAndSurviveReplaySetup() {
         let app = launch()
+        app.openSetupProfile()
         let name = app.textFields["profile.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.tap()
@@ -69,6 +180,8 @@ final class SetupUITests: XCTestCase {
         for _ in 0..<5 where !replay.isHittable { app.swipeUp() }
         replay.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["setup.back"].exists)
+        XCTAssertFalse(app.buttons["setup.personalize"].exists)
         XCTAssertEqual(name.value as? String, "Alex")
         XCTAssertTrue(experience.isSelected)
     }
@@ -213,6 +326,8 @@ final class SetupUITests: XCTestCase {
 
     func testSetupAccessibility() throws {
         let app = launch()
+        try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .contrast])
+        app.openSetupProfile()
         for _ in 0..<5 {
             try app.performAccessibilityAudit(for: [.hitRegion, .textClipped, .contrast])
             app.buttons["setup.next"].tap()

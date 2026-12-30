@@ -400,7 +400,40 @@ struct SetPosition: Equatable, Hashable {
     let lift: Int
     let set: Int
     let exercise: Exercise
-    let target: SetTarget
+    var target: SetTarget
+}
+
+/// Keep only the fields the lifter changed. Correcting the prior set can
+/// change the prescription without displacing a weight or rep choice.
+struct SetAdjustment: Codable, Equatable {
+    let workout: UUID
+    let exercise: Exercise
+    let set: Int
+    let load: Double?
+    let reps: Int?
+
+    init?(position: SetPosition, target: SetTarget) {
+        workout = position.workout
+        exercise = position.exercise
+        set = position.set
+        load = position.target.load == target.load ? nil : target.load
+        reps = position.target.reps == target.reps ? nil : target.reps
+        if load == nil && reps == nil { return nil }
+    }
+
+    func matches(_ position: SetPosition?) -> Bool {
+        // The plan contains at most one lift for each exercise.
+        guard let position else { return false }
+        return workout == position.workout && exercise == position.exercise && set == position.set
+    }
+
+    func target(for position: SetPosition) -> SetTarget {
+        guard matches(position) else { return position.target }
+        var result = position.target
+        if let load { result.load = load }
+        if let reps { result.reps = reps }
+        return result
+    }
 }
 
 extension Array where Element == PlannedLift {
@@ -444,6 +477,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
     private(set) var plan: WorkoutPlan
     let startedAt: Date
     private(set) var completed: [LoggedSet] = []
+    private(set) var preparedSet: SetAdjustment?
     private(set) var restStartedAt: Date?
     private(set) var restUntil: Date?
     private(set) var finishedAt: Date?
@@ -530,7 +564,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         return SetTarget(load: load, reps: reps, isWarmup: false)
     }
 
-    var next: SetPosition? {
+    private var prescribedNext: SetPosition? {
         guard finishedAt == nil else { return nil }
         let slots = plan.orderedSetSlots()
         guard completed.count < slots.count else { return nil }
@@ -543,6 +577,23 @@ struct TrainingSession: Codable, Equatable, Identifiable {
             exercise: lift.exercise,
             target: effectiveTarget(lift: slot.lift, set: slot.set)
         )
+    }
+
+    var next: SetPosition? {
+        guard var position = prescribedNext else { return nil }
+        if let preparedSet { position.target = preparedSet.target(for: position) }
+        return position
+    }
+
+    mutating func prepareNext(_ position: SetPosition, load: Double, reps: Int) throws {
+        guard position == next, let base = prescribedNext else { throw TrainingError.staleSet }
+        try validateSet(for: position.exercise, load: load, reps: reps, effort: nil)
+        let target = SetTarget(load: load, reps: reps, isWarmup: base.target.isWarmup)
+        preparedSet = SetAdjustment(position: base, target: target)
+    }
+
+    private mutating func discardDisplacedTarget() {
+        if let preparedSet, !preparedSet.matches(prescribedNext) { self.preparedSet = nil }
     }
 
     mutating func addLift(_ lift: PlannedLift) throws {
@@ -569,6 +620,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
             plan.lifts[partner].supersetID = nil
         }
         plan.lifts.remove(at: index)
+        discardDisplacedTarget()
         if next == nil {
             restStartedAt = nil
             restUntil = nil
@@ -591,6 +643,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         plan.lifts.insert(item, at: destination)
         // Clear any superset whose pair was separated by the insertion.
         clearBrokenSupersets()
+        discardDisplacedTarget()
     }
 
     mutating func toggleSuperset(at index: Int) throws {
@@ -598,6 +651,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         guard index >= firstUnstartedLiftIndex,
               index + 1 < plan.lifts.count
         else { throw TrainingError.staleSet }
+        defer { discardDisplacedTarget() }
         if let id = plan.lifts[index].supersetID, plan.lifts[index + 1].supersetID == id {
             plan.lifts[index].supersetID = nil
             plan.lifts[index + 1].supersetID = nil
@@ -624,16 +678,21 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         plan.lifts.clearInvalidSupersets()
     }
 
+    private func validateSet(for exercise: Exercise, load: Double, reps: Int, effort: Int?) throws {
+        guard plan.gym.allowsLoad(load, for: exercise) else { throw TrainingError.invalidLoad }
+        guard (1...999).contains(reps) else { throw TrainingError.invalidReps }
+        if let effort, !(0...4).contains(effort) { throw TrainingError.invalidEffort }
+    }
+
     mutating func record(
         _ position: SetPosition, load: Double, reps: Int, effort: Int?, at date: Date
     ) throws {
         guard position == next else { throw TrainingError.staleSet }
         let current = plan.lifts[position.lift]
-        guard plan.gym.allowsLoad(load, for: current.exercise) else { throw TrainingError.invalidLoad }
-        guard (1...999).contains(reps) else { throw TrainingError.invalidReps }
-        if let effort, !(0...4).contains(effort) { throw TrainingError.invalidEffort }
+        try validateSet(for: current.exercise, load: load, reps: reps, effort: effort)
         let warmup = current.sets[position.set].isWarmup
         let actual = SetTarget(load: load, reps: reps, isWarmup: warmup)
+        preparedSet = nil
         completed.append(LoggedSet(
             id: UUID(),
             exercise: current.exercise,
@@ -649,6 +708,23 @@ struct TrainingSession: Codable, Equatable, Identifiable {
             restStartedAt = date
             restUntil = date.addingTimeInterval(TimeInterval(seconds))
         }
+    }
+
+    /// Match the full snapshot so a second editor cannot overwrite a correction
+    /// to the same set. Keeping its identity and time also preserves active rest.
+    mutating func correctLastSet(
+        workout: UUID, expected: LoggedSet, load: Double, reps: Int, effort: Int?
+    ) throws {
+        guard id == workout, finishedAt == nil, let index = completed.indices.last,
+              completed[index] == expected else { throw TrainingError.staleSet }
+        try validateSet(for: expected.exercise, load: load, reps: reps, effort: effort)
+        completed[index] = LoggedSet(
+            id: expected.id,
+            exercise: expected.exercise,
+            actual: SetTarget(load: load, reps: reps, isWarmup: expected.actual.isWarmup),
+            repsInReserve: effort,
+            loggedAt: expected.loggedAt
+        )
     }
 
     mutating func adjustRest(by deltaSeconds: Int, at date: Date = .now) {
@@ -681,6 +757,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
     mutating func undo() throws {
         guard finishedAt == nil, !completed.isEmpty else { throw TrainingError.staleSet }
         completed.removeLast()
+        preparedSet = nil
         restUntil = nil
         restStartedAt = nil
     }
@@ -688,6 +765,7 @@ struct TrainingSession: Codable, Equatable, Identifiable {
     mutating func finish(at date: Date) throws {
         guard finishedAt == nil, !completed.isEmpty else { throw TrainingError.nothingLogged }
         finishedAt = max(date, startedAt)
+        preparedSet = nil
         restUntil = nil
         restStartedAt = nil
     }

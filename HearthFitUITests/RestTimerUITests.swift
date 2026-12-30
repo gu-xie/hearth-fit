@@ -34,6 +34,228 @@ final class RestTimerUITests: XCTestCase {
         }
     }
 
+    private func startBodyweight(_ app: XCUIApplication) {
+        let choice = app.buttons["setup.workout.Bodyweight"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        choice.tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
+        app.buttons["start"].tap()
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 5))
+    }
+
+    func testCorrectOneRepDuringRestAndResume() throws {
+        let app = launch()
+        startBodyweight(app)
+        let log = app.buttons["logSet"]
+        let receipt = app.buttons["editLastSet"]
+        let timer = app.staticTexts["restTime"]
+        let progress = app.staticTexts["sessionProgress"]
+        XCTAssertFalse(receipt.exists)
+        log.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertTrue(receipt.isHittable)
+        XCTAssertGreaterThanOrEqual(receipt.frame.height, 44)
+        XCTAssertFalse(receipt.frame.intersects(log.frame))
+        XCTAssertTrue((receipt.value as? String)?.contains("Push-up, Work set 1, 10 reps") == true)
+        XCTAssertEqual(log.label, "Log next set")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        app.buttons["increaseRest"].tap()
+        let initial = try XCTUnwrap(parseSeconds(timer.label))
+        let started = Date()
+
+        // Correct a rep in three taps without skipping the adjusted rest.
+        receipt.tap()
+        let stepper = app.steppers["editRepStepper"]
+        XCTAssertTrue(stepper.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["editingRestTime"].exists)
+        stepper.buttons["editRepStepper-Decrement"].tap()
+        app.buttons["saveLastSet"].tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertTrue((receipt.value as? String)?.contains("9 reps") == true)
+        XCTAssertEqual(log.value as? String, "Bodyweight × 9")
+        XCTAssertEqual(progress.label, "1 of 18 sets")
+        XCTAssertEqual(try XCTUnwrap(parseSeconds(timer.label)), initial - Int(Date().timeIntervalSince(started)), accuracy: 2)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 8))
+        XCTAssertEqual(progress.label, "1 of 18 sets")
+        XCTAssertTrue((receipt.value as? String)?.contains("9 reps") == true)
+        XCTAssertEqual(try XCTUnwrap(parseSeconds(timer.label)), initial - Int(Date().timeIntervalSince(started)), accuracy: 2)
+        receipt.tap()
+        stepper.buttons["editRepStepper-Increment"].tap()
+        app.buttons["cancelSetEdit"].tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "Bodyweight × 9")
+        XCTAssertTrue(timer.exists)
+    }
+
+    func testPrepareNextFromRestKeepsTheTimerAndPreviousSetSeparate() throws {
+        let app = launch()
+        startBodyweight(app)
+        let log = app.buttons["logSet"]
+        log.tap()
+        let prepare = app.buttons["adjustNextSet"]
+        let receipt = app.buttons["editLastSet"]
+        let timer = app.staticTexts["restTime"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertTrue(prepare.isHittable)
+        XCTAssertGreaterThanOrEqual(prepare.frame.height, 44)
+        XCTAssertFalse(prepare.frame.intersects(receipt.frame))
+        let original = receipt.value as? String
+        let initial = try XCTUnwrap(parseSeconds(timer.label))
+        let started = Date()
+        prepare.tap()
+        let save = app.buttons["useNextTarget"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["logEditedSet"].exists)
+        XCTAssertFalse(app.segmentedControls["editReserve"].exists)
+        XCTAssertTrue(app.staticTexts["editingRestTime"].exists)
+        let plus = app.steppers["editAddedWeight"].buttons["editAddedWeight-Increment"]
+        plus.tap()
+        save.tap()
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 10")
+        XCTAssertEqual(receipt.value as? String, original)
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "1 of 18 sets")
+        XCTAssertEqual(try XCTUnwrap(parseSeconds(timer.label)), initial - Int(Date().timeIntervalSince(started)), accuracy: 2)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(prepare.waitForExistence(timeout: 8))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 10")
+        XCTAssertEqual(receipt.value as? String, original)
+        XCTAssertEqual(try XCTUnwrap(parseSeconds(timer.label)), initial - Int(Date().timeIntervalSince(started)), accuracy: 2)
+        prepare.tap()
+        plus.tap()
+        app.buttons["cancelSetEdit"].tap()
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 10")
+        receipt.tap()
+        app.steppers["editRepStepper"].buttons["editRepStepper-Decrement"].tap()
+        app.buttons["saveLastSet"].tap()
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 9")
+        XCTAssertTrue((receipt.value as? String)?.contains("Work set 1, 9 reps") == true)
+        app.buttons["skipRest"].tap()
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 9")
+        log.tap()
+        XCTAssertTrue((receipt.value as? String)?.contains("Work set 2, +2.5 lb × 9") == true)
+    }
+
+    func testLeavingWorkoutPreservesWheelEditsWithoutLoggingOrStartingRest() {
+        let app = launch()
+        startBodyweight(app)
+        app.buttons["increase.weight"].tap()
+        app.buttons["decrease.reps"].tap()
+        let log = app.buttons["logSet"]
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 9")
+        #if compiler(>=6.4) && targetEnvironment(simulator)
+        let useTab = XCUIDevice.shared.hinge != nil
+        #else
+        let useTab = false
+        #endif
+        if useTab {
+            // The simulated Duo can keep the workout in the foreground after Home.
+            app.buttons["Week"].tap()
+            XCTAssertTrue(app.buttons["Previous week"].waitForExistence(timeout: 6))
+        } else {
+            XCUIDevice.shared.press(.home)
+            XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended,
+                          "Expected Home to background the workout, got \(app.state)")
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(log.waitForExistence(timeout: 8))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 9")
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "0 of 18 sets")
+        XCTAssertFalse(app.staticTexts["restTime"].exists)
+        XCTAssertFalse(app.buttons["editLastSet"].exists)
+    }
+
+    func testCorrectionAfterRestRespectsEditedNextWeightAndKeepsEffort() {
+        let app = launch()
+        startBodyweight(app)
+        let log = app.buttons["logSet"]
+        log.tap()
+        app.buttons["skipRest"].tap()
+        app.buttons["increase.weight"].tap()
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 10")
+        let receipt = app.buttons["editLastSet"]
+        if !receipt.isHittable || receipt.frame.maxY > log.frame.minY { app.swipeUp() }
+        receipt.tap()
+        app.steppers["editRepStepper"].buttons["editRepStepper-Decrement"].tap()
+        app.segmentedControls["editReserve"].buttons["2"].tap()
+        app.buttons["saveLastSet"].tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "+2.5 lb × 9")
+        XCTAssertTrue((receipt.value as? String)?.contains("9 reps · 2 in reserve") == true)
+        XCTAssertFalse(app.staticTexts["restTime"].exists)
+        receipt.tap()
+        XCTAssertTrue(app.segmentedControls["editReserve"].buttons["2"].isSelected)
+        app.buttons["cancelSetEdit"].tap()
+        log.tap()
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "2 of 18 sets")
+        XCTAssertTrue((receipt.value as? String)?.contains("Work set 2, +2.5 lb × 9") == true)
+    }
+
+    func testWarmupCorrectionUsesAvailableWeightsAndRecomputesPlateChanges() {
+        let app = launch()
+        app.buttons["setup.workout.Full gym"].tap()
+        app.buttons["start"].tap()
+        let log = app.buttons["logSet"]
+        XCTAssertTrue(log.waitForExistence(timeout: 5))
+        XCTAssertEqual(log.value as? String, "45 lb × 6")
+        log.tap()
+        let receipt = app.buttons["editLastSet"]
+        receipt.tap()
+        let save = app.buttons["saveLastSet"]
+        let clear = app.buttons["clearWeight.benchPress"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        let field = app.textFields["weight.benchPress"]
+        field.typeText("47")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(app.staticTexts["Try 45 or 50 lb with this bar."].exists)
+        app.steppers["weightStepper.benchPress"].buttons["weightStepper.benchPress-Increment"].tap()
+        XCTAssertEqual(field.value as? String, "50")
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertEqual(receipt.value as? String, "Bench press, Warm-up 1, 50 lb × 6")
+        XCTAssertEqual(log.value as? String, "45 lb × 5")
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "1 of 16 sets")
+        XCTAssertTrue(app.staticTexts["restTime"].exists)
+        let plateChange = app.staticTexts["barChange"]
+        XCTAssertEqual(plateChange.label, "Remove 2.5 lb per side")
+        XCTAssertTrue(app.otherElements["restingBanner"].frame.contains(plateChange.frame))
+        app.buttons["skipRest"].tap()
+        XCTAssertEqual(app.staticTexts["barChange"].label, "Remove 2.5 lb per side")
+    }
+
+    func testCorrectFinalSetBeforeFinishing() {
+        let app = launch()
+        app.buttons["setup.workout.Bodyweight"].tap()
+        app.buttons["sessionMode"].tap()
+        app.buttons["Light day"].tap()
+        app.buttons["start"].tap()
+        for _ in 0..<8 { app.buttons["logSet"].tap() }
+        let finish = app.buttons["finish"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        let receipt = app.buttons["editLastSet"]
+        let before = receipt.value as? String
+        receipt.tap()
+        app.steppers["editRepStepper"].buttons["editRepStepper-Decrement"].tap()
+        app.buttons["saveLastSet"].tap()
+        XCTAssertTrue(finish.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(receipt.value as? String, before)
+        XCTAssertEqual(app.staticTexts["sessionProgress"].label, "8 of 8 sets")
+        XCTAssertFalse(app.buttons["logSet"].exists)
+        XCTAssertFalse(app.staticTexts["restTime"].exists)
+        finish.tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 6))
+    }
+
     func testRestAdjustmentsUndoSkipAndRelaunch() throws {
         let app = launch()
         app.finishSetup("Bodyweight")
@@ -104,7 +326,9 @@ final class RestTimerUITests: XCTestCase {
         let increaseRest = app.buttons["increaseRest"]
         let skipRest = app.buttons["skipRest"]
         let logSet = app.buttons["logSet"]
-        let visibleControls: [XCUIElement] = [restTime, decreaseRest, increaseRest, skipRest, logSet]
+        let visibleControls = [
+            restTime, decreaseRest, increaseRest, skipRest, app.buttons["adjustNextSet"], app.buttons["editLastSet"], logSet
+        ]
         for control in visibleControls {
             XCTAssertFalse(control.frame.isEmpty, "\(control.identifier) should have a non-empty frame")
             XCTAssertTrue(app.frame.contains(control.frame), "\(control.identifier) should stay within the screen bounds")
@@ -119,7 +343,7 @@ final class RestTimerUITests: XCTestCase {
             }
         }
 
-        let restControls: Set<String> = ["restTime", "decreaseRest", "increaseRest", "skipRest", "logSet"]
+        let restControls = Set(visibleControls.map(\.identifier)).union(["currentTarget"])
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             if issue.auditType == .contrast {
                 guard let element = issue.element else {
@@ -139,6 +363,36 @@ final class RestTimerUITests: XCTestCase {
         }
     }
 
+    func testCorrectAtLargestTextSize() throws {
+        let app = launch(extraArgs: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let choice = app.buttons["setup.workout.Bodyweight"]
+        for _ in 0..<5 where !choice.isHittable { app.swipeUp() }
+        choice.tap()
+        app.buttons["start"].tap()
+        app.buttons["logSet"].tap()
+        let receipt = app.buttons["editLastSet"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        receipt.tap()
+        let save = app.buttons["saveLastSet"]
+        let cancel = app.buttons["cancelSetEdit"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["editingRestTime"].exists)
+        XCTAssertTrue(save.isHittable && cancel.isHittable)
+        XCTAssertFalse(save.frame.intersects(cancel.frame))
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "EditLargeText"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let decrease = app.steppers["editRepStepper"].buttons["editRepStepper-Decrement"]
+        for _ in 0..<4 where !decrease.isHittable { app.swipeUp() }
+        XCTAssertTrue(decrease.isHittable)
+        decrease.tap()
+        save.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertTrue((receipt.value as? String)?.contains("9 reps") == true)
+        XCTAssertTrue(app.staticTexts["restTime"].exists)
+    }
+
     func testLargeTextDuringActiveRest() throws {
         let app = launch(extraArgs: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
         app.finishSetup("Bodyweight")
@@ -155,7 +409,12 @@ final class RestTimerUITests: XCTestCase {
         XCTAssertTrue(restTime.waitForExistence(timeout: 5))
 
         let tabBarFrame = app.workoutTabFrame
-        let controls: [XCUIElement] = [restTime, decreaseRest, increaseRest, skipRest, logSet]
+        let edit = app.buttons["editLastSet"]
+        let exercise = app.staticTexts["restExercise"]
+        let dockTop = app.otherElements["restingBanner"].frame.minY
+        XCTAssertEqual(exercise.label, "Push-up")
+        XCTAssertLessThanOrEqual(exercise.frame.maxY, dockTop)
+        let controls = [exercise, restTime, decreaseRest, increaseRest, skipRest, app.buttons["adjustNextSet"], edit, logSet]
         let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         capture.name = "RestLargeText"
         capture.lifetime = .keepAlways
@@ -176,17 +435,19 @@ final class RestTimerUITests: XCTestCase {
         }
 
         let guide = app.staticTexts["inlineGuide.pushUp"].firstMatch
-        XCTAssertEqual(guide.label, "Bring your chest toward the floor. Lift your chest and hips together.")
-        let restControls: Set<String> = ["restTime", "decreaseRest", "increaseRest", "skipRest", "logSet", "currentTarget"]
+        let guideFrame = guide.frame
+        let guideLabel = guide.label
+        XCTAssertEqual(guideLabel, "Bring your chest toward the floor. Lift your chest and hips together.")
+        let restControls = Set(controls.map(\.identifier)).union(["currentTarget"])
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             if issue.auditType == .contrast, let element = issue.element,
-               !restControls.contains(element.identifier), element.frame.intersects(tabBarFrame) {
-                // iOS 27 sometimes reports the invisible phase of the cue as hittable.
-                // Only exempt it if the entire cue lies behind the action bar and tabs.
-                let coveredCue = guide.frame.minY >= logSet.frame.minY
-                    && guide.frame.insetBy(dx: -1, dy: -1).contains(element.frame)
-                    && !element.label.isEmpty && guide.label.contains(element.label)
-                return !element.isHittable || coveredCue
+               !restControls.contains(element.identifier) {
+                // iOS 27 samples the dock's pixels for the scroll view's hidden
+                // animation phase, even when it marks that cue as hittable.
+                let coveredCue = guideFrame.minY >= dockTop && element.frame.minY >= dockTop
+                    && guideFrame.insetBy(dx: -1, dy: -1).contains(element.frame)
+                    && !element.label.isEmpty && guideLabel.contains(element.label)
+                return coveredCue || (element.frame.intersects(tabBarFrame) && !element.isHittable)
             }
             if issue.auditType == .textClipped && issue.element == nil {
                 // iOS 27 emits detached nil-element text-clipped warnings for occluded XXXL

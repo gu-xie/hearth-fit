@@ -31,7 +31,6 @@ final class NativeHealthProbe: XCTestCase {
         app.openGymChoices()
         tap(app.buttons["setup.Bodyweight"])
         tap(app.buttons["setup.next"])
-        tap(app.buttons["setup.next"])
         let status = app.staticTexts["setup.healthStatus"]
         let permission = app.buttons["setup.healthAction"]
         XCTAssertTrue(permission.waitForExistence(timeout: 8))

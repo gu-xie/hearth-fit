@@ -1,13 +1,18 @@
 import SwiftUI
 
 struct WorkoutView: View {
+    private enum DayChange {
+        case day(Split)
+        case scheduled
+    }
+
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheet: WorkoutSheet?
     @State private var draftSheetOpen = false
     @State private var editingPlan = false
-    @State private var confirmingReturn = false
+    @State private var pendingDay: DayChange?
     @State private var rating = false
     @State private var preview: MovementRoutine?
     @State private var spotlight: Exercise?
@@ -31,7 +36,7 @@ struct WorkoutView: View {
         return Muscle.allCases.filter { allowed.contains($0.group) }
     }
 
-    var body: some View {
+    private var draft: some View {
         DuoSplitPane(spacing: 8, leadingFraction: 0.45) {
             header
         } leading: { wide in
@@ -51,7 +56,7 @@ struct WorkoutView: View {
                     if oneOff {
                         oneOffHeader
                     } else if method.days.count > 1 {
-                        DayTrack()
+                        DayTrack { chooseDay(.day($0)) }
                         if let rotation = store.rotation(for: method) {
                             Label(rotation.reason, systemImage: "book.closed")
                                 .font(.footnote).foregroundStyle(Brand.secondary)
@@ -111,7 +116,13 @@ struct WorkoutView: View {
                 lineup(wide: wide)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+    }
+
+    var body: some View {
+        // Clip the scrolling lineup above the fixed controls. A partly
+        // obscured row must never dispatch a tap to Guide or Start.
+        VStack(spacing: 0) {
+            draft
             if let label = store.lineupChangeLabel {
                 HStack {
                     Text(label).font(.subheadline)
@@ -127,8 +138,6 @@ struct WorkoutView: View {
                 .frame(maxWidth: 720)
                 .background(Brand.canvas)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !store.exercises.isEmpty {
                 let layout = type.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 5))
@@ -168,6 +177,13 @@ struct WorkoutView: View {
                 .background(Brand.canvas)
             }
         }
+        .background { Brand.canvas.ignoresSafeArea() }
+        .confirmDraftReplacement($pendingDay, title: { change in
+            switch change {
+            case .day(let day): "Load \(day.rawValue)"
+            case .scheduled: "Use scheduled \(store.nextDay.shortTitle)"
+            }
+        }, apply: loadDay)
         .sheet(item: $sheet) { selected in
             switch selected {
             case .settings: SettingsView()
@@ -241,12 +257,11 @@ struct WorkoutView: View {
             )
         }
         .onChange(of: isDraftSheet) { _, open in updateDraftSheet(open) }
-        .onChange(of: store.exercises) { _, next in
-            editingPlan = false
+        .onChange(of: store.exercises) { previous, next in
+            let reordered = Set(previous) == Set(next)
+            if !reordered { editingPlan = false }
             rating = false
-            if let current = spotlight, !next.contains(current) {
-                spotlight = next.first
-            } else if spotlight == nil {
+            if reordered || spotlight.map(next.contains) != true {
                 spotlight = next.first
             }
         }
@@ -330,23 +345,11 @@ struct WorkoutView: View {
                         .font(.headline)
                 }
                 if !type.isAccessibilitySize { Spacer(minLength: 4) }
-                Button("Back to \(day)") {
-                    if store.hasCustomizedDraft {
-                        confirmingReturn = true
-                    } else {
-                        store.resumeRotation()
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Brand.accent)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("returnToPlan")
-                .confirmationDialog("Return to \(day)?", isPresented: $confirmingReturn, titleVisibility: .visible) {
-                    Button("Use scheduled \(day)") { store.resumeRotation() }
-                    Button("Keep current workout", role: .cancel) {}
-                } message: {
-                    Text("This replaces today’s draft. Your saved routines and history stay unchanged.")
-                }
+                Button("Back to \(day)") { chooseDay(.scheduled) }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("returnToPlan")
             }
             if let name = store.activeRoutineName {
                 Text(name).font(.title.bold()).tracking(-0.6)
@@ -355,10 +358,10 @@ struct WorkoutView: View {
         }
     }
 
-    private var subtotal: String {
+    private var subtotal: String? {
         if !store.held.isEmpty { return "\(store.held.count) pinned" }
         if method.days.count > 1 { return "Next · \(upcoming.shortTitle)" }
-        return "Full body"
+        return nil
     }
 
     private func routineTiming(_ timing: WorkoutTiming) -> some View {
@@ -385,12 +388,25 @@ struct WorkoutView: View {
         }
     }
 
+    private func chooseDay(_ change: DayChange) {
+        if case .day(let day) = change, !store.isReplay, day == store.split { return }
+        if store.hasCustomizedDraft { pendingDay = change }
+        else { loadDay(change) }
+    }
+
+    private func loadDay(_ change: DayChange) {
+        switch change {
+        case .day(let day): store.switchTo(day)
+        case .scheduled: store.resumeRotation()
+        }
+    }
+
     private var modeMenu: some View {
         Menu {
             Section("This workout only") {
-                Button("Standard", systemImage: "dumbbell") { store.resumeRotation() }
-                Button("Fresh muscles", systemImage: "sparkle") { store.switchTo(.fresh) }
-                Button("Light day", systemImage: "leaf") { store.switchTo(.light) }
+                Button("Standard", systemImage: "dumbbell") { chooseDay(.scheduled) }
+                Button("Fresh muscles", systemImage: "sparkle") { chooseDay(.day(.fresh)) }
+                Button("Light day", systemImage: "leaf") { chooseDay(.day(.light)) }
             }
         } label: {
             HStack(spacing: 5) {
@@ -704,16 +720,26 @@ struct WorkoutView: View {
                     PlateInventoryPrompt(gym: gym) { sheet = .plates }
                 }
                 if store.isReplay, let timing = store.timing { routineTiming(timing) }
-                layout {
-                    if store.isReplay {
-                        Button { sheet = .duration } label: {
-                            Label("Change time", systemImage: "clock")
-                                .font(.footnote.weight(.semibold)).frame(minHeight: 44)
-                        }
-                    } else {
-                        Text(subtotal).font(.footnote).foregroundStyle(Brand.secondary)
-                            .accessibilityIdentifier("nextDay")
+                if store.isReplay {
+                    Button { sheet = .duration } label: {
+                        Label("Change time", systemImage: "clock")
+                            .font(.footnote.weight(.semibold)).frame(minHeight: 44)
                     }
+                } else if let subtotal {
+                    Text(subtotal).font(.footnote).foregroundStyle(Brand.secondary)
+                        .padding(.top, 8)
+                        .accessibilityIdentifier("nextDay")
+                }
+                layout {
+                    Button { sheet = .saveRoutine } label: {
+                        Label("Save routine", systemImage: "bookmark")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Brand.accent)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!store.canSaveCurrentDraftAsRoutine)
+                    .accessibilityIdentifier("saveRoutine")
                     if type <= .xLarge { Spacer(minLength: 0) }
                     Button { sheet = .reason } label: {
                         HStack(spacing: 4) {
@@ -724,15 +750,6 @@ struct WorkoutView: View {
                     }
                     .accessibilityIdentifier("whyPlan")
                 }
-                Button { sheet = .saveRoutine } label: {
-                    Label("Save routine", systemImage: "bookmark.badge.plus")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Brand.accent)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .disabled(!store.canSaveCurrentDraftAsRoutine)
-                .accessibilityIdentifier("saveRoutine")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -758,6 +775,37 @@ struct WorkoutView: View {
         return "Pin a lift to keep it when you mix. Tap a lift to swap it."
     }
 
+    @ViewBuilder private func firstLiftControl(_ exercise: Exercise) -> some View {
+        let group = store.draftGroup(containing: exercise)
+        let paired = group.count == 2
+        if group.first == store.exercises.first {
+            Text(paired ? "First pair" : "First")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Brand.secondary)
+                .padding(.horizontal, 9)
+        } else {
+            Button {
+                if let index = store.exercises.firstIndex(of: exercise) {
+                    store.moveDraftExercise(from: index, to: 0)
+                }
+            } label: {
+                Label(paired ? "Pair to top" : "Make first", systemImage: paired ? "link" : "arrow.up.to.line")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Brand.accent)
+                    .padding(.horizontal, 9)
+                    .frame(minHeight: 44)
+                    .background(Brand.raised, in: Plate(cut: 7))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(paired
+                ? "Move \(group.map(\.title).joined(separator: " and ")) to the top together"
+                : "Make \(exercise.title) first")
+            .accessibilityHint("Moves to the top of today’s workout without starting it.")
+            .accessibilityIdentifier("makeFirst.\(exercise.rawValue)")
+        }
+    }
+
     private func exerciseRow(_ exercise: Exercise, wide: Bool) -> some View {
         let plan = store.preview(exercise)
         let held = store.held.contains(exercise)
@@ -772,7 +820,7 @@ struct WorkoutView: View {
                     .padding(.trailing, 8)
             }
             VStack(alignment: .leading, spacing: 5) {
-                let layout = type.isAccessibilitySize
+                let layout = type.isAccessibilitySize || (editingPlan && type > .xLarge)
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
                     : AnyLayout(HStackLayout(spacing: 7))
                 layout {
@@ -781,7 +829,7 @@ struct WorkoutView: View {
                         sheet = .exercise(exercise)
                     } label: {
                         HStack(spacing: 10) {
-                            if !type.isAccessibilitySize && !rating {
+                            if !type.isAccessibilitySize && !editingPlan {
                                 MovementThumbnail(exercise: exercise)
                                     .frame(width: 57.6, height: 48)
                                     .clipShape(Plate(cut: 6))
@@ -816,6 +864,10 @@ struct WorkoutView: View {
                             store.setPreference(value, for: exercise, keepOrder: true)
                         }
                     } else {
+                        if editingPlan && store.exercises.count > 1 {
+                            firstLiftControl(exercise)
+                                .layoutPriority(1)
+                        }
                         Button { store.toggleHold(exercise) } label: {
                             Image(systemName: held ? "pin.fill" : "pin")
                                 .rotationEffect(.degrees(held ? 0 : 15))

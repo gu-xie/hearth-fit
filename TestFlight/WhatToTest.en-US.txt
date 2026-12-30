@@ -1,11 +1,13 @@
-Hearth Fit 0.1.0 (19) · Internal testing
+Hearth Fit 0.1.0 (20) · Internal testing
 
-Live Coach is optional. Keep logging offline as usual, or try voice controls if you are 18 or older and have your own paid Gemini API project.
+If you’re updating, keep the app installed. Check that your history, saved routines and any workout in progress are still there.
 
-In Today → Training settings → Live Coach, save your own key once. Tap the waveform. The mic should stay off until you tap Start Live. Live sends nearby audio to Google and uses your project's billing. Use a private space. Never send us your key or include personal details in feedback.
+On a fresh install, try Bodyweight → Start workout → Log set. You can also choose Personalize my plan to set your schedule, equipment and starting weights first.
 
-Try “I have 20 minutes, keep bench and triceps, no cables.” Review the changes, apply them and try Undo. During a workout, say the weight and reps, then correct the reps before tapping Log. Check the weight, unit and reps yourself. Ask for the lowering phase of bench from overhead at half speed. Rest should keep counting down.
+On Today, imagine your first station is busy. Tap Edit plan, then Make first beside an available lift. Check the order, try Undo and make sure your pins and weights stay put.
 
-Try a busy station, a weight explanation, a one-time priority after a workout or a machine setup. For a travel workout, select a rack photo and confirm each pair and unit. Your regular gym should return when you finish.
+During rest, tap Edit on the last set and correct the reps. The timer should keep counting down and the set count should stay the same. Tap Adjust on the next set, change its target and tap Use target. Reopen the app and check that the target is there and no extra set was logged.
 
-Check that Stop Live, closing the sheet and locking the phone turn off the mic. Try Forget key in settings. Verify normal logging, the Muscles map and Core recovery still work without a key.
+Logging a set should no longer ask for notification permission. If you haven’t decided yet, try Alert me during rest.
+
+Tell us where you hesitated or tapped the wrong control. Include your iPhone model and text size, especially if any controls overlap.

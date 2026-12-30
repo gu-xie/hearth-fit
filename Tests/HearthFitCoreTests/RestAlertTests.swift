@@ -18,6 +18,7 @@ private final class MockRestAlertClient: RestAlertClient {
     var scheduledNow: Date?
     var scheduleError: (any Error)?
     var requestCount = 0
+    var onStatusCheck: (() -> Void)?
     var onRequestAuthorization: (() async -> Void)?
     var onSchedule: ((RestAlertSnapshot) async -> Void)?
     var onCancel: (() async -> Void)?
@@ -31,6 +32,9 @@ private final class MockRestAlertClient: RestAlertClient {
 
     func authorizationStatus() async -> RestAlertAuthorization {
         events.append(.authorizationStatus)
+        let check = onStatusCheck
+        onStatusCheck = nil
+        check?()
         return auth
     }
 
@@ -90,7 +94,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
 
     let session = try #require(store.log.active)
     let first = try #require(session.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(first, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
     await store.restAlerts.flush()
 
     let snapshot = try #require(RestAlertSnapshot.make(from: store.log.active, at: now))
@@ -119,7 +123,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
 
     // Finished session yields nil.
     let second = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(second, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(second, load: 0, reps: 10, at: now) })
     store.end()
     await store.restAlerts.flush()
     #expect(RestAlertSnapshot.make(from: store.log.history.first, at: now) == nil)
@@ -139,7 +143,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
 
     // Logging set schedules rest alert.
     let first = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(first, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
     await store.restAlerts.flush()
     let initial = try #require(client.scheduled)
     #expect(store.restAlerts.scheduledSnapshot == initial)
@@ -165,7 +169,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
 
     // Log then undo cancels.
     let second = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(second, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(second, load: 0, reps: 10, at: now) })
     await store.restAlerts.flush()
     #expect(client.scheduled != nil)
     #expect(store.save { try $0.undo() })
@@ -174,7 +178,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
 
     // Log then finish cancels.
     let third = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(third, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(third, load: 0, reps: 10, at: now) })
     await store.restAlerts.flush()
     #expect(client.scheduled != nil)
     store.end()
@@ -195,19 +199,26 @@ private func tempAlertLog() -> (URL, LocalLog) {
     passiveStore.switchTo(.push)
     passiveStore.start()
     let first = try #require(passiveStore.log.active?.next)
-    #expect(passiveStore.save(requestAlertPermission: false) { try $0.record(first, load: 0, reps: 10, at: now) })
+    #expect(passiveStore.save { try $0.record(first, load: 0, reps: 10, at: now) })
     await passiveStore.restAlerts.flush()
     #expect(passiveClient.requestCount == 0)
     #expect(passiveClient.scheduled == nil)
 
-    // First active request prompts once and denies -> status becomes .denied.
+    // Extending a timer, including via the Lock Screen, is not consent.
     #expect(passiveStore.adjustRest(by: 15))
+    await passiveStore.restAlerts.flush()
+    #expect(passiveClient.requestCount == 0)
+    #expect(passiveStore.canRequestRestNotifications)
+
+    passiveStore.requestRestNotifications()
     await passiveStore.restAlerts.flush()
     #expect(passiveClient.requestCount == 1)
     #expect(passiveStore.restAlerts.status == .denied)
+    #expect(!passiveStore.canRequestRestNotifications)
     #expect(passiveClient.scheduled == nil)
 
     // Subsequent active requests must NOT prompt again while denied.
+    passiveStore.requestRestNotifications()
     #expect(passiveStore.adjustRest(by: 15))
     await passiveStore.restAlerts.flush()
     #expect(passiveClient.requestCount == 1)
@@ -237,6 +248,64 @@ private func tempAlertLog() -> (URL, LocalLog) {
     #expect(deniedClient.scheduled == nil)
 }
 
+@MainActor @Test func restNotificationsCanBeRequestedFromSettingsBeforeTraining() async throws {
+    let (dir, file) = tempAlertLog()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let client = MockRestAlertClient(auth: .notDetermined)
+    let store = WorkoutStore(file: file, restAlertClient: client) { now }
+    #expect(store.setRestAlertsEnabled(false))
+    store.requestRestNotifications()
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 0)
+    #expect(!store.canRequestRestNotifications)
+    #expect(store.setRestAlertsEnabled(true))
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 0)
+    store.requestRestNotifications()
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 1)
+    #expect(client.scheduled == nil)
+    #expect(!store.canRequestRestNotifications)
+    store.choose(store.log.gyms[2])
+    store.start()
+    let set = try #require(store.log.active?.next)
+    #expect(store.save { try $0.record(set, load: 0, reps: 9, at: now) })
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 1)
+    #expect(client.scheduled?.fireAt == store.log.active?.restUntil)
+    #expect(client.scheduled != nil)
+}
+
+@MainActor @Test func notificationOptInUsesTheLatestRestAndCanBeCancelledDuringTheStatusCheck() async throws {
+    let (dir, file) = tempAlertLog()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let client = MockRestAlertClient(auth: .notDetermined)
+    let store = WorkoutStore(file: file, restAlertClient: client) { now }
+    store.choose(store.log.gyms[2])
+    store.start()
+    let set = try #require(store.log.active?.next)
+    #expect(store.save { try $0.record(set, load: 0, reps: 10, at: now) })
+    await store.restAlerts.flush()
+    let original = try #require(store.log.active?.restUntil)
+
+    client.onStatusCheck = {
+        #expect(store.setRestAlertsEnabled(false))
+        #expect(store.setRestAlertsEnabled(true))
+    }
+    store.requestRestNotifications()
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 0)
+    #expect(client.scheduled == nil)
+
+    client.onStatusCheck = { #expect(store.adjustRest(by: 15)) }
+    store.requestRestNotifications()
+    await store.restAlerts.flush()
+    #expect(client.requestCount == 1)
+    #expect(client.scheduled?.fireAt == original.addingTimeInterval(15))
+}
+
 @MainActor @Test func restAlertSerializesRapidUpdatesWithoutOverlap() async throws {
     let (dir, file) = tempAlertLog()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -258,7 +327,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
     store.switchTo(.push)
     store.start()
     let first = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(first, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
 
     await withCheckedContinuation { continuation in
         if paused {
@@ -301,7 +370,7 @@ private func tempAlertLog() -> (URL, LocalLog) {
     store.switchTo(.push)
     store.start()
     let first = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(first, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(first, load: 0, reps: 10, at: now) })
     await store.restAlerts.flush()
     #expect(client.scheduled != nil)
 
@@ -382,7 +451,7 @@ private struct ScheduleFailureError: Error {}
 
     let firstSession = try #require(store.log.active)
     let firstSet = try #require(firstSession.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(firstSet, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(firstSet, load: 0, reps: 10, at: now) })
     await store.restActivity.flush()
     await store.restAlerts.flush()
 
@@ -481,7 +550,7 @@ private struct ScheduleFailureError: Error {}
     activityClient.onUpdate = nil
     alertClient.onSchedule = nil
     let secondSet = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(secondSet, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(secondSet, load: 0, reps: 10, at: now) })
     await store.restActivity.flush()
     await store.restAlerts.flush()
     let token2 = try #require(store.log.active?.currentRestToken)
@@ -501,7 +570,7 @@ private struct ScheduleFailureError: Error {}
     // Undo and re-log yields a fresh UUID token; token2 must now be rejected.
     #expect(store.save { try $0.undo() })
     let relogged = try #require(store.log.active?.next)
-    #expect(store.save(requestAlertPermission: true) { try $0.record(relogged, load: 0, reps: 10, at: now) })
+    #expect(store.save { try $0.record(relogged, load: 0, reps: 10, at: now) })
     await store.restActivity.flush()
     await store.restAlerts.flush()
     let token3 = try #require(store.log.active?.currentRestToken)

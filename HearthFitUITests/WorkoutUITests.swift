@@ -43,6 +43,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testReviewAndReuseWorkoutWithLessTimeAndDifferentEquipment() {
         let app = launch()
+        app.openSetupProfile()
         tap(app.buttons["setup.experience.Training regularly"])
         app.finishSetup("Full gym", days: 3, requireReview: false)
         let bench = app.buttons["exercise.benchPress"]
@@ -121,7 +122,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testLogAndResume() {
         let app = launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["setup.personalize"].waitForExistence(timeout: 10))
         capture("Welcome")
         app.finishSetup("Bodyweight")
         method("pushPullLegs", in: app)
@@ -232,12 +233,19 @@ final class WorkoutUITests: XCTestCase {
         hinge?.angle = 0
         #endif
         let app = launch()
+        app.openSetupProfile()
         tap(app.buttons["setup.experience.Training regularly"])
         app.finishSetup("Full gym", days: 3, requireReview: false)
         tap(app.buttons["start"])
         let log = app.buttons["logSet"]
         tap(log)
         capture("WarmupRest")
+        let timer = app.otherElements["restingBanner"]
+        for id in ["inlinePlay", "inlineSpeed", "inlineAngle"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.isHittable, id)
+            XCTAssertLessThan(button.frame.maxY, timer.frame.minY, id)
+        }
         let next = log.value as? String
         tap(app.buttons["decreaseRest"])
         XCTAssertTrue(app.buttons["skipRest"].waitForNonExistence(timeout: 18))
@@ -245,7 +253,7 @@ final class WorkoutUITests: XCTestCase {
         XCTAssertFalse(app.buttons["dismissRest"].exists)
         XCTAssertEqual(log.value as? String, next)
         capture("ClosedReady")
-        for id in ["decrease.weight", "increase.weight", "decrease.reps", "increase.reps"] {
+        for id in ["decrease.weight", "increase.weight", "decrease.reps", "increase.reps", "editLastSet"] {
             let button = app.buttons[id]
             XCTAssertTrue(button.isHittable, id)
             XCTAssertLessThan(button.frame.maxY, log.frame.minY - 8, id)
@@ -256,6 +264,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testRestExpiresDuringExpandedDemoWithoutChangingTheSet() {
         let app = launch()
+        app.openSetupProfile()
         tap(app.buttons["setup.experience.Training regularly"])
         app.finishSetup("Full gym", days: 3, requireReview: false)
         tap(app.buttons["start"])
@@ -407,7 +416,10 @@ final class WorkoutUITests: XCTestCase {
         tap(app.buttons["shuffle"])
         XCTAssertFalse(app.buttons["exercise.pushUp"].exists)
         tap(app.buttons["Week"])
-        XCTAssertTrue(app.staticTexts["8 of 36 sets"].waitForExistence(timeout: 5))
+        // The fourth lift is a core finisher. Both of its sets are tracked
+        // apart from the six credited to Push, Pull and Legs.
+        XCTAssertTrue(app.staticTexts["6 of 36 sets"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["weekCoreTotal"].label, "2 Core sets tracked separately")
         tap(app.buttons["Journal"])
         XCTAssertTrue(app.buttons["history.0"].waitForExistence(timeout: 5))
     }

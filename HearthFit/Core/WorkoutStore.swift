@@ -49,15 +49,14 @@ final class WorkoutStore {
         reload()
     }
 
-    func syncRestActivity(requestAlertPermission: Bool = false) {
+    func syncRestActivity() {
         guard !loadFailed else { return }
         let timestamp = now()
         restActivity.reconcile(session: log.active, at: timestamp)
         restAlerts.reconcile(
             session: log.active,
             enabled: log.effectiveRestAlertsEnabled,
-            at: timestamp,
-            requestPermissionIfNeeded: requestAlertPermission
+            at: timestamp
         )
     }
 
@@ -83,11 +82,11 @@ final class WorkoutStore {
     }
 
     @discardableResult
-    func save(requestAlertPermission: Bool = false, _ update: (inout TrainingLog) throws -> Void) -> Bool {
+    func save(_ update: (inout TrainingLog) throws -> Void) -> Bool {
         guard !loadFailed else { return false }
         do {
             try file.commit(&log, update)
-            syncRestActivity(requestAlertPermission: requestAlertPermission)
+            syncRestActivity()
             return true
         } catch {
             message = error.localizedDescription
@@ -98,8 +97,7 @@ final class WorkoutStore {
     @discardableResult
     func adjustRest(by deltaSeconds: Int) -> Bool {
         let timestamp = now()
-        let extending = deltaSeconds > 0 && (log.active?.restUntil ?? .distantPast) > timestamp
-        return save(requestAlertPermission: extending) { $0.adjustRest(by: deltaSeconds, at: timestamp) }
+        return save { $0.adjustRest(by: deltaSeconds, at: timestamp) }
     }
 
     @discardableResult
@@ -138,7 +136,18 @@ final class WorkoutStore {
 
     @discardableResult
     func setRestAlertsEnabled(_ enabled: Bool) -> Bool {
-        save(requestAlertPermission: enabled) { $0.restAlertsEnabled = enabled ? nil : false }
+        save { $0.restAlertsEnabled = enabled ? nil : false }
+    }
+
+    var canRequestRestNotifications: Bool {
+        log.effectiveRestAlertsEnabled && restAlerts.status == .notDetermined
+    }
+
+    // A tap on the notification control is the only way to trigger the iOS prompt.
+    // Logging, adjusting a timer and foreground haptics work without it.
+    func requestRestNotifications() {
+        guard !loadFailed, canRequestRestNotifications else { return }
+        restAlerts.reconcile(session: log.active, enabled: true, at: now(), requestPermissionIfNeeded: true)
     }
 
     var healthMatches: HealthMatches {
@@ -521,17 +530,24 @@ final class WorkoutStore {
     ) -> Bool {
         let previous = log.preferences[exercise] ?? .neutral
         guard save({ try $0.setPreference(preference, for: exercise, note: note) }) else { return false }
-        if previous != preference, !keepOrder || preference == .excluded || previous == .excluded {
+        guard previous != preference, log.active == nil else { return true }
+        if hasCustomizedDraft {
+            // Ratings affect the next plan. Excluding a lift removes only that
+            // lift, and Undo must never bring it back into a different lineup.
+            guard preference == .excluded else { return true }
+            previousLineup = nil
+            guard exercises.contains(exercise) else { return true }
+            if exercises.count > 1 { return removeDraftExercise(exercise) }
             if isReplay {
                 resetDraft()
-            } else {
-                refresh()
+                return true
             }
         }
+        if !keepOrder || preference == .excluded || previous == .excluded { refresh() }
         return true
     }
 
-    /// Mix and Swap are reversible until the next edit. The original set
+    /// Lineup changes are reversible until the next edit. The original set
     /// templates and pairing must come back with the exercises.
     private struct LineupChange {
         let label: String
@@ -954,6 +970,12 @@ final class WorkoutStore {
         return true
     }
 
+    /// A pair moves as one block, even when the lifter taps its second row.
+    func draftGroup(containing exercise: Exercise) -> [Exercise] {
+        guard let id = draftSupersets[exercise] else { return [exercise] }
+        return exercises.filter { draftSupersets[$0] == id }
+    }
+
     @discardableResult
     func moveDraftExercise(from source: Int, to destination: Int) -> Bool {
         guard log.active == nil,
@@ -961,15 +983,15 @@ final class WorkoutStore {
               exercises.indices.contains(destination),
               source != destination
         else { return false }
-        previousLineup = nil
-        let item = exercises.remove(at: source)
-        exercises.insert(item, at: destination)
-        // Clear any superset pair separated by reordering.
-        var ordered = exercises.map { PlannedLift(exercise: $0, sets: [SetTarget(load: 0, reps: 1)], supersetID: draftSupersets[$0]) }
-        ordered.clearInvalidSupersets()
-        draftSupersets = Dictionary(uniqueKeysWithValues: ordered.compactMap { lift in
-            lift.supersetID.map { (lift.exercise, $0) }
-        })
+        let moving = draftGroup(containing: exercises[source])
+        let target = draftGroup(containing: exercises[destination])
+        var remaining = exercises.filter { !moving.contains($0) }
+        guard let anchor = remaining.firstIndex(where: target.contains) else { return false }
+        let insertion = source < destination ? anchor + target.count : anchor
+        remaining.insert(contentsOf: moving, at: insertion)
+        let label = moving.count == 2 ? "Superset moved to the top" : "\(exercises[source].title) is first"
+        rememberLineup(insertion == 0 ? label : "Reordered lifts")
+        exercises = remaining
         draftCustomized = true
         return true
     }

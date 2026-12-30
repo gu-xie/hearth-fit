@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ActiveWorkoutView: View {
     @Environment(WorkoutStore.self) private var store
@@ -7,22 +8,28 @@ struct ActiveWorkoutView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let session: TrainingSession
     @State private var confirmEnd = false
-    @State private var editing = false
+    @State private var editor: SetEdit?
     @State private var showingPlan = false
     @State private var preview: MovementRoutine?
     @State private var previewPlayback: MovementPlaybackState?
     @State private var pendingPlayback: MovementPlaybackState?
-    @State private var adjustment: Adjustment?
+    @State private var adjustment: SetAdjustment?
     @State private var viewportSize: CGSize = .zero
-
-    private struct Adjustment {
-        let position: SetPosition
-        var set: SetTarget
-    }
+    @State private var pageHeight: CGFloat = 0
 
     private func target(_ position: SetPosition) -> SetTarget {
-        if let adjustment, adjustment.position == position { return adjustment.set }
-        return position.target
+        adjustment?.target(for: position) ?? position.target
+    }
+
+    private func savePendingAdjustment() {
+        // Persist an interrupted wheel edit once, without writing the whole
+        // training log for every tick of a moving wheel.
+        guard editor == nil, let adjustment, let position = session.next, adjustment.matches(position),
+              store.log.active?.next == position else { return }
+        let set = adjustment.target(for: position)
+        if store.save({ try $0.prepareNext(position, load: set.load, reps: set.reps) }) {
+            self.adjustment = nil
+        }
     }
 
     var body: some View {
@@ -43,7 +50,7 @@ struct ActiveWorkoutView: View {
     private var workout: some View {
         let wide = viewportSize.width >= 720 && type <= .xxLarge
         let isResting = session.next != nil && session.restUntil != nil
-        return TrainingPage(spacing: compact ? 5 : 10) { columns in
+        let page = TrainingPage(spacing: compact ? 5 : 10) { columns in
             activeHeader
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
@@ -57,7 +64,11 @@ struct ActiveWorkoutView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: session.next == nil)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        // Keep the scroll viewport above the dock. During rest the dock can
+        // occupy most of a folded screen, especially at larger text sizes.
+        return VStack(spacing: 0) {
+            page
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
             VStack(spacing: 0) {
                 if let position = session.next, let until = session.restUntil {
                     let lift = session.plan.lifts[position.lift]
@@ -68,19 +79,26 @@ struct ActiveWorkoutView: View {
                         viewportHeight: viewportSize.height,
                         wide: wide,
                         nextTitle: lift.exercise.title,
-                        nextDetail: set.description(for: lift.exercise, unit: session.plan.gym.unit),
+                        nextDetail: type.isAccessibilitySize && set.load == 0
+                            ? set.description(unit: session.plan.gym.unit)
+                            : set.description(for: lift.exercise, unit: session.plan.gym.unit),
+                        nextSet: setLabel(lift, set, position),
                         barbellPrep: session.barbellPreparation(to: set.load),
+                        prepare: {
+                            editor = SetEdit(action: .prepare(position, set), label: setLabel(lift, set, position))
+                        },
                         adjust: { delta in store.adjustRest(by: delta) },
                         skip: { store.skipRest() }
                     )
                 }
                 ActionBar {
-                    if let position = session.next {
+                    if isResting, let last = session.completed.last {
+                        lastSetButton(last, compact: true)
+                    } else if let position = session.next {
                         let lift = session.plan.lifts[position.lift]
                         let next = target(position)
                         let detail = next.description(for: lift.exercise, unit: session.plan.gym.unit)
-                        let prefix = isResting && !type.isAccessibilitySize ? "Next · " : ""
-                        Text(prefix + detail)
+                        Text(detail)
                             .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("currentTarget")
@@ -94,15 +112,15 @@ struct ActiveWorkoutView: View {
                         Group {
                             if isResting {
                                 Button {
-                                    store.save(requestAlertPermission: true) { try $0.record(position, load: set.load, reps: set.reps) }
+                                    store.save { try $0.record(position, load: set.load, reps: set.reps) }
                                 } label: {
-                                    Label("Log set", systemImage: "checkmark")
+                                    Text("Log next set")
                                         .frame(minWidth: 100)
                                 }
                                 .buttonStyle(SoftActionStyle())
                             } else {
                                 Button {
-                                    store.save(requestAlertPermission: true) { try $0.record(position, load: set.load, reps: set.reps) }
+                                    store.save { try $0.record(position, load: set.load, reps: set.reps) }
                                 } label: {
                                     Label("Log set", systemImage: "checkmark")
                                         .frame(minWidth: 100)
@@ -117,8 +135,8 @@ struct ActiveWorkoutView: View {
                     }
                 }
             }
-            .background { Brand.canvas.ignoresSafeArea(edges: .bottom) }
         }
+        .background { Brand.canvas.ignoresSafeArea() }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { viewportSize = $0 }
         .fullScreenCover(item: $preview) { routine in
             RoutinePreview(routine: routine, initialPlayback: previewPlayback, onClose: { state in
@@ -131,7 +149,17 @@ struct ActiveWorkoutView: View {
         .sheet(isPresented: $showingPlan) {
             ActivePlanSheet()
         }
-        .onChange(of: session.next) { _, _ in adjustment = nil }
+        // Keep the editor mounted if a rest expires while the sheet is open.
+        .sheet(item: $editor) { edit in
+            EditSetView(edit: edit, gym: session.plan.gym) { adjustment = nil }
+        }
+        .onChange(of: session.next) { _, next in
+            if adjustment?.matches(next) == false { adjustment = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            savePendingAdjustment()
+        }
+        .onDisappear { savePendingAdjustment() }
         .sensoryFeedback(.success, trigger: session.completed.count) { previous, current in current > previous }
         .confirmationDialog("End workout?", isPresented: $confirmEnd, titleVisibility: .visible) {
             if session.completed.isEmpty {
@@ -168,14 +196,34 @@ struct ActiveWorkoutView: View {
     }
 
     private func stageWidth(for position: SetPosition, wide: Bool) -> CGFloat {
-        guard compact else { return wide ? 460 : 378 }
+        let maximum: CGFloat = wide ? 460 : 378
+        guard pageHeight > 0, type <= .xxLarge else { return maximum }
+        let paired = session.plan.supersetRoundLabel(at: position) != nil
+        if session.restUntil != nil {
+            // Leave room for the movement cue above the timer. Plate
+            // changes and longer next targets already reduce pageHeight.
+            var reserved: CGFloat = compact ? 118 : 158
+            if paired { reserved += 32 }
+            if type > .large { reserved += 38 }
+            return min(maximum, max(172, (pageHeight - reserved) * 1.2))
+        }
+        guard !wide, compact || !session.completed.isEmpty else { return maximum }
         // The folded display keeps the full 6:5 demo. Budget for the controls,
-        // two lines of coaching text and the fixed action bar before sizing it.
-        var reserved: CGFloat = position.exercise.gear.contains(.barbell) ? 382 : 350
-        if session.plan.supersetRoundLabel(at: position) != nil { reserved += 32 }
+        // coaching text and the last logged set before sizing it.
+        var reserved: CGFloat = compact ? 289 : 324
+        if position.exercise.gear.contains(.barbell) { reserved += compact ? 32 : 40 }
+        if !session.completed.isEmpty { reserved += compact ? 29 : 48 }
+        if paired { reserved += 32 }
         if store.fitnessReminder && session.completed.isEmpty { reserved += 40 }
         if type > .large { reserved += 42 }
-        return max(224, (viewportSize.height - reserved) * 1.2)
+        return min(maximum, max(224, (pageHeight - reserved) * 1.2))
+    }
+
+    // At accessibility sizes the timer can leave room for only the header.
+    // Keep the next exercise in view even when the demo needs a scroll.
+    private var restingExercise: Exercise? {
+        guard type.isAccessibilitySize, session.restUntil != nil else { return nil }
+        return session.next?.exercise
     }
 
     @ViewBuilder
@@ -194,18 +242,20 @@ struct ActiveWorkoutView: View {
 
     private func activeLeading(lift: PlannedLift, position: SetPosition, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-            ViewThatFits(in: .horizontal) {
-                if compact {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if restingExercise == nil {
+                ViewThatFits(in: .horizontal) {
+                    if compact {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            liftTitle(lift.exercise, number: position.lift + 1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
                         liftTitle(lift.exercise, number: position.lift + 1)
                     }
-                    .fixedSize(horizontal: true, vertical: false)
                 }
-                VStack(alignment: .leading, spacing: 3) {
-                    liftTitle(lift.exercise, number: position.lift + 1)
-                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             if let roundLabel = session.plan.supersetRoundLabel(at: position) {
                 let partnerTitle = session.plan.supersetPartner(of: position.lift)
                     .map { session.plan.lifts[$0].exercise.title }
@@ -226,7 +276,7 @@ struct ActiveWorkoutView: View {
             }
             ActiveMovement(
                 exercise: lift.exercise,
-                covered: preview != nil || editing || confirmEnd || showingPlan,
+                covered: preview != nil || editor != nil || confirmEnd || showingPlan,
                 syncedPlayback: $pendingPlayback,
                 maxStageWidth: stageWidth(for: position, wide: wide)
             ) { playback in
@@ -241,10 +291,16 @@ struct ActiveWorkoutView: View {
 
     private func activeTrailing(lift: PlannedLift, set: SetTarget, position: SetPosition, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: compact ? 4 : 10) {
-            if let prep = session.barbellPreparation(to: set.load) {
+            // During rest the pinned target already shows the plate change.
+            // At accessibility sizes the timer uses a shorter target instead.
+            if session.restUntil == nil || type.isAccessibilitySize,
+               let prep = session.barbellPreparation(to: set.load) {
                 LoadChange(cue: prep.change, breakdown: prep.breakdown)
             }
             entry(lift, set, position)
+            if session.restUntil == nil, let last = session.completed.last {
+                lastSetButton(last)
+            }
             if let last = store.log.previousWorkSet(for: session) {
                 previous(last, set, position)
             }
@@ -275,6 +331,7 @@ struct ActiveWorkoutView: View {
         VStack(alignment: .leading, spacing: 15) {
             Label("All sets logged", systemImage: "checkmark.circle.fill")
                 .font(.title2.bold()).foregroundStyle(Brand.success)
+            if let last = session.completed.last { lastSetButton(last) }
             SessionRecapCard(session: session, recap: store.recap(for: session))
             if !session.completed.isEmpty {
                 WorkoutExportActions(session: session)
@@ -325,12 +382,21 @@ struct ActiveWorkoutView: View {
         return layout {
             HStack(spacing: 8) {
                 if liveAccess.configured, store.log.strengthProfile?.age != .under18 {
-                    LiveCoachButton(edited: adjustment.map { ($0.position, $0.set) })
+                    LiveCoachButton(edited: session.next.map { ($0, target($0)) })
                 } else {
                     Image("HearthMark").resizable().scaledToFit().frame(width: 22, height: 22)
                         .foregroundStyle(Brand.accent).accessibilityHidden(true)
                 }
-                Text(session.plan.split.rawValue).font(.subheadline.weight(.semibold))
+                if let exercise = restingExercise {
+                    Text(exercise.title)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityValue("\(session.plan.split.rawValue) · \(exercise.equipmentLabel) · \(exercise.muscle.rawValue)")
+                        .accessibilityIdentifier("restExercise")
+                } else {
+                    Text(session.plan.split.rawValue).font(.subheadline.weight(.semibold))
+                }
                 if stacked {
                     Spacer(minLength: 0)
                     if !type.isAccessibilitySize { sessionProgress }
@@ -482,7 +548,7 @@ struct ActiveWorkoutView: View {
             Spacer(minLength: 0)
             if last.canMatch && set != last.target {
                 Button {
-                    adjustment = Adjustment(position: position, set: last.target)
+                    adjustment = SetAdjustment(position: position, target: last.target)
                 } label: {
                     Text("Match")
                         .frame(minWidth: 44, minHeight: 44)
@@ -496,9 +562,23 @@ struct ActiveWorkoutView: View {
         }.frame(minHeight: 44)
     }
 
-    private func entry(_ lift: PlannedLift, _ set: SetTarget, _ position: SetPosition) -> some View {
-        let label = set.isWarmup ? "Warm-up \(position.set + 1) of \(lift.warmups)"
+    private func lastSetButton(_ last: LoggedSet, compact: Bool = false) -> some View {
+        let number = session.completed.filter {
+            $0.exercise == last.exercise && $0.actual.isWarmup == last.actual.isWarmup
+        }.count
+        let label = last.actual.isWarmup ? "Warm-up \(number)" : "Work set \(number)"
+        return LoggedSetButton(set: last, unit: session.plan.gym.unit, label: label, compact: compact) {
+            editor = SetEdit(action: .correct(session.id, last), label: label)
+        }
+    }
+
+    private func setLabel(_ lift: PlannedLift, _ set: SetTarget, _ position: SetPosition) -> String {
+        set.isWarmup ? "Warm-up \(position.set + 1) of \(lift.warmups)"
             : "Work set \(position.set + 1 - lift.warmups) of \(lift.workingSets)"
+    }
+
+    private func entry(_ lift: PlannedLift, _ set: SetTarget, _ position: SetPosition) -> some View {
+        let label = setLabel(lift, set, position)
         return VStack(alignment: .leading, spacing: 0) {
             let layout = type.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
@@ -506,16 +586,13 @@ struct ActiveWorkoutView: View {
             layout {
                 Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(Brand.accent)
                 if !type.isAccessibilitySize { Spacer() }
-                Button { editing = true } label: {
+                Button { editor = SetEdit(action: .log(position, set), label: label) } label: {
                     Label("Edit or add effort", systemImage: "pencil")
                         .font(.footnote.weight(.medium))
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("editSet")
-                .sheet(isPresented: $editing) {
-                    EditSetView(session: session, position: position, target: set)
-                }
             }
             if type.isAccessibilitySize {
                 VStack(spacing: 8) { steppers(lift, set, position) }
@@ -540,7 +617,7 @@ struct ActiveWorkoutView: View {
                     guard clamped != index else { return }
                     var updated = target(position)
                     updated.load = range.load(at: clamped)
-                    adjustment = Adjustment(position: position, set: updated)
+                    adjustment = SetAdjustment(position: position, target: updated)
                 }
             )
             WheelAdjustment(
@@ -567,7 +644,7 @@ struct ActiveWorkoutView: View {
                     var updated = target(position)
                     let raw = (Double(clamped) * step * 100).rounded() / 100
                     updated.load = min(gym.addedWeightMaximum, max(0, raw))
-                    adjustment = Adjustment(position: position, set: updated)
+                    adjustment = SetAdjustment(position: position, target: updated)
                 }
             )
             WheelAdjustment(
@@ -591,7 +668,7 @@ struct ActiveWorkoutView: View {
                 guard clamped != set.reps else { return }
                 var updated = target(position)
                 updated.reps = clamped
-                adjustment = Adjustment(position: position, set: updated)
+                adjustment = SetAdjustment(position: position, target: updated)
             }
         )
         WheelAdjustment(
@@ -666,15 +743,16 @@ private struct WheelAdjustment: View {
 private struct LoadChange: View {
     let cue: String
     let breakdown: String?
+    var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(cue).font(.subheadline.weight(.semibold).monospacedDigit())
+            Text(cue).font((compact ? Font.caption : .subheadline).weight(.semibold).monospacedDigit())
                 .foregroundStyle(Brand.accent)
                 .accessibilityIdentifier("barChange")
             if let breakdown {
                 Text(breakdown)
-                    .font(.caption.weight(.medium).monospacedDigit())
+                    .font((compact ? Font.caption2 : .caption).weight(.medium).monospacedDigit())
                     .foregroundStyle(Brand.secondary)
                     .accessibilityIdentifier("barPlateBreakdown")
             }
@@ -690,6 +768,7 @@ private struct SoftActionStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 17)
+            .padding(.vertical, type.isAccessibilitySize ? 6 : 0)
             .frame(maxWidth: type.isAccessibilitySize ? .infinity : nil, minHeight: 46)
             .foregroundStyle(enabled ? Brand.accent : Brand.secondary)
             .background(Brand.surface, in: Plate(cut: 9))
@@ -702,6 +781,7 @@ private struct SoftActionStyle: ButtonStyle {
 }
 
 private struct RestingCard: View {
+    @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let startedAt: Date?
@@ -710,7 +790,9 @@ private struct RestingCard: View {
     let wide: Bool
     let nextTitle: String
     let nextDetail: String
+    let nextSet: String
     let barbellPrep: (change: String, breakdown: String?)?
+    let prepare: () -> Void
     let adjust: (Int) -> Void
     let skip: () -> Void
 
@@ -736,7 +818,7 @@ private struct RestingCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 14) {
-                            upNextPrepCard(tint: tint)
+                            upNextPrepCard
                             controlsDeck(tint: tint)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -744,12 +826,32 @@ private struct RestingCard: View {
                     .padding(.horizontal, 22)
                     .padding(.vertical, 20)
                 } else {
-                    VStack(alignment: .leading, spacing: type.isAccessibilitySize ? 8 : 14) {
-                        statusHeader(tint: tint)
-                        countdownHero(remaining: remaining, tint: tint, size: 58)
+                    VStack(alignment: .leading, spacing: type.isAccessibilitySize ? 8 : 10) {
+                        if type.isAccessibilitySize || viewportHeight <= 720 {
+                            HStack(spacing: 8) {
+                                Image(systemName: "timer")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(tint)
+                                    .accessibilityHidden(true)
+                                countdownHero(remaining: remaining, tint: tint, size: 50, leading: true)
+                                alertButton
+                            }
+                        } else {
+                            statusHeader(tint: tint)
+                            countdownHero(remaining: remaining, tint: tint, size: 58)
+                        }
                         progressTrack(progress: progress, remaining: remaining, tint: tint)
-                        if !type.isAccessibilitySize {
-                            upNextPrepCard(tint: tint)
+                        if type.isAccessibilitySize {
+                            HStack(spacing: 6) {
+                                Text("Next · \(nextDetail)")
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                                    .accessibilityLabel("Next, \(nextTitle), \(nextSet), \(nextDetail)")
+                                    .accessibilityIdentifier("currentTarget")
+                                Spacer(minLength: 0)
+                                prepareButton
+                            }
+                        } else {
+                            upNextPrepCard
                         }
                         controlsDeck(tint: tint)
                     }
@@ -784,35 +886,45 @@ private struct RestingCard: View {
     private func statusHeader(tint: Color) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "timer")
-                .font((type.isAccessibilitySize ? Font.subheadline : .body).weight(.semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                if type.isAccessibilitySize {
-                    IndexLabel("Resting", tint: Brand.text)
-                } else {
-                    Text("RESTING · RECOVERY")
-                        .font(.caption.monospaced().weight(.bold))
-                        .tracking(0.6)
-                        .foregroundStyle(Brand.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Focus on recovery")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Brand.secondary)
-                }
-            }
+            IndexLabel("Resting", tint: Brand.text)
             Spacer(minLength: 0)
+            alertButton
+        }
+        .frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var alertButton: some View {
+        if store.canRequestRestNotifications {
+            Button {
+                store.requestRestNotifications()
+            } label: {
+                ViewThatFits(in: .horizontal) {
+                    if !type.isAccessibilitySize {
+                        Label("Alert me", systemImage: "bell").fixedSize()
+                    }
+                    Image(systemName: "bell")
+                }
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Alert me when rest ends")
+            .accessibilityHint("Allow rest notifications when you leave the app.")
+            .accessibilityIdentifier("allowRestNotifications")
         }
     }
 
-    private func countdownHero(remaining: Int, tint: Color, size: CGFloat) -> some View {
+    private func countdownHero(remaining: Int, tint: Color, size: CGFloat, leading: Bool = false) -> some View {
         Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
             .font((type.isAccessibilitySize ? Font.title2.bold() : .system(size: size, weight: .bold)).monospacedDigit())
             .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
             .foregroundStyle(tint)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
-            .frame(maxWidth: .infinity, alignment: type.isAccessibilitySize ? .leading : .center)
+            .frame(maxWidth: .infinity, alignment: leading ? .leading : .center)
             .accessibilityIdentifier("restTime")
     }
 
@@ -828,30 +940,49 @@ private struct RestingCard: View {
             .accessibilityHidden(true)
     }
 
-    private func upNextPrepCard(tint: Color) -> some View {
+    private var prepareButton: some View {
+        Button(action: prepare) {
+            Group {
+                if type > .xLarge {
+                    Image(systemName: "slider.horizontal.3")
+                } else {
+                    Text("Adjust")
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Brand.accent)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Adjust next set")
+        .accessibilityValue("\(nextTitle), \(nextSet), \(nextDetail)")
+        .accessibilityHint("Change the target without logging a set.")
+        .accessibilityIdentifier("adjustNextSet")
+    }
+
+    private var upNextPrepCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            IndexLabel("UP NEXT · \(nextTitle)", tint: Brand.secondary)
-                .lineLimit(1)
-            Text(nextDetail)
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(Brand.text)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    IndexLabel("Up next · \(nextTitle)", tint: Brand.secondary)
+                    Text(nextDetail)
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Brand.text)
+                        .accessibilityIdentifier("currentTarget")
+                    Text(nextSet).font(.footnote).foregroundStyle(Brand.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                prepareButton.fixedSize()
+            }
             if let barbellPrep {
                 Rule()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(barbellPrep.change)
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(tint)
-                    if let breakdown = barbellPrep.breakdown {
-                        Text(breakdown)
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .foregroundStyle(Brand.secondary)
-                    }
-                }
+                LoadChange(cue: barbellPrep.change, breakdown: barbellPrep.breakdown, compact: true)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.raised, in: Plate(cut: 8))
     }
@@ -896,76 +1027,6 @@ private struct RestingCard: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityIdentifier(id)
-    }
-}
-
-private struct EditSetView: View {
-    @Environment(WorkoutStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    let session: TrainingSession
-    let position: SetPosition
-    @State private var load: String
-    @State private var reps: String
-    @State private var effort: Int?
-
-    init(session: TrainingSession, position: SetPosition, target: SetTarget) {
-        self.session = session
-        self.position = position
-        _load = State(initialValue: target.load.loadLabel)
-        _reps = State(initialValue: String(target.reps))
-    }
-
-    private var exercise: Exercise { session.plan.lifts[position.lift].exercise }
-    private var gym: Gym { session.plan.gym }
-    private var range: LoadRange? { gym.range(for: exercise) }
-    private var valid: Bool {
-        (1...999).contains(Int(reps) ?? 0) && (range?.contains(load.number ?? -1) ?? true)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let range {
-                    Section("Weight") {
-                        WeightInput(input: $load, range: range, unit: gym.unit, exercise: exercise)
-                    }
-                }
-                Section("Reps") {
-                    HStack {
-                        TextField("Reps", text: $reps).numberInput(fractional: false)
-                            .font(.title2.weight(.semibold).monospacedDigit())
-                        Stepper("Reps", value: Binding(get: { Int(reps) ?? 1 }, set: { reps = String($0) }), in: 1...999)
-                            .labelsHidden()
-                    }
-                }
-                Section {
-                    Picker("Reps in reserve", selection: $effort) {
-                        Text("–").tag(nil as Int?)
-                        ForEach(0...4, id: \.self) { count in
-                            Text(count == 4 ? "4+" : String(count)).tag(count as Int?)
-                        }
-                    }.pickerStyle(.segmented)
-                } header: {
-                    Text("Reps in reserve · Optional")
-                } footer: {
-                    Text("How many more reps could you have done?")
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("Edit set")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Log set") {
-                        guard valid, let count = Int(reps) else { return }
-                        if store.save(requestAlertPermission: true, { try $0.record(position, load: load.number ?? 0, reps: count, effort: effort) }) {
-                            dismiss()
-                        }
-                    }.disabled(!valid).accessibilityIdentifier("logEditedSet")
-                }
-            }
-        }
     }
 }
 

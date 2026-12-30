@@ -1,5 +1,23 @@
 import SwiftUI
 
+extension View {
+    /// Day, split and schedule changes can all replace the same Today draft.
+    func confirmDraftReplacement<Value>(
+        _ pending: Binding<Value?>, title: @escaping (Value) -> String,
+        apply: @escaping (Value) -> Void
+    ) -> some View {
+        alert("Change today’s workout?", isPresented: Binding(
+            get: { pending.wrappedValue != nil },
+            set: { if !$0 { pending.wrappedValue = nil } }
+        ), presenting: pending.wrappedValue) { change in
+            Button(title(change), role: .destructive) { apply(change) }
+            Button("Keep current workout", role: .cancel) {}
+        } message: { _ in
+            Text("This replaces today’s edits. Your saved routines and history stay unchanged.")
+        }
+    }
+}
+
 /// The three colors always read push, pull, legs. Spacing groups them by day.
 struct SplitMark: View {
     let method: TrainingMethod
@@ -50,6 +68,7 @@ struct MethodPickerView: View {
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
+    @State private var pendingMethod: TrainingMethod?
 
     var body: some View {
         NavigationStack {
@@ -62,7 +81,9 @@ struct MethodPickerView: View {
                     ForEach(TrainingMethod.allCases) { method in
                         let selected = store.log.method == method
                         Button {
-                            if store.chooseMethod(method) { dismiss() }
+                            if selected { dismiss() }
+                            else if store.hasCustomizedDraft { pendingMethod = method }
+                            else { choose(method) }
                         } label: {
                             HStack(spacing: 15) {
                                 if !type.isAccessibilitySize {
@@ -100,9 +121,14 @@ struct MethodPickerView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
+        .confirmDraftReplacement($pendingMethod, title: { "Switch to \($0.rawValue)" }, apply: choose)
         .onAppear { appeared = true }
         .presentationDetents(type > .large ? [.large] : [.height(466), .large])
         .presentationDragIndicator(.visible)
+    }
+
+    private func choose(_ method: TrainingMethod) {
+        if store.chooseMethod(method) { dismiss() }
     }
 
     private func description(_ method: TrainingMethod) -> String {
@@ -124,6 +150,7 @@ struct DayTrack: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var type
     @Namespace private var track
+    let onSelect: (Split) -> Void
 
     var body: some View {
         let days = store.log.method.days
@@ -135,7 +162,7 @@ struct DayTrack: View {
                 let current = store.split == day && !store.isReplay
                 let tint = Brand.color(for: day.groups[0])
                 Button {
-                    if !current { store.switchTo(day) }
+                    if !current { onSelect(day) }
                 } label: {
                     HStack(spacing: 7) {
                         if type <= .xLarge {

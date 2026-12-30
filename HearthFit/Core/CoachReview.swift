@@ -54,7 +54,7 @@ final class CoachReview {
     }
 
     private enum Undo {
-        case set(UUID, UUID)
+        case set(UUID, LoggedSet)
         case pair(CoachPair, WorkoutPlan)
         case lineup(CoachPlan)
         case priority(CoachPriority, CoachPriority?)
@@ -67,7 +67,12 @@ final class CoachReview {
     private let edited: (SetPosition, SetTarget)?
     private(set) var proposal: Proposal?
     private var reversal: Undo?
-    var canUndo: Bool { reversal != nil }
+    var canUndo: Bool {
+        if case let .set(workout, expected) = reversal {
+            return store.log.active?.id == workout && store.log.active?.completed.last == expected
+        }
+        return reversal != nil
+    }
     var notice: String?
 
     init(store: WorkoutStore, recap: Split? = nil, edited: (SetPosition, SetTarget)? = nil,
@@ -174,8 +179,8 @@ final class CoachReview {
                 let value = set ?? original
                 guard original.position == value.position, original.gym == value.gym else { throw TrainingError.staleSet }
                 let now = store.coachDate
-                guard store.save(requestAlertPermission: true, { try value.record(in: &$0, at: now) }),
-                      let last = store.log.active?.completed.last?.id else { return false }
+                guard store.save({ try value.record(in: &$0, at: now) }),
+                      let last = store.log.active?.completed.last else { return false }
                 result = "Logged \(value.reps) reps of \(value.position.exercise.title)."
                 undo = .set(value.position.workout, last)
             case let .priority(priority):
@@ -216,9 +221,8 @@ final class CoachReview {
         guard let reversal else { return }
         let ok: Bool
         switch reversal {
-        case let .set(workout, id):
-            ok = store.log.active?.id == workout && store.log.active?.completed.last?.id == id
-                && store.save { try $0.undo() }
+        case .set:
+            ok = canUndo && store.save { try $0.undo() }
         case let .pair(pair, applied):
             ok = store.save { try pair.undo(in: &$0, applied: applied) }
         case let .lineup(plan):

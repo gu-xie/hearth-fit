@@ -18,7 +18,7 @@ final class MotionAccessibilityChecks: XCTestCase {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         }
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.openSetupProfile()
         app.finishSetup("Full gym")
         let preview = app.buttons["previewRoutine"]
         XCTAssertTrue(preview.waitForExistence(timeout: 5))
@@ -70,7 +70,7 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.openSetupProfile()
         app.finishSetup("Bodyweight")
         let start = app.buttons["start"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
@@ -83,7 +83,10 @@ final class MotionAccessibilityChecks: XCTestCase {
         let tabBarFrame = app.workoutTabFrame
         let restingBanner = app.otherElements["restingBanner"]
         let logSet = app.buttons["logSet"]
-        let protectedControls: Set<String> = ["logSet", "currentTarget", "restTime", "decreaseRest", "increaseRest", "skipRest"]
+        let protectedControls: Set<String> = [
+            "logSet", "currentTarget", "restTime", "decreaseRest", "increaseRest", "skipRest",
+            "restExercise", "adjustNextSet", "editLastSet"
+        ]
         let auditFilter: (XCUIAccessibilityAuditIssue) -> Bool = { issue in
             if issue.auditType == .contrast {
                 guard let element = issue.element else {
@@ -108,6 +111,19 @@ final class MotionAccessibilityChecks: XCTestCase {
         for _ in 0..<3 { app.buttons["logSet"].tap() }
         XCTAssertTrue(app.descendants(matching: .any)["inlineGuide.pronePull"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["logSet"].isHittable)
+        // Audit the effort button against its real background. Its 44 pt hit
+        // area can straddle the scroll boundary on a short display.
+        let effort = app.buttons["editSet"]
+        let top = restingBanner.frame.minY
+        if effort.frame.maxY > top {
+            let start = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 52, dy: top - 36))
+            // Leave room below the label for the weight and reps controls.
+            let end = start.withOffset(CGVector(dx: 0, dy: -min(top * 0.65, effort.frame.maxY - top + 120)))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(effort.isHittable)
+        XCTAssertLessThanOrEqual(effort.frame.maxY, top)
         try app.performAccessibilityAudit(for: [.hitRegion, .contrast, .textClipped]) { issue in
             auditFilter(issue)
         }
@@ -119,7 +135,7 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.openSetupProfile()
         app.finishSetup("Full gym")
         photo("TodayScreen")
 
@@ -174,7 +190,7 @@ final class MotionAccessibilityChecks: XCTestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 5))
+        app.openSetupProfile()
         app.finishSetup("Full gym")
 
         let bench = app.buttons["exercise.benchPress"]
@@ -216,7 +232,7 @@ final class MotionAccessibilityChecks: XCTestCase {
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.buttons["setup.next"].waitForExistence(timeout: 6))
+        app.openSetupProfile()
         app.finishSetup("Full gym")
 
         XCTAssertTrue(app.buttons["spotlightNext"].waitForExistence(timeout: 6))
@@ -251,6 +267,9 @@ final class MotionAccessibilityChecks: XCTestCase {
         }
         XCTAssertTrue(note.waitForExistence(timeout: 6))
         XCTAssertEqual(note.value as? String, draftNote, "Unsaved note should survive folding ExerciseView")
+        hinge.angle = .pi / 2
+        XCTAssertTrue(note.waitForExistence(timeout: 6))
+        XCTAssertEqual(note.value as? String, draftNote, "The draft should survive a partially open display")
         hinge.angle = .pi
         XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: true, timeout: 8))
         XCTAssertTrue(note.waitForExistence(timeout: 6))
@@ -307,6 +326,8 @@ final class MotionAccessibilityChecks: XCTestCase {
         XCTAssertTrue(recap.waitForExistence(timeout: 6), "Resolved workout detail should open after folding")
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["Light day"].exists, "Narrow sheet should show resolved Light day, not filtered-out Full body")
+        hinge.angle = .pi / 2
+        XCTAssertTrue(recap.waitForExistence(timeout: 6))
         hinge.angle = .pi
         XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideDuo, toEqual: true, timeout: 8))
         XCTAssertTrue(recap.waitForExistence(timeout: 6), "Selected workout detail should remain inline after unfolding")

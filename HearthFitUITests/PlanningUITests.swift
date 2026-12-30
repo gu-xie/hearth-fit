@@ -34,6 +34,108 @@ final class PlanningUITests: XCTestCase {
             .allElementsBoundByIndex.map(\.identifier)
     }
 
+    func testMakeFirstKeepsEditingAndStartsTheDisplayedOrder() {
+        let app = launch()
+        app.finishSetup("Full gym", requireReview: false)
+        let makeFirst = app.buttons["makeFirst.dumbbellRow"]
+        let bench = app.buttons["makeFirst.benchPress"]
+        XCTAssertFalse(makeFirst.exists)
+        let original = rows(app)
+        let pin = app.buttons["hold.benchPress"]
+        tap(pin)
+        tap(app.buttons["editPlan"])
+        XCTAssertTrue(makeFirst.waitForExistence(timeout: 5))
+        XCTAssertFalse(bench.exists)
+        XCTAssertEqual(makeFirst.label, "Make Dumbbell row first")
+        XCTAssertGreaterThanOrEqual(makeFirst.frame.height, 44)
+        tap(makeFirst)
+        XCTAssertTrue(bench.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows(app), ["exercise.dumbbellRow"] + original.filter { $0 != "exercise.dumbbellRow" })
+        XCTAssertEqual(pin.label, "Release Bench press")
+        XCTAssertTrue(app.buttons["start"].isHittable)
+        XCTAssertTrue(app.buttons["previewRoutine"].isHittable)
+        capture("Today reordered")
+        tap(app.buttons["undoLineupChange"])
+        XCTAssertTrue(makeFirst.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows(app), original)
+        XCTAssertEqual(pin.label, "Release Bench press")
+        tap(makeFirst)
+        tap(app.buttons["previewRoutine"])
+        XCTAssertTrue(app.staticTexts["previewTitle"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["previewTitle"].label, "Dumbbell row")
+        tap(app.buttons["previewStart"])
+        XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.buttons["previewActive"].label, "Expand Dumbbell row")
+    }
+
+    func testCustomizedDayAndRoutineSurviveCancelAndRating() {
+        let app = launch()
+        app.finishSetup("Full gym", days: 3, requireReview: false)
+        let pin = app.buttons["hold.benchPress"]
+        tap(pin)
+        let push = rows(app)
+        tap(app.buttons["split.Pull"])
+        tap(app.buttons["Keep current workout"])
+        XCTAssertTrue(app.buttons["split.Push"].isSelected)
+        XCTAssertEqual(rows(app), push)
+        XCTAssertEqual(pin.label, "Release Bench press")
+        tap(app.buttons["split.Pull"])
+        tap(app.buttons["Load Pull"])
+        XCTAssertTrue(app.buttons["exercise.barbellRow"].waitForExistence(timeout: 6))
+        let save = app.buttons["saveRoutine"]
+        for _ in 0..<5 where !save.isHittable { app.swipeUp() }
+        tap(save)
+        tap(app.buttons["routineSaveConfirm"])
+        XCTAssertTrue(app.buttons["routineSaveConfirm"].waitForNonExistence(timeout: 6))
+        tap(app.buttons["openRoutines"])
+        tap(app.buttons["routineRow.Pull routine"])
+        tap(app.buttons["applyRoutine"])
+        let provenance = app.staticTexts["routineProvenance"]
+        XCTAssertTrue(provenance.waitForExistence(timeout: 6))
+        let pull = rows(app)
+        tap(app.buttons["exercise.barbellRow"])
+        let preferred = app.buttons["preference.Preferred"]
+        tap(preferred)
+        XCTAssertTrue(preferred.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(provenance.exists)
+        XCTAssertEqual(rows(app), pull)
+        XCTAssertTrue(app.buttons["start"].isHittable)
+    }
+
+    func testReorderedDraftSurvivesReselectingSplitAndCancellingScheduleChange() {
+        let app = launch()
+        tap(app.buttons["setup.workout.Bodyweight"])
+        tap(app.buttons["editPlan"])
+        tap(app.buttons["makeFirst.squat"])
+        XCTAssertTrue(app.buttons["undoLineupChange"].waitForExistence(timeout: 6))
+        let chosen = rows(app)
+        XCTAssertEqual(chosen.first, "exercise.squat")
+        switchMethod("fullBody", in: app)
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
+        XCTAssertEqual(rows(app), chosen)
+        switchMethod("upperLower", in: app)
+        tap(app.buttons["Keep current workout"])
+        tap(app.buttons["Cancel"])
+        XCTAssertEqual(rows(app), chosen)
+        tap(app.buttons["settings"])
+        let schedule = app.buttons["trainingDays"]
+        let done = app.navigationBars["Training settings"].buttons["Done"]
+        tap(schedule)
+        tap(app.buttons["2 · Upper / Lower"])
+        tap(app.buttons["Keep current workout"])
+        tap(done)
+        XCTAssertEqual(rows(app), chosen)
+        XCTAssertTrue(app.buttons["undoLineupChange"].exists)
+
+        tap(app.buttons["settings"])
+        tap(schedule)
+        tap(app.buttons["2 · Upper / Lower"])
+        tap(app.buttons["Switch to Upper / Lower"])
+        tap(done)
+        XCTAssertTrue(app.buttons["split.Upper body"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["undoLineupChange"].exists)
+    }
+
     func testPickMethodSwitchDaysAndInspectTiming() {
         let app = launch()
         app.finishSetup("Full gym", days: 3)

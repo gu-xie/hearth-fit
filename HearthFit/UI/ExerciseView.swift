@@ -708,7 +708,7 @@ struct ExercisePreferenceCard: View {
     }
 
     private func save(_ preference: Preference) {
-        if store.setPreference(preference, for: exercise, note: note) { onSave() }
+        if store.setPreference(preference, for: exercise, note: note, keepOrder: true) { onSave() }
     }
 }
 

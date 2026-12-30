@@ -161,6 +161,18 @@ struct TrainingLog: Codable, Equatable {
         try active?.record(position, load: load, reps: reps, effort: effort, at: date)
     }
 
+    mutating func prepareNext(_ position: SetPosition, load: Double, reps: Int) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.prepareNext(position, load: load, reps: reps)
+    }
+
+    mutating func correctLastSet(
+        workout: UUID, expected: LoggedSet, load: Double, reps: Int, effort: Int?
+    ) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        try active?.correctLastSet(workout: workout, expected: expected, load: load, reps: reps, effort: effort)
+    }
+
     mutating func adjustRest(by deltaSeconds: Int, at date: Date = .now) {
         active?.adjustRest(by: deltaSeconds, at: date)
     }
@@ -393,6 +405,13 @@ extension TrainingSession {
                   (1...999).contains(set.actual.reps),
                   allowsLoad(set.actual.load, for: lift.exercise),
                   (0...4).contains(set.repsInReserve ?? 0)
+            else { return false }
+        }
+        if let preparedSet {
+            guard let next, preparedSet.matches(next),
+                  preparedSet.load != nil || preparedSet.reps != nil,
+                  (1...999).contains(next.target.reps),
+                  allowsLoad(next.target.load, for: next.exercise)
             else { return false }
         }
         return true

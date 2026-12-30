@@ -53,15 +53,14 @@ final class RestAlertCoordinator {
     private let now: () -> Date
     private(set) var status: RestAlertAuthorization
     private(set) var scheduledSnapshot: RestAlertSnapshot?
-    private var hasRequestedPermission = false
 
     private struct PendingRequest {
         let snapshot: RestAlertSnapshot?
         let enabled: Bool
-        let requestPermissionIfNeeded: Bool
     }
 
     private var pending: PendingRequest?
+    private var promptRequested = false
     private var hasPending: Bool { pending != nil }
     private var drainTask: Task<Void, Never>?
 
@@ -78,12 +77,10 @@ final class RestAlertCoordinator {
         requestPermissionIfNeeded: Bool = false
     ) {
         let snapshot = enabled ? RestAlertSnapshot.make(from: session, at: now) : nil
-        let mergedPrompt = (pending?.requestPermissionIfNeeded ?? false) || requestPermissionIfNeeded
-        pending = PendingRequest(
-            snapshot: snapshot,
-            enabled: enabled,
-            requestPermissionIfNeeded: mergedPrompt
-        )
+        // Keep an explicit tap through timer updates while iOS checks status.
+        // Switching alerts off cancels it, even if the toggle is turned back on.
+        promptRequested = enabled && (promptRequested || requestPermissionIfNeeded)
+        pending = PendingRequest(snapshot: snapshot, enabled: enabled)
         guard drainTask == nil else { return }
         drainTask = Task { [weak self] in
             await self?.drain()
@@ -118,21 +115,17 @@ final class RestAlertCoordinator {
 
         if hasPending { return }
 
-        guard request.enabled, let snapshot = request.snapshot else {
-            await client.cancelAll()
-            scheduledSnapshot = nil
-            return
-        }
-
-        if auth == .notDetermined, request.requestPermissionIfNeeded, !hasRequestedPermission {
-            hasRequestedPermission = true
+        // Settings can request permission even before the first countdown.
+        let shouldPrompt = promptRequested && auth == .notDetermined
+        promptRequested = false
+        if shouldPrompt {
             _ = await client.requestAuthorization()
             auth = await client.authorizationStatus()
             status = auth
             if hasPending { return }
         }
 
-        guard auth == .authorized else {
+        guard request.enabled, let snapshot = request.snapshot, auth == .authorized else {
             await client.cancelAll()
             scheduledSnapshot = nil
             return

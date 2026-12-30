@@ -95,6 +95,28 @@ private func coachLift(_ exercise: Exercise, _ load: Double = 0, sets: Int = 3, 
     }
 }
 
+@MainActor @Test func coachUndoCannotRemoveAManuallyCorrectedSet() throws {
+    try withCoach { store, review in
+        let gym = try #require(store.log.gym)
+        let plan = WorkoutPlan(gym: gym, split: .push, minutes: 30, lifts: [coachLift(.benchPress, 155)])
+        #expect(store.save { try $0.begin(plan, at: coachTime) })
+        review.propose(.draftSet(nil, 155, nil, 5, nil))
+        let proposal = try #require(review.proposal)
+        #expect(review.confirm(proposal.id))
+        #expect(review.canUndo)
+        let session = try #require(store.log.active)
+        let set = try #require(session.completed.last)
+        #expect(store.save {
+            try $0.correctLastSet(workout: session.id, expected: set, load: 155, reps: 5, effort: 2)
+        })
+        let corrected = store.log
+        #expect(!review.canUndo)
+        review.undo()
+        #expect(store.log == corrected)
+        #expect(!review.canUndo)
+    }
+}
+
 @MainActor @Test func coachStaleReviewCannotOverwriteManualOrLockScreenChanges() throws {
     try withCoach { store, review in
         let gym = try #require(store.log.gym)

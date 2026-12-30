@@ -10,10 +10,14 @@ A shorter day uses the actual ramp and rest estimate to see whether another exis
 
 ## Set up your first workout
 
+Choose **Full gym**, **Home gym** or **Bodyweight** to open a 30-minute Full body plan with the Balanced goal. Each option shows the first exercise and the number of lifts. Review the lineup on Today and tap **Start workout** when ready. Missing weights still need review.
+
+For a custom schedule, equipment or starting weights, choose **Personalize my plan**.
+
 1. Add a preferred name if you want a greeting on Today. Choose your lifting experience. Age range and sex are optional. You can edit these answers later in **Training settings → Strength profile**.
 2. Choose **Balanced**, **Build strength** or **Build muscle**, the number of days you can train each week and 20, 30, 45 or 60 minutes per workout.
 3. Pick **Full gym**, **Home gym** or **Bodyweight**. Tap **Customize equipment** to edit a preset, or **Choose my equipment** for a new gym. Check the exercise count after you update the inventory. Only the selected gym’s changes are saved at the end of setup.
-4. Optionally enter one recent, comfortable set for bench press, back squat and deadlift. Include the bar in the weight and choose lb or kg for each entry. Provide both weight and reps or leave that lift blank. No maximum attempt is required.
+4. If your gym has weights, you can enter one recent, comfortable set for bench press, back squat and deadlift. Include the bar in the weight and choose lb or kg for each entry. Provide both weight and reps or leave that lift blank. No maximum attempt is required. Bodyweight-only plans skip this step.
 5. Tap **See my plan**. Check the first day, lifts, suggested loads and sources. Tap a lift for a demonstration. The [Apple Health](APPLE_HEALTH.md) card checks whether iOS would ask to read workouts. **Connect** enables import and **Check again** refreshes visible history. If you have a separate imported strength session and use it for recovery, open **Latest strength workout → What did you train?** to label it and see the suggested day update. You can skip Health entirely. **Finish setup** saves the training choices and opens Today.
 
 **Training settings → Replay setup** returns to these steps without deleting workouts, gyms or routines. Finish or end an active session first. **Reset app & clear local data** erases the local log, imported reviews and personal Live Coach key after confirmation.
@@ -67,7 +71,11 @@ Generated plans rotate through 14 core finishers, including **Crunch**, **Bird d
 
 A full barbell ramp of 10, 6, 4, 2 warm-up reps and 5, 4, 3 working reps takes 9 minutes 42 seconds including setup. Four regular 3 × 10 lifts with 75-second breaks add 20 minutes. That makes **29 minutes 42 seconds**. Shorter ramps and manual replacements update the estimate. If a hand-edited plan runs over, Today flags the extra time. Rest longer whenever you need to.
 
-## Rate, exclude or replace
+## Reorder, rate, exclude or replace
+
+If the first station is busy, tap **Edit plan** on Today, then **Make first** beside an available lift. **Pair to top** moves both members of a superset together. The other lifts keep their order, weights and pins. **Guide** and **Start workout** use the new order immediately. Tap **Undo** before your next change to restore the lineup.
+
+Changing the day, split or weekly schedule asks for confirmation when it would replace your edited workout. Choose **Keep current workout** to keep the lineup. Selecting the same split or changing the number of days within the same split keeps your edits.
 
 Tap **Edit plan → Rate** on Today. Thumbs up favors a lift and thumbs down makes it less frequent. Tap the selected reaction again to clear it. The current list stays still so you can finish rating. The next mix or new plan uses those ratings. When there are only enough eligible exercises to fill the plan, a thumbs-down lift may still appear.
 
@@ -125,6 +133,12 @@ Each exercise has a tier of **Heavy compound**, **Secondary compound** or **Isol
 You can override any exercise individually between **Straight sets**, **Ramp / pyramid**, **Top set + back-off** and **Double progression** from its detail sheet. Bodyweight and pull-up movements accept optional added weight (`2.5 lb` / `1.25 kg` steps up to `200 lb` / `100 kg`) while resistance bands remain reps-only.
 
 During an active workout, tap **Plan** to reorder, add or remove upcoming unstarted lifts, or pair two adjacent upcoming lifts into a **Superset**. Interleaved rounds run warm-ups first, then alternate working sets round by round (`A1 → B1 → A2 → B2`). Started lifts and started superset partners stay locked so logged sets and Undo remain accurate.
+
+After **Log set**, check the set beside **Edit**. Tap it to correct weight, reps or optional reps in reserve, then tap **Save changes**. The set keeps its original time and your rest still ends at the same time. **Undo last set** removes the most recent set. Once rest ends, look below the set controls to edit the last set. You can still correct the final set before **Finish workout**.
+
+During rest, tap **Adjust** beside the upcoming set to change its weight or reps. **Use target** saves the choice for that set, even if the app closes. The wheels show the same values when the timer ends. **Log next set** records another set. Changing which exercise is next clears its pending target.
+
+To get an alert when you leave the app, tap **Alert me** during rest or **Training settings → Rest timer → Allow rest notifications**. Logging a set or adding time won’t ask for permission. The in-app tap at the end of rest works independently of notification permission.
 
 While resting between sets, tap **-15s** or **+15s** (up to 15 minutes) to adjust the countdown or **Skip** to clear it. At zero the rest card closes automatically. The next set is ready to edit, and only you can log it. If the timer finishes while you’re away, it clears when you return. When Live Activities are enabled on iPhone, the **HearthFitWidgets** extension displays the live countdown, next exercise, next set label, optional superset round, set progress, and Push/Pull/Legs accent bar on the Lock Screen and Dynamic Island. It never exposes names, strength profiles, gym names, Apple Health data, or notes.
 

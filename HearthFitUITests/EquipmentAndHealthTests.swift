@@ -87,7 +87,6 @@ final class EquipmentAndHealthTests: XCTestCase {
         app.openGymChoices(days: 4)
         tap(app.buttons["setup.Bodyweight"])
         tap(app.buttons["setup.next"])
-        tap(app.buttons["setup.next"])
         let action = app.buttons["setup.healthAction"]
         XCTAssertTrue(action.waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["setup.healthStatus"].label.contains("Import is off"))

@@ -2,6 +2,74 @@ import Foundation
 import Testing
 @testable import HearthFitCore
 
+@MainActor @Test func makeFirstMovesAnIntactSupersetAndUndoRestoresTheDraft() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
+    #expect(store.choose(store.log.gyms[0]))
+    let bodyweight = UUID(), dumbbells = UUID()
+    let pyramid = [SetTarget(load: 20, reps: 12), SetTarget(load: 25, reps: 10), SetTarget(load: 30, reps: 8)]
+    let routine = SavedRoutine(name: "Pairs", split: .full, minutes: 45, unit: .lb, lifts: [
+        SavedRoutineLift(exercise: .pushUp, pinned: true, sets: [SetTarget(load: 0, reps: 10)], supersetID: bodyweight),
+        SavedRoutineLift(exercise: .squat, sets: [SetTarget(load: 0, reps: 12)], supersetID: bodyweight),
+        SavedRoutineLift(exercise: .floorPress, sets: pyramid, supersetID: dumbbells),
+        SavedRoutineLift(exercise: .dumbbellRow, pinned: true, sets: [SetTarget(load: 20, reps: 8)], supersetID: dumbbells)
+    ])
+    #expect(store.save { try $0.saveRoutine(routine) })
+    let adaptation = try #require(store.adaptRoutine(routine, mode: .exact))
+    #expect(store.applyRoutine(adaptation))
+    let original = store.exercises
+    let loads = store.loads
+    let pairs = store.draftSupersets
+    let originalTiming = store.timing
+    #expect(store.held == [.pushUp, .dumbbellRow])
+    #expect(!store.moveDraftExercise(from: 1, to: 0))
+    #expect(store.lineupChangeLabel == nil)
+    #expect(store.moveDraftExercise(from: 3, to: 0))
+    #expect(store.exercises == [.floorPress, .dumbbellRow, .pushUp, .squat])
+    #expect(store.held == [.pushUp, .dumbbellRow])
+    #expect(store.draftSupersets == pairs && store.loads == loads && store.minutes == 45)
+    #expect(store.preview(.floorPress)?.warmups == 1)
+    #expect(store.preview(.floorPress)?.sets.filter { !$0.isWarmup } == pyramid)
+    #expect(store.setPreference(.less, for: .floorPress, note: "Try a different bench"))
+    #expect(store.isReplay && store.activeRoutineName == "Pairs")
+    #expect(store.exercises.first == .floorPress && store.log.active == nil)
+    store.undoLineupChange()
+    #expect(store.exercises == original && store.timing == originalTiming)
+    #expect(store.draftSupersets == pairs && store.loads == loads)
+    #expect(store.lineupChangeLabel == nil && store.log.preferences[.floorPress] == .less)
+    #expect(store.moveDraftExercise(from: 2, to: 0))
+    let guide = try #require(store.movementRoutine())
+    #expect(guide.items.map(\.id) == store.exercises)
+    store.start()
+    let active = try #require(store.log.active)
+    #expect(active.plan.lifts.map(\.sets) == guide.items.compactMap(\.targets))
+    #expect(active.plan.hasValidSupersets && active.plan.isReplay == true)
+    #expect(active.next?.exercise == .floorPress && active.next?.target.isWarmup == true)
+    #expect(!store.moveDraftExercise(from: 3, to: 0))
+    #expect(store.savedRoutines == [routine])
+}
+
+@MainActor @Test func editedDraftSurvivesRatingsAndExclusionsCannotReturnThroughUndo() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = WorkoutStore(file: LocalLog(url: folder.appending(path: "workout.json")))
+    #expect(store.choose(store.log.gyms[0]))
+    let original = store.exercises
+    let last = try #require(original.last)
+    #expect(store.moveDraftExercise(from: original.count - 1, to: 0))
+    #expect(store.hasCustomizedDraft)
+    #expect(store.setPreference(.preferred, for: .benchPress))
+    #expect(store.exercises == [last] + original.dropLast())
+    store.undoLineupChange()
+    #expect(store.exercises == original && !store.hasCustomizedDraft)
+    #expect(store.moveDraftExercise(from: 1, to: 0))
+    #expect(store.setPreference(.excluded, for: .benchPress, keepOrder: true))
+    store.undoLineupChange()
+    #expect(store.exercises == Array(original.dropFirst()))
+    #expect(store.lineupChangeLabel == nil)
+}
+
 @MainActor @Test func switchAndReplaceAreLocalAndAnExclusionSurvivesRelaunch() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

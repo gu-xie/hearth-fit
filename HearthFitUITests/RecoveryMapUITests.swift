@@ -14,6 +14,7 @@ final class RecoveryMapUITests: XCTestCase {
         }
         app.launch()
         if let profile {
+            app.openSetupProfile()
             let sex = app.buttons["profile.sex"]
             XCTAssertTrue(sex.waitForExistence(timeout: 6))
             if !sex.isHittable || sex.frame.maxY > app.buttons["setup.next"].frame.minY { app.swipeUp() }

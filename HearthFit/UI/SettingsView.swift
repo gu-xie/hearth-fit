@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
+    @State private var pendingDays: Int?
     @State private var importing = false
     @State private var pendingImport: PendingImport?
     @State private var importError: String?
@@ -32,7 +33,13 @@ struct SettingsView: View {
                     .sheet(isPresented: $methodPicker) { MethodPickerView() }
                     Picker("Days per week", selection: Binding(
                         get: { store.log.trainingDaysPerWeek ?? store.log.method.days.count },
-                        set: { store.setTrainingDays($0) }
+                        set: { days in
+                            if store.hasCustomizedDraft && TrainingSetup.method(for: days) != store.log.method {
+                                pendingDays = days
+                            } else {
+                                store.setTrainingDays(days)
+                            }
+                        }
                     )) {
                         ForEach(TrainingSetup.dayOptions, id: \.self) { days in
                             Text("\(days) · \(TrainingSetup.method(for: days).rawValue)").tag(days)
@@ -40,6 +47,9 @@ struct SettingsView: View {
                     }
                     .disabled(store.log.active != nil)
                     .accessibilityIdentifier("trainingDays")
+                    .confirmDraftReplacement($pendingDays, title: { days in
+                        "Switch to \(TrainingSetup.method(for: days).rawValue)"
+                    }) { store.setTrainingDays($0) }
                     StrengthProfileLink()
                     NavigationLink {
                         PreferencesView { dismiss() }
@@ -105,6 +115,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("liveSettings")
                 } footer: {
                     Text("Optional voice controls with your own Google Gemini key.")
+                        .foregroundStyle(Brand.secondary)
                 }
                 Section {
                     ForEach(store.log.gyms) { gym in
@@ -129,6 +140,14 @@ struct SettingsView: View {
                         set: { store.setRestAlertsEnabled($0) }
                     ))
                     .accessibilityIdentifier("restAlertsToggle")
+                    if store.canRequestRestNotifications {
+                        Button {
+                            store.requestRestNotifications()
+                        } label: {
+                            Label("Allow rest notifications", systemImage: "bell")
+                        }
+                        .accessibilityIdentifier("allowRestNotifications")
+                    }
                     if store.restActivity.status == .disabledByUser {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Live Activities are turned off for Hearth Fit in iOS Settings.")
@@ -140,7 +159,8 @@ struct SettingsView: View {
                                     .foregroundStyle(Brand.accent)
                             }
                         }
-                    } else if store.log.effectiveRestAlertsEnabled && store.restAlerts.status == .denied {
+                    }
+                    if store.log.effectiveRestAlertsEnabled && store.restAlerts.status == .denied {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Notifications are turned off for Hearth Fit in iOS Settings.")
                                 .font(.footnote)
@@ -155,7 +175,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Rest timer").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text("Shows a live countdown on the Lock Screen and Dynamic Island, and plays a sound or haptic alert when rest finishes.")
+                    Text("Get a tap when rest ends in the app. Allow notifications for an alert when your phone is locked or you’re in another app.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
