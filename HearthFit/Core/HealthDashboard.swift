@@ -107,7 +107,7 @@ struct HealthDashboard {
             guard let minutes = day.sleepMinutes, minutes > 0 else { return nil }
             return "\(minutes / 60)h \(minutes % 60)m"
         case .hrv:
-            guard let ms = day.hrv[measurements.method], ms > 0 else { return nil }
+            guard let key = measurements.selectedHRV, let ms = day.hrv[key], ms > 0 else { return nil }
             return "\(ms) ms"
         case .restingHR:
             guard let bpm = day.restingBPM, bpm > 0 else { return nil }

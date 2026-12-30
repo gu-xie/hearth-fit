@@ -27,10 +27,10 @@ struct HealthDashboardTests {
             var state = sample
             switch missing {
             case 0: state.measurements?.today.sleepMinutes = nil
-            case 1: state.measurements?.today.hrv[.sdnn] = nil
+            case 1: state.measurements?.today.hrv[.watchSDNN] = nil
             case 2: state.measurements?.today.restingBPM = nil
-            case 3: state.measurements?.hrvScores[.sdnn] = nil
-            default: state.measurements?.restingScore = nil
+            case 3: state.measurements?.components.hrvScores[.watchSDNN] = nil
+            default: state.measurements?.components.restingScore = nil
             }
             state.goal = SleepGoal(minutes: 390)
             #expect(state.value(for: .readiness) == nil)
@@ -42,8 +42,8 @@ struct HealthDashboardTests {
     @Test func globalGoalAndMethods() {
         var state = HealthDashboard.sample()
         #expect(state.goal.minutes == 480)
-        #expect(state.measurements?.medianHRV(for: .sdnn) == 58)
-        #expect(state.measurements?.medianHRV(for: .rmssd) == 66)
+        #expect(state.measurements?.medianHRV(for: .watchSDNN) == 58)
+        #expect(state.measurements?.medianHRV(for: .trackerRMSSD) == 66)
         #expect(state.sleepEntries.count == 2)
         #expect(state.sleepEntries.first?.originals.count == 2)
         #expect(state.sleepEntries.first?.primary.id == "night")
@@ -51,7 +51,7 @@ struct HealthDashboardTests {
         #expect(state.value(for: .sleep) == "7h 42m")
         state.goal = SleepGoal(minutes: 600)
         #expect(state.readiness == .score(76))
-        state.measurements?.method = .rmssd
+        state.measurements?.selectedHRV = .trackerRMSSD
         #expect(state.value(for: .hrv) == "71 ms")
         #expect(state.readinessReason != nil)
         #expect(HealthDashboard.sample(low: true).readiness == .score(41))

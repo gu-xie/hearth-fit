@@ -9,33 +9,48 @@ struct SleepGoal: Equatable {
     }
 }
 
+struct HRVKey: Hashable {
+    enum Method { case sdnn, rmssd }
+    let deviceID: String
+    let method: Method
+}
+
+/// The vault normalizes these components. Raw measurements only establish
+/// availability and provide context for the displayed values.
+struct VaultReadinessComponents {
+    var hrvScores: [HRVKey: Int] = [:]
+    var restingScore: Int?
+}
+
 /// One slot per calendar day, oldest first. A missing day is an empty slot,
 /// never a reason to pull an older reading into the current window.
 struct HealthDay {
-    enum Method { case sdnn, rmssd }
-    var hrv: [Method: Int] = [:]
+    var hrv: [HRVKey: Int] = [:]
     var restingBPM: Int?
     var sleepMinutes: Int?
     var steps: Int?
     var load: Double?
-
-    func complete(for method: Method) -> Bool {
-        (hrv[method] ?? 0) > 0 && (restingBPM ?? 0) > 0 && (sleepMinutes ?? 0) > 0
-    }
+    var readiness: Int?
+    var distanceKm: Double?
+    var activeKcal: Int?
 }
 
 struct HealthMeasurements {
     var today = HealthDay()
     var history: [HealthDay] = []
-    var method: HealthDay.Method = .sdnn
-    // Normalized components supplied by the data source, distinct from ms and bpm.
-    var hrvScores: [HealthDay.Method: Int] = [:]
-    var restingScore: Int?
+    var selectedHRV: HRVKey?
+    var components = VaultReadinessComponents()
 
-    var baselineDays: Int { history.suffix(28).filter { $0.complete(for: method) }.count }
+    var baselineDays: Int {
+        guard let key = selectedHRV else { return 0 }
+        let window = history.suffix(28)
+        return min(window.filter { ($0.hrv[key] ?? 0) > 0 }.count,
+                   window.filter { ($0.restingBPM ?? 0) > 0 }.count,
+                   window.filter { ($0.sleepMinutes ?? 0) > 0 }.count)
+    }
 
-    func medianHRV(for method: HealthDay.Method) -> Double? {
-        let values = history.suffix(28).compactMap { $0.hrv[method] }.filter { $0 > 0 }.sorted()
+    func medianHRV(for key: HRVKey) -> Double? {
+        let values = history.suffix(28).compactMap { $0.hrv[key] }.filter { $0 > 0 }.sorted()
         guard values.count >= 7 else { return nil }
         return (Double(values[(values.count - 1) / 2]) + Double(values[values.count / 2])) / 2
     }
@@ -52,11 +67,11 @@ struct HealthMeasurements {
 
     func readiness(goal: SleepGoal) -> Readiness {
         guard let sleep = today.sleepMinutes, sleep > 0 else { return .unavailable("Missing sleep") }
-        guard let hrv = today.hrv[method], hrv > 0 else { return .unavailable("Missing HRV") }
+        guard let key = selectedHRV, let hrv = today.hrv[key], hrv > 0 else { return .unavailable("Missing HRV") }
         guard let bpm = today.restingBPM, bpm > 0 else { return .unavailable("Missing resting heart rate") }
         guard baselineDays >= 7 else { return .unavailable("Not enough data · \(baselineDays)/7 nights") }
-        guard let h = hrvScores[method], (0...100).contains(h) else { return .unavailable("Missing HRV score") }
-        guard let r = restingScore, (0...100).contains(r) else { return .unavailable("Missing resting heart rate score") }
+        guard let h = components.hrvScores[key], (0...100).contains(h) else { return .unavailable("Missing HRV score") }
+        guard let r = components.restingScore, (0...100).contains(r) else { return .unavailable("Missing resting heart rate score") }
         // Integer tenths preserve exact half points at every quarter-hour goal.
         let vitals = 4 * h + 3 * r
         let numerator = vitals * goal.minutes + 300 * min(sleep, goal.minutes)
@@ -108,7 +123,9 @@ struct SleepEntry {
         }
         return groups.compactMap { group in
             guard let best = group.min(by: { a, b in
-                if a.stageCount != b.stageCount { return a.stageCount > b.stageCount }
+                let first = a.endMinute - a.startMinute
+                let second = b.endMinute - b.startMinute
+                if first != second { return first > second }
                 if a.watch != b.watch { return a.watch }
                 return a.id < b.id
             }) else { return nil }
@@ -126,6 +143,11 @@ extension HealthDashboard {
 }
 
 #if DEBUG || SWIFT_PACKAGE
+extension HRVKey {
+    static let watchSDNN = HRVKey(deviceID: "watch", method: .sdnn)
+    static let trackerRMSSD = HRVKey(deviceID: "tracker", method: .rmssd)
+}
+
 extension HealthDashboard {
     static func sample(days: Int = 28, offline: Bool = false, low: Bool = false) -> Self {
         let sleep = [
@@ -138,14 +160,16 @@ extension HealthDashboard {
         ]
         let history = (0..<days).map { index in
             let delta = index % 7 - 3
-            return HealthDay(hrv: [.sdnn: 58 + delta, .rmssd: 66 + delta],
+            return HealthDay(hrv: [.watchSDNN: 58 + delta, .trackerRMSSD: 66 + delta],
                              restingBPM: 53 - delta, sleepMinutes: 450 + delta,
                              load: 84 + Double(delta))
         }
-        let today = HealthDay(hrv: [.sdnn: low ? 44 : 64, .rmssd: 71], restingBPM: low ? 59 : 51,
+        let today = HealthDay(hrv: [.watchSDNN: low ? 44 : 64, .trackerRMSSD: 71], restingBPM: low ? 59 : 51,
                               steps: low ? 5480 : 9420)
+        let components = VaultReadinessComponents(hrvScores: [.watchSDNN: low ? 30 : 80],
+                                                  restingScore: low ? 30 : 70)
         let metrics = HealthMeasurements(today: today, history: history,
-                                         hrvScores: [.sdnn: low ? 30 : 80], restingScore: low ? 30 : 70)
+                                         selectedHRV: .watchSDNN, components: components)
         var push = UnifiedWorkout(id: "push", title: "Push A", recordings: [
             .init(id: "local", source: "Hearth Fit", summary: "52 min", richness: 5, activeMinutes: 52),
             .init(id: "watch", source: "Ultra 3", summary: "52 min", richness: 5, activeMinutes: 52, isWatch: true)

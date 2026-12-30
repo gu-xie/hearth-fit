@@ -468,12 +468,63 @@ final class WorkoutStore {
         return true
     }
 
+    private struct LighterSwap {
+        let day: Date
+        let split: Split
+        let lifts: [Exercise]
+        let minutes: Int
+    }
+
+    private var lighterSwap: LighterSwap?
+
+    func canUseLighterPlan(readiness: Int?, day: Date) -> Bool {
+        guard let readiness, (0..<55).contains(readiness) else { return false }
+        return Calendar.current.isDate(day, inSameDayAs: now()) && followsRotation && canReplanForHealth
+            && !loadFailed && completedSummarySessionID == nil && split != .light && !exercises.isEmpty
+    }
+
+    /// Recheck eligibility on tap because the user may have edited or started since preview.
+    @discardableResult
+    func useLighterPlan(readiness: Int?, day: Date) -> Bool {
+        guard canUseLighterPlan(readiness: readiness, day: day), let gym = log.gym,
+              !log.planner(for: gym, split: .light, minutes: minutes, at: now(),
+                           including: recoveryActivities).exercises().isEmpty else { return false }
+        let original = LighterSwap(day: day, split: split, lifts: exercises, minutes: minutes)
+        switchTo(.light)
+        lighterSwap = original
+        return true
+    }
+
+    var canUndoLighterPlan: Bool {
+        guard let lighterSwap else { return false }
+        return Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()) && split == .light && canReplanForHealth
+    }
+
+    @discardableResult
+    func undoLighterPlan() -> Bool {
+        guard canUndoLighterPlan, let original = lighterSwap else { return false }
+        lighterSwap = nil
+        split = original.split
+        exercises = original.lifts
+        minutes = original.minutes
+        followsRotation = true
+        updateSuggestions()
+        return true
+    }
+
+    func expireLighterPlan() {
+        guard let lighterSwap, !Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()),
+              canReplanForHealth else { return }
+        resetDraft()
+    }
+
     func resumeRotation() {
         switchTo(nextDay)
         followsRotation = true
     }
 
     func switchTo(_ value: Split) {
+        lighterSwap = nil
         completedSummarySessionID = nil
         followsRotation = false
         minutes = log.minutes
@@ -660,6 +711,7 @@ final class WorkoutStore {
     }
 
     private func resetDraft() {
+        lighterSwap = nil
         isReplay = false
         activeRoutineName = nil
         replaySourceID = nil
@@ -1048,6 +1100,10 @@ final class WorkoutStore {
     }
 
     func start() {
+        if let lighterSwap, !Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()), canReplanForHealth {
+            expireLighterPlan()
+            return
+        }
         guard let planner, let gym = log.gym else { return }
         do {
             let hasOutOfSplit = !Set(exercises).isSubset(of: Set(planner.candidates))
