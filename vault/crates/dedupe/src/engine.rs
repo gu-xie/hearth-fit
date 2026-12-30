@@ -380,27 +380,57 @@ impl<S: DedupeStore> DedupeEngine<S> {
 
     pub fn apply_triage_action(&mut self, action: TriageAction) -> Result<DecisionId, DedupeError> {
         if let TriageAction::Undo { decision_id } = action {
-            let entry = self
+            let target_idx = self
                 .state
                 .decision_log
-                .iter_mut()
-                .find(|e| e.id == decision_id)
+                .iter()
+                .position(|e| e.id == decision_id)
                 .ok_or_else(|| DedupeError::DecisionNotFound(decision_id.clone()))?;
 
-            if entry.undone {
+            if self.state.decision_log[target_idx].undone {
                 return Err(DedupeError::InvalidAction(format!(
                     "decision {} has already been undone",
                     decision_id.0
                 )));
             }
 
-            let prior = entry.prior_state.clone();
-            entry.undone = true;
+            self.state.decision_log[target_idx].undone = true;
 
-            self.state.manual_groups = prior.manual_groups;
-            self.state.keep_separate_pairs = prior.keep_separate_pairs;
-            self.state.auto_manual_primaries = prior.auto_manual_primaries;
-            self.state.canonical_id_hints = prior.canonical_id_hints;
+            let legacy_checkpoints = self.collect_legacy_checkpoints();
+            let mut undone_keys: BTreeSet<RecordKey> = BTreeSet::new();
+            for entry in &self.state.decision_log {
+                if entry.undone {
+                    undone_keys.extend(self.involved_keys_for_entry(entry));
+                }
+            }
+            let base_hints = self.collect_base_hints_for_undo(&undone_keys);
+
+            self.state.manual_groups.clear();
+            self.state.keep_separate_pairs.clear();
+            self.state.auto_manual_primaries.clear();
+            self.state.canonical_id_hints = base_hints;
+
+            let replay_entries: Vec<(bool, TriageAction)> = self
+                .state
+                .decision_log
+                .iter()
+                .map(|e| (e.undone, e.action.clone()))
+                .collect();
+
+            for (idx, (undone, replay_action)) in replay_entries.iter().enumerate() {
+                if let Some(legacy_batch) = legacy_checkpoints.get(&idx) {
+                    self.restore_legacy_groups(legacy_batch);
+                }
+                if *undone || matches!(replay_action, TriageAction::Undo { .. }) {
+                    continue;
+                }
+                self.recompute();
+                self.replay_triage_action_gracefully(replay_action);
+            }
+
+            if let Some(legacy_batch) = legacy_checkpoints.get(&replay_entries.len()) {
+                self.restore_legacy_groups(legacy_batch);
+            }
 
             self.recompute_and_persist()?;
             return Ok(decision_id);
@@ -413,190 +443,7 @@ impl<S: DedupeStore> DedupeEngine<S> {
             canonical_id_hints: self.state.canonical_id_hints.clone(),
         };
 
-        match &action {
-            TriageAction::Merge {
-                keys,
-                manual_primary,
-            } => {
-                let members: BTreeSet<RecordKey> =
-                    keys.iter().map(|k| self.resolve_mirror(k)).collect();
-                if members.len() < 2 {
-                    return Err(DedupeError::InvalidAction(
-                        "merge requires at least 2 distinct source records".to_string(),
-                    ));
-                }
-                for key in &members {
-                    if !self.state.source_records.contains_key(key) {
-                        return Err(DedupeError::RecordNotFound(key.clone()));
-                    }
-                }
-                let resolved_primary = match manual_primary {
-                    Some(mp) => {
-                        let resolved = self.resolve_mirror(mp);
-                        if !members.contains(&resolved) {
-                            return Err(DedupeError::InvalidAction(
-                                "manual_primary must be one of the merged keys".to_string(),
-                            ));
-                        }
-                        Some(resolved)
-                    }
-                    None => None,
-                };
-
-                // Determine which existing manual groups will still have members after extraction.
-                let mut taken_ids: BTreeSet<CanonicalWorkoutId> = BTreeSet::new();
-                for (cid, mg) in &self.state.manual_groups {
-                    if mg.members.iter().any(|m| !members.contains(m)) {
-                        taken_ids.insert(cid.clone());
-                    }
-                }
-
-                let canonical_id = members
-                    .iter()
-                    .filter_map(|k| self.state.canonical_id_hints.get(k))
-                    .filter(|cid| !taken_ids.contains(*cid))
-                    .min()
-                    .cloned()
-                    .unwrap_or_else(|| derive_unique_canonical_id(&members, &taken_ids));
-
-                for key in &members {
-                    self.remove_key_from_manual_groups(key);
-                }
-
-                let members_vec: Vec<RecordKey> = members.iter().cloned().collect();
-                for i in 0..members_vec.len() {
-                    for j in (i + 1)..members_vec.len() {
-                        let pair = RecordKey::normalized_pair(
-                            members_vec[i].clone(),
-                            members_vec[j].clone(),
-                        );
-                        self.state.keep_separate_pairs.remove(&pair);
-                    }
-                }
-
-                self.state.auto_manual_primaries.remove(&canonical_id);
-                self.state.manual_groups.insert(
-                    canonical_id.clone(),
-                    ManualGroupRecord {
-                        canonical_id: canonical_id.clone(),
-                        members: members.clone(),
-                        manual_primary: resolved_primary,
-                        is_legacy_link: false,
-                    },
-                );
-                for key in &members {
-                    self.state
-                        .canonical_id_hints
-                        .insert(key.clone(), canonical_id.clone());
-                }
-            }
-            TriageAction::KeepSeparate { keys } => {
-                let unique_keys: BTreeSet<RecordKey> =
-                    keys.iter().map(|k| self.resolve_mirror(k)).collect();
-                if unique_keys.len() < 2 {
-                    return Err(DedupeError::InvalidAction(
-                        "keep_separate requires at least 2 distinct source records".to_string(),
-                    ));
-                }
-                for key in &unique_keys {
-                    if !self.state.source_records.contains_key(key) {
-                        return Err(DedupeError::RecordNotFound(key.clone()));
-                    }
-                }
-
-                let keys_vec: Vec<RecordKey> = unique_keys.iter().cloned().collect();
-                for i in 0..keys_vec.len() {
-                    for j in (i + 1)..keys_vec.len() {
-                        let pair =
-                            RecordKey::normalized_pair(keys_vec[i].clone(), keys_vec[j].clone());
-                        self.state.keep_separate_pairs.insert(pair);
-                    }
-                }
-
-                let mut removed_from_manual: Vec<RecordKey> = Vec::new();
-                self.state.manual_groups.retain(|_, mg| {
-                    let overlap_count = mg
-                        .members
-                        .iter()
-                        .filter(|m| unique_keys.contains(*m))
-                        .count();
-                    if overlap_count > 1 {
-                        for key in &unique_keys {
-                            if mg.members.remove(key) {
-                                removed_from_manual.push(key.clone());
-                                if mg.manual_primary.as_ref() == Some(key) {
-                                    mg.manual_primary = None;
-                                }
-                            }
-                        }
-                        mg.members.len() > 1
-                    } else {
-                        true
-                    }
-                });
-
-                for key in removed_from_manual {
-                    self.state.canonical_id_hints.remove(&key);
-                }
-            }
-            TriageAction::Split { canonical_id } => {
-                let source_keys = self
-                    .canonical_workouts
-                    .iter()
-                    .find(|cw| &cw.id == canonical_id)
-                    .map(|cw| cw.source_keys.clone())
-                    .ok_or_else(|| DedupeError::CanonicalWorkoutNotFound(canonical_id.clone()))?;
-
-                if source_keys.len() < 2 {
-                    return Err(DedupeError::InvalidAction(
-                        "cannot split a canonical workout with fewer than 2 sources".to_string(),
-                    ));
-                }
-
-                for i in 0..source_keys.len() {
-                    for j in (i + 1)..source_keys.len() {
-                        let pair = RecordKey::normalized_pair(
-                            source_keys[i].clone(),
-                            source_keys[j].clone(),
-                        );
-                        self.state.keep_separate_pairs.insert(pair);
-                    }
-                }
-
-                self.state.manual_groups.remove(canonical_id);
-                self.state.auto_manual_primaries.remove(canonical_id);
-                for key in &source_keys {
-                    self.state.canonical_id_hints.remove(key);
-                }
-            }
-            TriageAction::SetManualPrimary {
-                canonical_id,
-                primary_key,
-            } => {
-                let resolved_primary = self.resolve_mirror(primary_key);
-                let cw = self
-                    .canonical_workouts
-                    .iter()
-                    .find(|cw| &cw.id == canonical_id)
-                    .ok_or_else(|| DedupeError::CanonicalWorkoutNotFound(canonical_id.clone()))?;
-
-                if !cw.source_keys.contains(&resolved_primary) {
-                    return Err(DedupeError::MemberNotInGroup {
-                        canonical_id: canonical_id.clone(),
-                        key: resolved_primary,
-                    });
-                }
-
-                if let Some(mg) = self.state.manual_groups.get_mut(canonical_id) {
-                    mg.manual_primary = Some(resolved_primary);
-                } else {
-                    self.state
-                        .auto_manual_primaries
-                        .insert(canonical_id.clone(), resolved_primary);
-                }
-            }
-            TriageAction::Undo { .. } => unreachable!("handled above"),
-        }
+        self.apply_triage_action_effect(&action)?;
 
         self.state.next_decision_seq += 1;
         let decision_id = DecisionId(format!("dec-{:06}", self.state.next_decision_seq));
@@ -877,6 +724,418 @@ impl<S: DedupeStore> DedupeEngine<S> {
             }
             !mg.members.is_empty()
         });
+    }
+
+    fn apply_triage_action_effect(&mut self, action: &TriageAction) -> Result<(), DedupeError> {
+        match action {
+            TriageAction::Merge {
+                keys,
+                manual_primary,
+            } => {
+                let members: BTreeSet<RecordKey> =
+                    keys.iter().map(|k| self.resolve_mirror(k)).collect();
+                if members.len() < 2 {
+                    return Err(DedupeError::InvalidAction(
+                        "merge requires at least 2 distinct source records".to_string(),
+                    ));
+                }
+                for key in &members {
+                    if !self.state.source_records.contains_key(key) {
+                        return Err(DedupeError::RecordNotFound(key.clone()));
+                    }
+                }
+                let resolved_primary = match manual_primary {
+                    Some(mp) => {
+                        let resolved = self.resolve_mirror(mp);
+                        if !members.contains(&resolved) {
+                            return Err(DedupeError::InvalidAction(
+                                "manual_primary must be one of the merged keys".to_string(),
+                            ));
+                        }
+                        Some(resolved)
+                    }
+                    None => None,
+                };
+
+                // Determine which existing manual groups will still have members after extraction.
+                let mut taken_ids: BTreeSet<CanonicalWorkoutId> = BTreeSet::new();
+                for (cid, mg) in &self.state.manual_groups {
+                    if mg.members.iter().any(|m| !members.contains(m)) {
+                        taken_ids.insert(cid.clone());
+                    }
+                }
+
+                let canonical_id = members
+                    .iter()
+                    .filter_map(|k| self.state.canonical_id_hints.get(k))
+                    .filter(|cid| !taken_ids.contains(*cid))
+                    .min()
+                    .cloned()
+                    .unwrap_or_else(|| derive_unique_canonical_id(&members, &taken_ids));
+
+                for key in &members {
+                    self.remove_key_from_manual_groups(key);
+                }
+
+                let members_vec: Vec<RecordKey> = members.iter().cloned().collect();
+                for i in 0..members_vec.len() {
+                    for j in (i + 1)..members_vec.len() {
+                        let pair = RecordKey::normalized_pair(
+                            members_vec[i].clone(),
+                            members_vec[j].clone(),
+                        );
+                        self.state.keep_separate_pairs.remove(&pair);
+                    }
+                }
+
+                self.state.auto_manual_primaries.remove(&canonical_id);
+                self.state.manual_groups.insert(
+                    canonical_id.clone(),
+                    ManualGroupRecord {
+                        canonical_id: canonical_id.clone(),
+                        members: members.clone(),
+                        manual_primary: resolved_primary,
+                        is_legacy_link: false,
+                    },
+                );
+                for key in &members {
+                    self.state
+                        .canonical_id_hints
+                        .insert(key.clone(), canonical_id.clone());
+                }
+            }
+            TriageAction::KeepSeparate { keys } => {
+                let unique_keys: BTreeSet<RecordKey> =
+                    keys.iter().map(|k| self.resolve_mirror(k)).collect();
+                if unique_keys.len() < 2 {
+                    return Err(DedupeError::InvalidAction(
+                        "keep_separate requires at least 2 distinct source records".to_string(),
+                    ));
+                }
+                for key in &unique_keys {
+                    if !self.state.source_records.contains_key(key) {
+                        return Err(DedupeError::RecordNotFound(key.clone()));
+                    }
+                }
+
+                let keys_vec: Vec<RecordKey> = unique_keys.iter().cloned().collect();
+                for i in 0..keys_vec.len() {
+                    for j in (i + 1)..keys_vec.len() {
+                        let pair =
+                            RecordKey::normalized_pair(keys_vec[i].clone(), keys_vec[j].clone());
+                        self.state.keep_separate_pairs.insert(pair);
+                    }
+                }
+
+                let mut removed_from_manual: Vec<RecordKey> = Vec::new();
+                self.state.manual_groups.retain(|_, mg| {
+                    let overlap_count = mg
+                        .members
+                        .iter()
+                        .filter(|m| unique_keys.contains(*m))
+                        .count();
+                    if overlap_count > 1 {
+                        for key in &unique_keys {
+                            if mg.members.remove(key) {
+                                removed_from_manual.push(key.clone());
+                                if mg.manual_primary.as_ref() == Some(key) {
+                                    mg.manual_primary = None;
+                                }
+                            }
+                        }
+                        mg.members.len() > 1
+                    } else {
+                        true
+                    }
+                });
+
+                for key in removed_from_manual {
+                    self.state.canonical_id_hints.remove(&key);
+                }
+            }
+            TriageAction::Split { canonical_id } => {
+                let source_keys = self
+                    .canonical_workouts
+                    .iter()
+                    .find(|cw| &cw.id == canonical_id)
+                    .map(|cw| cw.source_keys.clone())
+                    .ok_or_else(|| DedupeError::CanonicalWorkoutNotFound(canonical_id.clone()))?;
+
+                if source_keys.len() < 2 {
+                    return Err(DedupeError::InvalidAction(
+                        "cannot split a canonical workout with fewer than 2 sources".to_string(),
+                    ));
+                }
+
+                for i in 0..source_keys.len() {
+                    for j in (i + 1)..source_keys.len() {
+                        let pair = RecordKey::normalized_pair(
+                            source_keys[i].clone(),
+                            source_keys[j].clone(),
+                        );
+                        self.state.keep_separate_pairs.insert(pair);
+                    }
+                }
+
+                self.state.manual_groups.remove(canonical_id);
+                self.state.auto_manual_primaries.remove(canonical_id);
+                for key in &source_keys {
+                    self.state.canonical_id_hints.remove(key);
+                }
+            }
+            TriageAction::SetManualPrimary {
+                canonical_id,
+                primary_key,
+            } => {
+                let resolved_primary = self.resolve_mirror(primary_key);
+                let cw = self
+                    .canonical_workouts
+                    .iter()
+                    .find(|cw| &cw.id == canonical_id)
+                    .ok_or_else(|| DedupeError::CanonicalWorkoutNotFound(canonical_id.clone()))?;
+
+                if !cw.source_keys.contains(&resolved_primary) {
+                    return Err(DedupeError::MemberNotInGroup {
+                        canonical_id: canonical_id.clone(),
+                        key: resolved_primary,
+                    });
+                }
+
+                if let Some(mg) = self.state.manual_groups.get_mut(canonical_id) {
+                    mg.manual_primary = Some(resolved_primary);
+                } else {
+                    self.state
+                        .auto_manual_primaries
+                        .insert(canonical_id.clone(), resolved_primary);
+                }
+            }
+            TriageAction::Undo { .. } => unreachable!("Undo is handled by apply_triage_action"),
+        }
+
+        Ok(())
+    }
+
+    fn collect_legacy_checkpoints(
+        &self,
+    ) -> BTreeMap<usize, Vec<(CanonicalWorkoutId, BTreeSet<RecordKey>)>> {
+        let mut checkpoints: BTreeMap<usize, Vec<(CanonicalWorkoutId, BTreeSet<RecordKey>)>> =
+            BTreeMap::new();
+        let mut seen_legacy_members: BTreeSet<(CanonicalWorkoutId, RecordKey)> = BTreeSet::new();
+
+        let snapshots = self
+            .state
+            .decision_log
+            .iter()
+            .map(|e| &e.prior_state.manual_groups)
+            .chain(std::iter::once(&self.state.manual_groups));
+
+        for (step, manual_groups) in snapshots.enumerate() {
+            for (cid, mg) in manual_groups {
+                if !mg.is_legacy_link {
+                    continue;
+                }
+                let live_members: BTreeSet<RecordKey> = mg
+                    .members
+                    .iter()
+                    .map(|k| self.resolve_mirror(k))
+                    .filter(|k| self.state.source_records.contains_key(k))
+                    .collect();
+                if live_members.is_empty() {
+                    continue;
+                }
+                let has_new_member = live_members
+                    .iter()
+                    .any(|m| !seen_legacy_members.contains(&(cid.clone(), m.clone())));
+                if has_new_member {
+                    for m in &live_members {
+                        seen_legacy_members.insert((cid.clone(), m.clone()));
+                    }
+                    checkpoints
+                        .entry(step)
+                        .or_default()
+                        .push((cid.clone(), live_members));
+                }
+            }
+        }
+
+        checkpoints
+    }
+
+    fn restore_legacy_groups(&mut self, groups: &[(CanonicalWorkoutId, BTreeSet<RecordKey>)]) {
+        for (cid, members) in groups {
+            let live_members: BTreeSet<RecordKey> = members
+                .iter()
+                .map(|k| self.resolve_mirror(k))
+                .filter(|k| self.state.source_records.contains_key(k))
+                .collect();
+            if live_members.is_empty() {
+                continue;
+            }
+
+            // Keep legacy groups disjoint from any other manual groups.
+            self.state.manual_groups.retain(|other_cid, mg| {
+                if other_cid == cid {
+                    return true;
+                }
+                for key in &live_members {
+                    mg.members.remove(key);
+                    if mg.manual_primary.as_ref() == Some(key) {
+                        mg.manual_primary = None;
+                    }
+                }
+                !mg.members.is_empty()
+            });
+
+            let entry = self
+                .state
+                .manual_groups
+                .entry(cid.clone())
+                .or_insert_with(|| ManualGroupRecord {
+                    canonical_id: cid.clone(),
+                    members: BTreeSet::new(),
+                    manual_primary: None,
+                    is_legacy_link: true,
+                });
+            entry.members.extend(live_members.iter().cloned());
+            entry.is_legacy_link = true;
+            entry.manual_primary = entry
+                .manual_primary
+                .clone()
+                .filter(|p| entry.members.contains(p));
+
+            let members_vec: Vec<RecordKey> = entry.members.iter().cloned().collect();
+            for i in 0..members_vec.len() {
+                for j in (i + 1)..members_vec.len() {
+                    let pair =
+                        RecordKey::normalized_pair(members_vec[i].clone(), members_vec[j].clone());
+                    self.state.keep_separate_pairs.remove(&pair);
+                }
+            }
+
+            for member in &entry.members {
+                self.state
+                    .canonical_id_hints
+                    .insert(member.clone(), cid.clone());
+            }
+        }
+    }
+
+    fn involved_keys_for_entry(&self, entry: &DecisionLogEntry) -> BTreeSet<RecordKey> {
+        let mut keys = BTreeSet::new();
+        match &entry.action {
+            TriageAction::Merge {
+                keys: action_keys,
+                manual_primary,
+            } => {
+                for k in action_keys {
+                    keys.insert(self.resolve_mirror(k));
+                }
+                if let Some(p) = manual_primary {
+                    keys.insert(self.resolve_mirror(p));
+                }
+            }
+            TriageAction::KeepSeparate { keys: action_keys } => {
+                for k in action_keys {
+                    keys.insert(self.resolve_mirror(k));
+                }
+            }
+            TriageAction::Split { canonical_id } => {
+                for (k, cid) in &entry.prior_state.canonical_id_hints {
+                    if cid == canonical_id {
+                        keys.insert(self.resolve_mirror(k));
+                    }
+                }
+                if let Some(mg) = entry.prior_state.manual_groups.get(canonical_id) {
+                    for k in &mg.members {
+                        keys.insert(self.resolve_mirror(k));
+                    }
+                }
+            }
+            TriageAction::SetManualPrimary {
+                canonical_id,
+                primary_key,
+            } => {
+                keys.insert(self.resolve_mirror(primary_key));
+                for (k, cid) in &entry.prior_state.canonical_id_hints {
+                    if cid == canonical_id {
+                        keys.insert(self.resolve_mirror(k));
+                    }
+                }
+            }
+            TriageAction::Undo { .. } => {}
+        }
+        keys
+    }
+
+    fn collect_base_hints_for_undo(
+        &self,
+        undone_keys: &BTreeSet<RecordKey>,
+    ) -> BTreeMap<RecordKey, CanonicalWorkoutId> {
+        let mut base_hints: BTreeMap<RecordKey, CanonicalWorkoutId> = BTreeMap::new();
+
+        for entry in &self.state.decision_log {
+            for (key, cid) in &entry.prior_state.canonical_id_hints {
+                let resolved = self.resolve_mirror(key);
+                if self.state.source_records.contains_key(&resolved) {
+                    base_hints.entry(resolved).or_insert_with(|| cid.clone());
+                }
+            }
+        }
+
+        for (key, cid) in &self.state.canonical_id_hints {
+            let resolved = self.resolve_mirror(key);
+            if self.state.source_records.contains_key(&resolved) && !undone_keys.contains(&resolved)
+            {
+                base_hints.entry(resolved).or_insert_with(|| cid.clone());
+            }
+        }
+
+        base_hints
+    }
+
+    fn replay_triage_action_gracefully(&mut self, action: &TriageAction) {
+        let adjusted = match action {
+            TriageAction::Merge {
+                keys,
+                manual_primary,
+            } => {
+                let live_keys: Vec<RecordKey> = keys
+                    .iter()
+                    .map(|k| self.resolve_mirror(k))
+                    .filter(|k| self.state.source_records.contains_key(k))
+                    .collect();
+                let unique_live: BTreeSet<RecordKey> = live_keys.iter().cloned().collect();
+                if unique_live.len() < 2 {
+                    return;
+                }
+                let live_primary = manual_primary
+                    .as_ref()
+                    .map(|p| self.resolve_mirror(p))
+                    .filter(|p| unique_live.contains(p));
+                TriageAction::Merge {
+                    keys: live_keys,
+                    manual_primary: live_primary,
+                }
+            }
+            TriageAction::KeepSeparate { keys } => {
+                let live_keys: Vec<RecordKey> = keys
+                    .iter()
+                    .map(|k| self.resolve_mirror(k))
+                    .filter(|k| self.state.source_records.contains_key(k))
+                    .collect();
+                let unique_live: BTreeSet<RecordKey> = live_keys.iter().cloned().collect();
+                if unique_live.len() < 2 {
+                    return;
+                }
+                TriageAction::KeepSeparate { keys: live_keys }
+            }
+            TriageAction::Split { .. } | TriageAction::SetManualPrimary { .. } => action.clone(),
+            TriageAction::Undo { .. } => return,
+        };
+
+        // Dependent decisions whose target vanished after an undone decision or deletion
+        // are skipped gracefully so Undo itself succeeds cleanly.
+        let _ = self.apply_triage_action_effect(&adjusted);
     }
 
     fn upsert_record_inner(
@@ -1573,4 +1832,1246 @@ fn collect_labels_and_ranges(
         ranges.push((rec.start_ms, rec.end_ms));
     }
     (labels, ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MemoryStore;
+    #[cfg(feature = "sqlite")]
+    use crate::store::SqliteStore;
+    use crate::types::{parse_rfc3339_to_ms, DeviceKind, SourceAttribution, WorkoutSubtype};
+
+    fn ts(iso: &str) -> TimestampMs {
+        parse_rfc3339_to_ms(iso).expect("valid RFC3339 timestamp")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_record(
+        ecosystem: Ecosystem,
+        origin_id: &str,
+        subtype: WorkoutSubtype,
+        start_iso: &str,
+        end_iso: &str,
+        app: &str,
+        device_id: &str,
+        device_kind: DeviceKind,
+        hr_series_count: u32,
+    ) -> SourceWorkoutRecord {
+        let mut metrics = WorkoutMetrics::default();
+        if hr_series_count > 0 {
+            metrics.hr_series_count = hr_series_count;
+            metrics.avg_hr_bpm = Some(145.0);
+        }
+        SourceWorkoutRecord {
+            key: RecordKey::new(ecosystem, origin_id),
+            revision: 1,
+            title: None,
+            subtype,
+            start_ms: ts(start_iso),
+            end_ms: ts(end_iso),
+            tz_offset_minutes: Some(0),
+            attribution: SourceAttribution::new(
+                ecosystem,
+                Some(app.to_string()),
+                Some(device_id.to_string()),
+                device_kind,
+            ),
+            metrics,
+            hearth_fit: None,
+            healthkit_uuid: None,
+            contains_new_user_edit: false,
+        }
+    }
+
+    fn find_group_containing<'a>(
+        engine: &'a DedupeEngine<impl DedupeStore>,
+        key: &RecordKey,
+    ) -> &'a CanonicalWorkout {
+        engine
+            .canonical_workouts()
+            .iter()
+            .find(|cw| cw.source_keys.contains(key))
+            .expect("source key must belong to a canonical workout")
+    }
+
+    fn assert_all_source_records_intact(
+        engine: &DedupeEngine<impl DedupeStore>,
+        keys: &[&RecordKey],
+    ) {
+        for key in keys {
+            assert!(
+                engine.source_record(key).is_some(),
+                "source record {key:?} must never be deleted by triage or undo"
+            );
+        }
+    }
+
+    #[test]
+    fn undo_reverts_only_target_decision_preserving_later_unrelated_decisions() {
+        // Case 1: Undo KeepSeparate(A, B) while later unrelated Merge(C, D) and
+        // SetManualPrimary(cw_ef, F) survive untouched.
+        {
+            let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+            let a = make_record(
+                Ecosystem::AppleHealth,
+                "run-a",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T08:00:00Z",
+                "2026-06-15T08:40:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                200,
+            );
+            let b = make_record(
+                Ecosystem::HealthConnect,
+                "run-b",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T08:01:00Z",
+                "2026-06-15T08:41:00Z",
+                "app-beta",
+                "watch-beta",
+                DeviceKind::WatchOrWearable,
+                50,
+            );
+            // C and D do not auto-match (different subtypes / disjoint windows).
+            let c = make_record(
+                Ecosystem::AppleHealth,
+                "walk-c",
+                WorkoutSubtype::Walking,
+                "2026-06-15T10:00:00Z",
+                "2026-06-15T10:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                100,
+            );
+            let d = make_record(
+                Ecosystem::HealthConnect,
+                "hike-d",
+                WorkoutSubtype::Hiking,
+                "2026-06-15T10:25:00Z",
+                "2026-06-15T11:00:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+            // E and F auto-match; E is richer automatic primary, then F is set as manual primary.
+            let e = make_record(
+                Ecosystem::AppleHealth,
+                "cycle-e",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-15T14:00:00Z",
+                "2026-06-15T15:00:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                300,
+            );
+            let f = make_record(
+                Ecosystem::HealthConnect,
+                "cycle-f",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-15T14:00:30Z",
+                "2026-06-15T15:00:30Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+
+            let (ka, kb, kc, kd, ke, kf) = (
+                a.key.clone(),
+                b.key.clone(),
+                c.key.clone(),
+                d.key.clone(),
+                e.key.clone(),
+                f.key.clone(),
+            );
+            for rec in [a, b, c, d, e, f] {
+                engine.upsert_record(rec).unwrap();
+            }
+
+            let cw_ef_id = find_group_containing(&engine, &ke).id.clone();
+            assert_eq!(find_group_containing(&engine, &ke).primary_key, ke);
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::KeepSeparate {
+                    keys: vec![ka.clone(), kb.clone()],
+                })
+                .unwrap();
+            let _d2 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![kc.clone(), kd.clone()],
+                    manual_primary: None,
+                })
+                .unwrap();
+            let _d3 = engine
+                .apply_triage_action(TriageAction::SetManualPrimary {
+                    canonical_id: cw_ef_id.clone(),
+                    primary_key: kf.clone(),
+                })
+                .unwrap();
+
+            assert_ne!(
+                find_group_containing(&engine, &ka).id,
+                find_group_containing(&engine, &kb).id
+            );
+
+            // Undo D1 surgically.
+            engine
+                .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+                .unwrap();
+
+            // (A, B) reverts and auto-merges again.
+            let cw_ab = find_group_containing(&engine, &ka);
+            assert_eq!(cw_ab.source_keys, vec![ka.clone(), kb.clone()]);
+
+            // Later unrelated Merge(C, D) survives untouched.
+            let cw_cd = find_group_containing(&engine, &kc);
+            assert!(cw_cd.is_manual_group);
+            assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+
+            // Later unrelated SetManualPrimary(cw_ef, F) survives untouched.
+            let cw_ef = find_group_containing(&engine, &ke);
+            assert_eq!(cw_ef.id, cw_ef_id);
+            assert_eq!(cw_ef.manual_primary, Some(kf.clone()));
+            assert_eq!(cw_ef.primary_key, kf);
+
+            assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+        }
+
+        // Case 2: Undo Merge(A, B) while later unrelated KeepSeparate(C, D) and
+        // Split(cw_ef) survive untouched.
+        {
+            let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+            let a = make_record(
+                Ecosystem::AppleHealth,
+                "str-a",
+                WorkoutSubtype::TraditionalStrength,
+                "2026-06-15T07:00:00Z",
+                "2026-06-15T07:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                120,
+            );
+            let b = make_record(
+                Ecosystem::HealthConnect,
+                "yoga-b",
+                WorkoutSubtype::Yoga,
+                "2026-06-15T07:20:00Z",
+                "2026-06-15T07:50:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+            let c = make_record(
+                Ecosystem::AppleHealth,
+                "run-c",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T09:00:00Z",
+                "2026-06-15T09:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                100,
+            );
+            let d = make_record(
+                Ecosystem::HealthConnect,
+                "run-d",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T09:00:00Z",
+                "2026-06-15T09:30:00Z",
+                "app-beta",
+                "watch-beta",
+                DeviceKind::WatchOrWearable,
+                80,
+            );
+            let e = make_record(
+                Ecosystem::AppleHealth,
+                "row-e",
+                WorkoutSubtype::Rowing,
+                "2026-06-15T12:00:00Z",
+                "2026-06-15T12:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                100,
+            );
+            let f = make_record(
+                Ecosystem::HealthConnect,
+                "row-f",
+                WorkoutSubtype::Rowing,
+                "2026-06-15T12:01:00Z",
+                "2026-06-15T12:31:00Z",
+                "app-beta",
+                "watch-beta",
+                DeviceKind::WatchOrWearable,
+                80,
+            );
+
+            let (ka, kb, kc, kd, ke, kf) = (
+                a.key.clone(),
+                b.key.clone(),
+                c.key.clone(),
+                d.key.clone(),
+                e.key.clone(),
+                f.key.clone(),
+            );
+            for rec in [a, b, c, d, e, f] {
+                engine.upsert_record(rec).unwrap();
+            }
+
+            let cw_ef_id = find_group_containing(&engine, &ke).id.clone();
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![ka.clone(), kb.clone()],
+                    manual_primary: Some(kb.clone()),
+                })
+                .unwrap();
+            let _d2 = engine
+                .apply_triage_action(TriageAction::KeepSeparate {
+                    keys: vec![kc.clone(), kd.clone()],
+                })
+                .unwrap();
+            let _d3 = engine
+                .apply_triage_action(TriageAction::Split {
+                    canonical_id: cw_ef_id,
+                })
+                .unwrap();
+
+            engine
+                .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+                .unwrap();
+
+            // (A, B) unmerges.
+            assert_eq!(
+                find_group_containing(&engine, &ka).source_keys,
+                vec![ka.clone()]
+            );
+            assert_eq!(
+                find_group_containing(&engine, &kb).source_keys,
+                vec![kb.clone()]
+            );
+            // KeepSeparate(C, D) survives untouched.
+            assert_ne!(
+                find_group_containing(&engine, &kc).id,
+                find_group_containing(&engine, &kd).id
+            );
+            // Split(cw_ef) survives untouched.
+            assert_ne!(
+                find_group_containing(&engine, &ke).id,
+                find_group_containing(&engine, &kf).id
+            );
+
+            assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+        }
+
+        // Case 3: Undo Split(cw_ab) while later unrelated Merge(C, D) survives untouched.
+        {
+            let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+            let a = make_record(
+                Ecosystem::AppleHealth,
+                "swim-a",
+                WorkoutSubtype::SwimmingIndoor,
+                "2026-06-15T08:00:00Z",
+                "2026-06-15T08:45:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                150,
+            );
+            let b = make_record(
+                Ecosystem::HealthConnect,
+                "swim-b",
+                WorkoutSubtype::SwimmingIndoor,
+                "2026-06-15T08:00:30Z",
+                "2026-06-15T08:45:30Z",
+                "app-beta",
+                "watch-beta",
+                DeviceKind::WatchOrWearable,
+                120,
+            );
+            let c = make_record(
+                Ecosystem::AppleHealth,
+                "core-c",
+                WorkoutSubtype::CoreTraining,
+                "2026-06-15T16:00:00Z",
+                "2026-06-15T16:20:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                60,
+            );
+            let d = make_record(
+                Ecosystem::HealthConnect,
+                "pilates-d",
+                WorkoutSubtype::Pilates,
+                "2026-06-15T16:05:00Z",
+                "2026-06-15T16:30:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+
+            let (ka, kb, kc, kd) = (a.key.clone(), b.key.clone(), c.key.clone(), d.key.clone());
+            for rec in [a, b, c, d] {
+                engine.upsert_record(rec).unwrap();
+            }
+
+            let cw_ab_id = find_group_containing(&engine, &ka).id.clone();
+            let d1 = engine
+                .apply_triage_action(TriageAction::Split {
+                    canonical_id: cw_ab_id,
+                })
+                .unwrap();
+            let _d2 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![kc.clone(), kd.clone()],
+                    manual_primary: None,
+                })
+                .unwrap();
+
+            engine
+                .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+                .unwrap();
+
+            // (A, B) re-merges via auto-matching.
+            assert_eq!(
+                find_group_containing(&engine, &ka).source_keys,
+                vec![ka.clone(), kb.clone()]
+            );
+            // Merge(C, D) survives untouched.
+            let cw_cd = find_group_containing(&engine, &kc);
+            assert!(cw_cd.is_manual_group);
+            assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+
+            assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd]);
+        }
+
+        // Case 4: Undo SetManualPrimary(cw_ab, B) while later unrelated Merge(C, D)
+        // survives untouched.
+        {
+            let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+            let a = make_record(
+                Ecosystem::AppleHealth,
+                "run-auto-a",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T06:00:00Z",
+                "2026-06-15T06:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                250,
+            );
+            let b = make_record(
+                Ecosystem::HealthConnect,
+                "run-auto-b",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T06:00:00Z",
+                "2026-06-15T06:30:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+            let c = make_record(
+                Ecosystem::AppleHealth,
+                "walk-late-c",
+                WorkoutSubtype::Walking,
+                "2026-06-15T18:00:00Z",
+                "2026-06-15T18:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                90,
+            );
+            let d = make_record(
+                Ecosystem::HealthConnect,
+                "hike-late-d",
+                WorkoutSubtype::Hiking,
+                "2026-06-15T18:20:00Z",
+                "2026-06-15T19:00:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+
+            let (ka, kb, kc, kd) = (a.key.clone(), b.key.clone(), c.key.clone(), d.key.clone());
+            for rec in [a, b, c, d] {
+                engine.upsert_record(rec).unwrap();
+            }
+
+            let cw_ab_id = find_group_containing(&engine, &ka).id.clone();
+            assert_eq!(find_group_containing(&engine, &ka).primary_key, ka);
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::SetManualPrimary {
+                    canonical_id: cw_ab_id,
+                    primary_key: kb.clone(),
+                })
+                .unwrap();
+            let _d2 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![kc.clone(), kd.clone()],
+                    manual_primary: None,
+                })
+                .unwrap();
+
+            assert_eq!(find_group_containing(&engine, &ka).primary_key, kb);
+
+            engine
+                .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+                .unwrap();
+
+            // (A, B) returns to automatic primary A.
+            let cw_ab = find_group_containing(&engine, &ka);
+            assert_eq!(cw_ab.source_keys, vec![ka.clone(), kb.clone()]);
+            assert_eq!(cw_ab.manual_primary, None);
+            assert_eq!(cw_ab.primary_key, ka);
+
+            // Merge(C, D) survives untouched.
+            let cw_cd = find_group_containing(&engine, &kc);
+            assert!(cw_cd.is_manual_group);
+            assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+
+            assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd]);
+        }
+    }
+
+    #[test]
+    fn undo_dependent_later_action_skips_gracefully_and_preserves_unrelated() {
+        let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+        let a = make_record(
+            Ecosystem::AppleHealth,
+            "dep-a",
+            WorkoutSubtype::TraditionalStrength,
+            "2026-06-15T08:00:00Z",
+            "2026-06-15T08:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            180,
+        );
+        let b = make_record(
+            Ecosystem::HealthConnect,
+            "dep-b",
+            WorkoutSubtype::Yoga,
+            "2026-06-15T08:15:00Z",
+            "2026-06-15T08:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+        let c = make_record(
+            Ecosystem::AppleHealth,
+            "unrel-c",
+            WorkoutSubtype::Walking,
+            "2026-06-15T11:00:00Z",
+            "2026-06-15T11:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            100,
+        );
+        let d = make_record(
+            Ecosystem::HealthConnect,
+            "unrel-d",
+            WorkoutSubtype::Hiking,
+            "2026-06-15T11:15:00Z",
+            "2026-06-15T11:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+
+        let (ka, kb, kc, kd) = (a.key.clone(), b.key.clone(), c.key.clone(), d.key.clone());
+        for rec in [a, b, c, d] {
+            engine.upsert_record(rec).unwrap();
+        }
+
+        // D1 merges A and B; D2 sets manual primary B on that merged group; D3 merges C and D.
+        let d1 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![ka.clone(), kb.clone()],
+                manual_primary: None,
+            })
+            .unwrap();
+        let cw_ab_id = find_group_containing(&engine, &ka).id.clone();
+        let _d2 = engine
+            .apply_triage_action(TriageAction::SetManualPrimary {
+                canonical_id: cw_ab_id,
+                primary_key: kb.clone(),
+            })
+            .unwrap();
+        let _d3 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![kc.clone(), kd.clone()],
+                manual_primary: None,
+            })
+            .unwrap();
+
+        // Undoing D1 must succeed cleanly even though D2 targeted the merged (A, B) group.
+        let undone_id = engine
+            .apply_triage_action(TriageAction::Undo {
+                decision_id: d1.clone(),
+            })
+            .unwrap();
+        assert_eq!(undone_id, d1);
+
+        // A and B are separated cleanly with no manual primary.
+        let cw_a = find_group_containing(&engine, &ka);
+        let cw_b = find_group_containing(&engine, &kb);
+        assert_eq!(cw_a.source_keys, vec![ka.clone()]);
+        assert_eq!(cw_b.source_keys, vec![kb.clone()]);
+        assert_eq!(cw_a.manual_primary, None);
+        assert_eq!(cw_b.manual_primary, None);
+
+        // Unrelated Merge(C, D) survives untouched.
+        let cw_cd = find_group_containing(&engine, &kc);
+        assert!(cw_cd.is_manual_group);
+        assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+
+        // Error handling on already-undone and unknown decision IDs.
+        assert!(matches!(
+            engine.apply_triage_action(TriageAction::Undo { decision_id: d1 }),
+            Err(DedupeError::InvalidAction(_))
+        ));
+        assert!(matches!(
+            engine.apply_triage_action(TriageAction::Undo {
+                decision_id: DecisionId("dec-999999".to_string()),
+            }),
+            Err(DedupeError::DecisionNotFound(_))
+        ));
+
+        assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd]);
+    }
+
+    #[test]
+    fn undo_out_of_order_produces_identical_state_in_both_orders() {
+        let setup_engine = || {
+            let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+            let a = make_record(
+                Ecosystem::AppleHealth,
+                "ooo-a",
+                WorkoutSubtype::Walking,
+                "2026-06-15T07:00:00Z",
+                "2026-06-15T07:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                100,
+            );
+            let b = make_record(
+                Ecosystem::HealthConnect,
+                "ooo-b",
+                WorkoutSubtype::Hiking,
+                "2026-06-15T07:20:00Z",
+                "2026-06-15T07:50:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+            let c = make_record(
+                Ecosystem::AppleHealth,
+                "ooo-c",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T10:00:00Z",
+                "2026-06-15T10:30:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                200,
+            );
+            let d = make_record(
+                Ecosystem::HealthConnect,
+                "ooo-d",
+                WorkoutSubtype::RunningOutdoor,
+                "2026-06-15T10:00:00Z",
+                "2026-06-15T10:30:00Z",
+                "app-beta",
+                "watch-beta",
+                DeviceKind::WatchOrWearable,
+                100,
+            );
+            let e = make_record(
+                Ecosystem::AppleHealth,
+                "ooo-e",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-15T14:00:00Z",
+                "2026-06-15T14:45:00Z",
+                "app-alpha",
+                "watch-alpha",
+                DeviceKind::WatchOrWearable,
+                220,
+            );
+            let f = make_record(
+                Ecosystem::HealthConnect,
+                "ooo-f",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-15T14:00:00Z",
+                "2026-06-15T14:45:00Z",
+                "app-beta",
+                "phone-beta",
+                DeviceKind::Phone,
+                0,
+            );
+            let keys = (
+                a.key.clone(),
+                b.key.clone(),
+                c.key.clone(),
+                d.key.clone(),
+                e.key.clone(),
+                f.key.clone(),
+            );
+            for rec in [a, b, c, d, e, f] {
+                engine.upsert_record(rec).unwrap();
+            }
+            let cw_ef_id = find_group_containing(&engine, &keys.4).id.clone();
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![keys.0.clone(), keys.1.clone()],
+                    manual_primary: None,
+                })
+                .unwrap();
+            let d2 = engine
+                .apply_triage_action(TriageAction::KeepSeparate {
+                    keys: vec![keys.2.clone(), keys.3.clone()],
+                })
+                .unwrap();
+            let d3 = engine
+                .apply_triage_action(TriageAction::SetManualPrimary {
+                    canonical_id: cw_ef_id,
+                    primary_key: keys.5.clone(),
+                })
+                .unwrap();
+            (engine, keys, (d1, d2, d3))
+        };
+
+        // Order 1: undo D1, then D2, then D3.
+        let (mut eng1, (ka, kb, kc, kd, ke, kf), (d1, d2, d3)) = setup_engine();
+        eng1.apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .unwrap();
+        assert_eq!(
+            find_group_containing(&eng1, &ka).source_keys,
+            vec![ka.clone()]
+        );
+        assert_ne!(
+            find_group_containing(&eng1, &kc).id,
+            find_group_containing(&eng1, &kd).id
+        );
+        assert_eq!(find_group_containing(&eng1, &ke).primary_key, kf);
+
+        eng1.apply_triage_action(TriageAction::Undo { decision_id: d2 })
+            .unwrap();
+        assert_eq!(
+            find_group_containing(&eng1, &kc).source_keys,
+            vec![kc.clone(), kd.clone()]
+        );
+        assert_eq!(find_group_containing(&eng1, &ke).primary_key, kf);
+
+        eng1.apply_triage_action(TriageAction::Undo { decision_id: d3 })
+            .unwrap();
+        assert_eq!(find_group_containing(&eng1, &ke).primary_key, ke);
+
+        // Order 2: undo D3, then D1, then D2.
+        let (mut eng2, _, (d1, d2, d3)) = setup_engine();
+        eng2.apply_triage_action(TriageAction::Undo { decision_id: d3 })
+            .unwrap();
+        assert_eq!(find_group_containing(&eng2, &ke).primary_key, ke);
+        assert_eq!(
+            find_group_containing(&eng2, &ka).source_keys,
+            vec![ka.clone(), kb.clone()]
+        );
+        assert_ne!(
+            find_group_containing(&eng2, &kc).id,
+            find_group_containing(&eng2, &kd).id
+        );
+
+        eng2.apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .unwrap();
+        assert_eq!(
+            find_group_containing(&eng2, &ka).source_keys,
+            vec![ka.clone()]
+        );
+        assert_ne!(
+            find_group_containing(&eng2, &kc).id,
+            find_group_containing(&eng2, &kd).id
+        );
+
+        eng2.apply_triage_action(TriageAction::Undo { decision_id: d2 })
+            .unwrap();
+
+        assert_eq!(eng1.canonical_workouts(), eng2.canonical_workouts());
+        assert_all_source_records_intact(&eng1, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+        assert_all_source_records_intact(&eng2, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+    }
+
+    #[test]
+    fn undo_preserves_legacy_links_across_unrelated_and_split_decisions() {
+        let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+        let l1 = make_record(
+            Ecosystem::HearthFit,
+            "legacy-1",
+            WorkoutSubtype::TraditionalStrength,
+            "2026-06-15T06:00:00Z",
+            "2026-06-15T06:45:00Z",
+            "hearth-fit",
+            "phone-alpha",
+            DeviceKind::Phone,
+            0,
+        );
+        let l2 = make_record(
+            Ecosystem::AppleHealth,
+            "legacy-2",
+            WorkoutSubtype::Yoga,
+            "2026-06-15T06:05:00Z",
+            "2026-06-15T06:50:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            180,
+        );
+        let l3 = make_record(
+            Ecosystem::HearthFit,
+            "legacy-3",
+            WorkoutSubtype::CoreTraining,
+            "2026-06-15T09:00:00Z",
+            "2026-06-15T09:30:00Z",
+            "hearth-fit",
+            "phone-alpha",
+            DeviceKind::Phone,
+            0,
+        );
+        let l4 = make_record(
+            Ecosystem::HealthConnect,
+            "legacy-4",
+            WorkoutSubtype::Pilates,
+            "2026-06-15T09:05:00Z",
+            "2026-06-15T09:35:00Z",
+            "app-beta",
+            "watch-beta",
+            DeviceKind::WatchOrWearable,
+            140,
+        );
+        let a = make_record(
+            Ecosystem::AppleHealth,
+            "other-a",
+            WorkoutSubtype::Walking,
+            "2026-06-15T13:00:00Z",
+            "2026-06-15T13:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            100,
+        );
+        let b = make_record(
+            Ecosystem::HealthConnect,
+            "other-b",
+            WorkoutSubtype::Hiking,
+            "2026-06-15T13:15:00Z",
+            "2026-06-15T13:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+
+        let (kl1, kl2, kl3, kl4, ka, kb) = (
+            l1.key.clone(),
+            l2.key.clone(),
+            l3.key.clone(),
+            l4.key.clone(),
+            a.key.clone(),
+            b.key.clone(),
+        );
+        for rec in [l1, l2, l3, l4, a, b] {
+            engine.upsert_record(rec).unwrap();
+        }
+
+        // Import first legacy link before any triage decision.
+        let legacy_12_id = engine.import_legacy_link(kl1.clone(), kl2.clone()).unwrap();
+
+        // D1 splits legacy_12; then a second legacy link is imported AFTER D1.
+        let d1 = engine
+            .apply_triage_action(TriageAction::Split {
+                canonical_id: legacy_12_id.clone(),
+            })
+            .unwrap();
+        let legacy_34_id = engine.import_legacy_link(kl3.clone(), kl4.clone()).unwrap();
+
+        // D2 merges unrelated (A, B); D3 sets manual primary on legacy_34.
+        let d2 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![ka.clone(), kb.clone()],
+                manual_primary: None,
+            })
+            .unwrap();
+        let d3 = engine
+            .apply_triage_action(TriageAction::SetManualPrimary {
+                canonical_id: legacy_34_id.clone(),
+                primary_key: kl3.clone(),
+            })
+            .unwrap();
+
+        // Undo D2: Split(legacy_12) and SetManualPrimary(legacy_34, L3) both survive,
+        // and legacy_34 remains linked.
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d2 })
+            .unwrap();
+        assert_eq!(
+            find_group_containing(&engine, &ka).source_keys,
+            vec![ka.clone()]
+        );
+        assert_ne!(
+            find_group_containing(&engine, &kl1).id,
+            find_group_containing(&engine, &kl2).id
+        );
+        let cw_34 = find_group_containing(&engine, &kl3);
+        assert_eq!(cw_34.id, legacy_34_id);
+        assert_eq!(cw_34.source_keys, vec![kl4.clone(), kl3.clone()]);
+        assert_eq!(cw_34.manual_primary, Some(kl3.clone()));
+
+        // Undo D1: legacy_12 is restored while legacy_34's manual primary still survives.
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .unwrap();
+        let cw_12 = find_group_containing(&engine, &kl1);
+        assert_eq!(cw_12.id, legacy_12_id);
+        assert!(cw_12.is_manual_group);
+        assert_eq!(cw_12.source_keys, vec![kl2.clone(), kl1.clone()]);
+        assert_eq!(
+            find_group_containing(&engine, &kl3).manual_primary,
+            Some(kl3.clone())
+        );
+
+        // Undo D3: legacy_34 stays linked as a legacy group, reverting only its manual primary.
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d3 })
+            .unwrap();
+        let cw_34_after = find_group_containing(&engine, &kl3);
+        assert_eq!(cw_34_after.id, legacy_34_id);
+        assert!(cw_34_after.is_manual_group);
+        assert_eq!(cw_34_after.manual_primary, None);
+        assert_eq!(cw_34_after.primary_key, kl4);
+
+        assert_all_source_records_intact(&engine, &[&kl1, &kl2, &kl3, &kl4, &ka, &kb]);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn undo_persists_surgically_across_sqlite_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dedupe-undo.sqlite");
+
+        let a = make_record(
+            Ecosystem::AppleHealth,
+            "sql-a",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-15T08:00:00Z",
+            "2026-06-15T08:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            200,
+        );
+        let b = make_record(
+            Ecosystem::HealthConnect,
+            "sql-b",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-15T08:00:30Z",
+            "2026-06-15T08:30:30Z",
+            "app-beta",
+            "watch-beta",
+            DeviceKind::WatchOrWearable,
+            100,
+        );
+        let c = make_record(
+            Ecosystem::AppleHealth,
+            "sql-c",
+            WorkoutSubtype::Walking,
+            "2026-06-15T11:00:00Z",
+            "2026-06-15T11:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            90,
+        );
+        let d = make_record(
+            Ecosystem::HealthConnect,
+            "sql-d",
+            WorkoutSubtype::Hiking,
+            "2026-06-15T11:15:00Z",
+            "2026-06-15T11:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+        let e = make_record(
+            Ecosystem::AppleHealth,
+            "sql-e",
+            WorkoutSubtype::CyclingOutdoor,
+            "2026-06-15T15:00:00Z",
+            "2026-06-15T16:00:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            260,
+        );
+        let f = make_record(
+            Ecosystem::HealthConnect,
+            "sql-f",
+            WorkoutSubtype::CyclingOutdoor,
+            "2026-06-15T15:00:00Z",
+            "2026-06-15T16:00:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+
+        let (ka, kb, kc, kd, ke, kf) = (
+            a.key.clone(),
+            b.key.clone(),
+            c.key.clone(),
+            d.key.clone(),
+            e.key.clone(),
+            f.key.clone(),
+        );
+
+        let (d1, d2, cw_ef_id) = {
+            let store = SqliteStore::open(&db_path).unwrap();
+            let mut engine = DedupeEngine::new(store).unwrap();
+            for rec in [a, b, c, d, e, f] {
+                engine.upsert_record(rec).unwrap();
+            }
+            let cw_ef_id = find_group_containing(&engine, &ke).id.clone();
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::KeepSeparate {
+                    keys: vec![ka.clone(), kb.clone()],
+                })
+                .unwrap();
+            let d2 = engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![kc.clone(), kd.clone()],
+                    manual_primary: None,
+                })
+                .unwrap();
+            let _d3 = engine
+                .apply_triage_action(TriageAction::SetManualPrimary {
+                    canonical_id: cw_ef_id.clone(),
+                    primary_key: kf.clone(),
+                })
+                .unwrap();
+
+            engine
+                .apply_triage_action(TriageAction::Undo {
+                    decision_id: d1.clone(),
+                })
+                .unwrap();
+            (d1, d2, cw_ef_id)
+        };
+
+        // Reopen from SQLite and verify surgical undo survived restart.
+        let store = SqliteStore::open(&db_path).unwrap();
+        let mut reopened = DedupeEngine::new(store).unwrap();
+
+        assert_eq!(
+            find_group_containing(&reopened, &ka).source_keys,
+            vec![ka.clone(), kb.clone()]
+        );
+        let cw_cd = find_group_containing(&reopened, &kc);
+        assert!(cw_cd.is_manual_group);
+        assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+        let cw_ef = find_group_containing(&reopened, &ke);
+        assert_eq!(cw_ef.id, cw_ef_id);
+        assert_eq!(cw_ef.manual_primary, Some(kf.clone()));
+        assert_eq!(cw_ef.primary_key, kf);
+
+        // Re-undoing D1 after restart is rejected; undoing D2 after restart reverts only D2.
+        assert!(matches!(
+            reopened.apply_triage_action(TriageAction::Undo { decision_id: d1 }),
+            Err(DedupeError::InvalidAction(_))
+        ));
+        reopened
+            .apply_triage_action(TriageAction::Undo { decision_id: d2 })
+            .unwrap();
+        assert_eq!(
+            find_group_containing(&reopened, &kc).source_keys,
+            vec![kc.clone()]
+        );
+        assert_eq!(
+            find_group_containing(&reopened, &kd).source_keys,
+            vec![kd.clone()]
+        );
+        assert_eq!(
+            find_group_containing(&reopened, &ke).manual_primary,
+            Some(kf.clone())
+        );
+
+        assert_all_source_records_intact(&reopened, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+    }
+
+    #[test]
+    fn undo_preserves_reverse_ingested_split_and_partial_deleted_merge() {
+        let mut engine = DedupeEngine::new(MemoryStore::new()).unwrap();
+
+        // Ingest F (lexicographically greater key) BEFORE E so their auto-matched
+        // canonical ID is derived from F (`cw-health_connect:rev-f`).
+        let f = make_record(
+            Ecosystem::HealthConnect,
+            "rev-f",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-15T08:00:00Z",
+            "2026-06-15T08:30:00Z",
+            "app-beta",
+            "watch-beta",
+            DeviceKind::WatchOrWearable,
+            100,
+        );
+        let e = make_record(
+            Ecosystem::AppleHealth,
+            "rev-e",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-15T08:00:30Z",
+            "2026-06-15T08:30:30Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            200,
+        );
+        let a = make_record(
+            Ecosystem::AppleHealth,
+            "pair-a",
+            WorkoutSubtype::Walking,
+            "2026-06-15T10:00:00Z",
+            "2026-06-15T10:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            80,
+        );
+        let b = make_record(
+            Ecosystem::HealthConnect,
+            "pair-b",
+            WorkoutSubtype::Hiking,
+            "2026-06-15T10:15:00Z",
+            "2026-06-15T10:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+        let c = make_record(
+            Ecosystem::AppleHealth,
+            "tri-c",
+            WorkoutSubtype::TraditionalStrength,
+            "2026-06-15T14:00:00Z",
+            "2026-06-15T14:30:00Z",
+            "app-alpha",
+            "watch-alpha",
+            DeviceKind::WatchOrWearable,
+            100,
+        );
+        let d = make_record(
+            Ecosystem::HealthConnect,
+            "tri-d",
+            WorkoutSubtype::Yoga,
+            "2026-06-15T14:15:00Z",
+            "2026-06-15T14:45:00Z",
+            "app-beta",
+            "phone-beta",
+            DeviceKind::Phone,
+            0,
+        );
+        let g = make_record(
+            Ecosystem::HearthFit,
+            "tri-g",
+            WorkoutSubtype::Pilates,
+            "2026-06-15T14:20:00Z",
+            "2026-06-15T14:50:00Z",
+            "hearth-fit",
+            "phone-alpha",
+            DeviceKind::Phone,
+            0,
+        );
+
+        let (ka, kb, kc, kd, ke, kf, kg) = (
+            a.key.clone(),
+            b.key.clone(),
+            c.key.clone(),
+            d.key.clone(),
+            e.key.clone(),
+            f.key.clone(),
+            g.key.clone(),
+        );
+        for rec in [f, e, a, b, c, d, g] {
+            engine.upsert_record(rec).unwrap();
+        }
+
+        let cw_ef_id = find_group_containing(&engine, &ke).id.clone();
+        assert_eq!(cw_ef_id.0, "cw-health_connect:rev-f");
+
+        let d1 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![ka.clone(), kb.clone()],
+                manual_primary: None,
+            })
+            .unwrap();
+        let _d2 = engine
+            .apply_triage_action(TriageAction::Split {
+                canonical_id: cw_ef_id,
+            })
+            .unwrap();
+        let _d3 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![kc.clone(), kd.clone(), kg.clone()],
+                manual_primary: None,
+            })
+            .unwrap();
+
+        // Delete one member (G) from the 3-way merged group (C, D, G).
+        engine
+            .delete_source_record(&kg, ts("2026-06-15T16:00:00Z"), 2)
+            .unwrap();
+
+        // Undo D1 surgically.
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .unwrap();
+
+        // (A, B) unmerges.
+        assert_eq!(
+            find_group_containing(&engine, &ka).source_keys,
+            vec![ka.clone()]
+        );
+        assert_eq!(
+            find_group_containing(&engine, &kb).source_keys,
+            vec![kb.clone()]
+        );
+        // Split(cw-health_connect:rev-f) survives even though E < F lexicographically.
+        assert_ne!(
+            find_group_containing(&engine, &ke).id,
+            find_group_containing(&engine, &kf).id
+        );
+        // Surviving members (C, D) of the 3-way merge remain merged after G's deletion.
+        let cw_cd = find_group_containing(&engine, &kc);
+        assert!(cw_cd.is_manual_group);
+        assert_eq!(cw_cd.source_keys, vec![kc.clone(), kd.clone()]);
+
+        assert_all_source_records_intact(&engine, &[&ka, &kb, &kc, &kd, &ke, &kf]);
+    }
 }
