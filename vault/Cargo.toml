@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/reconcile",
+    "crates/compare",
+    "crates/server",
+    "crates/vault-agent",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+repository = "https://github.com/gu-xie/hearth-fit"
+
+[workspace.dependencies]
+pulsebridge-core = { path = "crates/core" }
+pulsebridge-reconcile = { path = "crates/reconcile" }
+pulsebridge-compare = { path = "crates/compare" }
+pulsebridge-server = { path = "crates/server" }
+
+# Async & HTTP
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+axum = { version = "0.8", features = ["macros"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace", "set-header", "limit"] }
+http = "1"
+http-body-util = "0.1"
+
+# Database & cryptography
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl", "chrono", "uuid"] }
+chacha20poly1305 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+hex = "0.4"
+base64 = "0.22"
+
+# Serialization & utilities
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"

@@ -1,0 +1,163 @@
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #0e1014;
+  --bg-sidebar: #111318;
+  --bg-surface: #16191f;
+  --bg-elevated: #1f2228;
+  --bg-input: #0d0f12;
+  --bg-hover: #272b32;
+  --bg-selected: rgba(216, 224, 236, 0.14);
+  --bg-glass: rgba(22, 24, 29, 0.80);
+  --glass-backdrop: blur(18px) saturate(140%);
+
+  /* Edges and depth */
+  --border-hairline: rgba(235, 240, 248, 0.085);
+  --border-strong: rgba(235, 240, 248, 0.16);
+  --border-specular: rgba(255, 255, 255, 0.14);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --shadow-overlay: 0 16px 48px rgba(0, 0, 0, 0.32);
+  --focus: #c7d1df;
+
+  /* Ink */
+  --text-primary: #f0f2f5;
+  --text-secondary: #b7bec9;
+  --text-muted: #9aa2b0;
+  --text-faint: #6e7684;
+  --action-bg: #e4e9f0;
+  --action-fg: #16191e;
+  --action-hover: #ffffff;
+
+  /* Device identity (fixed across themes/policies) */
+  --apple: #6cc0f5;
+  --apple-soft: rgba(108, 192, 245, 0.12);
+  --fitbit: #f28b66;
+  --fitbit-soft: rgba(242, 139, 102, 0.12);
+
+  /* Operational semantics */
+  --success: #4ade9a;
+  --success-soft: rgba(74, 222, 154, 0.12);
+  --attention: #f0b44c;
+  --attention-soft: rgba(240, 180, 76, 0.13);
+  --error: #f98a98;
+  --error-soft: rgba(249, 138, 152, 0.13);
+  --neutral-soft: rgba(216, 224, 236, 0.09);
+
+  /* Charts & vector maps */
+  --chart-grid: rgba(235, 240, 248, 0.07);
+  --chart-axis: #9aa2b0;
+  --chart-band: rgba(216, 224, 236, 0.09);
+  --chart-gap: #838c9c;
+  --chart-crosshair: #c7d1df;
+  --map-land: #191d23;
+  --map-park: #1c2422;
+  --map-road: #353b45;
+  --map-water: #202c36;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f5f6f8;
+  --bg-sidebar: #fbfcfd;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #e8ecf2;
+  --bg-selected: rgba(45, 51, 61, 0.09);
+  --bg-glass: rgba(248, 249, 251, 0.84);
+  --glass-backdrop: blur(16px) saturate(130%);
+
+  --border-hairline: rgba(22, 26, 34, 0.085);
+  --border-strong: rgba(22, 26, 34, 0.16);
+  --border-specular: rgba(255, 255, 255, 0.92);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --shadow-overlay: 0 16px 48px rgba(22, 26, 34, 0.12);
+  --focus: #374151;
+
+  --text-primary: #16191e;
+  --text-secondary: #404652;
+  --text-muted: #515864;
+  --text-faint: #7e8694;
+  --action-bg: #2d333d;
+  --action-fg: #ffffff;
+  --action-hover: #1f242c;
+
+  --apple: #125c8c;
+  --apple-soft: rgba(18, 92, 140, 0.10);
+  --fitbit: #9e411e;
+  --fitbit-soft: rgba(158, 65, 30, 0.10);
+
+  --success: #0d6949;
+  --success-soft: rgba(13, 105, 73, 0.10);
+  --attention: #854803;
+  --attention-soft: rgba(133, 72, 3, 0.11);
+  --error: #b01c37;
+  --error-soft: rgba(176, 28, 55, 0.10);
+  --neutral-soft: rgba(45, 51, 61, 0.07);
+
+  --chart-grid: rgba(22, 26, 34, 0.08);
+  --chart-axis: #515864;
+  --chart-band: rgba(45, 51, 61, 0.08);
+  --chart-gap: #687384;
+  --chart-crosshair: #374151;
+  --map-land: #eef0f2;
+  --map-park: #e4ebe7;
+  --map-road: #ced4dc;
+  --map-water: #dce6ee;
+}
+
+:root,
+[data-theme] {
+  --chart-apple: var(--apple);
+  --chart-fitbit: var(--fitbit);
+  --chart-unified: var(--text-primary);
+  --chart-delta: var(--text-secondary);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --type-display: 600 40px/48px var(--font-sans);
+  --type-metric: 600 32px/38px var(--font-sans);
+  --type-title: 600 24px/30px var(--font-sans);
+  --type-section: 600 17px/24px var(--font-sans);
+  --type-body: 400 14px/21px var(--font-sans);
+  --type-label: 500 13px/18px var(--font-sans);
+  --type-caption: 400 12px/17px var(--font-sans);
+  --type-badge: 500 12px/16px var(--font-sans);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --radius-control: 8px;
+  --radius-card: 14px;
+  --radius-panel: 18px;
+  --radius-sheet: 24px;
+  --radius-pill: 999px;
+
+  --motion-fast: 120ms;
+  --motion-standard: 180ms;
+  --motion-sheet: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+.metric,
+time,
+.numeric,
+.delta {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}

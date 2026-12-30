@@ -1,0 +1,40 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Node / pnpm / Vite / Wrangler
+node_modules/
+dist/
+cloud/.wrangler/
+cloud/dist/
+*.tsbuildinfo
+
+# Swift / Xcode / macOS
+.build/
+.swiftpm/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dmg
+*.app
+.DS_Store
+
+# Android / Gradle
+bridges/android/.gradle/
+bridges/android/build/
+bridges/android/app/build/
+bridges/android/local.properties
+*.apk
+*.aab
+*.keystore
+
+# Local Vault DBs, secrets & env files
+*.db
+*.db-wal
+*.db-shm
+*.key
+*.token
+.env
+.env.local
+.dev.vars
+secrets/

@@ -34,22 +34,32 @@ final class AppleHealthClient: WorkoutHealthClient {
         try await store.requestAuthorization(toShare: [], read: readTypes(includeMetrics: includeMetrics))
     }
 
-    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
-        // Fetch a fresh snapshot so deleted workouts and changes to read access
-        // are reflected without keeping a second copy of Health data on disk.
-        var bounds: [HKObjectType: Date] = [:]
-        var readMetrics = includeMetrics
+    private func authorizedSampleBounds(
+        includeMetrics: Bool
+    ) async throws -> (bounds: [HKObjectType: Date], readMetrics: Bool) {
+        #if compiler(>=6.4)
         if #available(iOS 27, *) {
             do {
-                bounds = try await store.earliestAuthorizedSampleDate(for: readTypes(includeMetrics: includeMetrics))
+                let bounds = try await store.earliestAuthorizedSampleDate(
+                    for: readTypes(includeMetrics: includeMetrics)
+                )
+                return (bounds, includeMetrics)
             } catch {
                 // Optional metrics must never block a permitted workout read.
                 // Keep the workout window even when a metric lookup fails.
                 guard includeMetrics else { throw error }
-                bounds = try await store.earliestAuthorizedSampleDate(for: [type])
-                readMetrics = false
+                let bounds = try await store.earliestAuthorizedSampleDate(for: [type])
+                return (bounds, false)
             }
         }
+        #endif
+        return ([:], includeMetrics)
+    }
+
+    func workouts(includeMetrics: Bool) async throws -> [HealthWorkout] {
+        // Fetch a fresh snapshot so deleted workouts and changes to read access
+        // are reflected without keeping a second copy of Health data on disk.
+        let (bounds, readMetrics) = try await authorizedSampleBounds(includeMetrics: includeMetrics)
         earliestReadDate = bounds[type]
         let dates = earliestReadDate.map {
             HKQuery.predicateForSamples(withStart: $0, end: nil, options: .strictStartDate)

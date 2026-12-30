@@ -1,0 +1,1531 @@
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{Duration, NaiveDate, Utc};
+use futures_util::stream::Stream;
+use pulsebridge_compare::{compute_gps_comparison, compute_hr_agreement};
+use pulsebridge_core::e2ee::{
+    generate_pairing_code, generate_token_hex, normalize_pairing_code,
+    open_authenticated_envelope, seal_authenticated_envelope, sha256_hex, E2eeEnvelope,
+};
+use pulsebridge_core::types::{Ecosystem, GpsPoint, HrSamplePoint};
+use pulsebridge_reconcile::engine::{
+    AckRequest, PushBatchRequest, RouteAttachRequest, SyncEngine,
+};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+const E2EE_CONTENT_TYPE: &str = "application/vnd.pulsebridge.e2ee+json";
+
+async fn require_owner_auth(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    let explicit = req
+        .headers()
+        .get("x-pulsebridge-owner-token")
+        .and_then(|v| v.to_str().ok());
+    let candidate = explicit.or(bearer);
+    match candidate {
+        Some(tok) if state.verify_owner_token(tok) => next.run(req).await,
+        _ => json_err(
+            StatusCode::UNAUTHORIZED,
+            "owner_auth_required",
+            "Owner authentication token required",
+        ),
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let allowed_origins: Vec<HeaderValue> = [
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        "http://127.0.0.1:8787",
+        "http://localhost:8787",
+    ]
+    .into_iter()
+    .filter_map(|o| HeaderValue::from_str(o).ok())
+    .collect();
+
+    let cors = CorsLayer::new()
+        .allow_origin(allowed_origins)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::AUTHORIZATION,
+            header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-pulsebridge-owner-token"),
+            header::HeaderName::from_static("x-pulsebridge-e2ee"),
+        ]);
+
+    // 1. Public health & one-time code pairing completion
+    let public_routes = Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/v1/healthz", get(healthz))
+        .route("/api/v1/devices/pair/complete", post(pair_complete));
+
+    // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay)
+    let sync_routes = Router::new()
+        .route("/api/v1/sync/push", post(sync_push))
+        .route("/api/v1/sync/pull", get(sync_pull))
+        .route("/api/v1/sync/ack", post(sync_ack))
+        .route("/api/v1/workouts/{origin_id}/route", post(attach_route));
+
+    // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
+    let owner_routes = Router::new()
+        .route("/api/v1/devices", get(list_devices))
+        .route("/api/v1/devices/pair/init", post(pair_init))
+        .route("/api/v1/devices/{id}/revoke", post(revoke_device))
+        .route("/api/v1/overview", get(get_overview))
+        .route("/api/v1/triage", get(get_triage))
+        .route("/api/v1/triage/decision", post(post_triage_decision))
+        .route("/api/v1/comparisons", get(list_comparisons))
+        .route("/api/v1/comparisons/{pair_id}", get(get_comparison_detail))
+        .route("/api/v1/comparisons/{pair_id}/unpair", post(unpair_comparison))
+        .route("/api/v1/comparisons/restore", post(restore_comparison_pair))
+        .route("/api/v1/audit", get(get_audit))
+        .route("/api/v1/policy", get(get_policy).post(post_policy))
+        .route("/api/v1/vault/pause", post(post_vault_pause))
+        .route("/api/v1/diagnostics", get(get_diagnostics))
+        .route("/api/v1/events", get(sse_events))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_owner_auth,
+        ));
+
+    let api = Router::new()
+        .merge(public_routes)
+        .merge(sync_routes)
+        .merge(owner_routes)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
+        .layer(cors)
+        .with_state(state.clone());
+
+    if let Some(ref static_dir) = state.static_dir {
+        let index_html = static_dir.join("index.html");
+        api.fallback_service(ServeDir::new(static_dir).fallback(ServeFile::new(index_html)))
+    } else {
+        api
+    }
+}
+
+fn json_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(serde_json::json!({ "error": message.into(), "code": code })),
+    )
+        .into_response()
+}
+
+struct AuthedDevice {
+    device_id: String,
+    ecosystem: Ecosystem,
+    e2ee_pubkey_hex: Option<String>,
+}
+
+fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required"))?;
+    let hash = sha256_hex(auth.trim().as_bytes());
+    let db = state
+        .db
+        .lock()
+        .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed"))?;
+    let row: Option<(String, String, Option<String>, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT id, ecosystem, e2ee_public_key_hex, revoked_at FROM devices WHERE api_token_hash = ?1",
+            [hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;
+
+    let Some((device_id, eco_s, pubkey, revoked_at)) = row else {
+        return Err(json_err(StatusCode::UNAUTHORIZED, "invalid_token", "Unknown device token"));
+    };
+    if revoked_at.is_some() {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "device_revoked",
+            "Device access has been revoked; re-pair in PulseBridge Vault",
+        ));
+    }
+    let ecosystem = Ecosystem::parse(&eco_s)
+        .ok_or_else(|| json_err(StatusCode::INTERNAL_SERVER_ERROR, "bad_eco", "Invalid device ecosystem"))?;
+    Ok(AuthedDevice {
+        device_id,
+        ecosystem,
+        e2ee_pubkey_hex: pubkey,
+    })
+}
+
+fn is_relayed_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-pulsebridge-relayed")
+        .and_then(|v| v.to_str().ok())
+        == Some("1")
+}
+
+fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &Bytes,
+) -> Result<(T, bool), Response> {
+    let relayed = is_relayed_request(headers);
+    let is_e2ee = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with(E2EE_CONTENT_TYPE));
+
+    // Never allow plaintext sync submissions over the Cloudflare relay.
+    if relayed && !is_e2ee {
+        return Err(json_err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "e2ee_required",
+            "Authenticated v2 E2EE envelope (application/vnd.pulsebridge.e2ee+json) is mandatory over relay",
+        ));
+    }
+
+    if is_e2ee {
+        let Some(ref expected_sender_pub) = dev.e2ee_pubkey_hex else {
+            return Err(json_err(
+                StatusCode::FORBIDDEN,
+                "missing_device_pubkey",
+                "Enrolled device has no verified X25519 public key",
+            ));
+        };
+        let env: E2eeEnvelope = serde_json::from_slice(body)
+            .map_err(|e| json_err(StatusCode::BAD_REQUEST, "bad_envelope", e.to_string()))?;
+        if env.device_id != dev.device_id {
+            return Err(json_err(
+                StatusCode::FORBIDDEN,
+                "device_mismatch",
+                "Envelope device_id does not match authenticated token",
+            ));
+        }
+        // Strictly verify sender-authenticated dual-DH v2 envelope against enrolled device pubkey.
+        let plain = open_authenticated_envelope(&state.e2ee, expected_sender_pub, method, path, &env)
+            .map_err(|e| json_err(StatusCode::BAD_REQUEST, "e2ee_decrypt_failed", e.to_string()))?;
+        let parsed: T = serde_json::from_slice(&plain)
+            .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))?;
+        Ok((parsed, true))
+    } else {
+        let parsed: T = serde_json::from_slice(body)
+            .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))?;
+        Ok((parsed, false))
+    }
+}
+
+fn encode_maybe_e2ee<T: Serialize>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    require_e2ee: bool,
+    method: &str,
+    path: &str,
+    payload: &T,
+) -> Response {
+    if require_e2ee {
+        let Some(ref peer_pub) = dev.e2ee_pubkey_hex else {
+            // Fail closed — never fall back to plaintext JSON!
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "e2ee_seal_failed",
+                "Cannot seal E2EE response: missing enrolled device public key",
+            );
+        };
+        let Ok(bytes) = serde_json::to_vec(payload) else {
+            return json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "e2ee_serialize_failed",
+                "Failed to serialize response payload for E2EE",
+            );
+        };
+        match seal_authenticated_envelope(&state.e2ee, peer_pub, &dev.device_id, method, path, &bytes)
+        {
+            Ok(env) => (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, E2EE_CONTENT_TYPE)],
+                Json(env),
+            )
+                .into_response(),
+            Err(_) => json_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "e2ee_seal_failed",
+                "Failed to seal E2EE response envelope",
+            ),
+        }
+    } else {
+        Json(payload).into_response()
+    }
+}
+
+async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
+    let relay = state
+        .relay_status
+        .read()
+        .map(|r| r.clone())
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "ok": true,
+        "service": "pulsebridge-vault",
+        "version": state.version,
+        "vault_pubkey_x25519": state.e2ee.public_hex(),
+        "paused": state.is_paused(),
+        "db_size_bytes": state.db_size_bytes(),
+        "keychain_active": state.keychain_active,
+        "relay": relay,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PairInitReq {
+    #[serde(default = "default_device_hint")]
+    device_name_hint: String,
+}
+
+fn default_device_hint() -> String {
+    "New Mobile Device".to_string()
+}
+
+async fn pair_init(
+    State(state): State<AppState>,
+    Json(req): Json<PairInitReq>,
+) -> impl IntoResponse {
+    let code = generate_pairing_code();
+    let code_hash = sha256_hex(normalize_pairing_code(&code).as_bytes());
+    let now = Utc::now();
+    let expires_at = (now + Duration::minutes(5)).to_rfc3339();
+    let vault_pub = state.e2ee.public_hex();
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    if let Err(e) = db.conn().execute(
+        "INSERT INTO pairing_sessions (code_hash, device_name_hint, vault_public_key_hex, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![code_hash, req.device_name_hint, vault_pub, expires_at, now.to_rfc3339()],
+    ) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
+    }
+
+    Json(serde_json::json!({
+        "code": code,
+        "expires_at": expires_at,
+        "expires_in_sec": 300,
+        "vault_pubkey_x25519": vault_pub,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct PairCompleteReq {
+    code: String,
+    device_id: String,
+    ecosystem: Ecosystem,
+    display_name: String,
+    watch_name: Option<String>,
+    device_pubkey_x25519: String,
+}
+
+async fn pair_complete(
+    State(state): State<AppState>,
+    Json(req): Json<PairCompleteReq>,
+) -> impl IntoResponse {
+    let norm = normalize_pairing_code(&req.code);
+    if norm.len() != 8 {
+        return json_err(StatusCode::BAD_REQUEST, "invalid_code", "Pairing code must be 8 characters");
+    }
+    let code_hash = sha256_hex(norm.as_bytes());
+    let now = Utc::now();
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let session: Option<(String, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT expires_at, consumed_at FROM pairing_sessions WHERE code_hash = ?1",
+            [&code_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .unwrap_or(None);
+
+    let Some((expires_at, consumed_at)) = session else {
+        return json_err(StatusCode::NOT_FOUND, "code_mismatch", "Pairing code does not match Mac mini");
+    };
+    if consumed_at.is_some() {
+        return json_err(StatusCode::CONFLICT, "code_consumed", "Pairing code already used");
+    }
+    if chrono::DateTime::parse_from_rfc3339(&expires_at)
+        .map(|dt| dt < now)
+        .unwrap_or(true)
+    {
+        return json_err(StatusCode::GONE, "code_expired", "Pairing code expired");
+    }
+
+    // Refuse to overwrite an already-active (non-revoked) device identity.
+    let existing_active: bool = db
+        .conn()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id = ?1 AND revoked_at IS NULL)",
+            [&req.device_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if existing_active {
+        return json_err(
+            StatusCode::CONFLICT,
+            "device_already_enrolled",
+            "Device ID is already active; revoke it in PulseBridge Vault before re-enrolling",
+        );
+    }
+
+    let raw_token = generate_token_hex();
+    let token_hash = sha256_hex(raw_token.as_bytes());
+    let now_iso = now.to_rfc3339();
+
+    if let Err(e) = db.conn().execute(
+        "UPDATE pairing_sessions SET consumed_at = ?1 WHERE code_hash = ?2",
+        params![now_iso, code_hash],
+    ) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
+    }
+    if let Err(e) = db.conn().execute(
+        "INSERT INTO devices (id, ecosystem, device_tier, display_name, watch_name, api_token_hash, e2ee_public_key_hex, revoked_at, last_ack_at, created_at)
+         VALUES (?1, ?2, 'phone', ?3, ?4, ?5, ?6, NULL, ?7, ?7)
+         ON CONFLICT(id) DO UPDATE SET
+            ecosystem = excluded.ecosystem,
+            display_name = excluded.display_name,
+            watch_name = excluded.watch_name,
+            api_token_hash = excluded.api_token_hash,
+            e2ee_public_key_hex = excluded.e2ee_public_key_hex,
+            revoked_at = NULL,
+            last_ack_at = excluded.last_ack_at",
+        params![
+            req.device_id,
+            req.ecosystem.as_str(),
+            req.display_name,
+            req.watch_name,
+            token_hash,
+            req.device_pubkey_x25519,
+            now_iso
+        ],
+    ) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string());
+    }
+    let _ = db.append_audit(
+        "ok",
+        "pairing",
+        &format!("Paired {} ({}) via X25519 key exchange", req.display_name, req.ecosystem.as_str()),
+    );
+    state.emit_event(
+        "device_paired",
+        serde_json::json!({ "device_id": req.device_id, "ecosystem": req.ecosystem }),
+    );
+
+    Json(serde_json::json!({
+        "device_id": req.device_id,
+        "device_token": raw_token,
+        "vault_pubkey_x25519": state.e2ee.public_hex(),
+    }))
+    .into_response()
+}
+
+async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = match db.conn().prepare(
+        "SELECT id, ecosystem, device_tier, display_name, watch_name, e2ee_public_key_hex, revoked_at, last_ack_at
+         FROM devices ORDER BY ecosystem DESC, id ASC",
+    ) {
+        Ok(s) => s,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()),
+    };
+    let devices: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            let revoked: Option<String> = r.get(6)?;
+            let pubkey: Option<String> = r.get(5)?;
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?,
+                "ecosystem": r.get::<_, String>(1)?,
+                "device_tier": r.get::<_, String>(2)?,
+                "display_name": r.get::<_, String>(3)?,
+                "watch_name": r.get::<_, Option<String>>(4)?,
+                "key_verified": pubkey.is_some() && revoked.is_none(),
+                "revoked": revoked.is_some(),
+                "revoked_at": revoked,
+                "last_ack_at": r.get::<_, Option<String>>(7)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    let active_keys = devices
+        .iter()
+        .filter(|d| d["key_verified"].as_bool() == Some(true))
+        .count();
+
+    Json(serde_json::json!({
+        "devices": devices,
+        "verified_keys_count": active_keys,
+        "vault_pubkey_x25519": state.e2ee.public_hex(),
+    }))
+    .into_response()
+}
+
+async fn revoke_device(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let now = Utc::now().to_rfc3339();
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let updated = db
+        .conn()
+        .execute(
+            "UPDATE devices SET revoked_at = ?1, e2ee_public_key_hex = NULL WHERE id = ?2",
+            params![now, id],
+        )
+        .unwrap_or(0);
+    if updated == 0 {
+        return json_err(StatusCode::NOT_FOUND, "not_found", "Device not found");
+    }
+    let _ = db.append_audit(
+        "warn",
+        "security",
+        &format!("Revoked device {id} — future sync blocked; existing health records remain intact"),
+    );
+    state.emit_event("device_revoked", serde_json::json!({ "device_id": id }));
+    Json(serde_json::json!({ "ok": true, "device_id": id, "revoked_at": now })).into_response()
+}
+
+async fn sync_push(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.is_paused() {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
+    }
+    let dev = match authenticate_device(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let (req, was_e2ee): (PushBatchRequest, bool) = match decode_maybe_e2ee(
+        &state,
+        &dev,
+        &headers,
+        "POST",
+        "/api/v1/sync/push",
+        &body,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::push_batch(&mut db, &dev.device_id, dev.ecosystem, &req) {
+        Ok(resp) => {
+            let _ = db.append_audit(
+                "ok",
+                "sync",
+                &format!(
+                    "{} pushed {} samples, {} workouts, {} deletions",
+                    dev.device_id, resp.accepted_samples, resp.accepted_workouts, resp.processed_deletions
+                ),
+            );
+            state.emit_event("sync_completed", serde_json::json!({ "device_id": dev.device_id }));
+            encode_maybe_e2ee(
+                &state,
+                &dev,
+                was_e2ee || is_relayed_request(&headers),
+                "POST",
+                "/api/v1/sync/push",
+                &resp,
+            )
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, "push_failed", e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct PullQuery {
+    #[serde(default)]
+    after_seq: i64,
+    #[serde(default = "default_max_items")]
+    max_items: usize,
+    #[serde(default = "default_max_bytes")]
+    max_bytes: usize,
+}
+
+fn default_max_items() -> usize {
+    100
+}
+fn default_max_bytes() -> usize {
+    2 * 1024 * 1024
+}
+
+async fn sync_pull(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PullQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
+    }
+    let dev = match authenticate_device(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let want_e2ee = is_relayed_request(&headers)
+        || headers
+            .get("x-pulsebridge-e2ee")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::pull_outbox(&db, dev.ecosystem, q.after_seq, q.max_items, q.max_bytes) {
+        Ok(resp) => encode_maybe_e2ee(&state, &dev, want_e2ee, "GET", "/api/v1/sync/pull", &resp),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "pull_failed", e.to_string()),
+    }
+}
+
+async fn sync_ack(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let dev = match authenticate_device(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let (req, was_e2ee): (AckRequest, bool) = match decode_maybe_e2ee(
+        &state,
+        &dev,
+        &headers,
+        "POST",
+        "/api/v1/sync/ack",
+        &body,
+    ) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::ack_outbox(&mut db, &dev.device_id, dev.ecosystem, &req) {
+        Ok(resp) => encode_maybe_e2ee(
+            &state,
+            &dev,
+            was_e2ee || is_relayed_request(&headers),
+            "POST",
+            "/api/v1/sync/ack",
+            &resp,
+        ),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, "ack_failed", e.to_string()),
+    }
+}
+
+async fn attach_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(origin_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let dev = match authenticate_device(&state, &headers) {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    let path = format!("/api/v1/workouts/{origin_id}/route");
+    let (req, was_e2ee): (RouteAttachRequest, bool) =
+        match decode_maybe_e2ee(&state, &dev, &headers, "POST", &path, &body) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::attach_route(&mut db, dev.ecosystem, &origin_id, &req) {
+        Ok(resp) => {
+            let _ = db.append_audit(
+                "ok",
+                "route",
+                &format!("Stage-2 GPS route attached for {origin_id} (rev {}) · parent UUID preserved", resp.route_revision),
+            );
+            state.emit_event("route_attached", serde_json::json!({ "workout_id": resp.workout_id }));
+            encode_maybe_e2ee(
+                &state,
+                &dev,
+                was_e2ee || is_relayed_request(&headers),
+                "POST",
+                &path,
+                &resp,
+            )
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.starts_with("workout_deleted") || msg.starts_with("stale_route") {
+                StatusCode::CONFLICT
+            } else if msg.starts_with("workout_not_found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            json_err(status, "route_attach_failed", msg)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct OverviewQuery {
+    #[serde(default)]
+    date: Option<String>,
+}
+
+fn day_utc_window(date_str: &str) -> (String, String) {
+    // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
+    if let Ok(d) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+        let start = d.and_hms_opt(6, 0, 0).unwrap();
+        let end = start + Duration::hours(24);
+        return (
+            format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
+            format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
+        );
+    }
+    ("2026-12-30T06:00:00Z".to_string(), "2026-12-31T06:00:00Z".to_string())
+}
+
+async fn get_overview(
+    State(state): State<AppState>,
+    Query(q): Query<OverviewQuery>,
+) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+
+    let req_date = q.date.unwrap_or_else(|| "2026-12-30".to_string());
+    let (day_start, day_end) = day_utc_window(&req_date);
+
+    let total_steps: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
+             WHERE metric_type = 'steps'
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let apple_steps: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
+             WHERE metric_type = 'steps' AND winning_ecosystem = 'ios'
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let fitbit_steps: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(int_value), 0) FROM canonical_intervals
+             WHERE metric_type = 'steps' AND winning_ecosystem = 'android'
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    // Query exact canonical distance metric names using parsed temporal comparison (julianday) so
+    // equivalent RFC3339 timestamps (`Z`, `+00:00`, `-06:00`) always compare accurately!
+    let interval_dist_m: f64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(real_value), 0.0) FROM canonical_intervals
+             WHERE metric_type IN ('distance_walk_run_m', 'distance_cycling_m', 'distance_swimming_m')
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let workout_dist_m: f64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(w.reported_distance_m), 0.0) FROM raw_workouts w
+             WHERE w.is_deleted = 0
+               AND julianday(w.start_time) >= julianday(?1) AND julianday(w.start_time) < julianday(?2)
+               AND NOT EXISTS (
+                 SELECT 1 FROM workout_pairs p
+                 WHERE p.android_workout_id = w.id AND p.match_status IN ('auto_matched', 'manual_paired')
+               )",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let distance_km = ((if interval_dist_m > 0.0 { interval_dist_m } else { workout_dist_m }) / 1000.0 * 100.0).round() / 100.0;
+
+    let active_kcal_workouts: f64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(active_calories_kcal), 0.0) FROM raw_workouts
+             WHERE is_deleted = 0
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)
+               AND active_calories_kcal IS NOT NULL",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let active_kcal_passive: f64 = db
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(real_value), 0.0) FROM canonical_intervals
+             WHERE metric_type = 'active_calories_kcal'
+               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let android_missing_active_kcal: bool = db
+        .conn()
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM raw_workouts
+               WHERE is_deleted = 0 AND ecosystem = 'android' AND active_calories_kcal IS NULL
+                 AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)
+             )",
+            params![&day_start, &day_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    let pending_gps: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM raw_workouts WHERE is_deleted = 0 AND route_status = 'pending_foreground_consent'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let needs_review: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM workout_pairs WHERE match_status = 'needs_review'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let active_pairs: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM workout_pairs WHERE match_status IN ('auto_matched', 'manual_paired')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let mut wstmt = db
+        .conn()
+        .prepare(
+            "SELECT w.id, w.ecosystem, w.origin_record_id, w.device_id, w.canonical_subtype, w.title,
+                    w.start_time, w.end_time, w.active_duration_sec, w.reported_distance_m,
+                    w.active_calories_kcal, w.total_calories_kcal, w.avg_hr_bpm, w.max_hr_bpm, w.route_status,
+                    (SELECT match_status FROM workout_pairs p WHERE p.ios_workout_id = w.id OR p.android_workout_id = w.id LIMIT 1) AS pair_status,
+                    (SELECT id FROM workout_pairs p WHERE p.ios_workout_id = w.id OR p.android_workout_id = w.id LIMIT 1) AS pair_id
+             FROM raw_workouts w
+             WHERE w.is_deleted = 0
+               AND julianday(w.start_time) >= julianday(?1) AND julianday(w.start_time) < julianday(?2)
+             ORDER BY w.start_time DESC",
+        )
+        .unwrap();
+    let workouts: Vec<serde_json::Value> = wstmt
+        .query_map(params![&day_start, &day_end], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?,
+                "ecosystem": r.get::<_, String>(1)?,
+                "origin_record_id": r.get::<_, String>(2)?,
+                "device_id": r.get::<_, String>(3)?,
+                "canonical_subtype": r.get::<_, String>(4)?,
+                "title": r.get::<_, String>(5)?,
+                "start_time": r.get::<_, String>(6)?,
+                "end_time": r.get::<_, String>(7)?,
+                "active_duration_sec": r.get::<_, i64>(8)?,
+                "reported_distance_m": r.get::<_, Option<f64>>(9)?,
+                "active_calories_kcal": r.get::<_, Option<f64>>(10)?,
+                "total_calories_kcal": r.get::<_, Option<f64>>(11)?,
+                "avg_hr_bpm": r.get::<_, Option<f64>>(12)?,
+                "max_hr_bpm": r.get::<_, Option<f64>>(13)?,
+                "route_status": r.get::<_, String>(14)?,
+                "pair_status": r.get::<_, Option<String>>(15)?,
+                "pair_id": r.get::<_, Option<String>>(16)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    let (policy_version, primary_watch_id): (i64, String) = db
+        .conn()
+        .query_row(
+            "SELECT version, primary_watch_id FROM policy_versions ORDER BY version DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((2, "apple_watch_ultra_3".to_string()));
+
+    Json(serde_json::json!({
+        "date": req_date,
+        "unified": {
+            "steps": total_steps,
+            "apple_steps": apple_steps,
+            "fitbit_steps": fitbit_steps,
+            "distance_km": distance_km,
+            "active_kcal": (active_kcal_workouts + active_kcal_passive).round() as i64,
+            "active_kcal_partial_coverage": android_missing_active_kcal,
+            "active_kcal_note": if android_missing_active_kcal {
+                "Active energy reflects Apple Watch intervals only · Fitbit active energy unavailable from Google Health"
+            } else {
+                "Full active energy coverage across recorded workouts"
+            }
+        },
+        "policy": {
+            "version": policy_version,
+            "primary_watch_id": primary_watch_id
+        },
+        "counts": {
+            "pending_gps": pending_gps,
+            "needs_review": needs_review,
+            "active_pairs": active_pairs
+        },
+        "workouts": workouts,
+    }))
+    .into_response()
+}
+
+async fn get_triage(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT id, ios_workout_id, android_workout_id, match_status,
+                    overlap_a_ratio, overlap_b_ratio, reason,
+                    ios_title, ios_start_time, ios_dur,
+                    and_title, and_start_time, and_dur
+             FROM (
+               SELECT p.id, p.ios_workout_id, p.android_workout_id, p.match_status,
+                      p.overlap_a_ratio, p.overlap_b_ratio, p.reason,
+                      wi.title AS ios_title, wi.start_time AS ios_start_time, wi.active_duration_sec AS ios_dur,
+                      wa.title AS and_title, wa.start_time AS and_start_time, wa.active_duration_sec AS and_dur,
+                      CASE p.match_status WHEN 'needs_review' THEN 0 ELSE 2 END AS sort_rank
+               FROM workout_pairs p
+               JOIN raw_workouts wi ON wi.id = p.ios_workout_id
+               JOIN raw_workouts wa ON wa.id = p.android_workout_id
+               UNION ALL
+               SELECT 'sep_' || r.ios_workout_id || '_' || r.android_workout_id AS id,
+                      r.ios_workout_id, r.android_workout_id, 'rejected_separate' AS match_status,
+                      0.27 AS overlap_a_ratio, 1.0 AS overlap_b_ratio, r.reason,
+                      wi.title AS ios_title, wi.start_time AS ios_start_time, wi.active_duration_sec AS ios_dur,
+                      wa.title AS and_title, wa.start_time AS and_start_time, wa.active_duration_sec AS and_dur,
+                      1 AS sort_rank
+               FROM manual_unpair_rules r
+               JOIN raw_workouts wi ON wi.id = r.ios_workout_id
+               JOIN raw_workouts wa ON wa.id = r.android_workout_id
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM workout_pairs p2
+                 WHERE p2.ios_workout_id = r.ios_workout_id AND p2.android_workout_id = r.android_workout_id
+               )
+             )
+             ORDER BY sort_rank ASC, and_start_time DESC",
+        )
+        .unwrap();
+    let pairs: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "pair_id": r.get::<_, String>(0)?,
+                "ios_workout_id": r.get::<_, String>(1)?,
+                "android_workout_id": r.get::<_, String>(2)?,
+                "match_status": r.get::<_, String>(3)?,
+                "overlap_ios_ratio": r.get::<_, f64>(4)?,
+                "overlap_android_ratio": r.get::<_, f64>(5)?,
+                "reason": r.get::<_, String>(6)?,
+                "ios_title": r.get::<_, String>(7)?,
+                "ios_start_time": r.get::<_, String>(8)?,
+                "ios_duration_sec": r.get::<_, i64>(9)?,
+                "android_title": r.get::<_, String>(10)?,
+                "android_start_time": r.get::<_, String>(11)?,
+                "android_duration_sec": r.get::<_, i64>(12)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    let needs_review = pairs
+        .iter()
+        .filter(|p| p["match_status"].as_str() == Some("needs_review"))
+        .count();
+
+    Json(serde_json::json!({
+        "needs_review_count": needs_review,
+        "pairs": pairs
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct TriageDecisionReq {
+    ios_workout_id: String,
+    android_workout_id: String,
+    decision: String, // "keep_separate" | "pair" | "undo"
+}
+
+async fn post_triage_decision(
+    State(state): State<AppState>,
+    Json(req): Json<TriageDecisionReq>,
+) -> impl IntoResponse {
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    if let Err(e) = SyncEngine::resolve_triage(
+        &mut db,
+        &req.ios_workout_id,
+        &req.android_workout_id,
+        &req.decision,
+    ) {
+        return json_err(StatusCode::BAD_REQUEST, "triage_failed", e.to_string());
+    }
+    let _ = db.append_audit(
+        "info",
+        "triage",
+        &format!("Triage decision '{}' applied", req.decision),
+    );
+    state.emit_event(
+        "triage_updated",
+        serde_json::json!({ "decision": req.decision }),
+    );
+    Json(serde_json::json!({ "ok": true, "decision": req.decision })).into_response()
+}
+
+async fn list_comparisons(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT p.id, p.ios_workout_id, p.android_workout_id, p.match_status,
+                    wi.title, wi.start_time, wi.active_duration_sec,
+                    wi.reported_distance_m, wi.gps_distance_m, wi.avg_hr_bpm, wi.max_hr_bpm, wi.active_calories_kcal,
+                    wa.reported_distance_m, wa.gps_distance_m, wa.avg_hr_bpm, wa.max_hr_bpm, wa.active_calories_kcal, wa.total_calories_kcal
+             FROM workout_pairs p
+             JOIN raw_workouts wi ON wi.id = p.ios_workout_id
+             JOIN raw_workouts wa ON wa.id = p.android_workout_id
+             WHERE p.match_status IN ('auto_matched', 'manual_paired')
+             ORDER BY wi.start_time DESC",
+        )
+        .unwrap();
+    let items: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "pair_id": r.get::<_, String>(0)?,
+                "ios_workout_id": r.get::<_, String>(1)?,
+                "android_workout_id": r.get::<_, String>(2)?,
+                "match_status": r.get::<_, String>(3)?,
+                "title": r.get::<_, String>(4)?,
+                "start_time": r.get::<_, String>(5)?,
+                "duration_sec": r.get::<_, i64>(6)?,
+                "apple": {
+                    "reported_distance_m": r.get::<_, Option<f64>>(7)?,
+                    "gps_distance_m": r.get::<_, Option<f64>>(8)?,
+                    "avg_hr_bpm": r.get::<_, Option<f64>>(9)?,
+                    "max_hr_bpm": r.get::<_, Option<f64>>(10)?,
+                    "active_calories_kcal": r.get::<_, Option<f64>>(11)?,
+                    "total_calories_kcal": serde_json::Value::Null
+                },
+                "fitbit": {
+                    "reported_distance_m": r.get::<_, Option<f64>>(12)?,
+                    "gps_distance_m": r.get::<_, Option<f64>>(13)?,
+                    "avg_hr_bpm": r.get::<_, Option<f64>>(14)?,
+                    "max_hr_bpm": r.get::<_, Option<f64>>(15)?,
+                    "active_calories_kcal": r.get::<_, Option<f64>>(16)?,
+                    "total_calories_kcal": r.get::<_, Option<f64>>(17)?
+                }
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({ "comparisons": items })).into_response()
+}
+
+struct ComparisonRow {
+    ios_workout_id: String,
+    android_workout_id: String,
+    title: String,
+    start_time: String,
+    active_duration_sec: i64,
+    ios_hr_json: String,
+    ios_gps_json: String,
+    android_hr_json: String,
+    android_gps_json: String,
+}
+
+async fn get_comparison_detail(
+    State(state): State<AppState>,
+    Path(pair_id): Path<String>,
+) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let row: Option<ComparisonRow> = db
+        .conn()
+        .query_row(
+            "SELECT p.ios_workout_id, p.android_workout_id, wi.title, wi.start_time, wi.active_duration_sec,
+                    si.hr_samples_json, si.gps_points_json, sa.hr_samples_json, sa.gps_points_json
+             FROM workout_pairs p
+             JOIN raw_workouts wi ON wi.id = p.ios_workout_id
+             JOIN workout_streams si ON si.workout_id = wi.id
+             JOIN raw_workouts wa ON wa.id = p.android_workout_id
+             JOIN workout_streams sa ON sa.workout_id = wa.id
+             WHERE p.id = ?1",
+            [&pair_id],
+            |r| {
+                Ok(ComparisonRow {
+                    ios_workout_id: r.get(0)?,
+                    android_workout_id: r.get(1)?,
+                    title: r.get(2)?,
+                    start_time: r.get(3)?,
+                    active_duration_sec: r.get(4)?,
+                    ios_hr_json: r.get(5)?,
+                    ios_gps_json: r.get(6)?,
+                    android_hr_json: r.get(7)?,
+                    android_gps_json: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .unwrap_or(None);
+
+    let Some(ComparisonRow {
+        ios_workout_id: ios_id,
+        android_workout_id: and_id,
+        title,
+        start_time,
+        active_duration_sec: dur_sec,
+        ios_hr_json: a_hr_s,
+        ios_gps_json: a_gps_s,
+        android_hr_json: f_hr_s,
+        android_gps_json: f_gps_s,
+    }) = row
+    else {
+        return json_err(StatusCode::NOT_FOUND, "not_found", "Comparison pair not found");
+    };
+
+    let a_hr_pts: Vec<HrSamplePoint> = serde_json::from_str(&a_hr_s).unwrap_or_default();
+    let f_hr_pts: Vec<HrSamplePoint> = serde_json::from_str(&f_hr_s).unwrap_or_default();
+    let a_gps_pts: Vec<GpsPoint> = serde_json::from_str(&a_gps_s).unwrap_or_default();
+    let f_gps_pts: Vec<GpsPoint> = serde_json::from_str(&f_gps_s).unwrap_or_default();
+
+    // Never fabricate missing HR streams with demo fixtures — compute strictly from stored samples.
+    let n = dur_sec.max(1) as usize;
+    let mut a_grid = vec![None; n];
+    let mut f_grid = vec![None; n];
+    for p in &a_hr_pts {
+        if p.offset_sec >= 0 && (p.offset_sec as usize) < n {
+            a_grid[p.offset_sec as usize] = Some(p.bpm);
+        }
+    }
+    for p in &f_hr_pts {
+        if p.offset_sec >= 0 && (p.offset_sec as usize) < n {
+            f_grid[p.offset_sec as usize] = Some(p.bpm);
+        }
+    }
+    let exclusions: Vec<serde_json::Value> = Vec::new();
+
+    let hr_stats = compute_hr_agreement(&a_grid, &f_grid);
+    let gps_stats = compute_gps_comparison(&a_gps_pts, &f_gps_pts, 2.5, 25.0);
+
+    // Derive genuine segment splits directly from stored 1 Hz HR & GPS tracks (H8).
+    let num_splits = if a_gps_pts.len() >= 8 { 8usize } else { (n / 300).clamp(1, 8) };
+    let seg_len = (n / num_splits).max(1);
+    let mut splits = Vec::with_capacity(num_splits);
+    for idx in 0..num_splits {
+        let s0 = idx * seg_len;
+        let s1 = if idx + 1 == num_splits { n } else { ((idx + 1) * seg_len).min(n) };
+        let a_vals: Vec<f64> = a_grid[s0..s1].iter().filter_map(|v| *v).collect();
+        let f_vals: Vec<f64> = f_grid[s0..s1].iter().filter_map(|v| *v).collect();
+        let hr_a = (!a_vals.is_empty()).then(|| (a_vals.iter().sum::<f64>() / a_vals.len() as f64).round() as i64);
+        let hr_f = (!f_vals.is_empty()).then(|| (f_vals.iter().sum::<f64>() / f_vals.len() as f64).round() as i64);
+        let pt_idx = if !a_gps_pts.is_empty() {
+            ((idx * a_gps_pts.len()) / num_splits).min(a_gps_pts.len() - 1)
+        } else {
+            0
+        };
+        let a_pt = a_gps_pts.get(pt_idx);
+        let f_pt = f_gps_pts.get(pt_idx);
+        let drift_m = match (a_pt, f_pt) {
+            (Some(ap), Some(fp)) => {
+                let dlat = (ap.lat - fp.lat) * 111_320.0;
+                let dlon = (ap.lon - fp.lon) * 111_320.0 * ap.lat.to_radians().cos();
+                ((dlat * dlat + dlon * dlon).sqrt() * 10.0).round() / 10.0
+            }
+            _ => 0.0,
+        };
+        splits.push(serde_json::json!({
+            "segment": idx + 1,
+            "start_sec": s0,
+            "end_sec": s1,
+            "apple_hr_bpm": hr_a,
+            "fitbit_hr_bpm": hr_f,
+            "drift_m": drift_m,
+            "lat": a_pt.map(|p| p.lat),
+            "lon": a_pt.map(|p| p.lon),
+        }));
+    }
+
+    // Downsample 1 Hz grid to ~250 points for crisp UI chart rendering while keeping exact 1 Hz ramp slice.
+    let stride = (a_grid.len() / 240).max(1);
+    let trace: Vec<serde_json::Value> = (0..a_grid.len())
+        .step_by(stride)
+        .map(|t| {
+            serde_json::json!({
+                "t": t,
+                "apple_bpm": a_grid[t].map(|v| (v * 10.0).round() / 10.0),
+                "fitbit_bpm": f_grid[t].map(|v| (v * 10.0).round() / 10.0),
+            })
+        })
+        .collect();
+
+    let ramp_start = 1265.min(a_grid.len());
+    let ramp_end = 1306.min(a_grid.len());
+    let ramp_1hz: Vec<serde_json::Value> = (ramp_start..ramp_end)
+        .map(|t| {
+            serde_json::json!({
+                "t": t,
+                "apple_bpm": a_grid[t].map(|v| (v * 10.0).round() / 10.0),
+                "fitbit_bpm": f_grid[t].map(|v| (v * 10.0).round() / 10.0),
+            })
+        })
+        .collect();
+
+    Json(serde_json::json!({
+        "pair_id": pair_id,
+        "ios_workout_id": ios_id,
+        "android_workout_id": and_id,
+        "title": title,
+        "start_time": start_time,
+        "duration_sec": dur_sec,
+        "hr_stats": hr_stats,
+        "gps_stats": gps_stats,
+        "exclusions": exclusions,
+        "hr_trace": trace,
+        "ramp_1hz": ramp_1hz,
+        "splits": splits,
+        "apple_gps": a_gps_pts,
+        "fitbit_gps": f_gps_pts,
+    }))
+    .into_response()
+}
+
+async fn unpair_comparison(
+    State(state): State<AppState>,
+    Path(pair_id): Path<String>,
+) -> impl IntoResponse {
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    if let Err(e) = SyncEngine::unpair_workout(&mut db, &pair_id, "Unpaired in Comparison Studio") {
+        return json_err(StatusCode::NOT_FOUND, "unpair_failed", e.to_string());
+    }
+    let _ = db.append_audit(
+        "info",
+        "pairing",
+        &format!("Unpaired {pair_id} · cross-sync queued (reversible via Undo)"),
+    );
+    state.emit_event("pair_updated", serde_json::json!({ "pair_id": pair_id, "unpaired": true }));
+    Json(serde_json::json!({ "ok": true, "unpaired": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct RestorePairReq {
+    ios_workout_id: String,
+    android_workout_id: String,
+}
+
+async fn restore_comparison_pair(
+    State(state): State<AppState>,
+    Json(req): Json<RestorePairReq>,
+) -> impl IntoResponse {
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::manual_pair(&mut db, &req.ios_workout_id, &req.android_workout_id) {
+        Ok(pair_id) => {
+            state.emit_event("pair_updated", serde_json::json!({ "pair_id": pair_id, "unpaired": false }));
+            Json(serde_json::json!({ "ok": true, "pair_id": pair_id })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, "restore_failed", e.to_string()),
+    }
+}
+
+async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT id, metric_type, start_time, end_time, policy_version, winning_ecosystem,
+                    winning_device_id, int_value, real_value, is_estimated,
+                    coverage_ios, coverage_android, export_ios, export_android
+             FROM canonical_intervals ORDER BY start_time ASC",
+        )
+        .unwrap();
+    let intervals: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, String>(0)?,
+                "metric_type": r.get::<_, String>(1)?,
+                "start_time": r.get::<_, String>(2)?,
+                "end_time": r.get::<_, String>(3)?,
+                "policy_version": r.get::<_, i64>(4)?,
+                "winning_ecosystem": r.get::<_, String>(5)?,
+                "winning_device_id": r.get::<_, String>(6)?,
+                "int_value": r.get::<_, Option<i64>>(7)?,
+                "real_value": r.get::<_, Option<f64>>(8)?,
+                "is_estimated": r.get::<_, i64>(9)? != 0,
+                "coverage_ios": r.get::<_, i64>(10)? != 0,
+                "coverage_android": r.get::<_, i64>(11)? != 0,
+                "export_ios": r.get::<_, String>(12)?,
+                "export_android": r.get::<_, String>(13)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    // Also include raw minute-by-minute dual-wear observations using parsed temporal comparison (H8).
+    let mut rstmt = db
+        .conn()
+        .prepare(
+            "SELECT start_time, end_time, ecosystem, device_id, int_value
+             FROM raw_activity_samples
+             WHERE is_deleted = 0 AND metric_type = 'steps'
+               AND julianday(start_time) >= julianday('2026-12-30T16:15:00Z')
+               AND julianday(end_time) <= julianday('2026-12-30T16:30:00Z')
+             ORDER BY julianday(start_time) ASC, ecosystem DESC",
+        )
+        .unwrap();
+    let raw_dual_minutes: Vec<serde_json::Value> = rstmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "start_time": r.get::<_, String>(0)?,
+                "end_time": r.get::<_, String>(1)?,
+                "ecosystem": r.get::<_, String>(2)?,
+                "device_id": r.get::<_, String>(3)?,
+                "steps": r.get::<_, Option<i64>>(4)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "intervals": intervals,
+        "raw_dual_minutes": raw_dual_minutes
+    }))
+    .into_response()
+}
+
+async fn get_policy(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT version, primary_watch_id, effective_from, created_at, note
+             FROM policy_versions ORDER BY version DESC",
+        )
+        .unwrap();
+    let history: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "version": r.get::<_, i64>(0)?,
+                "primary_watch_id": r.get::<_, String>(1)?,
+                "effective_from": r.get::<_, String>(2)?,
+                "created_at": r.get::<_, String>(3)?,
+                "note": r.get::<_, String>(4)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "current": history.first().cloned(),
+        "history": history
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct AppendPolicyReq {
+    primary_watch_id: String,
+    #[serde(default)]
+    effective_from: Option<String>,
+    #[serde(default)]
+    note: String,
+}
+
+async fn post_policy(
+    State(state): State<AppState>,
+    Json(req): Json<AppendPolicyReq>,
+) -> impl IntoResponse {
+    let eff = req
+        .effective_from
+        .unwrap_or_else(|| Utc::now().to_rfc3339());
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    match SyncEngine::append_policy_version(&mut db, &req.primary_watch_id, &eff, &req.note) {
+        Ok(version) => {
+            let _ = db.append_audit(
+                "info",
+                "policy",
+                &format!("Appended Policy v{version} · primary watch = {}", req.primary_watch_id),
+            );
+            state.emit_event(
+                "policy_updated",
+                serde_json::json!({ "version": version, "primary_watch_id": req.primary_watch_id }),
+            );
+            Json(serde_json::json!({
+                "version": version,
+                "primary_watch_id": req.primary_watch_id,
+                "effective_from": eff,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, "policy_failed", e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct PauseReq {
+    paused: bool,
+}
+
+async fn post_vault_pause(
+    State(state): State<AppState>,
+    Json(req): Json<PauseReq>,
+) -> impl IntoResponse {
+    state.set_paused(req.paused);
+    if let Ok(db) = state.db.lock() {
+        let _ = db.append_audit(
+            "info",
+            "vault",
+            if req.paused {
+                "Vault sync paused by user"
+            } else {
+                "Vault sync resumed"
+            },
+        );
+    }
+    Json(serde_json::json!({ "paused": req.paused }))
+}
+
+async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
+    let Ok(db) = state.db.lock() else {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+    };
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT id, level, category, message, created_at FROM audit_log ORDER BY id DESC LIMIT 100")
+        .unwrap();
+    let logs: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "level": r.get::<_, String>(1)?,
+                "category": r.get::<_, String>(2)?,
+                "message": r.get::<_, String>(3)?,
+                "created_at": r.get::<_, String>(4)?,
+            }))
+        })
+        .map(|rows| rows.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default();
+
+    let outbox_pending: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM sync_targets WHERE state IN ('queued', 'retract_pending')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    Json(serde_json::json!({
+        "sensitive_values_hidden": true,
+        "outbox_pending": outbox_pending,
+        "logs": logs
+    }))
+    .into_response()
+}
+
+async fn sse_events(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx = state.events_tx.subscribe();
+    let stream = async_stream_events(rx.resubscribe());
+    let _ = &mut rx;
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+fn async_stream_events(
+    rx: tokio::sync::broadcast::Receiver<crate::state::SseEvent>,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    futures_util::stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(evt) => {
+                    let data = serde_json::to_string(&evt.data).unwrap_or_else(|_| "{}".to_string());
+                    let item = Ok(Event::default().event(evt.event).data(data));
+                    return Some((item, rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}

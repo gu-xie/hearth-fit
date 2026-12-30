@@ -648,3 +648,206 @@ import Testing
     #expect(startedPlan.lifts[0].supersetID != nil)
     #expect(startedPlan.lifts[0].supersetID == startedPlan.lifts[1].supersetID)
 }
+
+@MainActor @Test func swapActiveLiftPreservesCompletedSetsRestTimerOrderAndProtectsStartedSupersets() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_765_000_000)
+    let file = LocalLog(url: dir.appending(path: "swap-active.json"))
+    let bw = Gym(name: "BW", equipment: [], unit: .lb)
+
+    let push = PlannedLift(exercise: .pushUp, sets: Array(repeating: SetTarget(load: 0, reps: 10), count: 3))
+    let squat = PlannedLift(exercise: .squat, sets: Array(repeating: SetTarget(load: 0, reps: 12), count: 3))
+    let lunge = PlannedLift(exercise: .lunge, sets: Array(repeating: SetTarget(load: 0, reps: 10), count: 3))
+    let wallPush = PlannedLift(exercise: .wallPushUp, sets: Array(repeating: SetTarget(load: 0, reps: 15), count: 3))
+
+    var log = TrainingLog()
+    try log.saveGym(bw)
+    try log.begin(WorkoutPlan(gym: bw, split: .full, minutes: 30, lifts: [push, squat], isReplay: true), at: now)
+
+    // Swapping an unstarted lift replaces it in place.
+    var unstarted = try #require(log.active)
+    #expect(unstarted.canSwapLift(at: 0))
+    #expect(unstarted.canSwapLift(at: 1))
+    try unstarted.swapLift(.pushUp, with: wallPush)
+    #expect(unstarted.plan.lifts == [wallPush, squat])
+    #expect(unstarted.next?.exercise == .wallPushUp)
+    #expect(unstarted.next?.target == SetTarget(load: 0, reps: 15))
+    #expect(unstarted.isValid)
+
+    // Log 1 set of pushUp (starting rest timer), prepare an edited next set, then swap pushUp -> wallPushUp.
+    let firstPos = try #require(log.active?.next)
+    try log.record(firstPos, load: 0, reps: 10, effort: 2, at: now.addingTimeInterval(30))
+    let secondPos = try #require(log.active?.next)
+    try log.prepareNext(secondPos, load: 0, reps: 8)
+    let beforeSwap = try #require(log.active)
+    #expect(beforeSwap.restUntil != nil)
+    #expect(beforeSwap.canSwapLift(at: 0))
+
+    // Swapping an upcoming lift preserves the current lift's preparedSet and rest timer.
+    var upcomingSwapped = beforeSwap
+    try upcomingSwapped.swapLift(.squat, with: lunge)
+    #expect(upcomingSwapped.next == beforeSwap.next)
+    #expect(upcomingSwapped.restUntil == beforeSwap.restUntil)
+    #expect(upcomingSwapped.plan.lifts.map(\.exercise) == [.pushUp, .lunge])
+    #expect(upcomingSwapped.isValid)
+
+    // Swapping the started current lift keeps completed sets on original, preserves rest & order,
+    // and starts the new lift with its own prescription (discarding old preparedSet).
+    try log.swapActiveLift(.pushUp, with: wallPush)
+    let swapped = try #require(log.active)
+    #expect(swapped.completed == beforeSwap.completed)
+    #expect(swapped.completed.map(\.exercise) == [.pushUp])
+    #expect(swapped.restStartedAt == beforeSwap.restStartedAt)
+    #expect(swapped.restUntil == beforeSwap.restUntil)
+    #expect(swapped.plan.lifts == [
+        PlannedLift(exercise: .pushUp, sets: [SetTarget(load: 0, reps: 10)]),
+        wallPush,
+        squat,
+    ])
+    #expect(swapped.next?.exercise == .wallPushUp)
+    #expect(swapped.next?.set == 0)
+    #expect(swapped.next?.target == SetTarget(load: 0, reps: 15))
+    #expect(!swapped.canSwapLift(at: 0))
+    #expect(swapped.canSwapLift(at: 1))
+    #expect(swapped.canSwapLift(at: 2))
+    #expect(swapped.isValid)
+
+    // Persists cleanly via LocalLog and LogImportPreview.
+    try file.save(log)
+    let reloaded = try file.load()
+    #expect(reloaded.active == swapped)
+    let inspected = try LogImportPreview.inspect(JSONEncoder().encode(log), now: now.addingTimeInterval(60))
+    #expect(inspected.log.active == swapped)
+
+    // Finished original lift cannot be swapped again, and duplicate replacement is rejected.
+    #expect(throws: TrainingError.staleSet) {
+        try log.swapActiveLift(.pushUp, with: lunge)
+    }
+    #expect(throws: TrainingError.unsupported) {
+        try log.swapActiveLift(.wallPushUp, with: squat)
+    }
+
+    // Undo after mid-lift swap steps cleanly back to pushUp's logged set.
+    try log.undo()
+    #expect(log.active?.completed.isEmpty == true)
+    #expect(log.active?.next?.exercise == .pushUp)
+    #expect(log.active?.isValid == true)
+
+    // Started superset protects both partners from swapping; unstarted superset allows swap and keeps pair.
+    var pairLog = TrainingLog()
+    try pairLog.saveGym(bw)
+    try pairLog.begin(WorkoutPlan(gym: bw, split: .full, minutes: 30, lifts: [push, squat], isReplay: true), at: now)
+    try pairLog.toggleActiveSuperset(at: 0)
+    let pairID = try #require(pairLog.active?.plan.lifts[0].supersetID)
+    #expect(pairLog.active?.canSwapLift(at: 0) == true)
+    #expect(pairLog.active?.canSwapLift(at: 1) == true)
+    try pairLog.swapActiveLift(.pushUp, with: wallPush)
+    #expect(pairLog.active?.plan.lifts[0].exercise == .wallPushUp)
+    #expect(pairLog.active?.plan.lifts[0].supersetID == pairID)
+    #expect(pairLog.active?.plan.lifts[1].supersetID == pairID)
+    #expect(pairLog.active?.plan.hasValidSupersets == true)
+
+    let pairFirst = try #require(pairLog.active?.next)
+    try pairLog.record(pairFirst, load: 0, reps: 15, effort: 2, at: now.addingTimeInterval(30))
+    #expect(pairLog.active?.canSwapLift(at: 0) == false)
+    #expect(pairLog.active?.canSwapLift(at: 1) == false)
+    #expect(throws: TrainingError.staleSet) {
+        try pairLog.swapActiveLift(.wallPushUp, with: lunge)
+    }
+    #expect(throws: TrainingError.staleSet) {
+        try pairLog.swapActiveLift(.squat, with: lunge)
+    }
+}
+
+@MainActor @Test func activeSwapFiltersGymCompatibilityDuplicatesExclusionsLightDayRanksSimilarFirstAndRequiresWeightConfirmation() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let now = Date(timeIntervalSince1970: 1_765_000_000)
+    let store = WorkoutStore(file: LocalLog(url: dir.appending(path: "swap-store.json")), now: { now })
+    var gym = Gym(name: "Bar + DB", equipment: [.barbell, .dumbbells, .bench, .rack], unit: .lb)
+    gym.setInventory(LoadRange(minimum: 45, increment: 5, maximum: 315), for: .barbell)
+    gym.setInventory(LoadRange(minimum: 10, increment: 5, maximum: 100), for: .dumbbells)
+    #expect(store.choose(gym))
+    store.switchTo(.push)
+    store.useWeights(Dictionary(uniqueKeysWithValues: store.exercises.compactMap { ex in
+        gym.range(for: ex).map { (ex, $0.minimum) }
+    }))
+    #expect(store.save { $0.preferences[.floorPress] = .excluded })
+    store.start()
+
+    let existing = try #require(store.log.active?.plan.lifts.map(\.exercise))
+    let current = try #require(existing.first)
+    #expect(current == .benchPress)
+
+    let alternatives = store.eligibleActiveReplacements(for: .benchPress)
+    #expect(!alternatives.isEmpty)
+    #expect(!alternatives.contains(.floorPress)) // excluded
+    #expect(!alternatives.contains(.cableCurl))  // unsupported equipment
+    #expect(existing.allSatisfy { !alternatives.contains($0) }) // nonduplicate
+
+    // Similar movement (same movement pattern) must rank ahead of same-muscle non-press,
+    // which must rank ahead of other push muscles, which must rank ahead of other groups.
+    let dbBenchIndex = try #require(alternatives.firstIndex(of: .dumbbellBenchPress))
+    let chestFlyIndex = try #require(alternatives.firstIndex(of: .chestFly))
+    let backSquatIndex = try #require(alternatives.firstIndex(of: .backSquat))
+    #expect(dbBenchIndex < chestFlyIndex)
+    #expect(chestFlyIndex < backSquatIndex)
+
+    // Weighted replacement requires explicit weight confirmation.
+    #expect(!store.swapActiveLift(.benchPress, with: .dumbbellBenchPress, topLoad: nil))
+    #expect(store.message == TrainingError.invalidLoad.errorDescription)
+
+    // Excluded and unsupported replacements report unsupported even with nil load.
+    #expect(!store.swapActiveLift(.benchPress, with: .floorPress, topLoad: nil))
+    #expect(store.message == TrainingError.unsupported.errorDescription)
+    #expect(!store.swapActiveLift(.benchPress, with: .cableCurl, topLoad: nil))
+    #expect(store.message == TrainingError.unsupported.errorDescription)
+
+    // Confirmed weight swaps cleanly and builds its own prescription.
+    #expect(store.swapActiveLift(.benchPress, with: .dumbbellBenchPress, topLoad: 40))
+    let swappedLift = try #require(store.log.active?.plan.lifts.first)
+    #expect(swappedLift.exercise == .dumbbellBenchPress)
+    #expect(swappedLift.sets.contains { !$0.isWarmup && $0.load == 40 })
+}
+
+@MainActor @Test func draftSwapRetainsPinRanksSimilarMovementsFirstAndSupportsCrossSplit() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = WorkoutStore(file: LocalLog(url: dir.appending(path: "draft-swap-pin.json")))
+    let full = Gym.starters[0]
+    #expect(store.choose(full))
+    store.switchTo(.push)
+    #expect(store.exercises.first == .benchPress)
+
+    // Pin/unpin toggles immediately.
+    store.toggleHold(.benchPress)
+    #expect(store.held.contains(.benchPress))
+    store.toggleHold(.benchPress)
+    #expect(!store.held.contains(.benchPress))
+    store.toggleHold(.benchPress)
+    #expect(store.held.contains(.benchPress))
+
+    // Similar movement ranks ahead of different movement in same muscle.
+    let replacements = try #require(store.planner?.replacements(for: .benchPress, in: store.exercises))
+    let floorIdx = try #require(replacements.firstIndex(of: .floorPress))
+    let flyIdx = try #require(replacements.firstIndex(of: .chestFly))
+    #expect(floorIdx < flyIdx)
+
+    // Swapping a pinned draft exercise retains the pin on the replacement, and Undo restores it.
+    store.replace(.benchPress, with: .floorPress)
+    #expect(store.exercises.first == .floorPress)
+    #expect(store.held == [.floorPress])
+    store.undoLineupChange()
+    #expect(store.exercises.first == .benchPress)
+    #expect(store.held == [.benchPress])
+
+    // Adding a cross-split exercise still gets same-group replacements on Today.
+    #expect(store.addDraftExercise(.backSquat))
+    let squatSwaps = try #require(store.planner?.replacements(for: .backSquat, in: store.exercises))
+    #expect(!squatSwaps.isEmpty)
+    #expect(squatSwaps.allSatisfy { $0.muscle.group == .legs })
+}

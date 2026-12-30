@@ -122,7 +122,7 @@ final class WorkoutUITests: XCTestCase {
 
     func testLogAndResume() {
         let app = launch()
-        XCTAssertTrue(app.buttons["setup.personalize"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.textFields["profile.name"].waitForExistence(timeout: 10))
         capture("Welcome")
         app.finishSetup("Bodyweight")
         method("pushPullLegs", in: app)

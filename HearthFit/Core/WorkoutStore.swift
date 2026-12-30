@@ -1126,6 +1126,22 @@ final class WorkoutStore {
         }
     }
 
+    func eligibleActiveReplacements(for original: Exercise) -> [Exercise] {
+        let eligible = eligibleActiveAdditions
+        func similarityRank(_ lift: Exercise) -> Int {
+            if lift.isCore != original.isCore { return 3 }
+            if lift.movement == original.movement { return 0 }
+            if lift.muscle == original.muscle { return 1 }
+            if lift.muscle.group == original.muscle.group { return 2 }
+            return 3
+        }
+        return eligible.sorted { lhs, rhs in
+            let leftKey = (similarityRank(lhs), (log.preferences[lhs] ?? .neutral).rank)
+            let rightKey = (similarityRank(rhs), (log.preferences[rhs] ?? .neutral).rank)
+            return leftKey < rightKey
+        }
+    }
+
     @discardableResult
     func addActiveLift(_ exercise: Exercise, topLoad: Double? = nil) -> Bool {
         guard let active = log.active else { return false }
@@ -1149,6 +1165,42 @@ final class WorkoutStore {
                 goal: log.effectiveGoal
             )
             return save { try $0.addActiveLift(lift) }
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func swapActiveLift(_ original: Exercise, with exercise: Exercise, topLoad: Double? = nil) -> Bool {
+        guard let active = log.active else { return false }
+        let gym = active.plan.gym
+        guard gym.supports(exercise),
+              active.plan.split != .light || !exercise.heavy,
+              log.preferences[exercise] != .excluded
+        else {
+            message = TrainingError.unsupported.errorDescription
+            return false
+        }
+        let resolvedLoad: Double?
+        if gym.range(for: exercise) != nil {
+            guard let topLoad else {
+                message = TrainingError.invalidLoad.errorDescription
+                return false
+            }
+            resolvedLoad = topLoad
+        } else {
+            resolvedLoad = topLoad ?? 0
+        }
+        do {
+            let lift = try PlannedLift.build(
+                exercise, in: gym, topLoad: resolvedLoad,
+                light: active.plan.split == .light,
+                scheme: log.loadingScheme(for: exercise),
+                history: log.history,
+                goal: log.effectiveGoal
+            )
+            return save { try $0.swapActiveLift(original, with: lift) }
         } catch {
             message = error.localizedDescription
             return false
