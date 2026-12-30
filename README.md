@@ -36,7 +36,8 @@ Hearth Fit is a native, local-first iPhone strength log. Pick how you train acro
 - **Journal** shows active days, training time, workout counts and a monthly history calendar distinguishing local sessions from Apple Health activities. Filter by 30 days, 12 months or all time. Search for a gym, lift, activity, source or split. **Use again** puts the performed lifts back on Today, checks your current equipment and exclusions, and leaves your defaults alone. **Save routine** keeps a completed session with at least one working set for reuse.
 - **Routines** lists your scheduled days, one-off options and saved workouts. Save a lineup from Today, the saved workout recap or Journal. When you change the time on a loaded routine, your lifts stay in place. Switching gyms lets you review substitutions and adjust weights before accepting. On reload, compare **Adapt to gym**, **Update weights** and **Keep saved**. Check each substitution and play the adapted guide. Start a ready routine directly or load it into Today to edit. The original routine stays intact.
 - **Workout variety, onboarding replay and reset** live in **Training settings**. Switch between **Consistent**, **Balanced** and **Varied** rotation, replay setup without deleting workouts, or erase all local data after confirmation.
-- **[Apple Health](docs/APPLE_HEALTH.md)** is read-only and optional. Connect in personalized setup, Journal or Training settings. Track independently in Fitness or Workout on Apple Watch. Hearth Fit can show activity, heart rate, active energy and Apple effort when shared. A clear strength-session match appears once alongside your local sets.
+- **[Apple Health](docs/APPLE_HEALTH.md) and Health Connect** are strictly read-only and optional—Hearth Fit performs zero writes to Apple Health or Android Health Connect. Connect in personalized setup, Journal or Training settings. Opt-in read permissions cover workouts, activity, heart rate, active energy, sleep, HRV and resting heart rate. Missing measurements are always shown as missing, never zero, and HRV baselines are kept separate per measurement method and device. A clear strength-session match appears once alongside your local sets.
+- **User-owned Mac mini Vault (`vault/`)** serves as the optional local encrypted system of record for combined training and multi-source health history across iOS and Android. The `hearth-dedupe` workspace crate reconciles any number of distinct sources without double-counting, and phones receive updates over a mandatory v2 end-to-end encrypted canonical feed—never through a cloud dashboard path or third-party health server. Offline triage conflicts never auto-resolve silently: both conflicting proposals remain visible to both phones until explicitly resolved.
 - **Classify & rate** in Journal records a split or custom muscles, effort, soreness and notes. Effort and soreness can inform recovery for 48 hours. Label an imported strength session **Push** and the Push / Pull / Legs plan suggests **Pull**. The most recent compatible workout guides Today. Turn off **Use for recovery** to keep imports in Journal only.
 
 Three starter gyms and custom profiles support lb and kg. Export the local log as JSON or each logged set as CSV. You can preview a validated JSON backup before restoring it. Health workouts and private reviews of imported workouts stay out of both exports. Restoring a backup removes those private reviews and turns import off. Reviews of local sessions are included in JSON.
@@ -70,7 +71,7 @@ Time and starting weights are estimates. Exclusions and equipment can leave fewe
 
 These principles guide the family as the apps develop.
 
-- **Local-first.** Your training log and Apple Health history stay on your devices. You can plan, log and review workouts offline.
+- **Local-first.** Your training log and health history stay on your devices and, when enabled, your own encrypted Mac mini Vault (`vault/`). You can plan, log and review workouts offline, with no third-party workout server or account.
 - **No subscription lock-in.** Core features are not rented month to month.
 - **Bring your own systems.** Live Coach connects directly to Google with a personal key in the device-only Keychain. Google receives live audio and brief tool acknowledgments. Your project pays for API usage.
 - **You own your data.** Full export in open formats, and importers so you can bring history in and take it out again.
@@ -84,8 +85,8 @@ These principles guide the family as the apps develop.
 4. **Exercise preferences.** One tap marks an exercise Preferred, Neutral, Deprioritize, or Exclude, with an optional short tag or note. Excluded exercises never appear. Filtering related movements for an injury comes later.
 5. **Effort, warm-ups, and progression.** Exercises are tiered as Heavy Compound, Secondary Compound, or Isolation. Heavy compounds get automatic warm-up ramp sets and progressive loading schemes (ramp or pyramid, top set plus back-off, double progression) instead of flat straight sets. Reps in reserve or RPE per set, plate math.
 6. **Native iPhone experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use. Apple Watch live logging is deferred to Phase 2.
-7. **Data ownership.** On-device storage and planned private iCloud sync, with no Hearth account or workout server. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
-8. **Analytics and Apple Health.** Weekly sets per muscle, strength trends and a combined journal of local sessions and shared Apple Health activities.
+7. **Data ownership.** On-device storage paired with an optional user-owned local Mac mini Vault (`vault/`) as the encrypted system of record for combined training and health history—with no Hearth account or hosted third-party server. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
+8. **Analytics and read-only health.** Weekly sets per muscle, strength trends, multi-source deduplicated workouts (`hearth-dedupe`), and opt-in read-only Apple Health and Health Connect history (sleep, HRV with separate baselines per method and device, and resting heart rate—with zero writes to OS health stores and missing data never shown as zero).
 
 ## Documents
 
@@ -97,6 +98,7 @@ These principles guide the family as the apps develop.
 | [Live Coach](docs/LIVE_COACH.md) | Personal key setup, voice requests, data handling and pilot checks |
 | [Training guide](docs/TRAINING.md) | Setup, routines, weight estimates, progression and controls |
 | [Apple Health](docs/APPLE_HEALTH.md) | Read permissions, linked workouts, reviews, soreness and privacy |
+| [Mac mini Vault](vault/README.md) | User-owned local SQLCipher Vault, `hearth-dedupe` workspace crate, Schema v5, read-only health ingestion, and E2EE canonical phone feed |
 | [docs/VISION.md](docs/VISION.md) | Thesis, philosophy applied to fitness, target user, design principles, anti-goals |
 | [docs/COMPETITIVE_ANALYSIS.md](docs/COMPETITIVE_ANALYSIS.md) | Teardown of leading workout apps, comparison matrix, what to take, improve, and cut |
 | [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | Full capability inventory by pillar, each marked v1, later, or cut |

@@ -1,4 +1,4 @@
-# PulseBridge v2 — Canonical Data Model
+# PulseBridge Vault — Canonical Data Model (Schema v5)
 
 Engine: **SQLCipher AES-256** (`rusqlite` with `bundled-sqlcipher-vendored-openssl`) on local APFS SSD with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 5000`, and a single serialized writer.
 
@@ -10,11 +10,18 @@ Engine: **SQLCipher AES-256** (`rusqlite` with `bundled-sqlcipher-vendored-opens
 erDiagram
     devices ||--o{ raw_activity_samples : originates
     devices ||--o{ raw_workouts : originates
+    devices ||--o{ raw_sleep_sessions : originates
+    devices ||--o{ raw_hrv_samples : originates
+    devices ||--o{ raw_rhr_samples : originates
     devices ||--o{ sync_batches : submits
     policy_versions ||--o{ canonical_intervals : governs
     raw_workouts ||--o| workout_streams : contains
     raw_workouts ||--o{ workout_pairs : "ios or android"
     workout_pairs ||--o| comparison_reports : produces
+    training_workouts ||--o{ training_sets : contains
+    training_workouts ||--o{ training_reviews : receives
+    canonical_triage_decisions ||--o{ canonical_triage_conflicts : "conflicts on offline race"
+    canonical_triage_decisions ||--o{ canonical_triage_mutations : tracks
     sync_targets ||--o{ sync_outbox : emits
     sync_targets ||--o{ mirror_components : tracks
 ```
@@ -42,7 +49,7 @@ Immutable effective-interval history for primary-watch selection:
 - `raw_hr_samples`: Timestamped child heart-rate observations (`sample_time`, `bpm`, `workout_origin_id NULLABLE`, `ecosystem`, `origin_record_id`, `device_id`), faithfully preserving Health Connect multi-sample `HeartRateRecord` series.
 
 ### 2.4 `raw_workouts` & `workout_streams`
-- `raw_workouts`: `id PK`, `ecosystem`, `origin_record_id`, `device_id`, `raw_activity_type`, `canonical_subtype` (preserving `.traditionalStrengthTraining`, `.functionalStrengthTraining`, `.coreTraining`), `is_indoor BOOLEAN`, `title`, `start_time`, `end_time`, `start_zone_offset_sec`, `end_zone_offset_sec`, `elapsed_duration_sec`, `active_duration_sec`, `reported_distance_m`, `gps_distance_m`, `active_calories_kcal` (nullable—never filled from total calories), `total_calories_kcal`, `avg_hr_bpm`, `max_hr_bpm`, `elevation_gain_m`, `route_status` (`complete` \| `pending_foreground_consent` \| `none`), `route_revision INTEGER`, `sync_version INTEGER`, `source_revision`, `is_deleted`, `ingested_at`. `UNIQUE(ecosystem, origin_record_id)`.
+- `raw_workouts`: `id PK`, `ecosystem`, `origin_record_id`, `device_id`, `originating_app` (added in Schema v5 for multi-source app provenance), `device_kind` (added in Schema v5 to distinguish watches, phones, and external sensors during `hearth-dedupe` scoring), `raw_activity_type`, `canonical_subtype` (preserving `.traditionalStrengthTraining`, `.functionalStrengthTraining`, `.coreTraining`), `is_indoor BOOLEAN`, `title`, `start_time`, `end_time`, `start_zone_offset_sec`, `end_zone_offset_sec`, `elapsed_duration_sec`, `active_duration_sec`, `reported_distance_m`, `gps_distance_m`, `active_calories_kcal` (nullable—never filled from total calories), `total_calories_kcal`, `avg_hr_bpm`, `max_hr_bpm`, `elevation_gain_m`, `route_status` (`complete` \| `pending_foreground_consent` \| `none`), `route_revision INTEGER`, `sync_version INTEGER`, `source_revision`, `is_deleted`, `ingested_at`. `UNIQUE(ecosystem, origin_record_id)`.
 - `workout_streams`: `workout_id PK`, `hr_samples_json` (or zstd blob), `gps_points_json` (or zstd blob), `splits_json`, `pause_intervals_json`, `route_revision`, `stream_sha256`, `updated_at`.
 
 ### 2.5 `workout_pairs` & `manual_unpair_rules`
@@ -66,9 +73,36 @@ Boundary-partitioned reconciled passive intervals (no forced 5-minute buckets):
 
 ---
 
-## 3. Directional Activity Mapping
+## 3. Hearth Fit Training & Sync Conflict Tables (Schemas v3 & v4)
 
-Maintained as three explicit tables in `crates/reconcile`:
+- **Schema v3 (`0003_hearthfit_training.sql`):** Adds user-owned training tables (`training_gyms`, `training_routines`, `training_workouts`, `training_sets`, `training_preferences`, `training_reviews`), `healthkit_workout_links` (linking imported workouts to canonical IDs and training logs), and `migration_runs` (recording migration fingerprints and version transitions).
+- **Schema v4 (`0004_sync_conflicts.sql`):** Adds serialized Vault revision tracking (`vault_revision_state`), per-field revision metadata (`training_entity_revisions`), deletion tombstones (`training_tombstones`), field-level conflict persistence (`sync_conflicts`), idempotent sync batch logs (`training_sync_batches`), and `triage_decision_log`.
+
+---
+
+## 4. Schema v5 Additive Tables (`hearth-dedupe`, Read-Only Health & Canonical Triage Conflicts)
+
+Schema v5 is strictly additive on top of v2 → v3 → v4 and preserves full backward-compatible migration with encrypted SQLCipher pre-migration backup and verified rollback:
+
+| Table / Columns | Purpose & Guarantees |
+|---|---|
+| `raw_workouts.originating_app`, `raw_workouts.device_kind` | Additive source provenance columns used by `hearth-dedupe` for multi-source clustering (any number of distinct sources), richness scoring, and deterministic tie-breakers. |
+| `dedupe_engine_state` | Persists `hearth-dedupe` engine state, schema/algorithm version, and revisioned canonical deduplication state across restarts. |
+| `raw_sleep_sessions` | Read-only opt-in sleep sessions (`asleep_duration_ms`, `in_bed_duration_ms`, sleep stages, timezone offsets, device/source provenance). Supports multi-source overlap reconciliation while preserving distinct daytime naps; missing fields remain `NULL`, never `0`. |
+| `raw_hrv_samples` | Read-only opt-in HRV observations storing explicit measurement method (e.g. `rmssd` vs. `sdnn`) and `device_id` so 28-day baselines stay strictly separated per `(method, device_id)`. |
+| `raw_rhr_samples` | Read-only opt-in resting heart rate samples with device/source provenance and nullable values (missing measurements are never stored as zero). |
+| `canonical_triage_decisions` | Revisioned, non-destructive canonical triage decisions for ambiguous multi-source workout overlaps. Original raw workouts are never deleted. |
+| `canonical_triage_conflicts` | Records concurrent conflicting offline triage decisions submitted against the same `base_revision`. When a conflict occurs, the Vault reverts tentative state back to unresolved triage so **neither offline decision wins automatically**, exposing both competing proposals to both phones until explicitly resolved. |
+| `canonical_triage_mutations` | Idempotent mutation ledger keyed by `mutation_id` so retried phone triage and conflict-resolution requests over flaky connections never duplicate state transitions. |
+
+### Backward-Compatible v2 → v5 Migration & Encrypted Rollback
+- Opening an existing v2, v3, or v4 SQLCipher vault applies only additive migrations in sequence up to Schema v5 without losing existing workouts, intervals, training logs, or reviews.
+- Pre-migration snapshots are created as encrypted SQLCipher artifacts (never plaintext SQL dumps), enabling deterministic rollback and read-only verification before re-opening on an earlier schema version.
+
+---
+
+## 5. Directional Activity Mapping
+
+Maintained as explicit normalization and compatibility tables across `crates/dedupe` and `crates/reconcile`:
 1. **Canonical normalization** (HealthKit/Health Connect enum + `is_indoor` → canonical subtype).
-2. **Export selection** (canonical subtype → destination enum, preserving `traditionalStrengthTraining`, `functionalStrengthTraining`, and `coreTraining` for Hearth Fit).
-3. **Pairing compatibility** (explicit subtype compatibility matrix; fallback `other` never auto-pairs).
+2. **Pairing & multi-source clustering compatibility** (explicit subtype compatibility matrix within the 15-minute window; fallback `other` never auto-merges with mismatched activities).
