@@ -1,148 +1,279 @@
 import SwiftUI
 
 struct HealthDashboardView: View {
-    @State private var dashboard: HealthDashboard
+    @Binding var dashboard: HealthDashboard
+    let trendsRepository: any HealthTrendsRepository
+    let initialRoute: HealthRoute?
+    let initialWhy: HealthDashboard.WhyTopic?
+    let initialTrendWindow: TrendWindow
+    let onOpenToday: () -> Void
+    let onOpenMuscles: () -> Void
 
-    init(dashboard: HealthDashboard = HealthDashboard()) {
-        _dashboard = State(initialValue: dashboard)
+    @Environment(WorkoutStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var navigationPath: [HealthRoute] = []
+    @State private var activeWhy: HealthDashboard.WhyTopic?
+    @State private var activeEffortID: String?
+    @State private var toastText: String?
+    @State private var toastCanUndoEffort = false
+    @State private var appliedInitialState = false
+
+    init(
+        dashboard: Binding<HealthDashboard>,
+        trendsRepository: any HealthTrendsRepository = EmptyHealthTrendsRepository(),
+        initialRoute: HealthRoute? = nil,
+        initialWhy: HealthDashboard.WhyTopic? = nil,
+        initialTrendWindow: TrendWindow = .sevenDays,
+        onOpenToday: @escaping () -> Void = {},
+        onOpenMuscles: @escaping () -> Void = {}
+    ) {
+        _dashboard = dashboard
+        self.trendsRepository = trendsRepository
+        self.initialRoute = initialRoute
+        self.initialWhy = initialWhy
+        self.initialTrendWindow = initialTrendWindow
+        self.onOpenToday = onOpenToday
+        self.onOpenMuscles = onOpenMuscles
+    }
+
+    private var plannedDayTitle: String {
+        store.split.shortTitle
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if dashboard.offline {
-                    Label("Offline · Showing saved data only", systemImage: "wifi.slash")
-                        .foregroundStyle(Brand.caution)
+        ZStack(alignment: .bottom) {
+            NavigationStack(path: $navigationPath) {
+                HealthOverviewView(
+                    dashboard: $dashboard,
+                    selectedRoute: navigationPath.last,
+                    wide: false,
+                    plannedDayTitle: plannedDayTitle,
+                    canApplyLighterPlan: store.canApplyLighterPlanFromHealth,
+                    onSelectRoute: { route in
+                        navigationPath.append(route)
+                    },
+                    onOpenWhy: { topic in
+                        activeWhy = topic
+                    },
+                    onOpenEffort: { contributorID in
+                        activeEffortID = contributorID
+                    },
+                    onOpenToday: onOpenToday,
+                    onUseLighterPlan: {
+                        if store.applyLighterPlanFromHealth() {
+                            onOpenToday()
+                        }
+                    },
+                    onOpenMuscles: onOpenMuscles
+                )
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: HealthRoute.self) { route in
+                    detailView(for: route)
+                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                 }
-                switch dashboard.status {
-                case .empty: Text("No health data yet")
-                case .missingPermission: Text("Health access is required to show readings and workouts.")
-                case .buildingBaseline(let days): Text("Building your baseline · \(days) of 7 days")
-                case .ready: EmptyView()
-                }
-                ForEach(HealthDashboard.Metric.allCases, id: \.self) { metric in
-                    Section(metric.rawValue) {
-                        Text(dashboard.value(for: metric) ?? "Not available")
-                            .foregroundStyle(dashboard.value(for: metric) == nil ? Brand.secondary : Brand.text)
-                    }
-                }
-                if dashboard.hasPermission && !dashboard.workouts.isEmpty {
-                    Section("Workouts") {
-                        ForEach($dashboard.workouts) { $workout in
-                            NavigationLink {
-                                UnifiedWorkoutView(workout: $workout)
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(workout.title)
-                                    Text(workout.statusLabel).foregroundStyle(Brand.secondary)
-                                }
-                            }
+            }
+            .tint(Brand.accent)
+
+            if let toastText {
+                HealthToastBar(
+                    text: toastText,
+                    onUndo: toastCanUndoEffort && dashboard.canUndoEffort ? {
+                        withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
+                            dashboard.undoEffort()
+                            self.toastText = nil
+                            self.toastCanUndoEffort = false
+                        }
+                    } : nil,
+                    onDismiss: {
+                        withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
+                            self.toastText = nil
+                            self.toastCanUndoEffort = false
                         }
                     }
-                }
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 10)
+                .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
             }
-            .formSurface()
-            .navigationTitle("Health")
+        }
+        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
+        .onAppear {
+            guard !appliedInitialState else { return }
+            appliedInitialState = true
+            if let initialRoute {
+                navigationPath = [initialRoute]
+            }
+            if let initialWhy {
+                activeWhy = initialWhy
+            }
+        }
+        .onChange(of: dashboard.lastToast) { _, newValue in
+            guard let newValue else { return }
+            showToast(newValue, canUndoEffort: false)
+            dashboard.lastToast = nil
+        }
+        .sheet(item: $activeWhy) { topic in
+            HealthWhySheet(
+                breakdown: dashboard.whyBreakdown(for: topic),
+                onDismiss: { activeWhy = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: effortSheetBinding) { contributor in
+            HealthEffortReviewSheet(
+                contributor: contributor,
+                currentDailyLoad: dashboard.strain ?? 0,
+                onSave: { effort in
+                    dashboard.review(contributor.id, effort: effort)
+                    activeEffortID = nil
+                    showToast("Updated \(contributor.title) effort to \(effort)/10", canUndoEffort: true)
+                },
+                onReset: {
+                    dashboard.resetEffort(contributor.id)
+                    activeEffortID = nil
+                    showToast("Reset \(contributor.title) effort to 5/10 (default)", canUndoEffort: true)
+                },
+                onDismiss: { activeEffortID = nil }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
-}
 
-private extension UnifiedWorkout {
-    var statusLabel: String {
-        switch decision {
-        case .pending: "Possible duplicate"
-        case .merged: "Merged · 1 workout"
-        case .separate: "Kept separate · \(recordings.count) workouts"
+    private var effortSheetBinding: Binding<HealthDashboard.StrainContributor?> {
+        Binding(
+            get: {
+                guard let id = activeEffortID else { return nil }
+                return dashboard.contributors.first(where: { $0.id == id })
+            },
+            set: { newValue in
+                activeEffortID = newValue?.id
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func detailView(for route: HealthRoute) -> some View {
+        switch route {
+        case .readiness:
+            HealthReadinessDetailView(
+                dashboard: $dashboard,
+                wide: false,
+                onOpenWhy: { activeWhy = $0 }
+            )
+            .navigationTitle("Readiness")
+            .navigationBarTitleDisplayMode(.inline)
+
+        case .sleep:
+            HealthSleepDetailView(
+                dashboard: $dashboard,
+                wide: false,
+                onOpenWhy: { activeWhy = $0 }
+            )
+            .navigationTitle("Sleep")
+            .navigationBarTitleDisplayMode(.inline)
+
+        case .strain:
+            HealthStrainDetailView(
+                dashboard: $dashboard,
+                wide: false,
+                onOpenWhy: { activeWhy = $0 },
+                onOpenEffort: { activeEffortID = $0 },
+                onOpenWorkout: { navigationPath.append(.workout($0)) }
+            )
+            .navigationTitle("Strain")
+            .navigationBarTitleDisplayMode(.inline)
+
+        case .trends:
+            HealthTrendsDetailView(
+                dashboard: dashboard,
+                trendsRepository: trendsRepository,
+                initialWindow: initialTrendWindow,
+                wide: false
+            )
+            .navigationTitle("Clarity Trends")
+            .navigationBarTitleDisplayMode(.inline)
+
+        case .vitals:
+            HealthVitalsDetailView(
+                dashboard: dashboard,
+                trendsRepository: trendsRepository,
+                wide: false,
+                onOpenWhy: { activeWhy = $0 }
+            )
+            .navigationTitle("HRV & Resting HR")
+            .navigationBarTitleDisplayMode(.inline)
+
+        case .workout(let id):
+            if let index = dashboard.workouts.firstIndex(where: { $0.id == id }) {
+                let contributor = dashboard.contributors.first(where: { $0.workoutID == id })
+                HealthWorkoutDetailView(
+                    workout: $dashboard.workouts[index],
+                    contributor: contributor,
+                    wide: false,
+                    onOpenEffort: { activeEffortID = $0 },
+                    onToast: { showToast($0, canUndoEffort: false) }
+                )
+                .navigationTitle(dashboard.workouts[index].title)
+                .navigationBarTitleDisplayMode(.inline)
+            } else {
+                ContentUnavailableView("Workout unavailable", systemImage: "figure.strengthtraining.traditional")
+                    .pageSurface()
+            }
+
+        case .triage:
+            HealthTriageInboxView(
+                dashboard: $dashboard,
+                wide: false,
+                onOpenWorkout: { navigationPath.append(.workout($0)) },
+                onToast: { showToast($0, canUndoEffort: false) }
+            )
+            .navigationTitle("Duplicate Triage")
+            .navigationBarTitleDisplayMode(.inline)
         }
     }
-}
 
-private struct UnifiedWorkoutView: View {
-    @Binding var workout: UnifiedWorkout
-
-    var body: some View {
-        List {
-            Section(workout.statusLabel) {
-                ForEach(workout.recordings) { recording in
-                    VStack(alignment: .leading) {
-                        Text(recording.source)
-                        Text(recording.summary).foregroundStyle(Brand.secondary)
-                        if workout.decision == .merged(primary: recording.id) {
-                            Label("Primary", systemImage: "checkmark.circle").foregroundStyle(Brand.success)
-                        }
-                    }
-                }
-            }
-            NavigationLink("Review duplicates") {
-                WorkoutDuplicateReview(workout: $workout)
-            }
+    private func showToast(_ text: String, canUndoEffort: Bool) {
+        withAnimation(HealthTheme.transitionAnimation(reduceMotion: reduceMotion)) {
+            toastText = text
+            toastCanUndoEffort = canUndoEffort
         }
-        .formSurface()
-        .navigationTitle(workout.title)
-    }
-}
-
-private struct WorkoutDuplicateReview: View {
-    @Binding var workout: UnifiedWorkout
-
-    var body: some View {
-        List {
-            Section(workout.statusLabel) {
-                ForEach(workout.recordings) { recording in
-                    LabeledContent(recording.source, value: recording.summary)
-                }
-            }
-            switch workout.decision {
-            case .pending:
-                Button("Merge") { workout.merge() }
-                Button("Keep separate") { workout.keepSeparate() }
-            case .merged(let primary):
-                Section("Pick primary") {
-                    ForEach(workout.recordings) { recording in
-                        Button {
-                            workout.pickPrimary(recording.id)
-                        } label: {
-                            HStack {
-                                Text(recording.source)
-                                Spacer()
-                                if primary == recording.id { Image(systemName: "checkmark") }
-                            }
-                        }
-                        .accessibilityAddTraits(primary == recording.id ? .isSelected : [])
-                    }
-                }
-                Button("Split") { workout.split() }
-            case .separate:
-                EmptyView()
-            }
-            if workout.canUndo {
-                Button("Undo") { workout.undo() }
-            }
-        }
-        .formSurface()
-        .navigationTitle("Review duplicates")
     }
 }
 
 #if DEBUG
-private extension HealthDashboard {
-    static func sample(days: Int = 7, offline: Bool = false) -> Self {
-        let ride = UnifiedWorkout(id: "ride", title: "Indoor ride", recordings: [
-            .init(id: "watch", source: "Apple Watch Ultra 3", summary: "7:00 AM · 45 min", richness: 94),
-            .init(id: "bike", source: "Peloton", summary: "7:02 AM · 43 min", richness: 88),
-            .init(id: "tracker", source: "Pixel / Fitbit", summary: "7:03 AM · 41 min", richness: 72),
-            .init(id: "phone", source: "iPhone", summary: "7:12 AM · 32 min", richness: 41)
-        ])
-        return Self(offline: offline, baselineDays: days, readings: [
-            .readiness: "82", .sleep: "7h 42m", .strain: "12.4", .hrv: "58 ms",
-            .restingHR: "54 bpm", .activity: "4,320 steps"
-        ], workouts: [ride])
+private struct HealthDashboardPreviewHost: View {
+    @State var dashboard: HealthDashboard
+    let repository: any HealthTrendsRepository
+
+    var body: some View {
+        HealthDashboardView(
+            dashboard: $dashboard,
+            trendsRepository: repository
+        )
+        .environment(WorkoutStore())
     }
 }
 
-#Preview("Health · Empty") { HealthDashboardView() }
-#Preview("Health · Baseline") { HealthDashboardView(dashboard: .sample(days: 4)) }
-#Preview("Health · Permission") { HealthDashboardView(dashboard: .init(hasPermission: false)) }
-#Preview("Health · Offline") { HealthDashboardView(dashboard: .sample(offline: true)) }
-#Preview("Health · Review") { HealthDashboardView(dashboard: .sample()) }
+#Preview("Health · Normal") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.normal), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Low Readiness") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.low), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Building") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.building), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Permission Off") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.permission), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Conflict") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.conflict), repository: SyntheticVaultTrendsRepository())
+}
+#Preview("Health · Empty") {
+    HealthDashboardPreviewHost(dashboard: .fixture(.empty), repository: EmptyHealthTrendsRepository())
+}
 #endif

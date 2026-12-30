@@ -20,6 +20,9 @@ struct WorkoutView: View {
     @State private var spotlightPreviewPlayback: MovementPlaybackState?
     @State private var previewFromSpotlight = false
     let gym: Gym
+    var healthReadinessScore: Int? = nil
+    var showLighterSuggestion: Bool = false
+    var onDismissHealthSuggestion: () -> Void = {}
 
     private var method: TrainingMethod { store.log.method }
     private var oneOff: Bool { store.isReplay || store.split.method == nil }
@@ -41,6 +44,9 @@ struct WorkoutView: View {
             header
         } leading: { wide in
             VStack(alignment: .leading, spacing: 12) {
+                if showLighterSuggestion, let readinessScore = healthReadinessScore {
+                    healthLighterSuggestionBanner(score: readinessScore)
+                }
                 if let priority = store.log.coachPriority, priority.split == store.split, !store.isReplay {
                     HStack {
                         Label("Next \(priority.split.shortTitle) · \(priority.exercise.title)", systemImage: "arrow.up")
@@ -290,6 +296,54 @@ struct WorkoutView: View {
         guard open != draftSheetOpen else { return }
         draftSheetOpen = open
         if open { store.beginDraftSheet() } else { store.endDraftSheet() }
+    }
+
+    private func healthLighterSuggestionBanner(score: Int) -> some View {
+        let dayTitle = store.split.shortTitle
+        return HealthPlate(cut: 8, tone: .caution, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                IndexLabel("OPTIONAL · NON-BINDING SUGGESTION", tint: Brand.caution)
+                Text("Readiness \(score) is below baseline · Consider a lighter \(dayTitle)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your planned workout draft is never modified automatically.")
+                    .font(.caption)
+                    .foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if store.canApplyLighterPlanFromHealth {
+                    WrapLayout(spacing: 8, lineSpacing: 8) {
+                        Button("Use lighter plan") {
+                            _ = store.applyLighterPlanFromHealth()
+                        }
+                        .buttonStyle(HealthPlateButtonStyle(variant: .caution, cut: 7, compact: true))
+                        .accessibilityIdentifier("today.useLighterPlan")
+
+                        Button("Keep planned \(dayTitle)") {
+                            onDismissHealthSuggestion()
+                        }
+                        .buttonStyle(HealthPlateButtonStyle(variant: .secondary, cut: 7, compact: true))
+                        .accessibilityIdentifier("today.keepPlanned")
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Text("Active workout, edited plan, or manual day choice stays untouched.")
+                            .font(.caption)
+                            .foregroundStyle(Brand.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("Dismiss") {
+                            onDismissHealthSuggestion()
+                        }
+                        .buttonStyle(HealthPlateButtonStyle(variant: .secondary, cut: 6, compact: true))
+                        .accessibilityIdentifier("today.keepPlanned")
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("today.healthSuggestion")
     }
 
     private var header: some View {

@@ -548,9 +548,11 @@ final class WorkoutStore {
     }
 
     /// Lineup changes are reversible until the next edit. The original set
-    /// templates and pairing must come back with the exercises.
+    /// templates, pairing, and split must come back with the exercises.
     private struct LineupChange {
         let label: String
+        let split: Split
+        let followsRotation: Bool
         let minutes: Int
         let exercises: [Exercise]
         let held: Set<Exercise>
@@ -566,7 +568,8 @@ final class WorkoutStore {
 
     private func rememberLineup(_ label: String) {
         previousLineup = LineupChange(
-            label: label, minutes: minutes, exercises: exercises, held: held, variation: variation,
+            label: label, split: split, followsRotation: followsRotation,
+            minutes: minutes, exercises: exercises, held: held, variation: variation,
             customized: draftCustomized, sets: routineSets, unconfirmed: routineUnconfirmed,
             supersets: draftSupersets
         )
@@ -574,6 +577,8 @@ final class WorkoutStore {
 
     func undoLineupChange() {
         guard let previousLineup, log.active == nil else { return }
+        split = previousLineup.split
+        followsRotation = previousLineup.followsRotation
         minutes = previousLineup.minutes
         exercises = previousLineup.exercises
         held = previousLineup.held
@@ -584,6 +589,40 @@ final class WorkoutStore {
         draftSupersets = previousLineup.supersets
         self.previousLineup = nil
         updateSuggestions()
+    }
+
+    /// Health's non-binding "Today's call" may only swap an unstarted,
+    /// auto-generated plan for today — never an active workout, confirmed or
+    /// customized draft, replay, saved routine, or manual day selection.
+    var canApplyLighterPlanFromHealth: Bool {
+        log.active == nil
+            && log.gym != nil
+            && !hasCustomizedDraft
+            && followsRotation
+            && split != .light
+            && draftSheetCount == 0
+    }
+
+    @discardableResult
+    func applyLighterPlanFromHealth() -> Bool {
+        guard canApplyLighterPlanFromHealth else { return false }
+        completedSummarySessionID = nil
+        rememberLineup("Switched to lighter plan")
+        split = .light
+        followsRotation = false
+        loads = [:]
+        held = []
+        variation = 0
+        isReplay = false
+        activeRoutineName = nil
+        replaySourceID = nil
+        routineSets = [:]
+        routineUnconfirmed = []
+        draftSupersets = [:]
+        pendingHealthReplan = false
+        exercises = plannedLineup
+        updateSuggestions()
+        return true
     }
 
     func replace(_ old: Exercise, with alternative: Exercise) {

@@ -8,12 +8,23 @@ struct HearthFitApp: App {
     @State private var liveAccess = LiveAccess()
 
     init() {
+        Self.configureOpaqueTabBar()
         let store = WorkoutStore(
             file: Self.logFile,
             healthClient: Self.healthClient,
             restActivityClient: Self.restActivityClient,
             restAlertClient: Self.restAlertClient
         )
+        #if DEBUG
+        if Self.hasFlag("-health-demo-gym"), store.log.gym == nil {
+            var setup = TrainingSetup(log: store.log)
+            setup.days = 3
+            setup.goal = .balanced
+            setup.minutes = 45
+            setup.gym = Gym.starters.first ?? Gym(name: "Full gym", equipment: Set(Equipment.allCases))
+            _ = store.finishSetup(setup)
+        }
+        #endif
         _store = State(initialValue: store)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
@@ -22,6 +33,16 @@ struct HearthFitApp: App {
             await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
         }
         RestNotificationDelegate.install()
+    }
+
+    private static func configureOpaqueTabBar() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(HealthTheme.tabBarBackground)
+        appearance.shadowColor = UIColor(Brand.separator)
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+        UITabBar.appearance().isTranslucent = false
     }
 
     private static var restAlertClient: (any RestAlertClient)? {
@@ -77,15 +98,34 @@ struct HearthFitApp: App {
     }
 
     #if DEBUG
+    fileprivate static func launchArgumentValue(for flag: String) -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: flag), args.indices.contains(idx + 1) else { return nil }
+        return args[idx + 1]
+    }
+
+    fileprivate static func hasFlag(_ flag: String) -> Bool {
+        ProcessInfo.processInfo.arguments.contains(flag)
+    }
+
     // Exercise both appearances without changing the simulator's system settings.
     private static var testAppearance: ColorScheme? {
-        let environment = ProcessInfo.processInfo.environment
-        guard let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil else { return nil }
-        switch environment["HEARTH_TEST_APPEARANCE"] {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
+        if let arg = launchArgumentValue(for: "-health-appearance") {
+            switch arg.lowercased() {
+            case "light": return .light
+            case "dark": return .dark
+            default: break
+            }
         }
+        let environment = ProcessInfo.processInfo.environment
+        if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil {
+            switch environment["HEARTH_TEST_APPEARANCE"] {
+            case "light": return .light
+            case "dark": return .dark
+            default: return nil
+            }
+        }
+        return nil
     }
     #endif
 
@@ -160,12 +200,72 @@ private struct PrivacyShieldView: View {
 
 struct RootView: View {
     private enum Tab { case today, week, muscles, journal, health }
-    @State private var tab: Tab = .today
+    @State private var tab: Tab
+    @State private var healthDashboard: HealthDashboard
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.scenePhase) private var scene
+
+    private let healthTrendsRepository: any HealthTrendsRepository
+    private let initialHealthRoute: HealthRoute?
+    private let initialHealthWhy: HealthDashboard.WhyTopic?
+    private let initialTrendWindow: TrendWindow
+
+    init() {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        let stateRaw = HearthFitApp.launchArgumentValue(for: "-health-state") ?? env["HEARTH_HEALTH_STATE"]
+        let demoState = stateRaw.flatMap { HealthDemoState(rawValue: $0.lowercased()) }
+        var initialDashboard = demoState.map(HealthDashboard.fixture) ?? HealthDashboard()
+        if HearthFitApp.hasFlag("-health-brief") || env["HEARTH_HEALTH_BRIEF"] == "1" {
+            initialDashboard.morningBriefOpen = true
+        }
+        let repo: any HealthTrendsRepository = (demoState != nil && demoState != .empty)
+            ? SyntheticVaultTrendsRepository()
+            : EmptyHealthTrendsRepository()
+        let startTab: Tab = (HearthFitApp.hasFlag("-health-tab") || env["HEARTH_HEALTH_TAB"] == "1") ? .health : .today
+        let detailArg = HearthFitApp.launchArgumentValue(for: "-health-detail") ?? env["HEARTH_HEALTH_DETAIL"]
+        let whyArg = HearthFitApp.launchArgumentValue(for: "-health-why") ?? env["HEARTH_HEALTH_WHY"]
+        let windowArg = HearthFitApp.launchArgumentValue(for: "-health-trend-window") ?? env["HEARTH_HEALTH_TREND_WINDOW"]
+
+        _tab = State(initialValue: startTab)
+        _healthDashboard = State(initialValue: initialDashboard)
+        healthTrendsRepository = repo
+        initialHealthRoute = Self.parseHealthRoute(detailArg)
+        initialHealthWhy = whyArg.flatMap { HealthDashboard.WhyTopic(rawValue: $0.lowercased()) }
+        initialTrendWindow = windowArg.flatMap { TrendWindow(rawValue: $0.lowercased()) } ?? .sevenDays
+        #else
+        _tab = State(initialValue: .today)
+        _healthDashboard = State(initialValue: HealthDashboard())
+        healthTrendsRepository = EmptyHealthTrendsRepository()
+        initialHealthRoute = nil
+        initialHealthWhy = nil
+        initialTrendWindow = .sevenDays
+        #endif
+    }
+
+    private static func parseHealthRoute(_ raw: String?) -> HealthRoute? {
+        guard let raw else { return nil }
+        switch raw.lowercased() {
+        case "readiness": return .readiness
+        case "sleep": return .sleep
+        case "strain": return .strain
+        case "trends": return .trends
+        case "vitals": return .vitals
+        case "workout-push": return .workout("workout-push")
+        case "workout-hiit": return .workout("workout-hiit")
+        case "triage": return .triage
+        default: return nil
+        }
+    }
+
+    private var healthBadgeText: String? {
+        if healthDashboard.hasConflict { return "!" }
+        if healthDashboard.pendingCount > 0 { return "\(healthDashboard.pendingCount)" }
+        return nil
+    }
 
     private var shouldConcealDetails: Bool {
         scene != .active && (liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
@@ -189,18 +289,45 @@ struct RootView: View {
                         } else if let summary = store.completedSummarySession {
                             WorkoutSummarySheet(session: summary)
                         } else {
-                            WorkoutView(gym: gym)
+                            WorkoutView(
+                                gym: gym,
+                                healthReadinessScore: healthDashboard.readiness.score,
+                                showLighterSuggestion: healthDashboard.suggestLightDay,
+                                onDismissHealthSuggestion: { healthDashboard.dismissSuggestion() }
+                            )
                         }
                     }
+                    .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
+
                     WeekView()
+                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
+
                     MusclesView()
+                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
+
                     JournalView { tab = .today }
+                        .toolbarBackground(HealthTheme.tabBarBackground, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
-                    HealthDashboardView()
-                        .tabItem { Label("Health", systemImage: "heart.fill") }.tag(Tab.health)
+
+                    HealthDashboardView(
+                        dashboard: $healthDashboard,
+                        trendsRepository: healthTrendsRepository,
+                        initialRoute: initialHealthRoute,
+                        initialWhy: initialHealthWhy,
+                        initialTrendWindow: initialTrendWindow,
+                        onOpenToday: { tab = .today },
+                        onOpenMuscles: { tab = .muscles }
+                    )
+                    .tabItem { Label("Health", systemImage: "waveform.path.ecg") }
+                    .badge(healthBadgeText)
+                    .tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)
