@@ -511,7 +511,7 @@ private final class AnalyticsHealthStub: WorkoutHealthClient {
     #expect(lbScores.overall == kgScores.overall)
     #expect(lbScores.byGroup == kgScores.byGroup)
 
-    // M1 Astra boundary fixtures (canonical .lb scoring guarantees exact unit invariance):
+    // Boundary fixtures (canonical .lb scoring guarantees exact unit invariance):
     func checkInvariantPair(load1: Double, reps1: Int, load2: Double, reps2: Int) throws {
         var gym = Gym(name: "Fine LB", equipment: [.barbell, .rack, .bench], unit: .lb)
         gym.setInventory(LoadRange(minimum: 45, increment: 0.25, maximum: 500), for: .barbell)

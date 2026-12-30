@@ -1,0 +1,18 @@
+title = "Hearth Fit public repository secret scan"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude generated lockfiles, local build caches, and binary media assets"
+paths = [
+  '''^\.build/''',
+  '''^build/''',
+  '''^DerivedData/''',
+  '''^site/node_modules/''',
+  '''^site/package-lock\.json$''',
+  '''^HearthFit/Motion/''',
+  '''^HearthFit/Recovery/''',
+  '''^output/pdf/''',
+  '''\.(png|jpg|jpeg|mov|mp4|pdf|ico)$''',
+]
