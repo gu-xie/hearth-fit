@@ -24,7 +24,10 @@ import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.lifecycleScope
 import app.hearthfit.android.platform.HealthConnectAdapter
 import app.hearthfit.android.platform.RestTimerBridge
+import app.hearthfit.android.ui.AppTab
 import app.hearthfit.android.ui.RootView
+import app.hearthfit.android.ui.health.HealthDebugProvider
+import app.hearthfit.android.ui.health.HealthV2LaunchBundle
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.LogImportPreview
 import kotlinx.coroutines.CompletableDeferred
@@ -42,7 +45,12 @@ class MainActivity : ComponentActivity() {
         get() = application as HearthFitApplication
 
     private var openTodaySignal by mutableIntStateOf(0)
+    private var launchTab by mutableStateOf(AppTab.Today)
+    private var launchSignal by mutableIntStateOf(0)
     private var openHealthSettingsSignal by mutableIntStateOf(0)
+    private var debugHealthBundle by mutableStateOf<HealthV2LaunchBundle?>(null)
+    private var hasDebugHealthOverride by mutableStateOf(false)
+    private var healthLaunchSignal by mutableIntStateOf(0)
     private var appearanceOverride by mutableStateOf<Boolean?>(null)
     private var storeEpoch by mutableIntStateOf(0)
 
@@ -180,7 +188,14 @@ class MainActivity : ComponentActivity() {
                         onPickImportJson = ::pickImportJson,
                         onShareText = ::shareText,
                         openTodaySignal = openTodaySignal,
+                        launchSignal = launchSignal,
+                        launchTab = launchTab,
                         openHealthSettingsSignal = openHealthSettingsSignal,
+                        useApplicationHealthSession = !hasDebugHealthOverride,
+                        trendRepository = debugHealthBundle?.trendRepository,
+                        conflictInbox = debugHealthBundle?.conflictInbox,
+                        initialHealthUi = debugHealthBundle?.uiState,
+                        healthLaunchSignal = healthLaunchSignal,
                         onSecureWindowChange = ::applySecureWindowFlag,
                     )
                 }
@@ -278,10 +293,36 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        HealthDebugProvider.parseLaunchConfig(intent)?.let { debugConfig ->
+            debugConfig.darkThemeOverride?.let { appearanceOverride = it }
+            if (debugConfig.seedGym) {
+                val beforeSeed = hearthApp.store
+                HealthDebugProvider.seedDebugGymIfNeeded(this, hearthApp.store)
+                if (hearthApp.store !== beforeSeed) {
+                    storeEpoch += 1
+                }
+            }
+            if (debugConfig.hasHealthOverrides) {
+                hasDebugHealthOverride = true
+                lifecycleScope.launch {
+                    val bundle = HealthDebugProvider.createLaunchState(debugConfig)
+                    if (bundle != null) {
+                        debugHealthBundle = bundle
+                        healthLaunchSignal += 1
+                    }
+                }
+            }
+            debugConfig.tab?.let { targetTab ->
+                launchTab = targetTab
+                launchSignal += 1
+            }
+        }
+
         val scheme = intent.data?.scheme
         val openActiveExtra = intent.getBooleanExtra(EXTRA_OPEN_ACTIVE_WORKOUT, false)
         if (scheme == "hearthfit" || openActiveExtra) {
-            openTodaySignal += 1
+            launchTab = if (!openActiveExtra && intent.data?.host == "health") AppTab.Health else AppTab.Today
+            launchSignal += 1
         }
 
         when (intent.action) {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Adjust
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -96,6 +98,15 @@ import app.hearthfit.android.ui.LocalLiveAccess
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.components.RatingControls
 import app.hearthfit.android.ui.components.description
+import app.hearthfit.android.ui.health.ActionChip
+import app.hearthfit.android.ui.health.ActionChipStyle
+import app.hearthfit.android.ui.health.ChamferedPlate
+import app.hearthfit.android.ui.health.HealthIndexLabel
+import app.hearthfit.android.ui.health.HealthLayout
+import app.hearthfit.android.ui.health.HealthType
+import app.hearthfit.android.ui.health.HealthV2UiState
+import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.rememberHealthColors
 import app.hearthfit.android.ui.motion.MovementThumbnail
 import app.hearthfit.android.ui.setup.reason
 import app.hearthfit.android.ui.theme.Brand
@@ -126,6 +137,7 @@ import app.hearthfit.core.WeightSuggestion
 import app.hearthfit.core.WorkoutTiming
 import app.hearthfit.core.defaultScheme
 import app.hearthfit.core.loadLabel
+import app.hearthfit.core.planner
 import app.hearthfit.core.tier
 import java.time.Instant
 import java.util.Locale
@@ -161,7 +173,11 @@ private sealed class WorkoutSheet {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WorkoutView(gym: Gym) {
+internal fun WorkoutView(
+    gym: Gym,
+    healthUi: HealthV2UiState = HealthV2UiState(),
+    onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = {},
+) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     val liveAccess = LocalLiveAccess.current
@@ -408,6 +424,59 @@ fun WorkoutView(gym: Gym) {
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val readinessScore = healthUi.readinessScore
+                        val scoreDate = healthUi.scoreDate
+                        val canUseLighter = store.canUseLighterPlan(readinessScore, scoreDate)
+                        val canUndoLighter = store.canUndoLighterPlan
+                        val showTodayCall =
+                            (healthUi.core.suggestLighterDay && readinessScore != null) || canUndoLighter
+
+                        if (showTodayCall) {
+                            val previewExpanded = healthUi.core.lighterPreview && !canUndoLighter
+                            val lighterPreview = remember(
+                                snapshot.revision,
+                                gym,
+                                store.minutes,
+                                previewExpanded,
+                            ) {
+                                if (previewExpanded) {
+                                    store.log.planner(
+                                        gym = gym,
+                                        split = Split.light,
+                                        minutes = store.minutes,
+                                        at = store.coachDate,
+                                        including = store.recoveryActivities,
+                                    ).exercises()
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            TodayLighterCallCard(
+                                readinessScore = readinessScore,
+                                canUseLighter = canUseLighter,
+                                canUndoLighter = canUndoLighter,
+                                previewExpanded = previewExpanded,
+                                plannedDayLabel = store.nextDay.shortTitle,
+                                lighterPreview = lighterPreview,
+                                onTogglePreview = {
+                                    if (previewExpanded) {
+                                        onCoreChange { it.copy(lighterPreview = false) }
+                                    } else {
+                                        onCoreChange { it.previewLighter() }
+                                    }
+                                },
+                                onUseLighterPlan = {
+                                    store.useLighterPlan(readinessScore, scoreDate)
+                                },
+                                onKeepPlanned = {
+                                    onCoreChange { it.keepPlanned() }
+                                },
+                                onUndoLighterPlan = {
+                                    store.undoLighterPlan()
+                                },
+                            )
+                        }
+
                         val priority = store.log.coachPriority
                         if (priority != null && priority.split == store.split && !store.isReplay) {
                             Row(
@@ -831,8 +900,10 @@ fun WorkoutView(gym: Gym) {
             )
         }
 
-        // Fixed Undo banner
-        store.lineupChangeLabel?.let { label ->
+        // Fixed Undo banner (handles both lighter-plan swap and regular lineup changes)
+        val canUndoLighter = store.canUndoLighterPlan
+        val fixedUndoLabel = if (canUndoLighter) "Using lighter plan for today" else store.lineupChangeLabel
+        fixedUndoLabel?.let { label ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -857,7 +928,13 @@ fun WorkoutView(gym: Gym) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = { store.undoLineupChange() },
+                        onClick = {
+                            if (canUndoLighter) {
+                                store.undoLighterPlan()
+                            } else {
+                                store.undoLineupChange()
+                            }
+                        },
                         modifier = Modifier.testTag("today.undoLineupChange"),
                     ) {
                         Text("Undo", color = Brand.accent, fontWeight = FontWeight.SemiBold)
@@ -941,7 +1018,7 @@ fun WorkoutView(gym: Gym) {
                     modifier = Modifier
                         .widthIn(max = 720.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                        .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
                 ) {
                     if (largeType) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1097,6 +1174,158 @@ fun WorkoutView(gym: Gym) {
                 startInSwaps = active.swap,
                 onDismiss = { sheet = null },
             )
+        }
+    }
+}
+
+@Composable
+private fun TodayLighterCallCard(
+    readinessScore: Int?,
+    canUseLighter: Boolean,
+    canUndoLighter: Boolean,
+    previewExpanded: Boolean,
+    plannedDayLabel: String,
+    lighterPreview: List<Exercise>,
+    onTogglePreview: () -> Unit,
+    onUseLighterPlan: () -> Unit,
+    onKeepPlanned: () -> Unit,
+    onUndoLighterPlan: () -> Unit,
+) {
+    val colors = rememberHealthColors()
+    val scorePrefix = readinessScore?.let { "Readiness $it · " }.orEmpty()
+    val headline = if (canUndoLighter) {
+        "Lighter plan active"
+    } else {
+        "${scorePrefix}Lighter option suggested"
+    }
+
+    ChamferedPlate(
+        cut = HealthLayout.chamferMd,
+        containerColor = colors.cautionTone.surface,
+        borderColor = colors.cautionTone.border,
+        contentPadding = PaddingValues(HealthLayout.space4),
+        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+        testTag = "today.callCard",
+    ) {
+        HealthIndexLabel(
+            text = "TODAY'S CALL · NON-BINDING",
+            color = Brand.caution,
+        )
+
+        Text(
+            text = headline,
+            style = HealthType.sectionHeading,
+            color = Brand.text,
+        )
+
+        when {
+            canUndoLighter -> {
+                Text(
+                    text = "Using a lighter plan for today. Tap Undo to restore your planned $plannedDayLabel draft.",
+                    style = HealthType.sub,
+                    color = Brand.secondary,
+                )
+            }
+
+            canUseLighter -> {
+                Text(
+                    text = "Your planned workout draft is never modified automatically.",
+                    style = HealthType.sub,
+                    color = Brand.secondary,
+                )
+            }
+
+            else -> {
+                Text(
+                    text = "Active workouts, confirmed drafts, and manual day selections are never altered automatically.",
+                    style = HealthType.sub,
+                    color = Brand.secondary,
+                    modifier = Modifier.testTag("today.lighterCallProtectedNote"),
+                )
+            }
+        }
+
+        if (previewExpanded && !canUndoLighter && lighterPreview.isNotEmpty()) {
+            val previewShape = remember { RoundedCornerShape(HealthLayout.radiusSm) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(previewShape)
+                    .background(Brand.surface, previewShape)
+                    .border(HealthLayout.hairline, Brand.separator, previewShape)
+                    .padding(HealthLayout.space3)
+                    .testTag("today.lighterPreviewList"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                HealthIndexLabel(
+                    text = "LIGHTER PLAN PREVIEW · 2 SHORTER SETS PER LIFT",
+                    color = Brand.secondary,
+                )
+                lighterPreview.forEachIndexed { index, lift ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = String.format(Locale.US, "%02d", index + 1),
+                            style = HealthType.microLabel,
+                            color = Brand.caution,
+                        )
+                        Text(
+                            text = lift.title,
+                            style = HealthType.sub.copy(fontWeight = FontWeight.Medium),
+                            color = Brand.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = lift.muscle.rawValue,
+                            style = HealthType.caption,
+                            color = Brand.secondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        WrapRow(
+            spacing = HealthLayout.space2,
+            lineSpacing = HealthLayout.space2,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            if (canUndoLighter) {
+                ActionChip(
+                    text = "Undo",
+                    onClick = onUndoLighterPlan,
+                    style = ActionChipStyle.Caution,
+                    testTag = "today.undoLighterPlan",
+                )
+            } else {
+                if (canUseLighter) {
+                    ActionChip(
+                        text = "Use lighter plan",
+                        onClick = onUseLighterPlan,
+                        style = ActionChipStyle.Caution,
+                        enabled = true,
+                        testTag = "today.useLighterPlan",
+                    )
+                }
+                ActionChip(
+                    text = if (previewExpanded) "Hide preview" else "Preview lighter option",
+                    onClick = onTogglePreview,
+                    style = ActionChipStyle.Secondary,
+                    testTag = "today.previewLighterPlan",
+                )
+                ActionChip(
+                    text = "Keep planned",
+                    onClick = onKeepPlanned,
+                    style = ActionChipStyle.Secondary,
+                    testTag = "today.keepPlanned",
+                )
+            }
         }
     }
 }

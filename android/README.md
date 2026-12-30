@@ -1,6 +1,20 @@
 # Hearth Fit for Android
 
-The Kotlin app supports Android 8.0 and later. The `:core` module handles training plans, workout logs, and backup compatibility with iOS. The `:app` module provides the Compose interface, offline exercise guides, rest notifications, optional read-only Health Connect access, and Live Coach.
+The Kotlin app supports Android 8.0 and later. The `:core` module handles training plans, workout logs, and backup compatibility with iOS. The `:app` module provides the 5-tab Material 3 Compose interface (`Today`, `Week`, `Muscles`, `Journal`, `Health`), offline exercise guides, rest notifications, optional read-only Health Connect access, and Live Coach.
+
+## Health tab
+
+- **Navigation and visual language:** An opaque Material 3 bottom bar spans `Today`, `Week`, `Muscles`, `Journal`, and `Health`, showing a review count badge when possible duplicate workouts are waiting and a `!` badge when an offline conflict needs attention. The Health tab uses the Blue Steel Health v2 visual language with Chamfered Horizon Band and Telemetry Vernier bars (zero circular gauges) in Dark and Light themes, plus a split overview and inspector layout on wide and foldable displays.
+- **Today's call (non-binding):** Health and Today show a non-binding training call alongside your scheduled split. When readiness sits below baseline, Today offers an expandable preview and an explicit opt-in **Use lighter plan** action with one-tap **Undo**. It applies only to an unstarted auto-generated plan and never mutates active workouts, confirmed or customized drafts, or manual day selections.
+- **Morning Brief and `Why?` transparency:** An optional, dismissible 3-line Morning Brief (`01 Overnight`, `02 Training`, `03 Vault`) summarizes overnight signals locally on-device. One-tap `Why?` controls open instant local breakdowns whenever real signal inputs are available, showing exact inputs, baselines, weights, and sources (and stay hidden when data is absent).
+- **Readiness, Sleep, Strain, and Vitals:**
+  - **Readiness** calibrates over 7 nights and requires all three inputs (overnight HRV, overnight resting heart rate, and main sleep duration — no partial scores). Readiness detail includes a single global editable sleep goal (`6.0h–10.0h` in 15-minute steps, default `8.0h`).
+  - **Sleep** displays stage breakdowns and collapses overlapping overnight recordings while keeping naps separate.
+  - **Strength-Aware Strain** tracks an unrescaled linear load across strength, cardio, and steps, with a 1–10 effort review (`Effort 5/10 (default) · Add review`) that updates workout and daily load immediately with Undo.
+  - **Vitals and 7d / 30d / 90d Clarity Trends** keep HRV SDNN and RMSSD on strictly separate baselines. In release builds, metrics and trends stay empty with explicit missing-data reasons until the live vault feed is connected; synthetic preview scenarios live strictly under `src/debug/`.
+- **Workout Detail and Duplicate Triage Inbox:** Unified workouts lead with plain-language source explanations derived from recorded data, field-level attribution, and a collapsed **Why this source?** disclosure. Possible duplicates collect in the Duplicate Triage Inbox with Merge, Keep separate, Pick primary, Split merge, and Undo. Offline conflicts across devices preserve every device's decision until you choose one — newest never wins silently.
+- **Read-only Health Connect and offline cache:** Health Connect access is optional and strictly read-only; Hearth Fit never writes back. When the vault is unreachable, a local Pixel cache keeps recent signals readable and queues triage actions locally.
+- **v1 scope:** Android OS widgets and Live Activity equivalents are out of v1 scope.
 
 ## Build and test
 

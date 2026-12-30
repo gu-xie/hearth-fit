@@ -11,10 +11,14 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasParent
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -376,6 +380,282 @@ class HearthFitInstrumentedTests {
         }
     }
 
+    /**
+     * PR #11 Product Review Fixes (1)-(4):
+     * (1) Empty/no-vitals Health state shows "—" + reason, never displays hardcoded 58/66/53
+     *     baselines, and hides all Why? affordances.
+     * (2) Empty Health state never fabricates "Apple Watch Ultra 3", "Fitbit Air", or "collapsed"
+     *     on Overview, Sleep detail, or Vitals detail.
+     * (3) Normal and Triage Workout Detail "Why this source?" never contains "+1 Core tag".
+     * (4) Default/unconnected launch opens Trends with honest "No vault trend history yet" empty
+     *     state and never displays "synced from vault".
+     */
+    @Test
+    fun testHealthV2ReviewFixesEmptyAndUnconnectedTrends() {
+        // Default unconnected launch (no healthScenario override -> HealthV2UiState() + null trendRepo)
+        launchApp(
+            seedGym = true,
+            tab = "health",
+        ).use {
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+            waitForTag("health.emptyCard").assertIsDisplayed()
+
+            // Review Fix (1): "—" + reason, zero hardcoded 58/66/53 baselines, all Why? hidden
+            waitForTagWithText("health.readinessValue", "—", substring = false).assertIsDisplayed()
+            waitForTag("health.readinessReason").assertIsDisplayed()
+            assertNoText("58")
+            assertNoText("66")
+            assertNoText("53")
+            composeRule.onAllNodesWithTag("health.whyReadiness").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whySleep").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyStrain").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyHrv").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyRhr").assertCountEquals(0)
+
+            // Review Fix (2): zero fabricated source/collapse claims on Overview
+            assertNoText("Apple Watch Ultra 3", ignoreCase = true)
+            assertNoText("Fitbit Air", ignoreCase = true)
+            assertNoText("collapsed", ignoreCase = true)
+
+            // Review Fix (2) on Sleep detail
+            scrollAndAssertDisplayed(waitForTag("health.sleepCard"))
+            tapTag("health.sleepCard")
+            waitForTagWithText("health.title", "Sleep").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.whySleep").assertCountEquals(0)
+            assertNoText("Apple Watch Ultra 3", ignoreCase = true)
+            assertNoText("Fitbit Air", ignoreCase = true)
+            assertNoText("collapsed", ignoreCase = true)
+            composeRule.onNodeWithContentDescription("Back").performClick()
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+
+            // Review Fix (1) & (2) on Vitals detail
+            scrollAndAssertDisplayed(waitForTag("health.vitalsCard"))
+            tapTag("health.vitalsCard")
+            waitForTagWithText("health.title", "HRV & resting HR").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.whyHrv").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyRhr").assertCountEquals(0)
+            assertNoText("58")
+            assertNoText("66")
+            assertNoText("53")
+            assertNoText("Apple Watch Ultra 3", ignoreCase = true)
+            assertNoText("Fitbit Air", ignoreCase = true)
+            assertNoText("collapsed", ignoreCase = true)
+            composeRule.onNodeWithContentDescription("Back").performClick()
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+
+            // Review Fix (4): unconnected Trends overview & detail show honest empty state
+            val trendsCard = scrollAndAssertDisplayed(waitForTag("health.trendsCard"))
+            trendsCard.assertTextContains("No vault trend history yet", substring = true)
+            assertNoText("synced from vault", ignoreCase = true)
+            tapTag("health.trendsCard")
+            waitForTag("health.trends.empty").assertIsDisplayed()
+            waitForText("No vault trend history yet").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.trends.provenance").assertCountEquals(0)
+            assertNoText("synced from vault", ignoreCase = true)
+        }
+
+        // Review Fix (3): Normal Workout Detail "Why this source?" never contains "+1 Core tag"
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "normal",
+            healthWorkoutId = "workout-push",
+        ).use {
+            waitForTag("health.workout.hero").assertIsDisplayed()
+            tapTag("health.workout.whySource")
+            waitForText("pts", substring = true, ignoreCase = true).assertIsDisplayed()
+            assertNoText("+1 Core tag", ignoreCase = true)
+            assertNoText("Core tag", ignoreCase = true)
+        }
+
+        // Review Fix (3): Triage Core & Strength "Why this source?" never contains "+1 Core tag"
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "triage",
+            healthWorkoutId = "core-sets",
+        ).use {
+            waitForTag("health.workout.hero").assertIsDisplayed()
+            tapTag("health.workout.whySource")
+            waitForText("pts", substring = true, ignoreCase = true).assertIsDisplayed()
+            assertNoText("+1 Core tag", ignoreCase = true)
+            assertNoText("Core tag", ignoreCase = true)
+        }
+    }
+
+    /**
+     * Health v2: 5-tab navigation (Today, Week, Muscles, Journal, Health), Normal Health Overview
+     * (82 readiness + Why? visible and opens local breakdown sheet), Sleep, Strain, and Vitals.
+     */
+    @Test
+    fun testHealthV2NavigationOverviewAndWhySheet() {
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "normal",
+        ).use {
+            waitForTag("tab.today").assertIsDisplayed()
+            waitForTag("tab.week").assertIsDisplayed()
+            waitForTag("tab.muscles").assertIsDisplayed()
+            waitForTag("tab.journal").assertIsDisplayed()
+            waitForTag("tab.health").assertIsDisplayed()
+
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+            waitForTag("health.heroCard").assertIsDisplayed()
+            waitForTagWithText("health.readinessValue", "82", substring = false).assertIsDisplayed()
+
+            // One-tap Why? visible when real data exists and opens local sheet
+            tapTag("health.whyReadiness")
+            waitForTag("health.whySheet").assertIsDisplayed()
+            waitForText("Training estimate · Not medical advice", substring = true).assertIsDisplayed()
+            tapTag("health.whySheet.done")
+            waitUntilTagGone("health.whySheet")
+
+            val sleepCard = scrollAndAssertDisplayed(waitForTag("health.sleepCard"))
+            sleepCard.assertTextContains("7h 42m", substring = true)
+
+            val strainCard = scrollAndAssertDisplayed(waitForTag("health.strainCard"))
+            strainCard.assertTextContains("91.4", substring = true)
+
+            val vitalsCard = scrollAndAssertDisplayed(waitForTag("health.vitalsCard"))
+            vitalsCard.assertTextContains("64 ms", substring = true)
+            vitalsCard.assertTextContains("51 bpm", substring = true)
+        }
+    }
+
+    /**
+     * Health v2: Building baseline (<7d) and Missing permission (Health Connect read-only) render
+     * "—" + reason with zero partial readiness score while keeping available signals visible.
+     */
+    @Test
+    fun testHealthV2BuildingBaselineAndMissingPermission() {
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "building_baseline",
+        ).use {
+            waitForTagWithText("health.readinessValue", "—", substring = false).assertIsDisplayed()
+            waitForTag("health.readinessReason").assertIsDisplayed()
+            waitForText("BASELINE CALIBRATION RAIL", substring = true).assertIsDisplayed()
+            waitForText("61 ms").assertIsDisplayed()
+            waitForText("52 bpm").assertIsDisplayed()
+            waitForText("7h 30m").assertIsDisplayed()
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "missing_permission",
+        ).use {
+            waitForTag("health.banner.permission").assertIsDisplayed()
+            waitForText("Health Connect", substring = true).assertIsDisplayed()
+            waitForText("never writes back", substring = true).assertIsDisplayed()
+            waitForTagWithText("health.readinessValue", "—", substring = false).assertIsDisplayed()
+            waitForTag("health.readinessReason").assertIsDisplayed()
+            waitForText("52 bpm").assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Health v2: Strain Detail raw linear load + 1-10 Effort Review sheet updating daily load
+     * live with one-tap Undo restoring 91.4.
+     */
+    @Test
+    fun testHealthV2StrainEffortReviewAndUndo() {
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "normal",
+            healthPage = "strain",
+        ).use {
+            waitForTagWithText("health.title", "Strain").assertIsDisplayed()
+            waitForText("91.4").assertIsDisplayed()
+
+            scrollAndAssertDisplayed(waitForTag("health.strain.effort.watch"))
+            tapTag("health.strain.effort.watch")
+
+            waitForTag("health.effortSheet").assertIsDisplayed()
+            tapTag("health.effort.8")
+            waitForText("122.6", substring = true).assertIsDisplayed()
+            tapTag("health.effort.save")
+            waitUntilTagGone("health.effortSheet")
+
+            waitForTag("health.toast").assertIsDisplayed()
+            waitForText("122.6", substring = true).assertIsDisplayed()
+            tapTag("health.toast.undo")
+            waitForText("91.4").assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Health v2: Offline triage conflict banner, danger "!" tab badge, and Inbox preserving both
+     * device decisions until explicit user choice.
+     */
+    @Test
+    fun testHealthV2ConflictBannerAndInboxResolve() {
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "conflict",
+        ).use {
+            waitForHealthBadgeText("!").assertIsDisplayed()
+            waitForTag("health.conflictBanner").assertIsDisplayed()
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "conflict",
+            healthPage = "inbox",
+        ).use {
+            waitForHealthBadgeText("!").assertIsDisplayed()
+            // #24 Vault conflict card shows both iPhone & Pixel decisions -> explicit resolve
+            waitForTag("health.vaultConflict.vc-101").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.keepAccepted.vc-101"))
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.applyIncoming.vc-101"))
+            tapTag("health.vaultConflict.keepAccepted.vc-101")
+            waitUntilTagGone("health.vaultConflict.vc-101")
+
+            // #26 Local conflict card shows both iPhone & Pixel choices -> explicit pick + Undo
+            scrollAndAssertDisplayed(waitForTag("health.conflict.card"))
+            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.iphone"))
+            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.pixel"))
+            tapTag("health.conflict.choose.pixel")
+            waitUntilTagGone("health.conflict.card")
+            waitForTag("health.toast.undo").assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Today tab §14 criterion 31 (low readiness): non-binding "Today's call" banner never alters
+     * the planned workout automatically; tapping "Use lighter plan" swaps the unstarted draft and
+     * one-tap "Undo" restores the original Push plan.
+     */
+    @Test
+    fun testTodayLowReadinessCallSwapAndUndo() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "low_readiness",
+        ).use {
+            waitForTag("today.callCard").assertIsDisplayed()
+            waitForText("TODAY'S CALL · NON-BINDING").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+
+            tapTag("today.previewLighterPlan")
+            scrollAndAssertDisplayed(waitForTag("today.lighterPreviewList"))
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+
+            tapTag("today.useLighterPlan")
+            waitForText("Lighter plan active").assertIsDisplayed()
+            waitForTag("today.undoLighterPlan").assertIsDisplayed()
+
+            tapTag("today.undoLighterPlan")
+            waitForTag("today.useLighterPlan").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+        }
+    }
+
     private fun finishSetup(gym: String) {
         waitForText("Your training profile").assertIsDisplayed()
         waitForTag("profile.name")
@@ -396,6 +676,11 @@ class HearthFitInstrumentedTests {
         healthMode: String? = null,
         appearance: String? = null,
         liveActivityMode: String = "disabled",
+        seedGym: Boolean = false,
+        tab: String? = null,
+        healthScenario: String? = null,
+        healthPage: String? = null,
+        healthWorkoutId: String? = null,
     ): ActivityScenario<MainActivity> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -407,8 +692,46 @@ class HearthFitInstrumentedTests {
             if (appearance != null) {
                 putExtra(HearthFitApplication.EXTRA_TEST_APPEARANCE, appearance)
             }
+            if (seedGym) {
+                putExtra(EXTRA_SEED_GYM, true)
+            }
+            if (tab != null) {
+                putExtra(EXTRA_TAB, tab)
+            }
+            if (healthScenario != null) {
+                putExtra(EXTRA_HEALTH_SCENARIO, healthScenario)
+            }
+            if (healthPage != null) {
+                putExtra(EXTRA_HEALTH_PAGE, healthPage)
+            }
+            if (healthWorkoutId != null) {
+                putExtra(EXTRA_HEALTH_WORKOUT_ID, healthWorkoutId)
+            }
         }
         return ActivityScenario.launch(intent)
+    }
+
+    private fun assertNoText(text: String, ignoreCase: Boolean = false) {
+        composeRule
+            .onAllNodesWithText(text = text, substring = true, ignoreCase = ignoreCase)
+            .assertCountEquals(0)
+    }
+
+    private fun waitForHealthBadgeText(
+        expected: String,
+        timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    ): SemanticsNodeInteraction {
+        val matcher = hasParent(hasTestTag("tab.health.badge")) and hasText(expected)
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            if (!composeRule.mainClock.autoAdvance) {
+                composeRule.mainClock.advanceTimeByFrame()
+            }
+            composeRule
+                .onAllNodes(matcher, useUnmergedTree = true)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .isNotEmpty()
+        }
+        return composeRule.onNode(matcher, useUnmergedTree = true)
     }
 
     private fun advanceFramesIfManual(millis: Long = 350L) {
@@ -528,5 +851,10 @@ class HearthFitInstrumentedTests {
 
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
+        const val EXTRA_SEED_GYM = "extra_seed_gym"
+        const val EXTRA_TAB = "extra_tab"
+        const val EXTRA_HEALTH_SCENARIO = "extra_health_scenario"
+        const val EXTRA_HEALTH_PAGE = "extra_health_page"
+        const val EXTRA_HEALTH_WORKOUT_ID = "extra_health_workout_id"
     }
 }
