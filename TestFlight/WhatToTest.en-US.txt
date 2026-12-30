@@ -1,13 +1,11 @@
-Hearth Fit 0.1.0 (20) · Internal testing
+Hearth Fit 0.1.0 (21) · Internal testing
 
 If you’re updating, keep the app installed. Check that your history, saved routines and any workout in progress are still there.
 
-On a fresh install, try Bodyweight → Start workout → Log set. You can also choose Personalize my plan to set your schedule, equipment and starting weights first.
+On Today, tap an exercise name while building your workout. Its demo should start right away above your weights and sets. After two loops it should pause. Tap Play to watch again.
 
-On Today, imagine your first station is busy. Tap Edit plan, then Make first beside an available lift. Check the order, try Undo and make sure your pins and weights stay put.
+Pause the demo, expand it to full screen, then close it. Check that it stays paused and that your weights and sets haven't changed.
 
-During rest, tap Edit on the last set and correct the reps. The timer should keep counting down and the set count should stay the same. Tap Adjust on the next set, change its target and tap Use target. Reopen the app and check that the target is there and no extra set was logged.
+With Reduce Motion on, open an exercise and check that the demo waits for you to press Play.
 
-Logging a set should no longer ask for notification permission. If you haven’t decided yet, try Alert me during rest.
-
-Tell us where you hesitated or tapped the wrong control. Include your iPhone model and text size, especially if any controls overlap.
+If playback doesn't work, tell us the exercise, your iPhone model and whether Reduce Motion was on.

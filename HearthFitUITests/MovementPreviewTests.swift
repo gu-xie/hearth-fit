@@ -162,6 +162,18 @@ final class MovementPreviewTests: XCTestCase {
         XCTAssertTrue(app.buttons["previewRoutine"].waitForExistence(timeout: 4))
     }
 
+    func testExerciseDetailsAutoplayInlineAndRespectPauseOnReturn() {
+        let app = launch()
+        tap(app, "exercise.benchPress")
+        let play = app.buttons["inlinePlay"]
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause demo", timeout: 5))
+        play.tap()
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play demo", timeout: 3))
+        tap(app, "previewExercise")
+        tap(app, "closePreview")
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play demo", timeout: 5))
+    }
+
     func testLibraryAndDetailsAreReadOnly() {
         let app = launch()
         tap(app, "exercise.dumbbellRow")
