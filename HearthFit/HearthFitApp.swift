@@ -159,7 +159,24 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal }
+    private enum Tab: String, CaseIterable {
+        case today = "Today"
+        case week = "Week"
+        case muscles = "Muscles"
+        case journal = "Journal"
+        case health = "Health"
+
+        var symbol: String {
+            switch self {
+            case .today: "dumbbell.fill"
+            case .week: "calendar"
+            case .muscles: "figure.arms.open"
+            case .journal: "book.closed"
+            case .health: "heart.fill"
+            }
+        }
+    }
+
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
@@ -182,8 +199,11 @@ struct RootView: View {
                     Button("Try again") { store.reload() }
                 }
             } else if let gym = store.log.gym {
-                TabView(selection: $tab) {
-                    Group {
+                AdaptiveTabs(selection: $tab, destinations: Tab.allCases) { destination in
+                    Label(destination.rawValue, systemImage: destination.symbol)
+                } content: { destination in
+                    switch destination {
+                    case .today:
                         if let session = store.log.active {
                             ActiveWorkoutView(session: session)
                         } else if let summary = store.completedSummarySession {
@@ -191,14 +211,11 @@ struct RootView: View {
                         } else {
                             WorkoutView(gym: gym)
                         }
+                    case .week: WeekView()
+                    case .muscles: MusclesView()
+                    case .journal: JournalView { tab = .today }
+                    case .health: Text("Health")
                     }
-                    .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
-                    WeekView()
-                        .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
-                    MusclesView()
-                        .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
-                    JournalView { tab = .today }
-                        .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
                 }
             } else {
                 WelcomeView(log: store.log)
@@ -250,5 +267,24 @@ struct RootView: View {
     private func refreshHealth() {
         guard !store.loadFailed, store.log.health?.importWorkouts == true else { return }
         Task { await store.health.refresh(in: store) }
+    }
+}
+
+/// The system places the tab bar in the Duo side rail. Keep one hierarchy
+/// across posture changes so each destination retains its local state.
+private struct AdaptiveTabs<Destination: Hashable, TabLabel: View, Content: View>: View {
+    @Binding var selection: Destination
+    let destinations: [Destination]
+    @ViewBuilder let label: (Destination) -> TabLabel
+    @ViewBuilder let content: (Destination) -> Content
+
+    var body: some View {
+        TabView(selection: $selection) {
+            ForEach(destinations, id: \.self) { destination in
+                content(destination)
+                    .tabItem { label(destination) }
+                    .tag(destination)
+            }
+        }
     }
 }

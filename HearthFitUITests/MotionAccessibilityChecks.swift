@@ -81,6 +81,8 @@ final class MotionAccessibilityChecks: XCTestCase {
         XCTAssertEqual(app.buttons["inlineSpeed"].value as? String, "Half speed")
         XCTAssertTrue(app.buttons["logSet"].isHittable)
         let tabBarFrame = app.workoutTabFrame
+        // A vertical rail does not obscure content below its top edge.
+        let bottomTabTop = tabBarFrame.height > tabBarFrame.width ? CGFloat.infinity : tabBarFrame.minY
         let restingBanner = app.otherElements["restingBanner"]
         let logSet = app.buttons["logSet"]
         let protectedControls: Set<String> = [
@@ -98,7 +100,7 @@ final class MotionAccessibilityChecks: XCTestCase {
                 // behind the opaque docked RestingCard / ActionBar / tab bar when non-hittable.
                 let dockTop = restingBanner.exists
                     ? min(restingBanner.frame.minY, logSet.frame.minY)
-                    : min(logSet.frame.minY, tabBarFrame.minY)
+                    : min(logSet.frame.minY, bottomTabTop)
                 return !protectedControls.contains(element.identifier)
                     && element.frame.maxY > dockTop
                     && !element.isHittable
