@@ -9,4 +9,7 @@ pub mod sync_conflicts;
 pub mod types;
 pub mod vault;
 
-pub use health_summary::{VaultHrvComponentScore, VaultReadinessComponents};
+pub use health_summary::{
+    compute_hrv_component_score, compute_readiness_score, compute_rhr_component_score,
+    compute_sleep_component_score, VaultHrvComponentScore, VaultReadinessComponents,
+};
