@@ -536,6 +536,7 @@ class HearthFitInstrumentedTests {
         ).use {
             waitForTagWithText("health.readinessValue", "—", substring = false).assertIsDisplayed()
             waitForTag("health.readinessReason").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.whyReadiness").assertCountEquals(0)
             waitForText("BASELINE CALIBRATION RAIL", substring = true).assertIsDisplayed()
             waitForText("61 ms").assertIsDisplayed()
             waitForText("52 bpm").assertIsDisplayed()
@@ -552,7 +553,39 @@ class HearthFitInstrumentedTests {
             waitForText("never writes back", substring = true).assertIsDisplayed()
             waitForTagWithText("health.readinessValue", "—", substring = false).assertIsDisplayed()
             waitForTag("health.readinessReason").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.whyReadiness").assertCountEquals(0)
             waitForText("52 bpm").assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Health v2: Connected vault-backed 90-day Clarity Trends via CanonicalVaultHealthRepository
+     * / VaultHealthRepository.trends90 with 7d | 30d | 90d switching and separate SDNN & RMSSD
+     * panels.
+     */
+    @Test
+    fun testHealthV2VaultBackedTrends90d() {
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "normal",
+        ).use {
+            scrollAndAssertDisplayed(waitForTag("health.trendsCard"))
+            tapTag("health.trendsCard")
+            waitForTagWithText("health.title", "Clarity trends").assertIsDisplayed()
+
+            tapTag("health.trends.window.7d")
+            waitForTag("health.trends.provenance").assertIsDisplayed()
+            waitForText("Vault history (7d)", substring = true).assertIsDisplayed()
+            tapTag("health.trends.window.30d")
+            waitForText("Vault history (30d)", substring = true).assertIsDisplayed()
+            tapTag("health.trends.window.90d")
+            waitForText("Vault history (90d)", substring = true).assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.trends.empty").assertCountEquals(0)
+
+            scrollAndAssertDisplayed(waitForText("HRV · SDNN", substring = true))
+            scrollAndAssertDisplayed(waitForTag("health.trends.hrvNonMerge"))
+            scrollAndAssertDisplayed(waitForText("HRV · RMSSD", substring = true))
         }
     }
 
@@ -588,8 +621,9 @@ class HearthFitInstrumentedTests {
     }
 
     /**
-     * Health v2: Offline triage conflict banner, danger "!" tab badge, and Inbox preserving both
-     * device decisions until explicit user choice.
+     * Health v2: Offline triage conflict banner, danger "!" tab badge, and Unified Inbox
+     * preserving BOTH #24 sync conflicts (`sync-conflict-24`) and #32 canonical triage conflicts
+     * (`triage-conflict-32`) with both device choices until explicit user resolution.
      */
     @Test
     fun testHealthV2ConflictBannerAndInboxResolve() {
@@ -600,6 +634,8 @@ class HearthFitInstrumentedTests {
         ).use {
             waitForHealthBadgeText("!").assertIsDisplayed()
             waitForTag("health.conflictBanner").assertIsDisplayed()
+            waitForText("iPhone", substring = true).assertIsDisplayed()
+            waitForText("Pixel", substring = true).assertIsDisplayed()
         }
 
         launchApp(
@@ -609,12 +645,26 @@ class HearthFitInstrumentedTests {
             healthPage = "inbox",
         ).use {
             waitForHealthBadgeText("!").assertIsDisplayed()
-            // #24 Vault conflict card shows both iPhone & Pixel decisions -> explicit resolve
-            waitForTag("health.vaultConflict.vc-101").assertIsDisplayed()
-            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.keepAccepted.vc-101"))
-            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.applyIncoming.vc-101"))
-            tapTag("health.vaultConflict.keepAccepted.vc-101")
-            waitUntilTagGone("health.vaultConflict.vc-101")
+
+            // Both #24 sync conflict AND #32 canonical triage conflict are visible with both choices
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.sync-conflict-24"))
+            scrollAndAssertDisplayed(waitForText("Sync conflict"))
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.sync-conflict-24.first"))
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.sync-conflict-24.second"))
+
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.triage-conflict-32"))
+            scrollAndAssertDisplayed(waitForText("Canonical triage conflict"))
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.triage-conflict-32.first"))
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.triage-conflict-32.second"))
+
+            // Explicit resolution on #24 sync conflict resolves it while #32 stays open
+            tapTag("health.unifiedConflict.sync-conflict-24.first")
+            waitUntilTagGone("health.unifiedConflict.sync-conflict-24")
+            scrollAndAssertDisplayed(waitForTag("health.unifiedConflict.triage-conflict-32"))
+
+            // Explicit resolution on #32 canonical triage conflict (v2 E2EE endpoint)
+            tapTag("health.unifiedConflict.triage-conflict-32.second")
+            waitUntilTagGone("health.unifiedConflict.triage-conflict-32")
 
             // #26 Local conflict card shows both iPhone & Pixel choices -> explicit pick + Undo
             scrollAndAssertDisplayed(waitForTag("health.conflict.card"))

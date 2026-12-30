@@ -43,8 +43,10 @@ internal data class DebugLaunchConfig(
 
 internal data class HealthV2LaunchBundle(
     val uiState: HealthV2UiState,
+    val canonicalFeedSource: CanonicalFeedSource? = null,
     val trendRepository: VaultHealthRepository? = null,
     val conflictInbox: VaultConflictInbox? = null,
+    val unifiedConflictInbox: UnifiedConflictInbox? = null,
 )
 
 /**
@@ -117,16 +119,35 @@ internal object HealthDebugProvider {
         val today = LocalDate.now()
         var uiState = HealthDebugFixtures.uiState(scenario = scenario, date = today)
 
+        val canonicalFeedSource = if (scenario == HealthDebugScenario.Empty) {
+            null
+        } else {
+            HealthDebugFixtures.feedSource(scenario)
+        }
+
         val trendRepository = if (scenario == HealthDebugScenario.Empty) {
             null
         } else {
-            HealthDebugFixtures.trendRepository()
+            HealthDebugFixtures.canonicalTrendRepository(date = today)
+        }
+
+        if (scenario != HealthDebugScenario.Empty && scenario != HealthDebugScenario.Building && trendRepository != null) {
+            uiState = uiState.copy(trendPoints = trendRepository.trends90(today))
         }
 
         val conflictInbox = if (scenario == HealthDebugScenario.Conflict) {
             HealthDebugFixtures.interceptedConflictInbox(failResolveOnce = config.conflictFailOnce).also { inbox ->
                 inbox.refresh()
                 uiState = uiState.copy(vaultConflicts = inbox.conflicts.value)
+            }
+        } else {
+            null
+        }
+
+        val unifiedConflictInbox = if (scenario == HealthDebugScenario.Conflict) {
+            HealthDebugFixtures.interceptedUnifiedConflictInbox(failResolveOnce = config.conflictFailOnce).also { inbox ->
+                inbox.refresh()
+                uiState = uiState.copy(unifiedConflicts = inbox.conflicts.value)
             }
         } else {
             null
@@ -175,8 +196,10 @@ internal object HealthDebugProvider {
 
         return HealthV2LaunchBundle(
             uiState = uiState,
+            canonicalFeedSource = canonicalFeedSource,
             trendRepository = trendRepository,
             conflictInbox = conflictInbox,
+            unifiedConflictInbox = unifiedConflictInbox,
         )
     }
 

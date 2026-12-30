@@ -80,6 +80,7 @@ internal fun HealthScreen(
     onPermissions: () -> Unit,
     onOpenToday: (previewLighter: Boolean) -> Unit = {},
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
+    onResolveUnifiedConflict: (UnifiedConflict, UnifiedConflictChoice) -> Unit = { _, _ -> },
     onRefreshConflicts: () -> Unit = {},
 ) {
     // Fail-safe: if persisted HealthSession failed to load, block edits so decisions are never overwritten.
@@ -242,6 +243,7 @@ internal fun HealthScreen(
                                                     onUiChange = onUiChange,
                                                     onCoreChange = onCoreChange,
                                                     onResolveVaultConflict = onResolveVaultConflict,
+                                                    onResolveUnifiedConflict = onResolveUnifiedConflict,
                                                     onRefreshConflicts = onRefreshConflicts,
                                                 )
                                             }
@@ -1987,6 +1989,11 @@ private fun HealthUndoToastBar(
 }
 
 private fun overviewConflictSummary(state: HealthV2UiState): String {
+    state.unifiedConflicts.firstOrNull()?.let { conflict ->
+        val a = "${conflict.first.deviceId}: ${conflict.first.label}"
+        val b = "${conflict.second.deviceId}: ${conflict.second.label}"
+        return "$a vs $b. Both decisions stay preserved until you pick one — newest never wins silently."
+    }
     state.vaultConflicts.firstOrNull()?.let { conflict ->
         val a = "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
         val b = "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"

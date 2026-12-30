@@ -173,6 +173,7 @@ internal data class HealthV2UiState(
     val trendPoints: List<TrendPoint> = emptyList(),
     val trendLoading: Boolean = false,
     val trendError: String? = null,
+    val unifiedConflicts: List<UnifiedConflict> = emptyList(),
     val vaultConflicts: List<VaultConflict> = emptyList(),
     val resolvingConflictId: String? = null,
     val conflictError: String? = null,
@@ -203,8 +204,10 @@ internal data class HealthV2UiState(
             else -> ReadinessTone.Low
         }
 
-    val hasAnyConflict: Boolean get() = vaultConflicts.isNotEmpty() || core.conflicts.isNotEmpty()
-    val openConflictCount: Int get() = vaultConflicts.size + core.conflicts.size
+    val hasAnyConflict: Boolean
+        get() = unifiedConflicts.isNotEmpty() || vaultConflicts.isNotEmpty() || core.conflicts.isNotEmpty()
+    val openConflictCount: Int
+        get() = unifiedConflicts.size + vaultConflicts.size + core.conflicts.size
     val badgeText: String?
         get() = when {
             hasAnyConflict -> "!"
@@ -259,11 +262,7 @@ internal data class HealthV2UiState(
     fun canExplain(topic: WhyTopic): Boolean {
         val day = core.day ?: return false
         return when (topic) {
-            WhyTopic.Readiness -> readinessScore != null ||
-                day.mainSleep != null ||
-                (!core.missingPermission && day.hrvMs.isNotEmpty()) ||
-                day.restingBpm != null ||
-                day.components.missingReasons.isNotEmpty()
+            WhyTopic.Readiness -> readinessScore != null
             WhyTopic.Sleep -> !core.missingPermission && day.mainSleep != null
             WhyTopic.Strain -> core.metrics?.strain != null
             WhyTopic.Hrv -> !core.missingPermission && day.hrvMs.isNotEmpty()

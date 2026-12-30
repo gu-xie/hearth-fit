@@ -65,6 +65,9 @@ import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
+import app.hearthfit.android.ui.health.CanonicalFeedSource
+import app.hearthfit.android.ui.health.CanonicalVaultFeedParser
+import app.hearthfit.android.ui.health.CanonicalVaultHealthRepository
 import app.hearthfit.android.ui.health.HealthColors
 import app.hearthfit.android.ui.health.HealthLayout
 import app.hearthfit.android.ui.health.HealthScreen
@@ -72,6 +75,9 @@ import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.ui.health.HealthType
 import app.hearthfit.android.ui.health.HealthV2UiState
 import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.UnifiedConflict
+import app.hearthfit.android.ui.health.UnifiedConflictChoice
+import app.hearthfit.android.ui.health.UnifiedConflictInbox
 import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.VaultConflictInbox
@@ -105,6 +111,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 
 @Composable
 internal fun RootView(
@@ -122,8 +129,10 @@ internal fun RootView(
     openHealthSettingsSignal: Int = 0,
     healthSession: HealthSession? = null,
     useApplicationHealthSession: Boolean = true,
+    canonicalFeedSource: CanonicalFeedSource? = null,
     trendRepository: VaultHealthRepository? = null,
     conflictInbox: VaultConflictInbox? = null,
+    unifiedConflictInbox: UnifiedConflictInbox? = null,
     initialHealthUi: HealthV2UiState? = null,
     healthLaunchSignal: Int = 0,
     onSecureWindowChange: (Boolean) -> Unit = {},
@@ -148,6 +157,16 @@ internal fun RootView(
 
     var selectedTab by rememberSaveable { mutableStateOf(launchTab) }
     var healthUi by remember { mutableStateOf(initialHealthUi ?: HealthV2UiState()) }
+
+    val effectiveTrendRepository = remember(trendRepository, canonicalFeedSource) {
+        trendRepository ?: canonicalFeedSource?.let { source ->
+            CanonicalVaultHealthRepository(
+                source = source,
+                sleepGoalProvider = { healthUi.core.goalMinutes },
+            )
+        }
+    }
+
     var guideRequest by remember { mutableStateOf<GuideRequest?>(null) }
     var liveCoachRequest by remember { mutableStateOf<LiveCoachRequest?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -170,6 +189,29 @@ internal fun RootView(
         scope.launch { store.health.refresh(store) }
     }
 
+    suspend fun refreshCanonicalFeed(date: LocalDate, sleepGoalMinutes: Int) {
+        val source = canonicalFeedSource ?: return
+        if (healthUi.sessionLoadError != null) return
+        val payload = runCatching { source.fetchFeedJson(date, sleepGoalMinutes) }.getOrNull() ?: return
+        val snapshot = runCatching { CanonicalVaultFeedParser.parse(payload, date) }.getOrNull() ?: return
+        val session = effectiveHealthSession
+        val updatedCore = if (session != null) {
+            runCatching {
+                session.update { current ->
+                    current.copy(day = snapshot.day, offline = false).resync(snapshot.workouts)
+                }
+            }.getOrNull() ?: return
+        } else {
+            healthUi.core.copy(day = snapshot.day, offline = false).resync(snapshot.workouts)
+        }
+        healthUi = healthUi.copy(
+            core = updatedCore,
+            feedMeta = snapshot.meta,
+            vaultConnected = true,
+            sessionLoadError = null,
+        )
+    }
+
     fun handleForegroundSync() {
         liveAccess.refresh()
         if (!store.expireRestIfNeeded()) {
@@ -178,11 +220,39 @@ internal fun RootView(
         store.expireLighterPlan()
         store.replanForHealth()
         refreshHealthIfEnabled()
+        if (canonicalFeedSource != null &&
+            initialHealthUi == null &&
+            !healthUi.core.offline &&
+            healthUi.core.previous == null
+        ) {
+            scope.launch {
+                refreshCanonicalFeed(healthUi.scoreDate, healthUi.core.goalMinutes)
+            }
+        }
         conflictInbox?.let { inbox ->
             scope.launch {
                 runCatching { inbox.refresh() }
                     .onSuccess {
                         healthUi = healthUi.copy(vaultConflicts = inbox.conflicts.value)
+                    }
+                    .onFailure { error ->
+                        healthUi = healthUi.copy(
+                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                        )
+                    }
+            }
+        }
+        unifiedConflictInbox?.let { inbox ->
+            scope.launch {
+                runCatching { inbox.refresh() }
+                    .onSuccess {
+                        healthUi = healthUi.copy(unifiedConflicts = inbox.conflicts.value)
+                    }
+                    .onFailure { error ->
+                        healthUi = healthUi.copy(
+                            unifiedConflicts = inbox.conflicts.value,
+                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                        )
                     }
             }
         }
@@ -234,9 +304,17 @@ internal fun RootView(
             }
     }
 
+    // Fetch #32 canonical feed when bound and no pre-seeded day is present (skip when offline).
+    LaunchedEffect(canonicalFeedSource, healthUi.scoreDate, healthLaunchSignal) {
+        if (canonicalFeedSource == null || healthUi.core.day != null || healthUi.core.offline) {
+            return@LaunchedEffect
+        }
+        refreshCanonicalFeed(healthUi.scoreDate, healthUi.core.goalMinutes)
+    }
+
     // Load 90-day trends strictly from a bound VaultHealthRepository (never fabricated in release).
-    LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal) {
-        val repo = trendRepository ?: return@LaunchedEffect
+    LaunchedEffect(effectiveTrendRepository, healthUi.scoreDate, healthLaunchSignal) {
+        val repo = effectiveTrendRepository ?: return@LaunchedEffect
         if (healthUi.trendPoints.isNotEmpty()) return@LaunchedEffect
         healthUi = healthUi.copy(trendLoading = true, trendError = null)
         runCatching { repo.trends90(healthUi.scoreDate) }
@@ -271,14 +349,38 @@ internal fun RootView(
             }
     }
 
+    // Observe unified #24 + #32 UnifiedConflictInbox open conflicts and refresh on bind.
+    LaunchedEffect(unifiedConflictInbox) {
+        val inbox = unifiedConflictInbox ?: return@LaunchedEffect
+        launch {
+            inbox.conflicts.collect { openConflicts ->
+                healthUi = healthUi.copy(unifiedConflicts = openConflicts)
+            }
+        }
+        runCatching { inbox.refresh() }
+            .onFailure { error ->
+                healthUi = healthUi.copy(
+                    unifiedConflicts = inbox.conflicts.value,
+                    conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                )
+            }
+    }
+
     val onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = { transform ->
         if (healthUi.sessionLoadError == null) {
+            val previousGoalMinutes = healthUi.core.goalMinutes
             val session = effectiveHealthSession
             if (session != null) {
                 scope.launch {
                     runCatching { session.update(transform) }
                         .onSuccess { updated ->
                             healthUi = healthUi.copy(core = updated, sessionLoadError = null)
+                            if (updated.goalMinutes != previousGoalMinutes &&
+                                canonicalFeedSource != null &&
+                                !updated.offline
+                            ) {
+                                refreshCanonicalFeed(healthUi.scoreDate, updated.goalMinutes)
+                            }
                         }
                         .onFailure { error ->
                             healthUi = healthUi.withToast(
@@ -287,7 +389,16 @@ internal fun RootView(
                         }
                 }
             } else {
-                healthUi = healthUi.copy(core = transform(healthUi.core))
+                val updated = transform(healthUi.core)
+                healthUi = healthUi.copy(core = updated)
+                if (updated.goalMinutes != previousGoalMinutes &&
+                    canonicalFeedSource != null &&
+                    !updated.offline
+                ) {
+                    scope.launch {
+                        refreshCanonicalFeed(healthUi.scoreDate, updated.goalMinutes)
+                    }
+                }
             }
         }
     }
@@ -330,23 +441,68 @@ internal fun RootView(
         }
     }
 
-    val onRefreshConflicts: () -> Unit = {
-        val inbox = conflictInbox
-        if (inbox != null) {
+    val onResolveUnifiedConflict: (UnifiedConflict, UnifiedConflictChoice) -> Unit = { conflict, choice ->
+        val inbox = unifiedConflictInbox
+        if (inbox == null) {
+            healthUi = healthUi.copy(conflictError = "Vault conflict inbox is not connected.")
+        } else {
             scope.launch {
-                runCatching { inbox.refresh() }
+                healthUi = healthUi.copy(
+                    resolvingConflictId = conflict.id,
+                    conflictError = null,
+                )
+                runCatching { inbox.resolve(conflict, choice) }
                     .onSuccess {
+                        val chosenOption = when (choice) {
+                            UnifiedConflictChoice.First -> conflict.first
+                            UnifiedConflictChoice.Second -> conflict.second
+                        }
                         healthUi = healthUi.copy(
-                            vaultConflicts = inbox.conflicts.value,
+                            unifiedConflicts = inbox.conflicts.value,
+                            resolvingConflictId = null,
                             conflictError = null,
+                            toastMessage = "Resolved conflict (${chosenOption.deviceId}: ${chosenOption.label})",
                         )
+                        if (canonicalFeedSource != null && initialHealthUi == null && !healthUi.core.offline) {
+                            refreshCanonicalFeed(healthUi.scoreDate, healthUi.core.goalMinutes)
+                        }
                     }
                     .onFailure { error ->
+                        runCatching { inbox.refresh() }
                         healthUi = healthUi.copy(
-                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                            unifiedConflicts = inbox.conflicts.value,
+                            resolvingConflictId = null,
+                            conflictError = error.message
+                                ?: "Couldn't resolve conflict. Both decisions remain preserved.",
                         )
                     }
             }
+        }
+    }
+
+    val onRefreshConflicts: () -> Unit = {
+        scope.launch {
+            var errorMessage: String? = null
+            conflictInbox?.let { inbox ->
+                runCatching { inbox.refresh() }
+                    .onSuccess {
+                        healthUi = healthUi.copy(vaultConflicts = inbox.conflicts.value)
+                    }
+                    .onFailure { error ->
+                        errorMessage = error.message ?: "Couldn't refresh vault conflicts."
+                    }
+            }
+            unifiedConflictInbox?.let { inbox ->
+                runCatching { inbox.refresh() }
+                    .onSuccess {
+                        healthUi = healthUi.copy(unifiedConflicts = inbox.conflicts.value)
+                    }
+                    .onFailure { error ->
+                        healthUi = healthUi.copy(unifiedConflicts = inbox.conflicts.value)
+                        errorMessage = error.message ?: "Couldn't refresh vault conflicts."
+                    }
+            }
+            healthUi = healthUi.copy(conflictError = errorMessage)
         }
     }
 
@@ -539,6 +695,9 @@ internal fun RootView(
                                         healthUi = nextUi.copy(
                                             core = healthUi.core,
                                             vaultConflicts = healthUi.vaultConflicts,
+                                            unifiedConflicts = healthUi.unifiedConflicts,
+                                            feedMeta = healthUi.feedMeta,
+                                            vaultConnected = healthUi.vaultConnected,
                                             sessionLoadError = healthUi.sessionLoadError,
                                             resolvingConflictId = healthUi.resolvingConflictId,
                                             conflictError = healthUi.conflictError,
@@ -556,6 +715,7 @@ internal fun RootView(
                                         selectedTab = AppTab.Today
                                     },
                                     onResolveVaultConflict = onResolveVaultConflict,
+                                    onResolveUnifiedConflict = onResolveUnifiedConflict,
                                     onRefreshConflicts = onRefreshConflicts,
                                 )
                             }

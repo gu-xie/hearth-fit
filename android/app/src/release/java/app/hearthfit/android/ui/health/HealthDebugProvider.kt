@@ -24,8 +24,10 @@ internal data class DebugLaunchConfig(
 
 internal data class HealthV2LaunchBundle(
     val uiState: HealthV2UiState,
+    val canonicalFeedSource: CanonicalFeedSource? = null,
     val trendRepository: VaultHealthRepository? = null,
     val conflictInbox: VaultConflictInbox? = null,
+    val unifiedConflictInbox: UnifiedConflictInbox? = null,
 )
 
 /**

@@ -435,9 +435,15 @@ internal fun DuplicateTriageInbox(
     onUiChange: (HealthV2UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
+    onResolveUnifiedConflict: (UnifiedConflict, UnifiedConflictChoice) -> Unit = { _, _ -> },
     onRefreshConflicts: () -> Unit,
 ) {
-    val vaultConflicts = state.vaultConflicts
+    val unifiedConflicts = state.unifiedConflicts
+    val unifiedSyncIds = unifiedConflicts
+        .filter { it.kind == ConflictKind.SyncConflict }
+        .map { it.id }
+        .toSet()
+    val vaultConflicts = state.vaultConflicts.filterNot { it.id in unifiedSyncIds }
     val localConflictWorkouts = state.core.conflicts
     val reviewItems = state.reviewWorkouts.filter { it.conflict == null }
     val canonicalItems = state.canonicalWorkouts
@@ -467,7 +473,16 @@ internal fun DuplicateTriageInbox(
             )
         }
 
-        // #24 Vault Conflict Inbox items
+        // Unified Vault Conflicts (#24 SyncConflict + #32 CanonicalTriage)
+        unifiedConflicts.forEach { conflict ->
+            UnifiedConflictCard(
+                conflict = conflict,
+                isResolving = state.resolvingConflictId == conflict.id,
+                onResolve = { choice -> onResolveUnifiedConflict(conflict, choice) },
+            )
+        }
+
+        // #24 Legacy Vault Conflict Inbox items (when not already surfaced via UnifiedConflictInbox)
         vaultConflicts.forEach { conflict ->
             VaultConflictCard(
                 conflict = conflict,
@@ -615,6 +630,135 @@ internal fun DuplicateTriageInbox(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedConflictCard(
+    conflict: UnifiedConflict,
+    isResolving: Boolean,
+    onResolve: (UnifiedConflictChoice) -> Unit,
+) {
+    val colors = rememberHealthColors()
+    val largeType = LocalDensity.current.fontScale > 1.3f
+    val kindCaption = when (conflict.kind) {
+        ConflictKind.SyncConflict -> "Sync conflict"
+        ConflictKind.CanonicalTriage -> "Canonical triage conflict"
+    }
+    val firstHeader = buildString {
+        append(conflict.first.deviceId.uppercase(Locale.US))
+        conflict.first.timestamp?.takeIf { it.isNotBlank() }?.let { append(" · ${it.uppercase(Locale.US)}") }
+    }
+    val secondHeader = buildString {
+        append(conflict.second.deviceId.uppercase(Locale.US))
+        conflict.second.timestamp?.takeIf { it.isNotBlank() }?.let { append(" · ${it.uppercase(Locale.US)}") }
+    }
+
+    ChamferedPlate(
+        cut = HealthLayout.chamferMd,
+        containerColor = colors.dangerTone.surface,
+        borderColor = colors.dangerTone.border,
+        contentPadding = PaddingValues(HealthLayout.space4),
+        verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
+        testTag = "health.unifiedConflict.${conflict.id}",
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HealthIndexLabel(
+                text = "OFFLINE TRIAGE CONFLICT",
+                color = Brand.danger,
+            )
+            HealthStatusPill(
+                text = if (isResolving) "Saving..." else "Pick 1 decision",
+                tone = HealthTone.Danger,
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
+            Text(
+                text = conflict.targetKey,
+                style = HealthType.sectionHeading,
+                color = Brand.text,
+            )
+            Text(
+                text = kindCaption,
+                style = HealthType.caption,
+                color = Brand.secondary,
+            )
+            Text(
+                text = "Two devices resolved this pair offline before syncing. Newest never wins silently — both decisions stay preserved until you choose one. Original recordings are never deleted.",
+                style = HealthType.caption,
+                color = Brand.text,
+            )
+        }
+
+        if (largeType) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+            ) {
+                ConflictDecisionTile(
+                    header = firstHeader,
+                    detail = conflict.first.label,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ConflictDecisionTile(
+                    header = secondHeader,
+                    detail = conflict.second.label,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+            ) {
+                ConflictDecisionTile(
+                    header = firstHeader,
+                    detail = conflict.first.label,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                ConflictDecisionTile(
+                    header = secondHeader,
+                    detail = conflict.second.label,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+        }
+
+        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+            ActionChip(
+                text = "Choose ${conflict.first.deviceId}: ${conflict.first.label}",
+                onClick = { onResolve(UnifiedConflictChoice.First) },
+                enabled = !isResolving,
+                style = ActionChipStyle.Primary,
+                testTag = "health.unifiedConflict.${conflict.id}.first",
+            )
+            ActionChip(
+                text = "Choose ${conflict.second.deviceId}: ${conflict.second.label}",
+                onClick = { onResolve(UnifiedConflictChoice.Second) },
+                enabled = !isResolving,
+                style = ActionChipStyle.Secondary,
+                testTag = "health.unifiedConflict.${conflict.id}.second",
+            )
+        }
+
+        if (isResolving) {
+            Text(
+                text = "Sending choice to Vault...",
+                style = HealthType.caption,
+                color = Brand.secondary,
+            )
         }
     }
 }
