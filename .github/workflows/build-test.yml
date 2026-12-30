@@ -1,0 +1,128 @@
+name: Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    name: iOS (SwiftPM Tests & Unsigned Simulator Build)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Show Swift and Xcode versions
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Run SwiftPM core tests
+        run: swift test
+
+      - name: Run PulseBridgeKit SwiftPM tests
+        run: swift test --package-path vault/bridges/ios/PulseBridgeKit
+
+      - name: Build HearthFit for generic iOS Simulator (unsigned)
+        run: |
+          xcodebuild \
+            -project HearthFit.xcodeproj \
+            -scheme HearthFit \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+  android:
+    name: Android (Unit Tests & Debug APK)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify Android SDK environment
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "${SDK_DIR}"
+          echo "Android SDK: ${SDK_DIR}"
+
+      - name: Run Android unit tests and assemble debug APKs
+        working-directory: android
+        run: |
+          ./gradlew \
+            :core:test \
+            :app:testDebugUnitTest \
+            :app:assembleDebug \
+            :app:assembleDebugAndroidTest \
+            --no-daemon \
+            --stacktrace
+
+  vault-rust:
+    name: Vault (Rust Clippy & Workspace Tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check for Rust Vault workspace
+        id: vault_check
+        run: |
+          if [ -f vault/Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::vault/Cargo.toml not present; skipping Rust Vault checks."
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.vault_check.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust dependencies
+        if: steps.vault_check.outputs.exists == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vault -> target
+
+      - name: Run Clippy with warnings denied
+        if: steps.vault_check.outputs.exists == 'true'
+        run: cargo clippy --manifest-path vault/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Run Rust workspace tests
+        if: steps.vault_check.outputs.exists == 'true'
+        run: cargo test --manifest-path vault/Cargo.toml --workspace
