@@ -2,7 +2,7 @@
 
 [Strength that fits.](strength-that-fits.png) is the finished 1280 × 640 cover. The horizontal logo and headline are laid out over the unlettered photograph using the Blue Steel campaign treatment in the offline guide.
 
-[Campaign still](before-the-set.jpg) for the Hearth Fit identity study. Created with the built-in OpenAI image generation tool. Exported as a JPEG at the original dimensions. The equipment is illustrative. Keep lettering separate from the photograph, in the left-hand shadow. Keep the sleeve and iron texture visible when cropping for portrait formats.
+[Campaign still](before-the-set.jpg) for the Hearth Fit identity study. Exported as a JPEG at the original dimensions. The equipment is illustrative. Keep lettering separate from the photograph, in the left-hand shadow. Keep the sleeve and iron texture visible when cropping for portrait formats.
 
 ## Generation prompt
 
