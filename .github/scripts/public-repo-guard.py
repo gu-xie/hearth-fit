@@ -9,12 +9,14 @@ Checks tracked repository files for:
 
 from __future__ import annotations
 
+import argparse
 import ipaddress
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Sequence
 
 BANNED_AGENT_FILE_RE = re.compile(r"(?i)(?:^|/)(?:agents|claude|gemini)\.md$")
 
@@ -118,19 +120,27 @@ def is_probably_binary(rel_path: str, data: bytes) -> bool:
 
 
 def list_tracked_files(repo_root: Path) -> list[str]:
-    out = subprocess.check_output(["git", "ls-files", "-z"], cwd=repo_root)
+    out = subprocess.check_output(
+        ["git", "-C", str(repo_root.resolve()), "ls-files", "-z"]
+    )
     return [entry for entry in out.decode("utf-8", errors="surrogateescape").split("\0") if entry]
 
 
 def scan_repository(repo_root: Path) -> list[str]:
+    resolved_root = repo_root.resolve()
     violations: list[str] = []
 
-    for rel_path in list_tracked_files(repo_root):
+    for rel_path in list_tracked_files(resolved_root):
         if is_banned_agent_path(rel_path):
             violations.append(f"tracked-agent-file: {rel_path}")
 
-        full_path = repo_root / rel_path
+        full_path = resolved_root / rel_path
         if not full_path.is_file() or full_path.is_symlink():
+            continue
+
+        try:
+            full_path.resolve().relative_to(resolved_root)
+        except ValueError:
             continue
 
         data = full_path.read_bytes()
@@ -148,8 +158,47 @@ def scan_repository(repo_root: Path) -> list[str]:
     return violations
 
 
-def main() -> int:
-    repo_root = Path(os.getcwd())
+def resolve_default_repo_root() -> Path:
+    try:
+        top = (
+            subprocess.check_output(
+                ["git", "rev-parse", "--show-toplevel"],
+                stderr=subprocess.DEVNULL,
+            )
+            .decode("utf-8", errors="surrogateescape")
+            .strip()
+        )
+        if top:
+            return Path(top)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    return Path(os.getcwd())
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Scan tracked repository files for banned agent files, personal emails, and private IPv4 ranges."
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help="Path to the git repository root to scan (defaults to the current repository root).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    repo_root = (
+        args.repo_root.resolve()
+        if args.repo_root is not None
+        else resolve_default_repo_root()
+    )
+    if not repo_root.is_dir():
+        print(f"Public repository guard error: repo root does not exist: {repo_root}", file=sys.stderr)
+        return 1
+
     violations = scan_repository(repo_root)
 
     if violations:
