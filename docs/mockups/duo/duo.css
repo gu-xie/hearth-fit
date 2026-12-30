@@ -1,0 +1,271 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: dark;
+  --blue: #69ceff;
+  --muted: #aab9cd;
+  --line: #304055;
+  --green: #72ddb6;
+  --gold: #f6c567;
+  --purple: #bca6ff;
+  --plate: polygon(
+    9px 0,
+    100% 0,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    0 100%,
+    0 9px
+  );
+}
+body {
+  margin: 0;
+  background: #04080e;
+  color: #f4f8ff;
+  font: 16px/1.35 system-ui;
+  font-variant-numeric: tabular-nums;
+}
+main,
+footer {
+  width: 950px;
+  margin: auto;
+}
+main {
+  height: 669px;
+  background: #0b111b;
+  display: grid;
+  grid-template-columns: 1fr 1fr 94px;
+  grid-template-rows: 78px 1fr 65px;
+  gap: 0 26px;
+  padding: 0 16px 0 24px;
+  position: relative;
+}
+main:after {
+  content: "";
+  position: absolute;
+  bottom: 7px;
+  left: 37%;
+  width: 26%;
+  height: 5px;
+  background: #ffffff44;
+  border-radius: 5px;
+}
+header,
+article,
+.row,
+.actions,
+nav a,
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+header,
+article {
+  grid-column: 1/3;
+}
+header {
+  border-bottom: 1px solid var(--line);
+}
+header img {
+  filter: brightness(0) saturate(100%) invert(81%) sepia(27%) saturate(1959%)
+    hue-rotate(171deg);
+  width: 29px;
+  height: 29px;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 25px;
+  letter-spacing: -0.7px;
+}
+h2 {
+  font-size: 23px;
+  letter-spacing: -0.6px;
+}
+h3 {
+  font-size: 18px;
+}
+header span,
+article span {
+  margin-left: auto;
+}
+section {
+  padding: 19px 0;
+  min-width: 0;
+}
+section > * + * {
+  margin-top: 14px;
+}
+article {
+  border-top: 1px solid var(--line);
+  padding-bottom: 9px;
+}
+aside {
+  grid-column: 3;
+  grid-row: 1/4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 25px 0 30px;
+}
+nav {
+  background: #202d40;
+  border: 1px solid #39495c;
+  border-radius: 44px;
+  padding: 7px;
+}
+nav a {
+  width: 76px;
+  height: 78px;
+  justify-content: center;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 40px;
+  color: #f4f8ff;
+}
+nav a.active {
+  background: #0b111b;
+  color: var(--blue);
+}
+a,
+.link {
+  color: var(--blue);
+  text-decoration: none;
+  font-weight: 600;
+}
+a:hover {
+  filter: brightness(1.22);
+}
+small,
+p,
+header span,
+article,
+footer {
+  font-size: 14px;
+  color: var(--muted);
+}
+small {
+  display: block;
+  font-weight: 450;
+  margin-top: 3px;
+}
+p {
+  line-height: 1.5;
+}
+label,
+.cap {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 1.45px;
+  text-transform: uppercase;
+  color: var(--blue);
+}
+.box,
+.btn,
+.alert {
+  background: #151e2c;
+  padding: 17px;
+  clip-path: var(--plate);
+  display: block;
+}
+.box > * + * {
+  margin-top: 12px;
+}
+.alert {
+  color: var(--gold);
+  background: #2c241c;
+  font-size: 15px;
+}
+.row {
+  justify-content: space-between;
+  min-height: 56px;
+  color: inherit;
+  font-weight: 550;
+}
+.row + .row {
+  border-top: 1px solid var(--line);
+  margin: 0;
+}
+.row b {
+  white-space: nowrap;
+}
+.row a,
+a.row b {
+  color: var(--blue);
+}
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  font-weight: 650;
+  color: var(--blue);
+  background: #202d40;
+  padding: 10px 15px;
+}
+.actions > * {
+  flex: 1;
+}
+.primary {
+  background: var(--blue);
+  color: #071828;
+}
+.hero {
+  gap: 21px;
+}
+strong {
+  display: block;
+  font-size: 44px;
+  letter-spacing: -1.7px;
+  line-height: 1.12;
+}
+.ring {
+  position: relative;
+  width: 142px;
+  flex: none;
+}
+.ring div {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+svg {
+  display: block;
+}
+.chart {
+  width: 100%;
+  height: auto;
+}
+.track {
+  height: 9px;
+  background: var(--line);
+  display: flex;
+  gap: 2px;
+  margin-top: 6px;
+}
+.track i {
+  background: var(--blue);
+}
+.good {
+  color: var(--green);
+}
+.warn {
+  color: var(--gold);
+}
+footer {
+  padding: 20px;
+}
+select {
+  margin-left: 10px;
+  padding: 7px;
+}
