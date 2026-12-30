@@ -75,10 +75,37 @@ The canonical phone feed delivers the Vault's unified deduplicated workouts, loc
 Returns an E2EE-encrypted canonical snapshot/delta for the authenticated phone:
 - **Canonical workouts:** Multi-source deduplicated workouts produced by `hearth-dedupe` (any number of distinct sources when every pair matches within the 15-minute window, fixed richness score and tie-breakers), preserving full source attribution without deleting raw records.
 - **Local health summaries (all labeled `is_estimate: true`):**
-  - **Readiness** (sleep, HRV, resting HR weighted estimate against 28-day baselines requiring at least 7 valid baseline days; returns `null` + `not_enough_data` when any component lacks data).
-  - **Sleep** (last night's asleep/in-bed duration, efficiency only when both exist and `in_bed > 0`, stages, and 7-day history with daytime naps preserved).
-  - **Strain & daily activity** (canonical workout load + watch-first deduplicated steps, distance, active energy, plus `may_include_duplicates` flag when unresolved triage items exist).
-  - **Honest missingness & HRV separation:** Missing metrics are returned as `null`, never `0`; HRV baselines are tracked and returned strictly per `(method, device_id)` (e.g. `rmssd` vs. `sdnn` are never combined).
+  - **Readiness** (`health_summary.readiness`): sleep, HRV, resting HR weighted estimate against 28-day baselines requiring at least 7 valid baseline days; returns `null` + `not_enough_data` when any component lacks data.
+  - **Precomputed Readiness Components** (`health_summary.readiness_components`): nested directly under `health_summary` (zero payload duplication) for phone readiness cards and cross-platform parity:
+    ```json
+    {
+      "hrv_scores": [
+        {
+          "device_id": "watch_ios_1",
+          "method": "sdnn",
+          "score": 85,
+          "raw_score": 85.0,
+          "baseline_days": 28,
+          "baseline_ms": 60.0,
+          "last_night_ms": 66.0
+        }
+      ],
+      "resting_score": 85,
+      "resting_raw_score": 85.0,
+      "resting_baseline_days": 28,
+      "resting_source_device_id": "watch_ios_1",
+      "sleep_score": 90,
+      "sleep_raw_score": 90.0,
+      "is_estimate": true
+    }
+    ```
+    - `hrv_scores`: Computed independently for every `(device_id, method)` series with both a current-day reading and at least `7` valid baseline days in the preceding 28 days (`score` = rounded `0..=100` clamped `75 + 100 * (last_night_ms - baseline_ms) / baseline_ms`; `raw_score` = clamped floating-point score). Strictly separated by `(device_id, method)` with normalized lowercase `method` (e.g. `rmssd`, `sdnn`) and sorted deterministically by `(device_id, method)`. Series with `< 7` baseline days are never emitted.
+    - `resting_score` / `resting_raw_score`: Rounded `0..=100` integer and clamped floating-point resting HR component score (`75 - 200 * (last_night - baseline) / baseline`) emitted independently only when the selected RHR source has both a current-day reading and at least `7` valid baseline days in the preceding 28 days; otherwise `null` (with `resting_baseline_days` and `resting_source_device_id` still reported honestly).
+    - `sleep_score` / `sleep_raw_score`: Rounded `0..=100` integer and clamped floating-point sleep component score (`100 * min(hours_asleep / sleep_goal_hours, 1.0)`) emitted when today's asleep duration is present; otherwise `null`.
+    - `is_estimate`: Always `true`.
+  - **Sleep** (`health_summary.sleep`): last night's asleep/in-bed duration, efficiency only when both exist and `in_bed > 0`, stages, and 7-day history with daytime naps preserved.
+  - **Strain & daily activity** (`health_summary.strain`, `health_summary.daily_activity`): canonical workout load + watch-first deduplicated steps, distance, active energy, plus `may_include_duplicates` flag when unresolved triage items exist.
+  - **Honest missingness & HRV separation:** Missing metrics are returned as `null`, never `0`; HRV baselines and `readiness_components.hrv_scores` are tracked and returned strictly per `(device_id, method)` (e.g. `rmssd` vs. `sdnn` are never combined).
 - **Triage queue & open conflicts:** Unresolved ambiguous workout overlaps plus any open `canonical_triage_conflicts` showing both competing offline proposals to both phones.
 
 ### 3.3 `POST /api/v1/sync/canonical/triage`

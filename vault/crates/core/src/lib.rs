@@ -8,3 +8,5 @@ pub mod migration;
 pub mod sync_conflicts;
 pub mod types;
 pub mod vault;
+
+pub use health_summary::{VaultHrvComponentScore, VaultReadinessComponents};

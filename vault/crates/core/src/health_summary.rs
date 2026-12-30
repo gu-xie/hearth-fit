@@ -208,6 +208,35 @@ pub struct ReadinessComponents {
     pub rhr_score: Option<f64>,
 }
 
+/// Precomputed HRV readiness component score for one strictly isolated `(device_id, method)` series.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultHrvComponentScore {
+    pub device_id: String,
+    pub method: String,
+    pub score: i32,
+    pub raw_score: f64,
+    pub baseline_days: usize,
+    pub baseline_ms: f64,
+    pub last_night_ms: f64,
+}
+
+/// Precomputed readiness component scores exposed on `HealthSummary` for phone canonical feed consumers.
+///
+/// Each component independently enforces its own validity and 7-day baseline minimum (in the
+/// preceding 28 days). HRV scores are separated strictly by `(device_id, method)` and sorted
+/// deterministically by `(device_id, method)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultReadinessComponents {
+    pub hrv_scores: Vec<VaultHrvComponentScore>,
+    pub resting_score: Option<i32>,
+    pub resting_raw_score: Option<f64>,
+    pub resting_baseline_days: usize,
+    pub resting_source_device_id: Option<String>,
+    pub sleep_score: Option<i32>,
+    pub sleep_raw_score: Option<f64>,
+    pub is_estimate: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReadinessInputs {
     pub sleep_goal_hours: f64,
@@ -389,6 +418,7 @@ pub struct DailyActivitySummary {
 pub struct HealthSummary {
     pub date: NaiveDate,
     pub readiness: ReadinessSummary,
+    pub readiness_components: VaultReadinessComponents,
     pub sleep: SleepSummary,
     pub hrv: HrvSummary,
     pub resting_hr: RestingHrSummary,
@@ -479,6 +509,12 @@ pub fn compute_health_summary(target_date: NaiveDate, input: &HealthSummaryInput
         hrv.selected.as_ref(),
         &resting_hr,
     );
+    let readiness_components = compute_vault_readiness_components(
+        &input.config,
+        sleep.last_night.as_ref(),
+        &hrv,
+        &resting_hr,
+    );
     let strain = compute_strain_summary(
         target_date,
         &input.canonical_workouts,
@@ -494,6 +530,7 @@ pub fn compute_health_summary(target_date: NaiveDate, input: &HealthSummaryInput
     HealthSummary {
         date: target_date,
         readiness,
+        readiness_components,
         sleep,
         hrv,
         resting_hr,
@@ -922,6 +959,98 @@ fn compute_resting_hr_summary(
     }
 }
 
+fn compute_sleep_component_score(hours_asleep: f64, sleep_goal_hours: f64) -> f64 {
+    (100.0 * (hours_asleep / sleep_goal_hours).min(1.0)).clamp(0.0, 100.0)
+}
+
+fn compute_hrv_component_score(last_night_ms: f64, baseline_ms: f64) -> f64 {
+    (75.0 + 100.0 * (last_night_ms - baseline_ms) / baseline_ms).clamp(0.0, 100.0)
+}
+
+fn compute_rhr_component_score(last_night_bpm: f64, baseline_bpm: f64) -> f64 {
+    (75.0 - 200.0 * (last_night_bpm - baseline_bpm) / baseline_bpm).clamp(0.0, 100.0)
+}
+
+fn round_clamped_component_score(raw_score: f64) -> i32 {
+    (raw_score.clamp(0.0, 100.0).round() as i32).clamp(0, 100)
+}
+
+fn compute_vault_readiness_components(
+    config: &HealthSummaryConfig,
+    last_night_sleep: Option<&SleepNightSummary>,
+    hrv: &HrvSummary,
+    resting_hr: &RestingHrSummary,
+) -> VaultReadinessComponents {
+    let mut hrv_scores: Vec<VaultHrvComponentScore> = hrv
+        .baselines
+        .iter()
+        .filter_map(|series| {
+            let last_night_ms = series.latest_value_ms?;
+            let baseline_ms = series.baseline_median_ms?;
+            if series.baseline_days < BASELINE_MIN_DAYS
+                || !last_night_ms.is_finite()
+                || last_night_ms <= 0.0
+                || !baseline_ms.is_finite()
+                || baseline_ms <= 0.0
+            {
+                return None;
+            }
+            let raw_score = compute_hrv_component_score(last_night_ms, baseline_ms);
+            Some(VaultHrvComponentScore {
+                device_id: series.device_id.clone(),
+                method: series.method.clone(),
+                score: round_clamped_component_score(raw_score),
+                raw_score,
+                baseline_days: series.baseline_days,
+                baseline_ms,
+                last_night_ms,
+            })
+        })
+        .collect();
+
+    hrv_scores.sort_by(|a, b| {
+        a.device_id
+            .cmp(&b.device_id)
+            .then_with(|| a.method.cmp(&b.method))
+    });
+
+    let resting_raw_score = match (resting_hr.latest_bpm, resting_hr.baseline_median_bpm) {
+        (Some(last_night_bpm), Some(baseline_bpm))
+            if resting_hr.baseline_days >= BASELINE_MIN_DAYS
+                && last_night_bpm.is_finite()
+                && last_night_bpm > 0.0
+                && baseline_bpm.is_finite()
+                && baseline_bpm > 0.0 =>
+        {
+            Some(compute_rhr_component_score(last_night_bpm, baseline_bpm))
+        }
+        _ => None,
+    };
+    let resting_score = resting_raw_score.map(round_clamped_component_score);
+
+    let sleep_goal_hours = config.effective_sleep_goal_hours();
+    let sleep_raw_score = last_night_sleep
+        .filter(|s| s.asleep_duration_ms > 0)
+        .map(|s| {
+            compute_sleep_component_score(
+                s.asleep_duration_ms as f64 / 3_600_000.0,
+                sleep_goal_hours,
+            )
+        });
+    let sleep_score = sleep_raw_score.map(round_clamped_component_score);
+
+    VaultReadinessComponents {
+        hrv_scores,
+        resting_score,
+        resting_raw_score,
+        resting_baseline_days: resting_hr.baseline_days,
+        resting_source_device_id: resting_hr.selected_device_id.clone(),
+        sleep_score,
+        sleep_raw_score,
+        is_estimate: true,
+    }
+}
+
 fn compute_readiness_summary(
     config: &HealthSummaryConfig,
     last_night_sleep: Option<&SleepNightSummary>,
@@ -936,9 +1065,10 @@ fn compute_readiness_summary(
         .map(|s| s.asleep_duration_ms as f64 / 3_600_000.0);
 
     let sleep_score = match last_night_sleep_hours {
-        Some(hours_asleep) => {
-            Some((100.0 * (hours_asleep / sleep_goal_hours).min(1.0)).clamp(0.0, 100.0))
-        }
+        Some(hours_asleep) => Some(compute_sleep_component_score(
+            hours_asleep,
+            sleep_goal_hours,
+        )),
         None => {
             missing_reasons.push("sleep_missing".to_string());
             None
@@ -948,7 +1078,7 @@ fn compute_readiness_summary(
     let hrv_score = match selected_hrv {
         Some(hrv) => match hrv.baseline_median_ms {
             Some(baseline) if baseline > 0.0 && hrv.baseline_days >= BASELINE_MIN_DAYS => {
-                Some((75.0 + 100.0 * (hrv.value_ms - baseline) / baseline).clamp(0.0, 100.0))
+                Some(compute_hrv_component_score(hrv.value_ms, baseline))
             }
             _ => {
                 missing_reasons.push("hrv_baseline_insufficient".to_string());
@@ -964,7 +1094,7 @@ fn compute_readiness_summary(
     let rhr_score = match resting_hr.latest_bpm {
         Some(last_night_rhr) => match resting_hr.baseline_median_bpm {
             Some(baseline) if baseline > 0.0 && resting_hr.baseline_days >= BASELINE_MIN_DAYS => {
-                Some((75.0 - 200.0 * (last_night_rhr - baseline) / baseline).clamp(0.0, 100.0))
+                Some(compute_rhr_component_score(last_night_rhr, baseline))
             }
             _ => {
                 missing_reasons.push("rhr_baseline_insufficient".to_string());
@@ -1707,6 +1837,15 @@ mod tests {
         assert_eq!(summary.readiness.inputs.rhr_bpm, None);
         assert_eq!(summary.readiness.inputs.rhr_baseline_bpm, None);
 
+        assert!(summary.readiness_components.hrv_scores.is_empty());
+        assert_eq!(summary.readiness_components.resting_score, None);
+        assert_eq!(summary.readiness_components.resting_raw_score, None);
+        assert_eq!(summary.readiness_components.resting_baseline_days, 0);
+        assert_eq!(summary.readiness_components.resting_source_device_id, None);
+        assert_eq!(summary.readiness_components.sleep_score, None);
+        assert_eq!(summary.readiness_components.sleep_raw_score, None);
+        assert!(summary.readiness_components.is_estimate);
+
         assert!(summary.sleep.last_night.is_none());
         assert_eq!(summary.sleep.seven_day_average_asleep_ms, None);
         assert!(summary
@@ -2168,5 +2307,259 @@ mod tests {
         assert_eq!(date_from_timestamp_ms(ts, 0), day(2026, 6, 15));
         assert_eq!(date_from_timestamp_ms(ts, -420), day(2026, 6, 14));
         assert_eq!(date_from_timestamp_ms(ts, 540), day(2026, 6, 15));
+    }
+
+    #[test]
+    fn readiness_components_emits_per_device_method_hrv_scores_and_resting_score_only_with_seven_day_baselines(
+    ) {
+        let target = day(2026, 11, 15);
+        let mut policy = WatchPriorityPolicy::new();
+        policy.append_version(0, Some("watch_a".to_string()));
+
+        let mut hrv_samples = Vec::new();
+
+        // 1. watch_b / RMSSD (mixed case -> normalized "rmssd"): 10 baseline days @ 80.0 ms, today 88.0 ms
+        //    raw = 75 + 100 * (88 - 80) / 80 = 85.0 -> score = 85
+        for offset in 1..=10 {
+            let d = target - Duration::days(offset);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date: d,
+                recorded_at_ms: day_ts_ms(d, 6),
+                device_id: "watch_b".to_string(),
+                device_kind: HealthDeviceKind::WatchOrWearable,
+                method: "RMSSD".to_string(),
+                value_ms: 80.0,
+                source_label: Some("Watch B".to_string()),
+            });
+        }
+        hrv_samples.push(HrvSampleInput {
+            recorded_date: target,
+            recorded_at_ms: day_ts_ms(target, 6),
+            device_id: "watch_b".to_string(),
+            device_kind: HealthDeviceKind::WatchOrWearable,
+            method: "RmSsD".to_string(),
+            value_ms: 88.0,
+            source_label: Some("Watch B".to_string()),
+        });
+
+        // 2. watch_a / SDNN (exact 7-day baseline boundary): 7 baseline days @ 50.0 ms, today 51.2 ms
+        //    raw = 75 + 100 * (51.2 - 50.0) / 50.0 = 77.4 -> rounded score = 77
+        for offset in 1..=7 {
+            let d = target - Duration::days(offset);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date: d,
+                recorded_at_ms: day_ts_ms(d, 6),
+                device_id: "watch_a".to_string(),
+                device_kind: HealthDeviceKind::WatchOrWearable,
+                method: "SDNN".to_string(),
+                value_ms: 50.0,
+                source_label: Some("Watch A".to_string()),
+            });
+        }
+        hrv_samples.push(HrvSampleInput {
+            recorded_date: target,
+            recorded_at_ms: day_ts_ms(target, 6),
+            device_id: "watch_a".to_string(),
+            device_kind: HealthDeviceKind::WatchOrWearable,
+            method: HRV_METHOD_SDNN.to_string(),
+            value_ms: 51.2,
+            source_label: Some("Watch A".to_string()),
+        });
+
+        // 3. watch_a / RMSSD (same device, distinct method): 14 baseline days @ 60.0 ms, today 90.0 ms
+        //    unclamped = 75 + 50 = 125.0 -> clamped raw = 100.0 -> score = 100
+        for offset in 1..=14 {
+            let d = target - Duration::days(offset);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date: d,
+                recorded_at_ms: day_ts_ms(d, 5),
+                device_id: "watch_a".to_string(),
+                device_kind: HealthDeviceKind::WatchOrWearable,
+                method: HRV_METHOD_RMSSD.to_string(),
+                value_ms: 60.0,
+                source_label: Some("Watch A".to_string()),
+            });
+        }
+        hrv_samples.push(HrvSampleInput {
+            recorded_date: target,
+            recorded_at_ms: day_ts_ms(target, 5),
+            device_id: "watch_a".to_string(),
+            device_kind: HealthDeviceKind::WatchOrWearable,
+            method: HRV_METHOD_RMSSD.to_string(),
+            value_ms: 90.0,
+            source_label: Some("Watch A".to_string()),
+        });
+
+        // 4. watch_c / rmssd: only 6 baseline days + today -> MUST NEVER be emitted!
+        for offset in 1..=6 {
+            let d = target - Duration::days(offset);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date: d,
+                recorded_at_ms: day_ts_ms(d, 6),
+                device_id: "watch_c".to_string(),
+                device_kind: HealthDeviceKind::WatchOrWearable,
+                method: HRV_METHOD_RMSSD.to_string(),
+                value_ms: 70.0,
+                source_label: Some("Watch C".to_string()),
+            });
+        }
+        hrv_samples.push(HrvSampleInput {
+            recorded_date: target,
+            recorded_at_ms: day_ts_ms(target, 6),
+            device_id: "watch_c".to_string(),
+            device_kind: HealthDeviceKind::WatchOrWearable,
+            method: HRV_METHOD_RMSSD.to_string(),
+            value_ms: 75.0,
+            source_label: Some("Watch C".to_string()),
+        });
+
+        // 5. watch_d / sdnn: 12 baseline days, NO today reading -> MUST NOT be emitted!
+        for offset in 1..=12 {
+            let d = target - Duration::days(offset);
+            hrv_samples.push(HrvSampleInput {
+                recorded_date: d,
+                recorded_at_ms: day_ts_ms(d, 6),
+                device_id: "watch_d".to_string(),
+                device_kind: HealthDeviceKind::WatchOrWearable,
+                method: HRV_METHOD_SDNN.to_string(),
+                value_ms: 55.0,
+                source_label: Some("Watch D".to_string()),
+            });
+        }
+
+        let build_rhr = |baseline_days: i64, include_today: bool| -> Vec<RestingHrSampleInput> {
+            let mut rhr = Vec::new();
+            for offset in 1..=baseline_days {
+                let d = target - Duration::days(offset);
+                rhr.push(RestingHrSampleInput {
+                    recorded_date: d,
+                    recorded_at_ms: day_ts_ms(d, 6),
+                    device_id: "watch_a".to_string(),
+                    device_kind: HealthDeviceKind::WatchOrWearable,
+                    bpm: 60.0,
+                    source_label: Some("Watch A".to_string()),
+                });
+            }
+            if include_today {
+                rhr.push(RestingHrSampleInput {
+                    recorded_date: target,
+                    recorded_at_ms: day_ts_ms(target, 6),
+                    device_id: "watch_a".to_string(),
+                    device_kind: HealthDeviceKind::WatchOrWearable,
+                    bpm: 57.5, // 75 - 200 * (-2.5 / 60.0) = 83.3333... -> rounded 83
+                    source_label: Some("Watch A".to_string()),
+                });
+            }
+            rhr
+        };
+
+        let sleep_start = day_ts_ms(target - Duration::days(1), 22);
+        let sleep_entries = vec![SleepEntryInput {
+            sleep_date: target,
+            start_ms: sleep_start,
+            end_ms: sleep_start + 8 * 3_600_000,
+            asleep_duration_ms: 25_920_000, // 7.2h / 8.0h => 90.0
+            in_bed_duration_ms: Some(28_800_000),
+            stages: vec![],
+            source_label: "Watch A".to_string(),
+        }];
+
+        // Case A: 6 RHR baseline days (< 7) -> resting_score is None, but HRV scores & sleep_score
+        // are still independently emitted!
+        let six_day_rhr_summary = compute_health_summary(
+            target,
+            &HealthSummaryInput {
+                config: HealthSummaryConfig::default(),
+                policy: policy.clone(),
+                sleep_entries: sleep_entries.clone(),
+                hrv_samples: hrv_samples.clone(),
+                resting_hr_samples: build_rhr(6, true),
+                ..Default::default()
+            },
+        );
+        let rc_six = &six_day_rhr_summary.readiness_components;
+        assert!(rc_six.is_estimate);
+        assert_eq!(rc_six.resting_score, None);
+        assert_eq!(rc_six.resting_raw_score, None);
+        assert_eq!(rc_six.resting_baseline_days, 6);
+        assert_eq!(rc_six.resting_source_device_id.as_deref(), Some("watch_a"));
+        assert_eq!(rc_six.sleep_score, Some(90));
+        assert_approx(rc_six.sleep_raw_score.unwrap(), 90.0, 1e-9);
+
+        // Deterministic (device_id, method) order: (watch_a, rmssd), (watch_a, sdnn), (watch_b, rmssd)
+        assert_eq!(rc_six.hrv_scores.len(), 3);
+        let keys: Vec<(&str, &str)> = rc_six
+            .hrv_scores
+            .iter()
+            .map(|s| (s.device_id.as_str(), s.method.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("watch_a", "rmssd"),
+                ("watch_a", "sdnn"),
+                ("watch_b", "rmssd"),
+            ]
+        );
+
+        assert_eq!(rc_six.hrv_scores[0].score, 100);
+        assert_approx(rc_six.hrv_scores[0].raw_score, 100.0, 1e-9);
+        assert_eq!(rc_six.hrv_scores[0].baseline_days, 14);
+        assert_approx(rc_six.hrv_scores[0].baseline_ms, 60.0, 1e-9);
+        assert_approx(rc_six.hrv_scores[0].last_night_ms, 90.0, 1e-9);
+
+        assert_eq!(rc_six.hrv_scores[1].score, 77);
+        assert_approx(rc_six.hrv_scores[1].raw_score, 77.4, 1e-9);
+        assert_eq!(rc_six.hrv_scores[1].baseline_days, 7);
+        assert_approx(rc_six.hrv_scores[1].baseline_ms, 50.0, 1e-9);
+        assert_approx(rc_six.hrv_scores[1].last_night_ms, 51.2, 1e-9);
+
+        assert_eq!(rc_six.hrv_scores[2].score, 85);
+        assert_approx(rc_six.hrv_scores[2].raw_score, 85.0, 1e-9);
+        assert_eq!(rc_six.hrv_scores[2].baseline_days, 10);
+        assert_approx(rc_six.hrv_scores[2].baseline_ms, 80.0, 1e-9);
+        assert_approx(rc_six.hrv_scores[2].last_night_ms, 88.0, 1e-9);
+
+        // Case B: 7 RHR baseline days + today -> resting_score emitted!
+        let seven_day_rhr_summary = compute_health_summary(
+            target,
+            &HealthSummaryInput {
+                config: HealthSummaryConfig::default(),
+                policy: policy.clone(),
+                sleep_entries,
+                hrv_samples: hrv_samples.clone(),
+                resting_hr_samples: build_rhr(7, true),
+                ..Default::default()
+            },
+        );
+        let rc_seven = &seven_day_rhr_summary.readiness_components;
+        assert_eq!(rc_seven.resting_score, Some(83));
+        assert_approx(rc_seven.resting_raw_score.unwrap(), 83.333_333_333, 1e-6);
+        assert_eq!(rc_seven.resting_baseline_days, 7);
+        assert_eq!(
+            rc_seven.resting_source_device_id.as_deref(),
+            Some("watch_a")
+        );
+
+        // Case C: 7 RHR baseline days WITHOUT today's reading, and NO sleep -> both None.
+        let no_today_rhr_or_sleep = compute_health_summary(
+            target,
+            &HealthSummaryInput {
+                config: HealthSummaryConfig::default(),
+                policy,
+                sleep_entries: vec![],
+                hrv_samples,
+                resting_hr_samples: build_rhr(7, false),
+                ..Default::default()
+            },
+        );
+        let rc_missing_today = &no_today_rhr_or_sleep.readiness_components;
+        assert_eq!(rc_missing_today.resting_score, None);
+        assert_eq!(rc_missing_today.resting_raw_score, None);
+        assert_eq!(rc_missing_today.resting_baseline_days, 7);
+        assert_eq!(rc_missing_today.resting_source_device_id, None);
+        assert_eq!(rc_missing_today.sleep_score, None);
+        assert_eq!(rc_missing_today.sleep_raw_score, None);
+        assert_eq!(rc_missing_today.hrv_scores.len(), 3);
     }
 }

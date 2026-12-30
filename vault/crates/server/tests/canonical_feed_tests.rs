@@ -20,6 +20,7 @@ use pulsebridge_core::e2ee::{
 };
 use pulsebridge_core::health_summary::{ReadinessStatus, HRV_METHOD_RMSSD, HRV_METHOD_SDNN};
 use pulsebridge_core::types::{DeviceTier, MetricType, RouteStatus};
+use pulsebridge_core::{VaultHrvComponentScore, VaultReadinessComponents};
 use pulsebridge_reconcile::engine::{PushActivitySample, PushBatchRequest, PushWorkout};
 use pulsebridge_server::{build_router, AppState};
 use rusqlite::params;
@@ -542,6 +543,47 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
         .unwrap();
     assert!((sdnn_b.baseline_median_ms.unwrap() - 60.0).abs() < 1e-6);
     assert!((rmssd_b.baseline_median_ms.unwrap() - 88.0).abs() < 1e-6);
+
+    // Precomputed VaultReadinessComponents delivered identically to both phones:
+    // HRV scores are separated strictly per (device_id, method) and sorted by (device_id, method).
+    let rc_ios: &VaultReadinessComponents = &feed_ios.health_summary.readiness_components;
+    let rc_and: &VaultReadinessComponents = &feed_and.health_summary.readiness_components;
+    assert_eq!(rc_ios, rc_and);
+    assert!(rc_ios.is_estimate);
+    assert_eq!(rc_ios.resting_score, Some(85));
+    assert!((rc_ios.resting_raw_score.unwrap() - 85.0).abs() < 1e-6);
+    assert_eq!(rc_ios.resting_baseline_days, 28);
+    assert_eq!(
+        rc_ios.resting_source_device_id.as_deref(),
+        Some("watch_ios_1")
+    );
+    assert_eq!(rc_ios.sleep_score, Some(90));
+    assert!((rc_ios.sleep_raw_score.unwrap() - 90.0).abs() < 1e-6);
+    assert_eq!(rc_ios.hrv_scores.len(), 2);
+    assert_eq!(
+        rc_ios.hrv_scores[0],
+        VaultHrvComponentScore {
+            device_id: "watch_and_1".to_string(),
+            method: HRV_METHOD_RMSSD.to_string(),
+            score: 75,
+            raw_score: 75.0,
+            baseline_days: 28,
+            baseline_ms: 88.0,
+            last_night_ms: 88.0,
+        }
+    );
+    assert_eq!(
+        rc_ios.hrv_scores[1],
+        VaultHrvComponentScore {
+            device_id: "watch_ios_1".to_string(),
+            method: HRV_METHOD_SDNN.to_string(),
+            score: 85,
+            raw_score: 85.0,
+            baseline_days: 28,
+            baseline_ms: 60.0,
+            last_night_ms: 66.0,
+        }
+    );
 
     // Daily activity: watch_ios_1 won overlapping steps (6000, NOT 11900!)
     assert_eq!(feed_ios.health_summary.daily_activity.steps, Some(6_000));
@@ -1126,4 +1168,138 @@ async fn offline_triage_conflict_neither_decision_wins_and_both_phones_see_and_r
     };
     assert_eq!(raw_count, 4);
     assert_eq!(outbox_count, 0);
+}
+
+#[tokio::test]
+async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independently_for_both_phones(
+) {
+    let key = MasterKey::from_bytes([0x64; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_rc_ios",
+        "ios",
+        "Synthetic iPhone RC",
+        "Watch iOS RC",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_rc_and",
+        "android",
+        "Synthetic Android RC",
+        "Watch Android RC",
+    )
+    .await;
+
+    let target = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+
+    // iOS watch ingests:
+    // - 7 baseline days + today of SDNN -> eligible! (60 ms baseline, 66 ms today -> 85)
+    // - 6 baseline days + today of RHR  -> ineligible (< 7 days) -> resting_score MUST be None!
+    let mut ios_hrv = Vec::new();
+    let mut ios_rhr = Vec::new();
+    for offset in 0..=7 {
+        let d = target - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let ts = day_ts_ms(d, 6);
+        ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rc-ios-sdnn-{offset}"),
+            device_id: Some("watch_ios_rc".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            method: "SDNN".to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            value_ms: if offset == 0 { 66.0 } else { 60.0 },
+            is_deleted: false,
+        });
+        if offset <= 6 {
+            ios_rhr.push(CanonicalRhrIngestItem {
+                origin_record_id: format!("rc-ios-rhr-{offset}"),
+                device_id: Some("watch_ios_rc".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                recorded_date: ds,
+                recorded_at_ms: ts,
+                bpm: if offset == 0 { 57.0 } else { 60.0 },
+                is_deleted: false,
+            });
+        }
+    }
+
+    let (sh1, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rc-ios-health".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: ios_hrv,
+            rhr_samples: ios_rhr,
+        },
+    )
+    .await;
+    assert_eq!(sh1, StatusCode::OK);
+
+    // Android watch ingests only 6 baseline days + today of RMSSD -> MUST NOT appear in hrv_scores!
+    let mut and_hrv = Vec::new();
+    for offset in 0..=6 {
+        let d = target - Duration::days(offset);
+        and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rc-and-rmssd-{offset}"),
+            device_id: Some("watch_and_rc".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Tracker".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: d.format("%Y-%m-%d").to_string(),
+            recorded_at_ms: day_ts_ms(d, 6),
+            value_ms: 82.0,
+            is_deleted: false,
+        });
+    }
+    let (sh2, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rc-and-health".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: and_hrv,
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(sh2, StatusCode::OK);
+
+    let (_, feed_ios) =
+        e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, "date=2026-07-20").await;
+    let (_, feed_and) =
+        e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, "date=2026-07-20").await;
+    assert_eq!(
+        feed_ios.health_summary.readiness_components,
+        feed_and.health_summary.readiness_components
+    );
+
+    let rc = &feed_ios.health_summary.readiness_components;
+    assert!(rc.is_estimate);
+    assert_eq!(rc.hrv_scores.len(), 1);
+    assert_eq!(rc.hrv_scores[0].device_id, "watch_ios_rc");
+    assert_eq!(rc.hrv_scores[0].method, "sdnn");
+    assert_eq!(rc.hrv_scores[0].score, 85);
+    assert_eq!(rc.hrv_scores[0].baseline_days, 7);
+    assert_eq!(rc.resting_score, None);
+    assert_eq!(rc.resting_raw_score, None);
+    assert_eq!(rc.resting_baseline_days, 6);
+    assert_eq!(rc.resting_source_device_id.as_deref(), Some("watch_ios_rc"));
+    assert_eq!(rc.sleep_score, None);
+    assert_eq!(rc.sleep_raw_score, None);
 }
