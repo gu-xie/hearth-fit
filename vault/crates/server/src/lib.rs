@@ -1,6 +1,7 @@
 pub mod routes;
 pub mod seed;
 pub mod state;
+pub mod training_sync_routes;
 
 pub use routes::build_router;
 pub use seed::seed_canonical_scenario;

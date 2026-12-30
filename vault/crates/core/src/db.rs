@@ -4,10 +4,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
+const MIGRATION_0004: &str = include_str!("../migrations/0004_sync_conflicts.sql");
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MasterKey([u8; 32]);
@@ -198,6 +199,25 @@ impl Database {
                     .context("applying 0003_hearthfit_training.sql")?;
                 self.conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+        }
+        if max_version >= 4 {
+            let applied_v4: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 4",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied_v4.is_none() {
+                self.conn
+                    .execute_batch(MIGRATION_0004)
+                    .context("applying 0004_sync_conflicts.sql")?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
                     [Utc::now().to_rfc3339()],
                 )?;
             }
