@@ -7,6 +7,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 data class WorkoutStoreSnapshot(
@@ -677,6 +679,47 @@ class WorkoutStore(
         return true
     }
 
+    private data class LighterSwap(val day: LocalDate, val split: Split, val lifts: List<Exercise>, val minutes: Int)
+    private var lighterSwap: LighterSwap? = null
+    private fun today() = now().atZone(ZoneId.systemDefault()).toLocalDate()
+
+    fun canUseLighterPlan(readiness: Int?, day: LocalDate): Boolean =
+        readiness in 0..54 && day == today() && followsRotation && canReplanForHealth &&
+            !loadFailed && completedSummarySessionID == null && split != Split.light && exercises.isNotEmpty()
+
+    /** Explicit Today action only. Recheck the live draft, even after a preview. */
+    fun useLighterPlan(readiness: Int?, day: LocalDate): Boolean {
+        if (!canUseLighterPlan(readiness, day)) return false
+        val original = LighterSwap(day, split, exercises, minutes)
+        val gym = log.gym ?: return false
+        if (log.planner(gym, Split.light, minutes, now(), recoveryActivities).exercises().isEmpty()) return false
+        switchTo(Split.light)
+        lighterSwap = original
+        bumpRevision()
+        return true
+    }
+
+    val canUndoLighterPlan: Boolean
+        get() = lighterSwap?.day == today() && split == Split.light && canReplanForHealth
+
+    fun undoLighterPlan(): Boolean {
+        val original = lighterSwap ?: return false
+        if (!canUndoLighterPlan) return false
+        lighterSwap = null
+        split = original.split
+        exercises = original.lifts
+        minutes = original.minutes
+        followsRotation = true
+        updateSuggestions()
+        bumpRevision()
+        return true
+    }
+
+    fun expireLighterPlan() {
+        val applied = lighterSwap ?: return
+        if (applied.day != today() && canReplanForHealth) resetDraft()
+    }
+
     fun resumeRotation() {
         switchTo(nextDay)
         followsRotation = true
@@ -684,6 +727,7 @@ class WorkoutStore(
     }
 
     fun switchTo(value: Split) {
+        lighterSwap = null
         completedSummarySessionID = null
         followsRotation = false
         minutes = log.minutes
@@ -888,6 +932,7 @@ class WorkoutStore(
     }
 
     private fun resetDraft() {
+        lighterSwap = null
         isReplay = false
         activeRoutineName = null
         replaySourceID = null
@@ -1370,6 +1415,10 @@ class WorkoutStore(
     }
 
     fun start() {
+        if (lighterSwap != null && lighterSwap?.day != today() && canReplanForHealth) {
+            expireLighterPlan()
+            return
+        }
         val currentPlanner = planner ?: return
         val gym = log.gym ?: return
         try {

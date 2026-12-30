@@ -3,6 +3,7 @@ package app.hearthfit.android
 import android.app.Application
 import android.content.Intent
 import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
@@ -18,6 +19,10 @@ import java.io.File
 import java.util.UUID
 
 class HearthFitApplication : Application() {
+
+    internal val healthSession by lazy {
+        HealthSession(File(noBackupFilesDir, "health/decisions-v1.json"))
+    }
 
     lateinit var healthConnectAdapter: HealthConnectAdapter
         private set
