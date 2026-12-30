@@ -344,7 +344,7 @@ struct HealthStrainSegmentedBar: View {
 
     var body: some View {
         let total = strength + cardio + steps
-        let scaleMax = max(115.0, total * 1.15, (average7d ?? 84.0) * 1.2)
+        let scaleMax = max(115.0, total * 1.15, (average7d ?? 0) * 1.2)
         let avgFraction = average7d.map { min(0.95, max(0.05, $0 / scaleMax)) }
 
         VStack(alignment: .leading, spacing: 0) {

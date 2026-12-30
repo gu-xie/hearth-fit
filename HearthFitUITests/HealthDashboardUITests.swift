@@ -23,6 +23,24 @@ final class HealthDashboardUITests: XCTestCase {
             tab.tap()
             if name == "Health" {
                 XCTAssertTrue(app.staticTexts["No health data yet"].waitForExistence(timeout: 5))
+                // Item 4: Production default launch starts empty, never labeled "Vault synced"
+                XCTAssertTrue(app.staticTexts["Not linked"].exists)
+                XCTAssertFalse(app.staticTexts["Vault synced"].exists)
+                // Item 1: Hide Why? triggers when there is nothing to explain
+                for whyID in [
+                    "health.why.readiness",
+                    "health.why.sleep",
+                    "health.why.strain",
+                    "health.why.hrv",
+                    "health.why.rhr"
+                ] {
+                    XCTAssertFalse(app.buttons[whyID].exists, "Expected \(whyID) to be hidden on empty dashboard")
+                }
+                // Item 2: Never assert hardcoded sources or collapse claims when empty
+                let forbiddenPredicate = NSPredicate(
+                    format: "label CONTAINS[c] 'Ultra 3' OR label CONTAINS[c] 'Fitbit' OR label CONTAINS[c] 'Watch-first' OR label CONTAINS[c] 'collapsed'"
+                )
+                XCTAssertEqual(app.staticTexts.matching(forbiddenPredicate).count, 0)
             }
         }
         XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 5))
@@ -77,11 +95,67 @@ final class HealthDashboardUITests: XCTestCase {
         let buildingApp = launchApp(extraArgs: ["-health-demo-gym", "-health-state", "building", "-health-tab"])
         XCTAssertTrue(buildingApp.otherElements["health.horizon.calibrationRail"].waitForExistence(timeout: 6))
         XCTAssertTrue(buildingApp.staticTexts["—"].exists)
+        // Item 1: Readiness has no score while building baseline -> Why? must be hidden
+        XCTAssertFalse(buildingApp.buttons["health.why.readiness"].exists)
         buildingApp.terminate()
 
         let permApp = launchApp(extraArgs: ["-health-demo-gym", "-health-state", "permission", "-health-tab"])
         XCTAssertTrue(permApp.staticTexts["Sleep & HRV read permission off"].waitForExistence(timeout: 6))
         XCTAssertTrue(permApp.staticTexts["52 bpm"].exists)
+        // Item 1: Missing permission hides Why? for Readiness, Sleep, and HRV while keeping RHR
+        XCTAssertFalse(permApp.buttons["health.why.readiness"].exists)
+        XCTAssertFalse(permApp.buttons["health.why.sleep"].exists)
+        XCTAssertFalse(permApp.buttons["health.why.hrv"].exists)
+        XCTAssertTrue(permApp.buttons["health.why.rhr"].exists)
+    }
+
+    func testEmptyVitalsDetailHidesWhyAndHardcodedSources() {
+        continueAfterFailure = false
+        let app = launchApp(extraArgs: ["-health-demo-gym", "-health-tab", "-health-detail", "vitals"])
+
+        XCTAssertTrue(app.staticTexts["HRV & Resting HR"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["health.vitals.hrvValue"].exists)
+        XCTAssertEqual(app.staticTexts["health.vitals.hrvValue"].label, "—")
+        XCTAssertEqual(app.staticTexts["health.vitals.rhrValue"].label, "—")
+        XCTAssertFalse(app.buttons["health.why.hrv"].exists)
+        XCTAssertFalse(app.buttons["health.vitals.why.hrv"].exists)
+        XCTAssertFalse(app.buttons["health.vitals.why.rhr"].exists)
+
+        let forbiddenPredicate = NSPredicate(
+            format: "label CONTAINS[c] 'Ultra 3' OR label CONTAINS[c] 'Fitbit'"
+        )
+        XCTAssertEqual(app.staticTexts.matching(forbiddenPredicate).count, 0)
+        XCTAssertEqual(app.buttons.matching(forbiddenPredicate).count, 0)
+    }
+
+    func testTriageWhyThisSourceUsesSection104FactorsOnly() {
+        continueAfterFailure = false
+        let app = launchApp(extraArgs: ["-health-demo-gym", "-health-state", "triage", "-health-tab", "-health-detail", "triage"])
+
+        XCTAssertTrue(app.staticTexts["Duplicate Triage"].waitForExistence(timeout: 6))
+        let triage2Title = app.staticTexts["Core & Strength"].firstMatch
+        for _ in 0..<4 where !triage2Title.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(triage2Title.waitForExistence(timeout: 4))
+
+        let whyLabels = app.staticTexts.matching(NSPredicate(format: "label == 'Why this source?'"))
+        XCTAssertGreaterThanOrEqual(whyLabels.count, 2)
+        let triage2Why = whyLabels.element(boundBy: whyLabels.count - 1)
+        for _ in 0..<3 where !triage2Why.isHittable {
+            app.swipeUp()
+        }
+        triage2Why.tap()
+
+        let expectedSection104 = NSPredicate(
+            format: "label CONTAINS 'Completed sets +5' AND label CONTAINS 'Active energy +1'"
+        )
+        XCTAssertTrue(app.staticTexts.matching(expectedSection104).firstMatch.waitForExistence(timeout: 4))
+
+        let forbiddenScoring = NSPredicate(
+            format: "label CONTAINS[c] 'Core tag' OR label CONTAINS[c] 'Duration +'"
+        )
+        XCTAssertEqual(app.staticTexts.matching(forbiddenScoring).count, 0)
     }
 
     func testConflictBadgeAndResolutionFlow() {

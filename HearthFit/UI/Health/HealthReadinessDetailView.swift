@@ -39,7 +39,7 @@ struct HealthReadinessDetailView: View {
                     title: "Readiness",
                     subtitle: "28-day personal baseline",
                     wide: wide,
-                    whyTopic: .readiness,
+                    whyTopic: dashboard.canExplain(.readiness) ? .readiness : nil,
                     onOpenWhy: onOpenWhy
                 )
 
@@ -88,13 +88,13 @@ struct HealthReadinessDetailView: View {
 
                         weightedInputRow(
                             title: "Overnight HRV (SDNN)",
-                            subtitle: "40% weight · Apple Watch Ultra 3",
+                            subtitle: dashboard.vitals.hrvSDNNSource.map { "40% weight · \($0)" } ?? "40% weight",
                             value: readiness.hrvText
                         )
                         Rule()
                         weightedInputRow(
                             title: "Overnight Resting HR",
-                            subtitle: "30% weight · Apple Watch Ultra 3",
+                            subtitle: dashboard.vitals.rhrSource.map { "30% weight · \($0)" } ?? "30% weight",
                             value: readiness.rhrText
                         )
                         Rule()

@@ -30,12 +30,30 @@ struct TrendSeries: Equatable, Sendable {
 
 struct HealthTrendBundle: Equatable, Sendable {
     let window: TrendWindow
-    let readiness: TrendSeries
-    let sleep: TrendSeries
-    let strain: TrendSeries
-    let hrvSDNN: TrendSeries
-    let hrvRMSSD: TrendSeries
-    let restingHR: TrendSeries
+    let readiness: TrendSeries?
+    let sleep: TrendSeries?
+    let strain: TrendSeries?
+    let hrvSDNN: TrendSeries?
+    let hrvRMSSD: TrendSeries?
+    let restingHR: TrendSeries?
+
+    init(
+        window: TrendWindow,
+        readiness: TrendSeries? = nil,
+        sleep: TrendSeries? = nil,
+        strain: TrendSeries? = nil,
+        hrvSDNN: TrendSeries? = nil,
+        hrvRMSSD: TrendSeries? = nil,
+        restingHR: TrendSeries? = nil
+    ) {
+        self.window = window
+        self.readiness = readiness
+        self.sleep = sleep
+        self.strain = strain
+        self.hrvSDNN = hrvSDNN
+        self.hrvRMSSD = hrvRMSSD
+        self.restingHR = restingHR
+    }
 }
 
 /// Vault-backed trend repository. Phones read 7d/30d/90d series from synced
@@ -49,7 +67,7 @@ struct EmptyHealthTrendsRepository: HealthTrendsRepository {
     func trends(for window: TrendWindow) -> HealthTrendBundle? { nil }
 }
 
-#if DEBUG || SWIFT_PACKAGE
+#if DEBUG
 struct SyntheticVaultTrendsRepository: HealthTrendsRepository {
     init() {}
 

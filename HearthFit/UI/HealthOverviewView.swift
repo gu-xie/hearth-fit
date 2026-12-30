@@ -137,7 +137,7 @@ struct HealthOverviewView: View {
     private var syncChipTone: HealthTone {
         if dashboard.hasConflict { return .danger }
         if !dashboard.hasPermission || dashboard.offline || dashboard.pendingCount > 0 { return .caution }
-        if dashboard.status == .empty { return .neutral }
+        if dashboard.status == .empty || dashboard.lastSyncedText == nil { return .neutral }
         return .success
     }
 
@@ -152,13 +152,19 @@ struct HealthOverviewView: View {
     @ViewBuilder
     private var contextualBanners: some View {
         if dashboard.hasConflict {
+            let conflictSummary: String = {
+                if let conflict = dashboard.workouts.first(where: \.isConflict)?.conflictDetail {
+                    return "\(conflict.localDevice) chose \(conflict.local.shortActionLabel); \(conflict.remoteDevice) chose \(conflict.remote.shortActionLabel). Both decisions are kept until you pick one — newest never wins silently."
+                }
+                return "Two devices made conflicting triage decisions offline. Both decisions are kept until you pick one — newest never wins silently."
+            }()
             HealthPlate(cut: 7, tone: .danger, padding: 12) {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Offline triage conflict · \(dashboard.conflictCount) item", systemImage: "arrow.triangle.branch")
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Brand.danger)
-                        Text("iPhone chose Merge; Pixel chose Keep separate. Both decisions are kept until you pick one — newest never wins silently.")
+                        Text(conflictSummary)
                             .font(.caption)
                             .foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -196,9 +202,10 @@ struct HealthOverviewView: View {
         }
 
         if dashboard.offline {
+            let syncedSuffix = dashboard.lastSyncedText.map { " · Last synced \($0)" } ?? ""
             HealthCard(tone: .caution, padding: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Vault offline · Last synced \(dashboard.lastSyncedText ?? "3h ago")")
+                    Text("Vault offline\(syncedSuffix)")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Brand.caution)
                     Text("Showing cached signals. iCloud workout replica active; triage actions queue locally.")
@@ -243,7 +250,7 @@ struct HealthOverviewView: View {
                     Text("No health data yet")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.text)
-                    Text("Connect your local Mac mini Vault for read-only sync across Apple Watch, Peloton, Fitbit, and Pixel. Zero subscriptions, zero cloud AI, and no raw records deleted.")
+                    Text("Connect your local Vault for read-only sync across your connected health sources. Zero subscriptions, zero cloud AI, and no raw records deleted.")
                         .font(.caption)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -283,7 +290,7 @@ struct HealthOverviewView: View {
             return "Readiness requires Sleep, HRV and RHR. Workouts, RHR and Steps remain active."
         }
         if dashboard.status == .empty {
-            return "Connect your local Mac mini Vault to pair overnight signals with your lifting plan."
+            return "Connect your local Vault to pair overnight signals with your lifting plan."
         }
         if case .buildingBaseline(let days) = dashboard.status {
             return "Baseline calibrating (\(days)/7 nights). Raw overnight sleep and vitals are ready below."
@@ -293,7 +300,15 @@ struct HealthOverviewView: View {
             let hrvPart = dashboard.vitals.hrvSDNN.map { "HRV \($0) ms" } ?? "lower HRV"
             return "Shorter sleep (\(sleepPart)) & \(hrvPart). Optional lighter plan — your draft stays untouched unless you choose it."
         }
-        let hrvPart = dashboard.vitals.hrvSDNN.map { "HRV \($0) ms (+6)" } ?? "HRV"
+        let hrvPart: String = {
+            guard let hrv = dashboard.vitals.hrvSDNN else { return "HRV" }
+            if let med = dashboard.vitals.hrvSDNNMedian {
+                let delta = hrv - med
+                let prefix = delta >= 0 ? "+\(delta)" : "\(delta)"
+                return "HRV \(hrv) ms (\(prefix))"
+            }
+            return "HRV \(hrv) ms"
+        }()
         let sleepPart = dashboard.sleep.mainDurationText ?? "sleep"
         return "\(hrvPart) and \(sleepPart) sleep sit inside your strong baseline for planned lifting."
     }
@@ -391,7 +406,9 @@ struct HealthOverviewView: View {
                         compact: true
                     )
                     Spacer(minLength: 4)
-                    HealthWhyPill(action: { onOpenWhy(.readiness) }, identifier: "health.why.readiness")
+                    if dashboard.canExplain(.readiness) {
+                        HealthWhyPill(action: { onOpenWhy(.readiness) }, identifier: "health.why.readiness")
+                    }
                     Button {
                         onSelectRoute(.readiness)
                     } label: {
@@ -489,7 +506,9 @@ struct HealthOverviewView: View {
                 HStack(spacing: 6) {
                     IndexLabel("SLEEP · OVERNIGHT")
                     Spacer(minLength: 4)
-                    HealthWhyPill(action: { onOpenWhy(.sleep) }, identifier: "health.why.sleep")
+                    if dashboard.canExplain(.sleep) {
+                        HealthWhyPill(action: { onOpenWhy(.sleep) }, identifier: "health.why.sleep")
+                    }
                     Image(systemName: "chevron.right")
                         .font(.caption.bold())
                         .foregroundStyle(Brand.control)
@@ -565,7 +584,9 @@ struct HealthOverviewView: View {
                 HStack(spacing: 6) {
                     IndexLabel("STRAIN · STRENGTH-AWARE LOAD")
                     Spacer(minLength: 4)
-                    HealthWhyPill(action: { onOpenWhy(.strain) }, identifier: "health.why.strain")
+                    if dashboard.canExplain(.strain) {
+                        HealthWhyPill(action: { onOpenWhy(.strain) }, identifier: "health.why.strain")
+                    }
                     Image(systemName: "chevron.right")
                         .font(.caption.bold())
                         .foregroundStyle(Brand.control)
@@ -601,9 +622,15 @@ struct HealthOverviewView: View {
                 if total != nil {
                     WrapLayout(spacing: 10, lineSpacing: 4) {
                         if let strengthVal = dashboard.strengthLoad {
+                            let strengthSubtitle = dashboard.contributors
+                                .first(where: { $0.category == .strength && !$0.subtitle.isEmpty })?
+                                .subtitle
+                            let strengthText = strengthSubtitle.map {
+                                String(format: "Strength %.1f (\($0))", strengthVal)
+                            } ?? String(format: "Strength %.1f", strengthVal)
                             HStack(spacing: 4) {
                                 HealthLegendDot(color: HealthTheme.strainStrength)
-                                Text(String(format: "Strength %.1f (9 sets · 14,520 lb)", strengthVal))
+                                Text(strengthText)
                             }
                         }
                         if let cardioVal = dashboard.cardioLoad, cardioVal > 0 {
@@ -665,19 +692,24 @@ struct HealthOverviewView: View {
 
     private var vitalsPair: some View {
         let vitals = dashboard.vitals
+        let sdnnText = vitals.hrvSDNN != nil ? vitals.hrvSDNNSubtitle : dashboard.hrvSDNNUnavailableReason
+        let rhrText = vitals.rhrBPM != nil ? vitals.rhrSubtitle : dashboard.rhrUnavailableReason
+
         return HStack(alignment: .top, spacing: 10) {
             HealthCard(selected: wide && selectedRoute == .vitals, padding: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         IndexLabel("HRV · SDNN")
                         Spacer(minLength: 4)
-                        HealthWhyPill(action: { onOpenWhy(.hrv) }, identifier: "health.why.hrv")
+                        if vitals.hrvSDNN != nil {
+                            HealthWhyPill(action: { onOpenWhy(.hrv) }, identifier: "health.why.hrv")
+                        }
                     }
                     Text(vitals.hrvSDNN.map { "\($0) ms" } ?? "—")
                         .font(.system(size: 20, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(vitals.hrvSDNN != nil ? HealthTheme.hrvSDNN : Brand.control)
-                    Text(vitals.hrvSDNNSubtitle)
+                    Text(sdnnText)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(Brand.secondary)
@@ -687,13 +719,14 @@ struct HealthOverviewView: View {
                         value: vitals.hrvSDNN,
                         minVal: 36,
                         maxVal: 76,
-                        iqrLow: vitals.hrvSDNNIQR?.lowerBound,
-                        iqrHigh: vitals.hrvSDNNIQR?.upperBound,
-                        median: vitals.hrvSDNNMedian,
+                        iqrLow: vitals.hrvSDNN != nil ? vitals.hrvSDNNIQR?.lowerBound : nil,
+                        iqrHigh: vitals.hrvSDNN != nil ? vitals.hrvSDNNIQR?.upperBound : nil,
+                        median: vitals.hrvSDNN != nil ? vitals.hrvSDNNMedian : nil,
                         tint: HealthTheme.hrvSDNN
                     )
-                    if vitals.hrvSDNN != nil {
-                        HealthChip(text: "Fitbit RMSSD · Separate", tone: .neutral, compact: true)
+                    if vitals.hrvRMSSD != nil {
+                        let rmssdLabel = vitals.hrvRMSSDSource.map { "\($0) RMSSD · Separate" } ?? "RMSSD · Separate"
+                        HealthChip(text: rmssdLabel, tone: .neutral, compact: true)
                     }
                 }
                 .contentShape(Rectangle())
@@ -705,13 +738,15 @@ struct HealthOverviewView: View {
                     HStack {
                         IndexLabel("RESTING HR")
                         Spacer(minLength: 4)
-                        HealthWhyPill(action: { onOpenWhy(.rhr) }, identifier: "health.why.rhr")
+                        if dashboard.canExplain(.rhr) {
+                            HealthWhyPill(action: { onOpenWhy(.rhr) }, identifier: "health.why.rhr")
+                        }
                     }
                     Text(vitals.rhrBPM.map { "\($0) bpm" } ?? "—")
                         .font(.system(size: 20, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(vitals.rhrBPM != nil ? HealthTheme.rhr : Brand.control)
-                    Text(vitals.rhrSubtitle)
+                    Text(rhrText)
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(Brand.secondary)
@@ -721,13 +756,13 @@ struct HealthOverviewView: View {
                         value: vitals.rhrBPM,
                         minVal: 44,
                         maxVal: 66,
-                        iqrLow: vitals.rhrIQR?.lowerBound,
-                        iqrHigh: vitals.rhrIQR?.upperBound,
-                        median: vitals.rhrMedian,
+                        iqrLow: vitals.rhrBPM != nil ? vitals.rhrIQR?.lowerBound : nil,
+                        iqrHigh: vitals.rhrBPM != nil ? vitals.rhrIQR?.upperBound : nil,
+                        median: vitals.rhrBPM != nil ? vitals.rhrMedian : nil,
                         tint: HealthTheme.rhr
                     )
-                    if vitals.rhrBPM != nil {
-                        HealthChip(text: "Overnight · Ultra 3", tone: .neutral, compact: true)
+                    if vitals.rhrBPM != nil, let rhrSource = vitals.rhrSource, !rhrSource.isEmpty {
+                        HealthChip(text: "Overnight · \(rhrSource)", tone: .neutral, compact: true)
                     }
                 }
                 .contentShape(Rectangle())
@@ -778,7 +813,7 @@ struct HealthOverviewView: View {
                 HStack {
                     IndexLabel("DAILY ACTIVITY")
                     Spacer(minLength: 4)
-                    Text(activity.stepsSource ?? "No watch linked")
+                    Text(activity.stepsSource ?? (activity.steps != nil ? "Daily activity" : "No source linked"))
                         .font(.caption)
                         .foregroundStyle(Brand.secondary)
                 }
@@ -811,7 +846,11 @@ struct HealthOverviewView: View {
         let chipText: String
         let chipTone: HealthTone
         if dashboard.hasConflict {
-            label = "\(dashboard.conflictCount) offline conflict · iPhone vs Pixel"
+            if let conflict = dashboard.workouts.first(where: \.isConflict)?.conflictDetail {
+                label = "\(dashboard.conflictCount) offline conflict · \(conflict.localDevice) vs \(conflict.remoteDevice)"
+            } else {
+                label = "\(dashboard.conflictCount) offline conflict"
+            }
             chipText = "Conflict"
             chipTone = .danger
         } else if dashboard.pendingCount > 0 {
@@ -946,8 +985,8 @@ struct HealthOverviewView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Brand.text)
                                 Text(
-                                    dashboard.sleep.mainDurationText.map { "\($0) · Ultra 3 (Fitbit Air collapsed)" }
-                                        ?? "— · Read permission off"
+                                    dashboard.sleep.timelineSummary
+                                        ?? "— · \(dashboard.sleep.unavailableReason ?? (dashboard.hasPermission ? "No sleep synced" : "Read permission off"))"
                                 )
                                 .font(.caption)
                                 .monospacedDigit()

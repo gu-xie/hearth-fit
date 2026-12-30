@@ -181,15 +181,220 @@ struct HealthDashboardTests {
             #expect(emptyRepo.trends(for: window) == nil)
         }
 
+        #if DEBUG
         let syntheticRepo = SyntheticVaultTrendsRepository()
         for window in TrendWindow.allCases {
             let bundle = syntheticRepo.trends(for: window)
             #expect(bundle != nil)
             #expect(bundle?.window == window)
-            #expect(bundle?.hrvSDNN.metric == .hrvSDNN)
-            #expect(bundle?.hrvRMSSD.metric == .hrvRMSSD)
-            #expect(bundle?.hrvSDNN.values != bundle?.hrvRMSSD.values)
-            #expect(bundle?.hrvSDNN.median28d != bundle?.hrvRMSSD.median28d)
+            #expect(bundle?.hrvSDNN?.metric == .hrvSDNN)
+            #expect(bundle?.hrvRMSSD?.metric == .hrvRMSSD)
+            #expect(bundle?.hrvSDNN?.values != bundle?.hrvRMSSD?.values)
+            #expect(bundle?.hrvSDNN?.median28d != bundle?.hrvRMSSD?.median28d)
+        }
+        #endif
+    }
+
+    // MARK: - Correctness Fix 1: No hardcoded/fake baselines & hide Why? when nothing to explain
+
+    @Test func noFakeBaselinesAndHideWhyWhenNothingToExplain() {
+        // Readiness with all 3 inputs present but NO 28d baseline must NOT fabricate 76 / 68–84.
+        let noBaselineDash = HealthDashboard(
+            hasPermission: true,
+            baselineDays: 10,
+            baseReadinessScore: 78,
+            readinessMedian28d: nil,
+            readinessIQRLow: nil,
+            readinessIQRHigh: nil,
+            sleep: .init(mainMinutes: 450),
+            vitals: .init(hrvSDNN: 60, rhrBPM: 52)
+        )
+        #expect(noBaselineDash.readiness.score == 78)
+        #expect(noBaselineDash.readiness.median28d == nil)
+        #expect(noBaselineDash.readiness.iqrLow == nil)
+        #expect(noBaselineDash.readiness.iqrHigh == nil)
+        #expect(!noBaselineDash.readiness.deltaLabel.contains("76"))
+        #expect(!noBaselineDash.readiness.deltaLabel.contains("68"))
+        #expect(!noBaselineDash.readiness.deltaLabel.contains("84"))
+
+        // Empty dashboard: nothing to explain, no baselines, clear reasons.
+        let empty = HealthDashboard()
+        for topic in [HealthDashboard.WhyTopic.readiness, .sleep, .strain, .hrv, .rhr] {
+            #expect(!empty.canExplain(topic))
+        }
+        #expect(empty.vitals.hrvSDNN == nil)
+        #expect(empty.vitals.hrvSDNNMedian == nil)
+        #expect(empty.vitals.hrvSDNNIQR == nil)
+        #expect(empty.vitals.hrvRMSSD == nil)
+        #expect(empty.vitals.hrvRMSSDMedian == nil)
+        #expect(empty.vitals.rhrBPM == nil)
+        #expect(empty.vitals.rhrMedian == nil)
+        #expect(!empty.hrvSDNNUnavailableReason.isEmpty)
+        #expect(!empty.hrvRMSSDUnavailableReason.isEmpty)
+        #expect(!empty.rhrUnavailableReason.isEmpty)
+
+        #if DEBUG
+        // Building baseline: readiness cannot be explained, while present sleep/strain/hrv/rhr can.
+        let building = HealthDashboard.fixture(.building)
+        #expect(!building.canExplain(.readiness))
+        #expect(building.canExplain(.sleep))
+        #expect(building.canExplain(.strain))
+        #expect(building.canExplain(.hrv))
+        #expect(building.canExplain(.rhr))
+
+        // Permission off: readiness, sleep, HRV have no data/baselines and cannot be explained; RHR & strain can.
+        let permission = HealthDashboard.fixture(.permission)
+        #expect(!permission.canExplain(.readiness))
+        #expect(!permission.canExplain(.sleep))
+        #expect(!permission.canExplain(.hrv))
+        #expect(permission.vitals.hrvSDNNMedian == nil)
+        #expect(permission.vitals.hrvSDNNIQR == nil)
+        #expect(permission.vitals.hrvRMSSDMedian == nil)
+        #expect(permission.vitals.hrvRMSSDIQR == nil)
+        #expect(permission.canExplain(.rhr))
+        #expect(permission.canExplain(.strain))
+        #endif
+    }
+
+    // MARK: - Correctness Fix 2: Zero hardcoded source or collapse claims without canonical data
+
+    @Test func emptyAndPartialCanonicalDataEmitNoHardcodedSourceOrCollapseClaims() {
+        let forbidden = [
+            "Ultra 3",
+            "Apple Watch",
+            "Fitbit",
+            "Peloton",
+            "Pixel",
+            "Watch-first",
+            "collapsed"
+        ]
+
+        func assertNoForbiddenStrings(in texts: [String], context: String) {
+            for text in texts {
+                for term in forbidden {
+                    #expect(
+                        !text.localizedCaseInsensitiveContains(term),
+                        "Unexpected '\(term)' in \(context): \(text)"
+                    )
+                }
+            }
+        }
+
+        // Case A: Completely empty default dashboard
+        let empty = HealthDashboard()
+        var emptyTexts = [empty.syncChipLabel]
+            + empty.morningBriefLines.map(\.text)
+            + [empty.hrvSDNNUnavailableReason, empty.hrvRMSSDUnavailableReason, empty.rhrUnavailableReason]
+        for topic in [HealthDashboard.WhyTopic.readiness, .sleep, .strain, .hrv, .rhr] {
+            let why = empty.whyBreakdown(for: topic)
+            emptyTexts.append(why.title)
+            emptyTexts.append(why.subtitle)
+            emptyTexts.append(contentsOf: why.rows.flatMap { [$0.title, $0.detail, $0.value] })
+        }
+        assertNoForbiddenStrings(in: emptyTexts, context: "empty dashboard")
+
+        // Case B: Partial canonical data with NO device/source metadata and NO collapsed sleep
+        let partial = HealthDashboard(
+            hasPermission: true,
+            baselineDays: 14,
+            baseReadinessScore: 79,
+            sleep: .init(mainMinutes: 430, efficiencyPercent: 91, inBedText: "7h 50m"),
+            activity: .init(steps: 6400),
+            vitals: .init(hrvSDNN: 56, rhrBPM: 54)
+        )
+        #expect(partial.sleep.timelineSummary == "7h 10m")
+        var partialTexts = [partial.syncChipLabel, partial.sleep.timelineSummary ?? ""]
+            + partial.morningBriefLines.map(\.text)
+        for topic in [HealthDashboard.WhyTopic.readiness, .sleep, .strain, .hrv, .rhr] {
+            let why = partial.whyBreakdown(for: topic)
+            partialTexts.append(why.title)
+            partialTexts.append(why.subtitle)
+            partialTexts.append(contentsOf: why.rows.flatMap { [$0.title, $0.detail, $0.value] })
+        }
+        assertNoForbiddenStrings(in: partialTexts, context: "partial canonical dashboard")
+
+        // Case C: Canonical source present without overlap must name source but never claim collapsed
+        let singleSourceSleep = HealthDashboard.SleepSnapshot(
+            mainMinutes: 420,
+            primarySource: "Ring Sensor"
+        )
+        #expect(singleSourceSleep.timelineSummary == "7h 00m · Ring Sensor")
+        #expect(!(singleSourceSleep.timelineSummary ?? "").localizedCaseInsensitiveContains("collapsed"))
+    }
+
+    // MARK: - Correctness Fix 3: Strict §10.4 richness score parity with vault/crates/dedupe/src/richness.rs
+
+    @Test func richnessScoringMatchesSection104ComponentsOnly() {
+        // Exact §10.4 weights from vault/crates/dedupe/src/richness.rs
+        let expectedWeights: [UnifiedWorkout.RichnessComponent: Int] = [
+            .hearthFitSets: 5,
+            .gpsRoute: 4,
+            .hrSeries: 3,
+            .distance: 2,
+            .hrSummary: 1,
+            .activeEnergy: 1,
+            .extras: 1
+        ]
+        #expect(Set(UnifiedWorkout.RichnessComponent.allCases) == Set(expectedWeights.keys))
+        for (component, pts) in expectedWeights {
+            #expect(component.points == pts)
+        }
+
+        // §10.4 invariant: hr_summary_pts is 0 when hr_series_pts > 0
+        let bothHR = UnifiedWorkout.RichnessBreakdown(components: [.hrSeries, .hrSummary, .activeEnergy])
+        #expect(bothHR.components == [.hrSeries, .activeEnergy])
+        #expect(bothHR.total == 4)
+
+        // All fixture workouts must use strictly §10.4 RichnessBreakdown with zero invented tags
+        #if DEBUG
+        let forbiddenTags = ["Duration +", "Core tag", "Cadence +"]
+        for state in HealthDemoState.allCases {
+            let dash = HealthDashboard.fixture(state)
+            for workout in dash.workouts {
+                for rec in workout.recordings {
+                    guard let breakdown = rec.richnessBreakdown else {
+                        Issue.record("Missing §10.4 RichnessBreakdown for \(state).\(workout.id).\(rec.id)")
+                        continue
+                    }
+                    #expect(rec.richness == breakdown.total)
+                    #expect(rec.scoreBreakdown == breakdown.formatted)
+                    for tag in forbiddenTags {
+                        #expect(!rec.scoreBreakdown.localizedCaseInsensitiveContains(tag))
+                    }
+                }
+                for tag in forbiddenTags {
+                    #expect(!workout.richnessDisclosure.localizedCaseInsensitiveContains(tag))
+                }
+            }
+        }
+        #endif
+    }
+
+    // MARK: - Correctness Fix 4: Production default starts empty (never Vault synced or synthetic)
+
+    @Test func productionDefaultStartsEmptyWithoutVaultSyncedOrFixtures() {
+        var prod = HealthDashboard()
+        #expect(prod.status == .empty)
+        #expect(prod.syncChipLabel == "Not linked")
+        #expect(prod.syncChipLabel != "Vault synced")
+        #expect(prod.lastSyncedText == nil)
+        #expect(prod.workouts.isEmpty)
+        #expect(prod.contributors.isEmpty)
+        #expect(prod.readiness.score == nil)
+        #expect(prod.strain == nil)
+
+        // Granting permission on a non-demo dashboard must stay empty, never inject fixtures or "Vault synced"
+        prod.hasPermission = false
+        prod.grantPermissionPreview()
+        #expect(prod.hasPermission)
+        #expect(prod.status == .empty)
+        #expect(prod.syncChipLabel == "Not linked")
+        #expect(prod.workouts.isEmpty)
+        #expect(prod.readiness.score == nil)
+
+        let repo = EmptyHealthTrendsRepository()
+        for window in TrendWindow.allCases {
+            #expect(repo.trends(for: window) == nil)
         }
     }
 

@@ -53,7 +53,7 @@ struct HealthDashboardView: View {
                         navigationPath.append(route)
                     },
                     onOpenWhy: { topic in
-                        activeWhy = topic
+                        openWhy(topic)
                     },
                     onOpenEffort: { contributorID in
                         activeEffortID = contributorID
@@ -105,7 +105,7 @@ struct HealthDashboardView: View {
             if let initialRoute {
                 navigationPath = [initialRoute]
             }
-            if let initialWhy {
+            if let initialWhy, dashboard.canExplain(initialWhy) {
                 activeWhy = initialWhy
             }
         }
@@ -162,7 +162,7 @@ struct HealthDashboardView: View {
             HealthReadinessDetailView(
                 dashboard: $dashboard,
                 wide: false,
-                onOpenWhy: { activeWhy = $0 }
+                onOpenWhy: { openWhy($0) }
             )
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -171,7 +171,7 @@ struct HealthDashboardView: View {
             HealthSleepDetailView(
                 dashboard: $dashboard,
                 wide: false,
-                onOpenWhy: { activeWhy = $0 }
+                onOpenWhy: { openWhy($0) }
             )
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -180,7 +180,7 @@ struct HealthDashboardView: View {
             HealthStrainDetailView(
                 dashboard: $dashboard,
                 wide: false,
-                onOpenWhy: { activeWhy = $0 },
+                onOpenWhy: { openWhy($0) },
                 onOpenEffort: { activeEffortID = $0 },
                 onOpenWorkout: { navigationPath.append(.workout($0)) }
             )
@@ -202,7 +202,7 @@ struct HealthDashboardView: View {
                 dashboard: dashboard,
                 trendsRepository: trendsRepository,
                 wide: false,
-                onOpenWhy: { activeWhy = $0 }
+                onOpenWhy: { openWhy($0) }
             )
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -234,6 +234,11 @@ struct HealthDashboardView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private func openWhy(_ topic: HealthDashboard.WhyTopic) {
+        guard dashboard.canExplain(topic) else { return }
+        activeWhy = topic
     }
 
     private func showToast(_ text: String, canUndoEffort: Bool) {

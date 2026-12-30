@@ -246,6 +246,7 @@ struct RootView: View {
         #endif
     }
 
+    #if DEBUG
     private static func parseHealthRoute(_ raw: String?) -> HealthRoute? {
         guard let raw else { return nil }
         switch raw.lowercased() {
@@ -260,6 +261,7 @@ struct RootView: View {
         default: return nil
         }
     }
+    #endif
 
     private var healthBadgeText: String? {
         if healthDashboard.hasConflict { return "!" }

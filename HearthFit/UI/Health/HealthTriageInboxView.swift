@@ -531,10 +531,17 @@ struct HealthTriageInboxView: View {
     }
 
     private func autoMergedSubtitle(for workout: UnifiedWorkout) -> String {
-        if workout.category == .strength {
+        guard workout.recordings.count > 1 else {
+            return "Primary: \(workout.primarySourceName)"
+        }
+        if workout.category == .strength,
+           workout.recordings.contains(where: { $0.source == "Hearth Fit" }) {
             return "Primary: \(workout.primarySourceName) · Hearth Fit sets stay attached"
         }
-        return "Primary: \(workout.primarySourceName) · Duplicate source collapsed"
+        if case .merged = workout.decision {
+            return "Primary: \(workout.primarySourceName) · Duplicate source collapsed"
+        }
+        return "Primary: \(workout.primarySourceName)"
     }
 
     private func describeChoice(_ choice: UnifiedWorkout.Choice, in workout: UnifiedWorkout) -> String {

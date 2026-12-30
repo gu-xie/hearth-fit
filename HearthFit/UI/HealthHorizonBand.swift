@@ -58,9 +58,6 @@ struct HealthHorizonBand: View {
 
     private var vernierBand: some View {
         let color = HealthTheme.readinessColor(for: tone)
-        let iqrLo = iqrLow ?? 68
-        let iqrHi = iqrHigh ?? 84
-        let med = median ?? 76
 
         return GeometryReader { geo in
             let padX: CGFloat = 6
@@ -86,9 +83,6 @@ struct HealthHorizonBand: View {
 
                 if let score {
                     let curX = xFor(Double(score))
-                    let iqrX1 = xFor(Double(iqrLo))
-                    let iqrX2 = xFor(Double(iqrHi))
-                    let medX = xFor(Double(med))
 
                     // 2. Subtle fill up to cursor
                     Rectangle()
@@ -96,32 +90,39 @@ struct HealthHorizonBand: View {
                         .frame(width: max(4, curX - padX), height: trackH - 2)
                         .offset(x: padX + 1, y: trackY + 1)
 
-                    // 3. 28-day IQR range band + label
-                    let iqrMid = (iqrX1 + iqrX2) / 2
-                    Text("28D IQR \(iqrLo)–\(iqrHi)")
-                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(Brand.secondary)
-                        .position(x: min(max(46, iqrMid), geo.size.width - 46), y: 7)
+                    // 3. 28-day IQR range band + label (only when canonical IQR exists)
+                    if let iqrLo = iqrLow, let iqrHi = iqrHigh {
+                        let iqrX1 = xFor(Double(iqrLo))
+                        let iqrX2 = xFor(Double(iqrHi))
+                        let iqrMid = (iqrX1 + iqrX2) / 2
+                        Text("28D IQR \(iqrLo)–\(iqrHi)")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Brand.secondary)
+                            .position(x: min(max(46, iqrMid), geo.size.width - 46), y: 7)
 
-                    Rectangle()
-                        .fill(HealthTheme.horizonIQRFill)
-                        .frame(width: max(6, iqrX2 - iqrX1), height: trackH + 2)
-                        .overlay {
-                            Rectangle()
-                                .stroke(HealthTheme.horizonIQRBorder, lineWidth: 1)
-                        }
-                        .offset(x: iqrX1, y: trackY - 1)
-
-                    // 4. Dashed 28-day median reference tick
-                    Path { path in
-                        path.move(to: CGPoint(x: medX, y: trackY - 4))
-                        path.addLine(to: CGPoint(x: medX, y: trackY + trackH + 4))
+                        Rectangle()
+                            .fill(HealthTheme.horizonIQRFill)
+                            .frame(width: max(6, iqrX2 - iqrX1), height: trackH + 2)
+                            .overlay {
+                                Rectangle()
+                                    .stroke(HealthTheme.horizonIQRBorder, lineWidth: 1)
+                            }
+                            .offset(x: iqrX1, y: trackY - 1)
                     }
-                    .stroke(
-                        HealthTheme.horizonMedian.opacity(0.85),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2.5])
-                    )
+
+                    // 4. Dashed 28-day median reference tick (only when canonical median exists)
+                    if let med = median {
+                        let medX = xFor(Double(med))
+                        Path { path in
+                            path.move(to: CGPoint(x: medX, y: trackY - 4))
+                            path.addLine(to: CGPoint(x: medX, y: trackY + trackH + 4))
+                        }
+                        .stroke(
+                            HealthTheme.horizonMedian.opacity(0.85),
+                            style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2.5])
+                        )
+                    }
 
                     // 5. Precision Vernier Cursor (Needle + Diamond Head)
                     Path { path in
@@ -185,10 +186,14 @@ struct HealthHorizonBand: View {
 
     private var vernierAccessibilityLabel: String {
         if let score {
-            let lo = iqrLow ?? 68
-            let hi = iqrHigh ?? 84
-            let med = median ?? 76
-            return "Readiness Horizon \(score), 28-day typical range \(lo) to \(hi), median \(med)"
+            var parts = ["Readiness Horizon \(score)"]
+            if let lo = iqrLow, let hi = iqrHigh {
+                parts.append("28-day typical range \(lo) to \(hi)")
+            }
+            if let med = median {
+                parts.append("median \(med)")
+            }
+            return parts.joined(separator: ", ")
         }
         return "Readiness Horizon unavailable, waiting for HRV, resting heart rate, and sleep"
     }

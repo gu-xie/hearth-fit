@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Sleep Detail view: overlapping Ultra 3 + Fitbit Air night sleep collapsed
-/// into Entry 1 (Night Sleep), 28m Afternoon Nap kept strictly separate as
-/// Entry 2, 7-day sleep vs single global goal bar chart, and one-tap Why?.
+/// Sleep Detail view: canonical main overnight sleep with optional
+/// overlap-deduplication metadata, strictly separate daytime naps, 7-day
+/// sleep vs single global goal bar chart, and one-tap Why?.
 struct HealthSleepDetailView: View {
     @Binding var dashboard: HealthDashboard
     let wide: Bool
@@ -17,7 +17,7 @@ struct HealthSleepDetailView: View {
                     title: "Sleep",
                     subtitle: "Overnight stages & nap separation",
                     wide: wide,
-                    whyTopic: .sleep,
+                    whyTopic: dashboard.canExplain(.sleep) ? .sleep : nil,
                     onOpenWhy: onOpenWhy
                 )
 
@@ -109,18 +109,46 @@ struct HealthSleepDetailView: View {
                     }
                 }
 
-                // Overlap Deduplication Card
+                // Overlap Deduplication / Canonical Source Card (only when canonical metadata exists)
                 if sleep.mainMinutes != nil {
-                    HealthCard(padding: 14) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            IndexLabel("OVERLAP DEDUPLICATION")
-                            Text("Primary source: \(sleep.primarySource ?? "Apple Watch Ultra 3")")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Brand.text)
-                            Text(sleep.overlapNote ?? "Overlapping night sleep from Fitbit Air is collapsed into this single entry so sleep is never double-counted. The raw Fitbit record stays intact in Vault.")
-                                .font(.caption)
-                                .foregroundStyle(Brand.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    if let overlapNote = sleep.overlapNote, !overlapNote.isEmpty {
+                        HealthCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                IndexLabel("OVERLAP DEDUPLICATION")
+                                if let primarySource = sleep.primarySource, !primarySource.isEmpty {
+                                    Text("Primary source: \(primarySource)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Brand.text)
+                                }
+                                Text(overlapNote)
+                                    .font(.caption)
+                                    .foregroundStyle(Brand.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } else if let collapsedSource = sleep.collapsedSource, !collapsedSource.isEmpty {
+                        HealthCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                IndexLabel("OVERLAP DEDUPLICATION")
+                                if let primarySource = sleep.primarySource, !primarySource.isEmpty {
+                                    Text("Primary source: \(primarySource)")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Brand.text)
+                                }
+                                Text("Overlapping sleep from \(collapsedSource) was collapsed into this entry.")
+                                    .font(.caption)
+                                    .foregroundStyle(Brand.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } else if let primarySource = sleep.primarySource, !primarySource.isEmpty {
+                        HealthCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                IndexLabel("SLEEP SOURCE")
+                                Text("Primary source: \(primarySource)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Brand.text)
+                            }
                         }
                     }
                 }
@@ -261,19 +289,12 @@ private struct SleepSevenDayBarChart: View {
     }
 }
 
-/// HRV & Resting HR Detail view with strict SDNN (Apple Watch Ultra 3) vs
-/// RMSSD (Fitbit Air) baseline separation and independent method switcher.
+/// HRV & Resting HR Detail view with strict SDNN vs RMSSD baseline
+/// separation and canonical source attribution only when backed by real data.
 struct HealthVitalsDetailView: View {
     enum HRVMethod: String, CaseIterable, Hashable {
         case sdnn
         case rmssd
-
-        var label: String {
-            switch self {
-            case .sdnn: "SDNN · Ultra 3"
-            case .rmssd: "RMSSD · Fitbit"
-            }
-        }
     }
 
     let dashboard: HealthDashboard
@@ -285,13 +306,43 @@ struct HealthVitalsDetailView: View {
     @State private var selectedMethod: HRVMethod = .sdnn
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private func methodLabel(for method: HRVMethod) -> String {
+        switch method {
+        case .sdnn:
+            if let source = dashboard.vitals.hrvSDNNSource, !source.isEmpty {
+                return "SDNN · \(source)"
+            }
+            return "SDNN"
+        case .rmssd:
+            if let source = dashboard.vitals.hrvRMSSDSource, !source.isEmpty {
+                return "RMSSD · \(source)"
+            }
+            return "RMSSD"
+        }
+    }
+
     var body: some View {
         let bundle = trendsRepository.trends(for: selectedWindow)
-        let isSDNN = selectedMethod == .sdnn
+        let hasRMSSD = dashboard.vitals.hrvRMSSD != nil || bundle?.hrvRMSSD != nil
+        let effectiveMethod: HRVMethod = hasRMSSD ? selectedMethod : .sdnn
+        let isSDNN = effectiveMethod == .sdnn
         let hrvValue = isSDNN ? dashboard.vitals.hrvSDNN : dashboard.vitals.hrvRMSSD
-        let hrvSubtitle = isSDNN ? dashboard.vitals.hrvSDNNSubtitle : dashboard.vitals.hrvRMSSDSubtitle
+        let hrvSubtitle: String = {
+            if isSDNN {
+                return hrvValue != nil ? dashboard.vitals.hrvSDNNSubtitle : dashboard.hrvSDNNUnavailableReason
+            }
+            return hrvValue != nil ? dashboard.vitals.hrvRMSSDSubtitle : dashboard.hrvRMSSDUnavailableReason
+        }()
         let hrvColor = isSDNN ? HealthTheme.hrvSDNN : HealthTheme.hrvRMSSD
         let hrvSeries = isSDNN ? bundle?.hrvSDNN : bundle?.hrvRMSSD
+        let hrvHeader: String = {
+            if isSDNN {
+                return dashboard.vitals.hrvSDNNSource.map { "HRV · SDNN (\($0.uppercased()))" } ?? "HRV · SDNN"
+            }
+            return dashboard.vitals.hrvRMSSDSource.map { "HRV · RMSSD (\($0.uppercased()))" } ?? "HRV · RMSSD"
+        }()
+        let rhrHeader = dashboard.vitals.rhrSource.map { "OVERNIGHT RESTING HR (\($0.uppercased()))" } ?? "OVERNIGHT RESTING HR"
+        let rhrSubtitle = dashboard.vitals.rhrBPM != nil ? dashboard.vitals.rhrSubtitle : dashboard.rhrUnavailableReason
 
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -299,7 +350,7 @@ struct HealthVitalsDetailView: View {
                     title: "HRV & Resting HR",
                     subtitle: "Overnight baseline telemetry",
                     wide: wide,
-                    whyTopic: .hrv,
+                    whyTopic: dashboard.canExplain(.hrv) ? .hrv : nil,
                     onOpenWhy: onOpenWhy
                 )
 
@@ -311,8 +362,10 @@ struct HealthVitalsDetailView: View {
                             reduceMotion: reduceMotion,
                             idPrefix: "health.vitals.window"
                         )
-                        Spacer(minLength: 4)
-                        hrvMethodSwitcher
+                        if hasRMSSD {
+                            Spacer(minLength: 4)
+                            hrvMethodSwitcher
+                        }
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         HealthWindowSegmentedControl(
@@ -320,7 +373,9 @@ struct HealthVitalsDetailView: View {
                             reduceMotion: reduceMotion,
                             idPrefix: "health.vitals.window"
                         )
-                        hrvMethodSwitcher
+                        if hasRMSSD {
+                            hrvMethodSwitcher
+                        }
                     }
                 }
 
@@ -341,7 +396,7 @@ struct HealthVitalsDetailView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
-                                IndexLabel(isSDNN ? "HRV · SDNN (ULTRA 3)" : "HRV · RMSSD (FITBIT AIR)")
+                                IndexLabel(hrvHeader)
                                 Text(hrvValue.map { "\($0) ms" } ?? "—")
                                     .font(.title.weight(.semibold))
                                     .monospacedDigit()
@@ -349,7 +404,9 @@ struct HealthVitalsDetailView: View {
                                     .accessibilityIdentifier("health.vitals.hrvValue")
                             }
                             Spacer(minLength: 8)
-                            HealthWhyPill(action: { onOpenWhy(.hrv) }, identifier: "health.vitals.why.hrv")
+                            if hrvValue != nil {
+                                HealthWhyPill(action: { onOpenWhy(.hrv) }, identifier: "health.vitals.why.hrv")
+                            }
                         }
 
                         if let hrvSeries, hrvValue != nil {
@@ -371,7 +428,7 @@ struct HealthVitalsDetailView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
-                                IndexLabel("OVERNIGHT RESTING HR (ULTRA 3)")
+                                IndexLabel(rhrHeader)
                                 Text(dashboard.vitals.rhrBPM.map { "\($0) bpm" } ?? "—")
                                     .font(.title.weight(.semibold))
                                     .monospacedDigit()
@@ -379,7 +436,9 @@ struct HealthVitalsDetailView: View {
                                     .accessibilityIdentifier("health.vitals.rhrValue")
                             }
                             Spacer(minLength: 8)
-                            HealthWhyPill(action: { onOpenWhy(.rhr) }, identifier: "health.vitals.why.rhr")
+                            if dashboard.canExplain(.rhr) {
+                                HealthWhyPill(action: { onOpenWhy(.rhr) }, identifier: "health.vitals.why.rhr")
+                            }
                         }
 
                         if let rhrSeries = bundle?.restingHR, dashboard.vitals.rhrBPM != nil {
@@ -389,7 +448,7 @@ struct HealthVitalsDetailView: View {
                                 .foregroundStyle(Brand.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
-                            Text(dashboard.vitals.rhrSubtitle)
+                            Text(rhrSubtitle)
                                 .font(.caption)
                                 .foregroundStyle(Brand.secondary)
                         }
@@ -420,7 +479,7 @@ struct HealthVitalsDetailView: View {
                         selectedMethod = method
                     }
                 } label: {
-                    Text(method.label)
+                    Text(methodLabel(for: method))
                         .font(.caption.weight(active ? .semibold : .medium))
                         .foregroundStyle(active ? Brand.accent : Brand.secondary)
                         .padding(.horizontal, 9)

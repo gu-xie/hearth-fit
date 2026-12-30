@@ -2,8 +2,8 @@ import SwiftUI
 
 /// 7d / 30d / 90d Clarity Trends Detail view. Reads strictly through
 /// `HealthTrendsRepository` (never computes 90-day trends from phone-only data),
-/// renders 28-day IQR reference bands across all 5 metrics, and keeps
-/// SDNN (Apple Watch Ultra 3) and RMSSD (Fitbit Air) strictly separate.
+/// renders 28-day IQR reference bands across available metrics, and keeps
+/// SDNN and RMSSD strictly separate.
 struct HealthTrendsDetailView: View {
     let dashboard: HealthDashboard
     let trendsRepository: any HealthTrendsRepository
@@ -49,100 +49,122 @@ struct HealthTrendsDetailView: View {
 
                 if let bundle {
                     // 1. Readiness Trend
-                    trendCard(
-                        title: "READINESS",
-                        trailingCaption: bundle.readiness.sourceCaption,
-                        series: bundle.readiness,
-                        strokeColor: Brand.success,
-                        extraReference: nil
-                    )
+                    if let readiness = bundle.readiness {
+                        trendCard(
+                            title: "READINESS",
+                            trailingCaption: readiness.sourceCaption,
+                            series: readiness,
+                            strokeColor: Brand.success,
+                            extraReference: nil
+                        )
+                    }
 
                     // 2. Sleep Duration Trend (with single global sleep goal dashed line)
-                    trendCard(
-                        title: "SLEEP DURATION (HRS)",
-                        trailingCaption: "Goal \(dashboard.sleepGoalFormatted)",
-                        series: bundle.sleep,
-                        strokeColor: HealthTheme.sleepCore,
-                        extraReference: HealthTrendReference(
-                            value: dashboard.sleepGoalHours,
-                            label: "Goal \(dashboard.sleepGoalFormatted)"
+                    if let sleep = bundle.sleep {
+                        trendCard(
+                            title: "SLEEP DURATION (HRS)",
+                            trailingCaption: "Goal \(dashboard.sleepGoalFormatted)",
+                            series: sleep,
+                            strokeColor: HealthTheme.sleepCore,
+                            extraReference: HealthTrendReference(
+                                value: dashboard.sleepGoalHours,
+                                label: "Goal \(dashboard.sleepGoalFormatted)"
+                            )
                         )
-                    )
+                    }
 
                     // 3. Strength-Aware Strain Trend
-                    trendCard(
-                        title: "STRAIN (LINEAR LOAD)",
-                        trailingCaption: bundle.strain.sourceCaption,
-                        series: bundle.strain,
-                        strokeColor: HealthTheme.strainStrength,
-                        extraReference: nil
-                    )
+                    if let strain = bundle.strain {
+                        trendCard(
+                            title: "STRAIN (LINEAR LOAD)",
+                            trailingCaption: strain.sourceCaption,
+                            series: strain,
+                            strokeColor: HealthTheme.strainStrength,
+                            extraReference: nil
+                        )
+                    }
 
-                    // 4. HRV — Strictly Separated SDNN vs RMSSD
-                    HealthCard(padding: 14) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(alignment: .center, spacing: 8) {
-                                IndexLabel("HRV · STRICTLY SEPARATED")
-                                Spacer(minLength: 8)
-                                HealthChip(text: "Never merged", tone: .neutral, compact: true)
-                            }
-
-                            Text("SDNN (Apple Watch Ultra 3) and RMSSD (Fitbit Air) use different mathematical formulas and keep separate 28-day baselines.")
-                                .font(.caption)
-                                .foregroundStyle(Brand.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    IndexLabel("SDNN · APPLE WATCH ULTRA 3", tint: HealthTheme.hrvSDNN)
+                    // 4. HRV — Strictly Separated SDNN vs RMSSD (render only available series)
+                    if bundle.hrvSDNN != nil || bundle.hrvRMSSD != nil {
+                        HealthCard(padding: 14) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .center, spacing: 8) {
+                                    IndexLabel("HRV · STRICTLY SEPARATED")
                                     Spacer(minLength: 8)
-                                    Text("28d med \(Int(bundle.hrvSDNN.median28d.rounded())) ms")
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(Brand.secondary)
+                                    HealthChip(text: "Never merged", tone: .neutral, compact: true)
                                 }
-                                HealthTrendChartView(
-                                    series: bundle.hrvSDNN,
-                                    strokeColor: HealthTheme.hrvSDNN
-                                )
-                                Text(bundle.hrvSDNN.readout)
+
+                                Text("SDNN and RMSSD use different mathematical formulas and keep separate 28-day baselines.")
                                     .font(.caption)
-                                    .foregroundStyle(Brand.text)
+                                    .foregroundStyle(Brand.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
-                            }
 
-                            Rule()
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    IndexLabel("RMSSD · FITBIT AIR", tint: HealthTheme.hrvRMSSD)
-                                    Spacer(minLength: 8)
-                                    Text("28d med \(Int(bundle.hrvRMSSD.median28d.rounded())) ms")
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(Brand.secondary)
+                                if let hrvSDNN = bundle.hrvSDNN {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            IndexLabel(
+                                                hrvSDNN.sourceCaption.isEmpty ? "SDNN" : hrvSDNN.sourceCaption.uppercased(),
+                                                tint: HealthTheme.hrvSDNN
+                                            )
+                                            Spacer(minLength: 8)
+                                            Text("28d med \(Int(hrvSDNN.median28d.rounded())) ms")
+                                                .font(.caption)
+                                                .monospacedDigit()
+                                                .foregroundStyle(Brand.secondary)
+                                        }
+                                        HealthTrendChartView(
+                                            series: hrvSDNN,
+                                            strokeColor: HealthTheme.hrvSDNN
+                                        )
+                                        Text(hrvSDNN.readout)
+                                            .font(.caption)
+                                            .foregroundStyle(Brand.text)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
-                                HealthTrendChartView(
-                                    series: bundle.hrvRMSSD,
-                                    strokeColor: HealthTheme.hrvRMSSD
-                                )
-                                Text(bundle.hrvRMSSD.readout)
-                                    .font(.caption)
-                                    .foregroundStyle(Brand.text)
-                                    .fixedSize(horizontal: false, vertical: true)
+
+                                if bundle.hrvSDNN != nil && bundle.hrvRMSSD != nil {
+                                    Rule()
+                                }
+
+                                if let hrvRMSSD = bundle.hrvRMSSD {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            IndexLabel(
+                                                hrvRMSSD.sourceCaption.isEmpty ? "RMSSD" : hrvRMSSD.sourceCaption.uppercased(),
+                                                tint: HealthTheme.hrvRMSSD
+                                            )
+                                            Spacer(minLength: 8)
+                                            Text("28d med \(Int(hrvRMSSD.median28d.rounded())) ms")
+                                                .font(.caption)
+                                                .monospacedDigit()
+                                                .foregroundStyle(Brand.secondary)
+                                        }
+                                        HealthTrendChartView(
+                                            series: hrvRMSSD,
+                                            strokeColor: HealthTheme.hrvRMSSD
+                                        )
+                                        Text(hrvRMSSD.readout)
+                                            .font(.caption)
+                                            .foregroundStyle(Brand.text)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
                         }
+                        .accessibilityIdentifier("health.trends.hrvSeparated")
                     }
-                    .accessibilityIdentifier("health.trends.hrvSeparated")
 
                     // 5. Resting Heart Rate Trend
-                    trendCard(
-                        title: "RESTING HEART RATE (BPM)",
-                        trailingCaption: bundle.restingHR.sourceCaption,
-                        series: bundle.restingHR,
-                        strokeColor: HealthTheme.rhr,
-                        extraReference: nil
-                    )
+                    if let restingHR = bundle.restingHR {
+                        trendCard(
+                            title: "RESTING HEART RATE (BPM)",
+                            trailingCaption: restingHR.sourceCaption,
+                            series: restingHR,
+                            strokeColor: HealthTheme.rhr,
+                            extraReference: nil
+                        )
+                    }
                 } else {
                     HealthCard(padding: 14) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -150,7 +172,7 @@ struct HealthTrendsDetailView: View {
                             Text("No \(selectedWindow.rawValue) trend history synced yet")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Brand.text)
-                            Text("7d, 30d, and 90d Clarity Trends read from synced Mac mini Vault history rather than phone-only data. Values stay empty rather than showing 0.")
+                            Text("7d, 30d, and 90d Clarity Trends read from synced Vault history rather than phone-only data. Values stay empty rather than showing 0.")
                                 .font(.caption)
                                 .foregroundStyle(Brand.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

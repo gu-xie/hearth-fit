@@ -30,7 +30,7 @@ struct HealthStrainDetailView: View {
                     title: "Strain",
                     subtitle: "Strength-aware linear load",
                     wide: wide,
-                    whyTopic: .strain,
+                    whyTopic: dashboard.canExplain(.strain) ? .strain : nil,
                     onOpenWhy: onOpenWhy
                 )
 
@@ -123,7 +123,10 @@ struct HealthStrainDetailView: View {
                                         Text("Daily Steps (\(stepsFormatted))")
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(Brand.text)
-                                        Text("\(stepsFormatted) / 1,000 · \(dashboard.activity.stepsSource ?? "Watch-first Ultra 3")")
+                                        Text(
+                                            dashboard.activity.stepsSource.map { "\(stepsFormatted) / 1,000 · \($0)" }
+                                                ?? "\(stepsFormatted) / 1,000"
+                                        )
                                             .font(.caption)
                                             .monospacedDigit()
                                             .foregroundStyle(Brand.secondary)

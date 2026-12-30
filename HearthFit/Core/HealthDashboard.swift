@@ -1,5 +1,6 @@
 import Foundation
 
+#if DEBUG
 enum HealthDemoState: String, CaseIterable, Sendable {
     case normal
     case low
@@ -10,6 +11,7 @@ enum HealthDemoState: String, CaseIterable, Sendable {
     case empty
     case conflict
 }
+#endif
 
 enum HealthRoute: Hashable, Sendable {
     case readiness
@@ -106,6 +108,7 @@ struct HealthDashboard: Equatable, Sendable {
         var inBedText: String?
         var stages: SleepStages?
         var primarySource: String?
+        var collapsedSource: String?
         var overlapNote: String?
         var naps: [NapEntry]
         var sevenDayHours: [DayHours]
@@ -118,6 +121,7 @@ struct HealthDashboard: Equatable, Sendable {
             inBedText: String? = nil,
             stages: SleepStages? = nil,
             primarySource: String? = nil,
+            collapsedSource: String? = nil,
             overlapNote: String? = nil,
             naps: [NapEntry] = [],
             sevenDayHours: [DayHours] = [],
@@ -129,10 +133,27 @@ struct HealthDashboard: Equatable, Sendable {
             self.inBedText = inBedText
             self.stages = stages
             self.primarySource = primarySource
+            self.collapsedSource = collapsedSource
             self.overlapNote = overlapNote
             self.naps = naps
             self.sevenDayHours = sevenDayHours
             self.unavailableReason = unavailableReason
+        }
+
+        /// Canonical single-line timeline summary that only names sources or
+        /// collapsed secondary records when backed by real canonical metadata.
+        var timelineSummary: String? {
+            guard let duration = mainDurationText else { return nil }
+            if let primary = primarySource, !primary.isEmpty {
+                if let collapsed = collapsedSource, !collapsed.isEmpty {
+                    return "\(duration) · \(primary) (\(collapsed) collapsed)"
+                }
+                return "\(duration) · \(primary)"
+            }
+            if let collapsed = collapsedSource, !collapsed.isEmpty {
+                return "\(duration) · \(collapsed) collapsed"
+            }
+            return duration
         }
     }
 
@@ -221,41 +242,50 @@ struct HealthDashboard: Equatable, Sendable {
         var hrvSDNN: Int?
         var hrvSDNNMedian: Int?
         var hrvSDNNIQR: ClosedRange<Int>?
+        var hrvSDNNSource: String?
         var hrvSDNNSubtitle: String
         var hrvRMSSD: Int?
         var hrvRMSSDMedian: Int?
         var hrvRMSSDIQR: ClosedRange<Int>?
+        var hrvRMSSDSource: String?
         var hrvRMSSDSubtitle: String
         var rhrBPM: Int?
         var rhrMedian: Int?
         var rhrIQR: ClosedRange<Int>?
+        var rhrSource: String?
         var rhrSubtitle: String
 
         init(
             hrvSDNN: Int? = nil,
             hrvSDNNMedian: Int? = nil,
             hrvSDNNIQR: ClosedRange<Int>? = nil,
+            hrvSDNNSource: String? = nil,
             hrvSDNNSubtitle: String = "No data yet",
             hrvRMSSD: Int? = nil,
             hrvRMSSDMedian: Int? = nil,
             hrvRMSSDIQR: ClosedRange<Int>? = nil,
-            hrvRMSSDSubtitle: String = "Separate baseline",
+            hrvRMSSDSource: String? = nil,
+            hrvRMSSDSubtitle: String = "No data yet",
             rhrBPM: Int? = nil,
             rhrMedian: Int? = nil,
             rhrIQR: ClosedRange<Int>? = nil,
+            rhrSource: String? = nil,
             rhrSubtitle: String = "No data yet"
         ) {
             self.hrvSDNN = hrvSDNN
             self.hrvSDNNMedian = hrvSDNNMedian
             self.hrvSDNNIQR = hrvSDNNIQR
+            self.hrvSDNNSource = hrvSDNNSource
             self.hrvSDNNSubtitle = hrvSDNNSubtitle
             self.hrvRMSSD = hrvRMSSD
             self.hrvRMSSDMedian = hrvRMSSDMedian
             self.hrvRMSSDIQR = hrvRMSSDIQR
+            self.hrvRMSSDSource = hrvRMSSDSource
             self.hrvRMSSDSubtitle = hrvRMSSDSubtitle
             self.rhrBPM = rhrBPM
             self.rhrMedian = rhrMedian
             self.rhrIQR = rhrIQR
+            self.rhrSource = rhrSource
             self.rhrSubtitle = rhrSubtitle
         }
     }
@@ -315,7 +345,9 @@ struct HealthDashboard: Equatable, Sendable {
     var lastToast: String?
     var autoMergedCount: Int
     var dateHeaderText: String
+    #if DEBUG
     var demoState: HealthDemoState?
+    #endif
 
     private var effortHistory: [[StrainContributor]] = []
 
@@ -341,8 +373,7 @@ struct HealthDashboard: Equatable, Sendable {
         lastSyncedText: String? = nil,
         lastToast: String? = nil,
         autoMergedCount: Int = 0,
-        dateHeaderText: String = "TODAY",
-        demoState: HealthDemoState? = nil
+        dateHeaderText: String = "TODAY"
     ) {
         self.hasPermission = hasPermission
         self.offline = offline
@@ -366,7 +397,9 @@ struct HealthDashboard: Equatable, Sendable {
         self.lastToast = lastToast
         self.autoMergedCount = autoMergedCount
         self.dateHeaderText = dateHeaderText
-        self.demoState = demoState
+        #if DEBUG
+        self.demoState = nil
+        #endif
     }
 
     // MARK: - Status & Availability
@@ -504,9 +537,6 @@ struct HealthDashboard: Equatable, Sendable {
             adjusted = min(98, max(55, base + goalDelta))
         }
 
-        let med = readinessMedian28d ?? 76
-        let delta = adjusted - med
-        let deltaPrefix = delta >= 0 ? "+\(delta)" : "\(delta)"
         let tone: ReadinessTone
         let bandLabel: String
         if adjusted < 55 {
@@ -520,19 +550,81 @@ struct HealthDashboard: Equatable, Sendable {
             bandLabel = "Steady"
         }
 
+        let deltaLabel: String
+        if let med = readinessMedian28d {
+            let delta = adjusted - med
+            let deltaPrefix = delta >= 0 ? "+\(delta)" : "\(delta)"
+            deltaLabel = "\(deltaPrefix) vs 28d med \(med)"
+        } else {
+            deltaLabel = "28d baseline pending"
+        }
+
         return ReadinessSnapshot(
             score: adjusted,
             bandLabel: bandLabel,
             tone: tone,
-            deltaLabel: "\(deltaPrefix) vs 28d med \(med)",
-            median28d: med,
-            iqrLow: readinessIQRLow ?? 68,
-            iqrHigh: readinessIQRHigh ?? 84,
+            deltaLabel: deltaLabel,
+            median28d: readinessMedian28d,
+            iqrLow: readinessIQRLow,
+            iqrHigh: readinessIQRHigh,
             hrvText: hrvText,
             rhrText: rhrText,
             sleepText: sleepText,
             unavailableReason: nil
         )
+    }
+
+    // MARK: - Vitals Availability & Why? Guard
+
+    func canExplain(_ topic: WhyTopic) -> Bool {
+        switch topic {
+        case .readiness:
+            return readiness.score != nil
+        case .sleep:
+            return sleep.mainMinutes != nil || sleep.mainDurationText != nil
+        case .strain:
+            return strain != nil
+        case .hrv:
+            return vitals.hrvSDNN != nil || vitals.hrvRMSSD != nil
+        case .rhr:
+            return vitals.rhrBPM != nil
+        }
+    }
+
+    var hrvSDNNUnavailableReason: String {
+        if !hasPermission {
+            return vitals.hrvSDNNSubtitle.isEmpty || vitals.hrvSDNNSubtitle == "No data yet"
+                ? "Read permission off"
+                : vitals.hrvSDNNSubtitle
+        }
+        if !vitals.hrvSDNNSubtitle.isEmpty {
+            return vitals.hrvSDNNSubtitle
+        }
+        return status == .empty ? "No data yet" : "No overnight SDNN reading"
+    }
+
+    var hrvRMSSDUnavailableReason: String {
+        if !hasPermission {
+            return vitals.hrvRMSSDSubtitle.isEmpty || vitals.hrvRMSSDSubtitle == "No data yet"
+                ? "Read permission off"
+                : vitals.hrvRMSSDSubtitle
+        }
+        if !vitals.hrvRMSSDSubtitle.isEmpty {
+            return vitals.hrvRMSSDSubtitle
+        }
+        return status == .empty ? "No data yet" : "No overnight RMSSD reading"
+    }
+
+    var rhrUnavailableReason: String {
+        if !hasPermission {
+            return vitals.rhrSubtitle.isEmpty || vitals.rhrSubtitle == "No data yet"
+                ? "Read permission off"
+                : vitals.rhrSubtitle
+        }
+        if !vitals.rhrSubtitle.isEmpty {
+            return vitals.rhrSubtitle
+        }
+        return status == .empty ? "No data yet" : "No overnight RHR reading"
     }
 
     // MARK: - Linear Additive Strain (Explicitly NOT WHOOP 0-21)
@@ -625,7 +717,7 @@ struct HealthDashboard: Equatable, Sendable {
             return "Vault offline"
         }
         if pendingCount > 0 { return "\(pendingCount) to review" }
-        return "Vault synced"
+        return lastSyncedText != nil ? "Vault synced" : "Not linked"
     }
 
     var syncChipTone: ReadinessTone {
@@ -633,7 +725,7 @@ struct HealthDashboard: Equatable, Sendable {
         if status == .empty { return .unavailable }
         if hasConflict { return .low }
         if offline || pendingCount > 0 { return .low }
-        return .high
+        return lastSyncedText != nil ? .high : .unavailable
     }
 
     var stepsFormatted: String? {
@@ -641,10 +733,24 @@ struct HealthDashboard: Equatable, Sendable {
         return Self.formatInteger(steps)
     }
 
+    private func formattedDelta(current: Int?, median: Int?, suffix: String = "") -> String {
+        guard let current, let median else { return "" }
+        let delta = current - median
+        let sign = delta >= 0 ? "+\(delta)" : "\(delta)"
+        return suffix.isEmpty ? " (\(sign))" : " (\(sign) \(suffix))"
+    }
+
     var morningBriefLines: [MorningBriefLine] {
         let overnight: String
         let training: String
         let vault: String
+
+        let sleepStr = sleep.mainDurationText ?? "—"
+        let effStr = sleep.efficiencyPercent.map { " (\($0)% eff)" } ?? ""
+        let hrvStr = vitals.hrvSDNN.map { "\($0) ms" } ?? "—"
+        let rhrStr = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
+        let hrvDelta = formattedDelta(current: vitals.hrvSDNN, median: vitals.hrvSDNNMedian)
+        let rhrDelta = formattedDelta(current: vitals.rhrBPM, median: vitals.rhrMedian, suffix: "vs 28d")
 
         if !hasPermission {
             let rhrPart = vitals.rhrBPM.map { " · RHR \($0) bpm" } ?? ""
@@ -654,40 +760,43 @@ struct HealthDashboard: Equatable, Sendable {
         } else if status == .empty {
             overnight = "No sleep or overnight vitals synced yet (0 days collected)."
             training = "Plan as scheduled — strictly non-binding."
-            vault = "Not linked · Pair your local Mac mini Vault for read-only sync."
+            vault = "Not linked · Pair your local Vault for read-only sync."
         } else if case .buildingBaseline(let days) = status {
-            let sleepStr = sleep.mainDurationText ?? "—"
-            let effStr = sleep.efficiencyPercent.map { " (\($0)% eff)" } ?? ""
-            let hrvStr = vitals.hrvSDNN.map { "\($0) ms" } ?? "—"
-            let rhrStr = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
             overnight = "\(sleepStr) sleep\(effStr) · HRV \(hrvStr) · RHR \(rhrStr) (\(days)/7 nights toward baseline)."
             training = "Plan as scheduled (Readiness unlocks after 7 nights) — non-binding."
-            vault = "Mac mini Vault synced · \(pendingCount) duplicates open."
+            vault = lastSyncedText != nil
+                ? "Vault synced · \(pendingCount) duplicates open."
+                : "Not linked · \(pendingCount) duplicates open."
         } else if readiness.tone == .low {
-            let sleepStr = sleep.mainDurationText ?? "—"
-            let effStr = sleep.efficiencyPercent.map { " (\($0)% eff)" } ?? ""
-            let hrvStr = vitals.hrvSDNN.map { "\($0) ms" } ?? "—"
-            let rhrStr = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
-            overnight = "\(sleepStr) sleep\(effStr) · HRV \(hrvStr) (-14) · RHR \(rhrStr) (+6 vs 28d)."
+            overnight = "\(sleepStr) sleep\(effStr) · HRV \(hrvStr)\(hrvDelta) · RHR \(rhrStr)\(rhrDelta)."
             training = "Lighter option suggested — strictly non-binding; never edits active workouts."
-            vault = "Mac mini Vault synced · \(pendingCount) duplicates open."
+            vault = lastSyncedText != nil
+                ? "Vault synced · \(pendingCount) duplicates open."
+                : "Not linked · \(pendingCount) duplicates open."
         } else {
-            let sleepStr = sleep.mainDurationText ?? "—"
-            let effStr = sleep.efficiencyPercent.map { " (\($0)% eff)" } ?? ""
-            let hrvStr = vitals.hrvSDNN.map { "\($0) ms" } ?? "—"
-            let rhrStr = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
-            overnight = "\(sleepStr) sleep\(effStr) · HRV \(hrvStr) (+6) · RHR \(rhrStr) (-2 vs 28d)."
-            training = offline
-                ? "Full plan (cached) — strictly non-binding."
-                : "Full plan (9 sets · 14,520 lb target) — strictly non-binding."
+            overnight = "\(sleepStr) sleep\(effStr) · HRV \(hrvStr)\(hrvDelta) · RHR \(rhrStr)\(rhrDelta)."
+            if offline {
+                training = "Full plan (cached) — strictly non-binding."
+            } else if let strengthSub = contributors.first(where: { $0.category == .strength && !$0.subtitle.isEmpty })?.subtitle {
+                training = "Full plan (\(strengthSub) target) — strictly non-binding."
+            } else {
+                training = "Full plan — strictly non-binding."
+            }
             if hasConflict {
-                vault = "Offline triage conflict (iPhone: Merge vs Pixel: Keep separate) — pick one."
+                if let conflict = workouts.first(where: \.isConflict)?.conflictDetail {
+                    vault = "Offline triage conflict (\(conflict.localDevice): \(conflict.local.shortActionLabel) vs \(conflict.remoteDevice): \(conflict.remote.shortActionLabel)) — pick one."
+                } else {
+                    vault = "Offline triage conflict — pick one decision."
+                }
             } else if offline {
-                vault = "Vault offline (\(offlineDurationText ?? "3h") ago) · Cached signals shown; triage actions queue locally."
+                let offlineWindow = offlineDurationText.map { " (\($0) ago)" } ?? ""
+                vault = "Vault offline\(offlineWindow) · Cached signals shown; triage actions queue locally."
             } else if pendingCount > 0 {
                 vault = "\(pendingCount) possible duplicate workouts waiting in Triage · Totals flagged."
+            } else if let lastSyncedText {
+                vault = "Vault synced \(lastSyncedText) · 0 duplicates open."
             } else {
-                vault = "Mac mini Vault synced \(lastSyncedText ?? "2m ago") · 0 duplicates open."
+                vault = "Not linked · Pair your local Vault for read-only sync."
             }
         }
 
@@ -709,7 +818,7 @@ struct HealthDashboard: Equatable, Sendable {
                 let d = hrv - med
                 hrvDetail = "28d med \(med) ms (\(d >= 0 ? "+\(d)" : "\(d)") ms)"
             } else {
-                hrvDetail = vitals.hrvSDNNSubtitle
+                hrvDetail = vitals.hrvSDNN != nil ? vitals.hrvSDNNSubtitle : hrvSDNNUnavailableReason
             }
             let rhrVal = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
             let rhrDetail: String
@@ -717,18 +826,28 @@ struct HealthDashboard: Equatable, Sendable {
                 let d = rhr - med
                 rhrDetail = "28d med \(med) bpm (\(d >= 0 ? "+\(d)" : "\(d)") bpm)"
             } else {
-                rhrDetail = vitals.rhrSubtitle
+                rhrDetail = vitals.rhrBPM != nil ? vitals.rhrSubtitle : rhrUnavailableReason
             }
+            var rows = [
+                WhyRow(id: "hrv", title: "Overnight HRV (40%)", detail: hrvDetail, value: hrvVal),
+                WhyRow(id: "rhr", title: "Overnight RHR (30%)", detail: rhrDetail, value: rhrVal),
+                WhyRow(id: "sleep", title: "Main Sleep (30%)", detail: "Global goal \(sleepGoalFormatted)", value: sleep.mainDurationText ?? "—")
+            ]
+            if let primarySource = vitals.hrvSDNNSource ?? vitals.rhrSource ?? sleep.primarySource {
+                let sourceDetail: String
+                if vitals.hrvRMSSD != nil {
+                    let rmssdPrefix = vitals.hrvRMSSDSource.map { "\($0) " } ?? ""
+                    sourceDetail = "SDNN only (\(rmssdPrefix)RMSSD separate)"
+                } else {
+                    sourceDetail = "SDNN only"
+                }
+                rows.append(WhyRow(id: "source", title: "Primary Source", detail: sourceDetail, value: primarySource))
+            }
+            rows.append(WhyRow(id: "rule", title: "Partial Rule", detail: "Never computes partial readiness", value: "All 3 required"))
             return WhyBreakdown(
                 title: "Why Readiness is \(scoreText)",
                 subtitle: "Local baseline calculation · Zero cloud AI",
-                rows: [
-                    WhyRow(id: "hrv", title: "Overnight HRV (40%)", detail: hrvDetail, value: hrvVal),
-                    WhyRow(id: "rhr", title: "Overnight RHR (30%)", detail: rhrDetail, value: rhrVal),
-                    WhyRow(id: "sleep", title: "Main Sleep (30%)", detail: "Global goal \(sleepGoalFormatted)", value: sleep.mainDurationText ?? "—"),
-                    WhyRow(id: "source", title: "Primary Source", detail: "SDNN only (Fitbit RMSSD separate)", value: "Apple Watch Ultra 3"),
-                    WhyRow(id: "rule", title: "Partial Rule", detail: "Never computes partial readiness", value: "All 3 required")
-                ],
+                rows: rows,
                 footer: footer
             )
 
@@ -740,15 +859,25 @@ struct HealthDashboard: Equatable, Sendable {
             } else {
                 mainDetail = sleep.unavailableReason ?? "No overnight stages available"
             }
+            var rows = [
+                WhyRow(id: "main", title: "Main Sleep", detail: mainDetail, value: sleepText),
+                WhyRow(id: "goal", title: "Global Sleep Goal", detail: "Single editable target (6.0h–10.0h)", value: sleepGoalFormatted)
+            ]
+            if let primarySource = sleep.primarySource, !primarySource.isEmpty {
+                rows.append(WhyRow(id: "source", title: "Primary Source", detail: "Canonical overnight sleep", value: primarySource))
+            }
+            if let overlapNote = sleep.overlapNote, !overlapNote.isEmpty {
+                rows.append(WhyRow(id: "overlap", title: "Overlap Handling", detail: overlapNote, value: "1 canonical night"))
+            } else if let collapsed = sleep.collapsedSource, !collapsed.isEmpty {
+                rows.append(WhyRow(id: "overlap", title: "Overlap Handling", detail: "Overlapping sleep from \(collapsed) collapsed into this entry.", value: "1 canonical night"))
+            }
+            if !sleep.naps.isEmpty {
+                rows.append(WhyRow(id: "nap", title: "Daytime Nap", detail: "Naps never merge into overnight sleep", value: sleep.naps.first.map { "\($0.durationText) separate" } ?? "—"))
+            }
             return WhyBreakdown(
                 title: "Why Sleep is \(sleepText)",
-                subtitle: "Overnight deduplication & global goal",
-                rows: [
-                    WhyRow(id: "main", title: "Main Sleep", detail: mainDetail, value: sleepText),
-                    WhyRow(id: "goal", title: "Global Sleep Goal", detail: "Single editable target (6.0h–10.0h)", value: sleepGoalFormatted),
-                    WhyRow(id: "overlap", title: "Overlap Handling", detail: sleep.overlapNote ?? "Ultra 3 primary · Fitbit Air collapsed", value: sleep.mainMinutes != nil ? "1 canonical night" : "—"),
-                    WhyRow(id: "nap", title: "Daytime Nap", detail: "Naps never merge into overnight sleep", value: sleep.naps.first.map { "\($0.durationText) separate" } ?? "—")
-                ],
+                subtitle: "Overnight sleep & global goal",
+                rows: rows,
                 footer: footer
             )
 
@@ -760,8 +889,11 @@ struct HealthDashboard: Equatable, Sendable {
             let cardioDetail = contributors.first(where: { $0.category == .cardio }).map {
                 "\($0.title) · \($0.activeMinutes ?? 0)m × \($0.effort)/5"
             } ?? "No cardio today"
-            let stepsDetail = activity.steps.map {
-                "\(Self.formatInteger($0)) steps / 1,000 (\(activity.stepsSource ?? "Watch-first Ultra 3"))"
+            let stepsDetail = activity.steps.map { steps in
+                if let source = activity.stepsSource, !source.isEmpty {
+                    return "\(Self.formatInteger(steps)) steps / 1,000 (\(source))"
+                }
+                return "\(Self.formatInteger(steps)) steps / 1,000"
             } ?? "No steps synced"
             let avgValue = strainAverage.map { String(format: "%.1f", $0) } ?? "—"
             let avgDetail: String
@@ -787,25 +919,30 @@ struct HealthDashboard: Equatable, Sendable {
         case .hrv:
             let hrvText = vitals.hrvSDNN.map { "\($0) ms" } ?? "—"
             let medText = vitals.hrvSDNNMedian.map { "\($0) ms" } ?? "—"
-            let iqrDetail = vitals.hrvSDNNIQR.map { "IQR range \($0.lowerBound)–\($0.upperBound) ms" } ?? "Building 28d range"
-            let rmssdValue = vitals.hrvRMSSD.map { "\($0) ms (separate)" } ?? "—"
-            let rmssdDetail = vitals.hrvRMSSDMedian.map { "Own 28d med \($0) ms · Never mixed with SDNN" } ?? "Never mixed with SDNN"
+            let iqrDetail = vitals.hrvSDNNIQR.map { "IQR range \($0.lowerBound)–\($0.upperBound) ms" } ?? "No 28d range yet"
+            let sdnnDetail = vitals.hrvSDNNSource.map { "\($0) overnight samples" } ?? "Overnight SDNN samples"
+            var rows = [
+                WhyRow(id: "sdnn", title: "Today (SDNN)", detail: sdnnDetail, value: hrvText),
+                WhyRow(id: "med", title: "28-Day Median", detail: iqrDetail, value: medText)
+            ]
+            if let rmssd = vitals.hrvRMSSD {
+                let rmssdTitle = vitals.hrvRMSSDSource.map { "\($0) (RMSSD)" } ?? "RMSSD (separate)"
+                let rmssdDetail = vitals.hrvRMSSDMedian.map { "Own 28d med \($0) ms · Never mixed with SDNN" } ?? "Never mixed with SDNN"
+                rows.append(WhyRow(id: "rmssd", title: rmssdTitle, detail: rmssdDetail, value: "\(rmssd) ms (separate)"))
+            }
+            rows.append(WhyRow(id: "weight", title: "Readiness Weight", detail: "Normalized against your 28d IQR", value: "40%"))
             return WhyBreakdown(
                 title: "Why HRV is \(hrvText)",
                 subtitle: "Strict SDNN vs RMSSD separation",
-                rows: [
-                    WhyRow(id: "sdnn", title: "Today (SDNN)", detail: "Apple Watch Ultra 3 overnight samples", value: hrvText),
-                    WhyRow(id: "med", title: "28-Day Median", detail: iqrDetail, value: medText),
-                    WhyRow(id: "rmssd", title: "Fitbit Air (RMSSD)", detail: rmssdDetail, value: rmssdValue),
-                    WhyRow(id: "weight", title: "Readiness Weight", detail: "Normalized against your 28d IQR", value: "40%")
-                ],
+                rows: rows,
                 footer: footer
             )
 
         case .rhr:
             let rhrText = vitals.rhrBPM.map { "\($0) bpm" } ?? "—"
             let medText = vitals.rhrMedian.map { "\($0) bpm" } ?? "—"
-            let iqrDetail = vitals.rhrIQR.map { "IQR range \($0.lowerBound)–\($0.upperBound) bpm" } ?? "Building 28d range"
+            let iqrDetail = vitals.rhrIQR.map { "IQR range \($0.lowerBound)–\($0.upperBound) bpm" } ?? "No 28d range yet"
+            let todayDetail = vitals.rhrSource.map { "\($0) sleep window" } ?? "Overnight sleep window"
             let deltaValue: String
             if let rhr = vitals.rhrBPM, let med = vitals.rhrMedian {
                 let d = rhr - med
@@ -817,7 +954,7 @@ struct HealthDashboard: Equatable, Sendable {
                 title: "Why RHR is \(rhrText)",
                 subtitle: "Overnight resting baseline",
                 rows: [
-                    WhyRow(id: "today", title: "Today Overnight", detail: "Apple Watch Ultra 3 sleep window", value: rhrText),
+                    WhyRow(id: "today", title: "Today Overnight", detail: todayDetail, value: rhrText),
                     WhyRow(id: "med", title: "28-Day Median", detail: iqrDetail, value: medText),
                     WhyRow(id: "delta", title: "Delta", detail: "Lower overnight RHR trends positively", value: deltaValue),
                     WhyRow(id: "weight", title: "Readiness Weight", detail: "Combined with HRV & Sleep when all 3 exist", value: "30%")
@@ -848,7 +985,7 @@ struct HealthDashboard: Equatable, Sendable {
     }
 
     mutating func grantPermissionPreview() {
-        #if DEBUG || SWIFT_PACKAGE
+        #if DEBUG
         if demoState == .permission {
             let openBrief = morningBriefOpen
             let goal = sleepGoalMinutes
@@ -900,6 +1037,75 @@ struct HealthDashboard: Equatable, Sendable {
 /// A group of candidate recordings. Decisions stay local to this dashboard session
 /// in PR #12 while keeping the exact seam PR #25 binds to persistent Vault state.
 struct UnifiedWorkout: Identifiable, Equatable, Hashable, Sendable {
+    /// Exact §10.4 richness score components from `vault/crates/dedupe/src/richness.rs`.
+    enum RichnessComponent: String, CaseIterable, Equatable, Hashable, Sendable {
+        case hearthFitSets
+        case gpsRoute
+        case hrSeries
+        case distance
+        case hrSummary
+        case activeEnergy
+        case extras
+
+        var points: Int {
+            switch self {
+            case .hearthFitSets: 5
+            case .gpsRoute: 4
+            case .hrSeries: 3
+            case .distance: 2
+            case .hrSummary: 1
+            case .activeEnergy: 1
+            case .extras: 1
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .hearthFitSets: "Completed sets"
+            case .gpsRoute: "GPS route"
+            case .hrSeries: "HR series"
+            case .distance: "Distance"
+            case .hrSummary: "HR summary"
+            case .activeEnergy: "Active energy"
+            case .extras: "Extras (splits/pauses/elevation)"
+            }
+        }
+    }
+
+    struct RichnessBreakdown: Equatable, Hashable, Sendable {
+        let components: [RichnessComponent]
+        let tieBreakerNote: String?
+
+        init(components: [RichnessComponent] = [], tieBreakerNote: String? = nil) {
+            let hasHRSeries = components.contains(.hrSeries)
+            var seen = Set<RichnessComponent>()
+            var normalized: [RichnessComponent] = []
+            for component in components {
+                // §10.4: hr_summary_pts only applies when hr_series_pts == 0.
+                if component == .hrSummary && hasHRSeries { continue }
+                if seen.insert(component).inserted {
+                    normalized.append(component)
+                }
+            }
+            self.components = normalized
+            self.tieBreakerNote = tieBreakerNote
+        }
+
+        var total: Int {
+            components.reduce(0) { $0 + $1.points }
+        }
+
+        var formatted: String {
+            guard !components.isEmpty else { return "0 pts" }
+            let parts = components.map { "\($0.label) +\($0.points)" }.joined(separator: ", ")
+            let unit = total == 1 ? "pt" : "pts"
+            if let tieBreakerNote, !tieBreakerNote.isEmpty {
+                return "\(parts) (\(total) \(unit); \(tieBreakerNote))"
+            }
+            return "\(parts) (\(total) \(unit))"
+        }
+    }
+
     struct Recording: Identifiable, Equatable, Hashable, Sendable {
         let id: String
         let source: String
@@ -908,32 +1114,42 @@ struct UnifiedWorkout: Identifiable, Equatable, Hashable, Sendable {
         let windowText: String
         let durationText: String
         let plainCapabilities: String
+        let richnessBreakdown: RichnessBreakdown?
         let scoreBreakdown: String
 
         init(
             id: String,
             source: String,
             summary: String,
-            richness: Int,
+            richness: Int? = nil,
             windowText: String = "",
             durationText: String = "",
             plainCapabilities: String = "",
-            scoreBreakdown: String = ""
+            richnessBreakdown: RichnessBreakdown? = nil,
+            scoreBreakdown: String? = nil
         ) {
             self.id = id
             self.source = source
             self.summary = summary
-            self.richness = richness
+            self.richnessBreakdown = richnessBreakdown
+            self.richness = richnessBreakdown?.total ?? richness ?? 0
             self.windowText = windowText
             self.durationText = durationText
             self.plainCapabilities = plainCapabilities
-            self.scoreBreakdown = scoreBreakdown
+            self.scoreBreakdown = scoreBreakdown ?? richnessBreakdown?.formatted ?? ""
         }
     }
 
     enum Choice: Equatable, Hashable, Sendable {
         case separate
         case merged(primary: Recording.ID)
+
+        var shortActionLabel: String {
+            switch self {
+            case .separate: "Keep separate"
+            case .merged: "Merge"
+            }
+        }
     }
 
     struct Conflict: Equatable, Hashable, Sendable {
@@ -947,10 +1163,10 @@ struct UnifiedWorkout: Identifiable, Equatable, Hashable, Sendable {
         init(
             local: Choice,
             remote: Choice,
-            localDevice: String = "iPhone",
-            localTime: String = "08:14 local",
-            remoteDevice: String = "Pixel",
-            remoteTime: String = "08:19 local"
+            localDevice: String = "This device",
+            localTime: String = "",
+            remoteDevice: String = "Other device",
+            remoteTime: String = ""
         ) {
             self.local = local
             self.remote = remote
@@ -1009,7 +1225,15 @@ struct UnifiedWorkout: Identifiable, Equatable, Hashable, Sendable {
         self.category = category
         self.subtitle = subtitle
         self.plainSourceReason = plainSourceReason
-        self.richnessDisclosure = richnessDisclosure
+        if richnessDisclosure.isEmpty {
+            let derived = recordings.compactMap { rec -> String? in
+                guard let breakdown = rec.richnessBreakdown else { return nil }
+                return "\(rec.source): \(breakdown.formatted)"
+            }
+            self.richnessDisclosure = derived.isEmpty ? "" : derived.joined(separator: " · ")
+        } else {
+            self.richnessDisclosure = richnessDisclosure
+        }
         self.fieldAttributions = fieldAttributions
         self.triageReason = triageReason
         self.isAutoMerged = isAutoMerged
@@ -1096,12 +1320,13 @@ struct UnifiedWorkout: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-#if DEBUG || SWIFT_PACKAGE
+#if DEBUG
 extension HealthDashboard {
     static func fixture(_ state: HealthDemoState) -> HealthDashboard {
+        var dashboard: HealthDashboard
         switch state {
         case .empty:
-            return HealthDashboard(
+            dashboard = HealthDashboard(
                 hasPermission: true,
                 offline: false,
                 baselineDays: 0,
@@ -1111,12 +1336,11 @@ extension HealthDashboard {
                     hrvRMSSDSubtitle: "Connect Vault",
                     rhrSubtitle: "Connect Vault"
                 ),
-                dateHeaderText: "WED · DEC 30",
-                demoState: .empty
+                dateHeaderText: "WED · DEC 30"
             )
 
         case .building:
-            return HealthDashboard(
+            dashboard = HealthDashboard(
                 hasPermission: true,
                 offline: false,
                 baselineDays: 5,
@@ -1145,24 +1369,26 @@ extension HealthDashboard {
                     hrvSDNN: 61,
                     hrvSDNNMedian: nil,
                     hrvSDNNIQR: nil,
+                    hrvSDNNSource: "Apple Watch Ultra 3",
                     hrvSDNNSubtitle: "SDNN · Ultra 3 · Building 28d",
                     hrvRMSSD: 68,
                     hrvRMSSDMedian: nil,
                     hrvRMSSDIQR: nil,
+                    hrvRMSSDSource: "Fitbit Air",
                     hrvRMSSDSubtitle: "RMSSD · Fitbit Air · Building 28d",
                     rhrBPM: 52,
                     rhrMedian: nil,
                     rhrIQR: nil,
+                    rhrSource: "Apple Watch Ultra 3",
                     rhrSubtitle: "Overnight · Ultra 3 · Building 28d"
                 ),
                 lastSyncedText: "2m ago",
                 autoMergedCount: 1,
-                dateHeaderText: "WED · DEC 30",
-                demoState: .building
+                dateHeaderText: "WED · DEC 30"
             )
 
         case .permission:
-            return HealthDashboard(
+            dashboard = HealthDashboard(
                 hasPermission: false,
                 offline: false,
                 baselineDays: 28,
@@ -1202,26 +1428,28 @@ extension HealthDashboard {
                 ),
                 vitals: VitalsSnapshot(
                     hrvSDNN: nil,
-                    hrvSDNNMedian: 58,
-                    hrvSDNNIQR: 52...64,
+                    hrvSDNNMedian: nil,
+                    hrvSDNNIQR: nil,
+                    hrvSDNNSource: nil,
                     hrvSDNNSubtitle: "Read permission off",
                     hrvRMSSD: nil,
-                    hrvRMSSDMedian: 66,
-                    hrvRMSSDIQR: 60...72,
+                    hrvRMSSDMedian: nil,
+                    hrvRMSSDIQR: nil,
+                    hrvRMSSDSource: nil,
                     hrvRMSSDSubtitle: "Read permission off",
                     rhrBPM: 52,
                     rhrMedian: 53,
                     rhrIQR: 51...55,
+                    rhrSource: "Apple Watch Ultra 3",
                     rhrSubtitle: "-1 vs 28d med 53 · Ultra 3"
                 ),
                 lastSyncedText: "2m ago",
                 autoMergedCount: 2,
-                dateHeaderText: "WED · DEC 30",
-                demoState: .permission
+                dateHeaderText: "WED · DEC 30"
             )
 
         case .low:
-            return HealthDashboard(
+            dashboard = HealthDashboard(
                 hasPermission: true,
                 offline: false,
                 baselineDays: 28,
@@ -1253,20 +1481,22 @@ extension HealthDashboard {
                     hrvSDNN: 44,
                     hrvSDNNMedian: 58,
                     hrvSDNNIQR: 52...64,
+                    hrvSDNNSource: "Apple Watch Ultra 3",
                     hrvSDNNSubtitle: "-14 vs 28d med 58 · SDNN",
                     hrvRMSSD: 52,
                     hrvRMSSDMedian: 66,
                     hrvRMSSDIQR: 60...72,
+                    hrvRMSSDSource: "Fitbit Air",
                     hrvRMSSDSubtitle: "-14 vs 28d med 66 · RMSSD",
                     rhrBPM: 59,
                     rhrMedian: 53,
                     rhrIQR: 51...55,
+                    rhrSource: "Apple Watch Ultra 3",
                     rhrSubtitle: "+6 vs 28d med 53 · Ultra 3"
                 ),
                 lastSyncedText: "2m ago",
                 autoMergedCount: 1,
-                dateHeaderText: "WED · DEC 30",
-                demoState: .low
+                dateHeaderText: "WED · DEC 30"
             )
 
         case .normal, .triage, .offline, .conflict:
@@ -1280,7 +1510,7 @@ extension HealthDashboard {
                 workouts.append(Self.conflictWorkoutFixture())
             }
 
-            return HealthDashboard(
+            dashboard = HealthDashboard(
                 hasPermission: true,
                 offline: state == .offline,
                 offlineDurationText: state == .offline ? "3h" : nil,
@@ -1322,22 +1552,26 @@ extension HealthDashboard {
                     hrvSDNN: 64,
                     hrvSDNNMedian: 58,
                     hrvSDNNIQR: 52...64,
+                    hrvSDNNSource: "Apple Watch Ultra 3",
                     hrvSDNNSubtitle: "+6 vs 28d med 58 · SDNN",
                     hrvRMSSD: 71,
                     hrvRMSSDMedian: 66,
                     hrvRMSSDIQR: 60...72,
+                    hrvRMSSDSource: "Fitbit Air",
                     hrvRMSSDSubtitle: "+5 vs 28d med 66 · RMSSD",
                     rhrBPM: 51,
                     rhrMedian: 53,
                     rhrIQR: 51...55,
+                    rhrSource: "Apple Watch Ultra 3",
                     rhrSubtitle: "-2 vs 28d med 53 · Ultra 3"
                 ),
                 lastSyncedText: state == .offline ? "3h ago" : "2m ago",
                 autoMergedCount: 2,
-                dateHeaderText: "WED · DEC 30",
-                demoState: state
+                dateHeaderText: "WED · DEC 30"
             )
         }
+        dashboard.demoState = state
+        return dashboard
     }
 
     private static let sevenDaySleepHistory: [DayHours] = [
@@ -1358,6 +1592,7 @@ extension HealthDashboard {
             inBedText: "8h 22m",
             stages: SleepStages(deepMinutes: 92, coreMinutes: 245, remMinutes: 102, awakeMinutes: 23),
             primarySource: "Apple Watch Ultra 3",
+            collapsedSource: "Fitbit Air",
             overlapNote: "Overlapping night sleep from Fitbit Air (23:18–07:04) is collapsed into this single entry so sleep is never double-counted. The raw Fitbit record stays intact in Vault.",
             naps: [
                 NapEntry(
@@ -1380,6 +1615,7 @@ extension HealthDashboard {
             inBedText: "6h 32m",
             stages: SleepStages(deepMinutes: 41, coreMinutes: 184, remMinutes: 54, awakeMinutes: 39),
             primarySource: "Apple Watch Ultra 3",
+            collapsedSource: "Fitbit Air",
             overlapNote: "Overlapping night sleep from Fitbit Air is collapsed into this single entry. The raw Fitbit record stays intact in Vault.",
             naps: [],
             sevenDayHours: [
@@ -1402,6 +1638,7 @@ extension HealthDashboard {
             inBedText: "8h 18m",
             stages: SleepStages(deepMinutes: 81, coreMinutes: 248, remMinutes: 95, awakeMinutes: 26),
             primarySource: "Apple Watch Ultra 3",
+            collapsedSource: "Fitbit Air",
             overlapNote: "Overlapping night sleep from Fitbit Air is collapsed into Entry 1 while the 28m Afternoon Nap stays separate.",
             naps: [
                 NapEntry(
@@ -1425,27 +1662,27 @@ extension HealthDashboard {
                     id: "ultra3",
                     source: "Apple Watch Ultra 3",
                     summary: "06:15–07:07 · \(durationMinutes)m",
-                    richness: 5,
                     windowText: "06:15–07:07",
                     durationText: "\(durationMinutes)m",
-                    plainCapabilities: "Heart rate, active energy, and pause timestamps",
-                    scoreBreakdown: "HR +3, Energy +1, Pauses +1 (5 pts); Watch tie-breaker"
+                    plainCapabilities: "Heart rate, active energy, and pause intervals",
+                    richnessBreakdown: .init(
+                        components: [.hrSeries, .activeEnergy, .extras],
+                        tieBreakerNote: "watch tie-breaker"
+                    )
                 ),
                 .init(
                     id: "hearthfit",
                     source: "Hearth Fit",
                     summary: "06:15–07:07 · 9 sets · 14,520 lb",
-                    richness: 5,
                     windowText: "06:15–07:07",
                     durationText: "\(durationMinutes)m",
                     plainCapabilities: "Completed lifting sets, reps, and weights stay attached",
-                    scoreBreakdown: "Completed sets +5 (5 pts)"
+                    richnessBreakdown: .init(components: [.hearthFitSets])
                 )
             ],
             category: .strength,
             subtitle: "\(durationMinutes)m · 9 sets · 14,520 lb",
-            plainSourceReason: "Has heart rate, energy and pauses; your completed sets stay attached.",
-            richnessDisclosure: "Apple Watch Ultra 3: HR +3, Energy +1, Pauses +1 (5 pts; watch tie-breaker). Hearth Fit: Completed sets +5 (5 pts) attached as strength overlay.",
+            plainSourceReason: "Has heart rate, active energy and pause intervals; your completed sets stay attached.",
             fieldAttributions: [
                 .init(id: "duration", field: "Active duration", value: "\(durationMinutes)m", sourceOrReason: "Apple Watch Ultra 3"),
                 .init(id: "sets", field: "Completed sets", value: "9 sets · 14,520 lb", sourceOrReason: "Hearth Fit"),
@@ -1467,27 +1704,24 @@ extension HealthDashboard {
                     id: "peloton",
                     source: "Peloton",
                     summary: "07:12–07:42 · 30m · 14.2 km",
-                    richness: 6,
                     windowText: "07:12–07:42",
                     durationText: "30m",
-                    plainCapabilities: "Heart rate, cadence, distance, and energy",
-                    scoreBreakdown: "HR +3, Distance +2, Energy +1 (6 pts)"
+                    plainCapabilities: "Heart rate, distance, and active energy",
+                    richnessBreakdown: .init(components: [.hrSeries, .distance, .activeEnergy])
                 ),
                 .init(
                     id: "pixel-hc",
                     source: "Pixel / Health Connect",
                     summary: "07:13–07:42 · 29m",
-                    richness: 2,
                     windowText: "07:13–07:42",
                     durationText: "29m",
-                    plainCapabilities: "Duration and active energy",
-                    scoreBreakdown: "Energy +1, Duration +1 (2 pts)"
+                    plainCapabilities: "Active energy",
+                    richnessBreakdown: .init(components: [.activeEnergy])
                 )
             ],
             category: .cardio,
             subtitle: "30m · 14.2 km",
-            plainSourceReason: "Has heart rate, distance, cadence and energy; duplicate Pixel entry collapsed cleanly.",
-            richnessDisclosure: "Peloton: HR +3, Distance +2, Energy +1 (6 pts). Pixel / Health Connect: Energy +1, Duration +1 (2 pts).",
+            plainSourceReason: "Has heart rate, distance, and active energy; duplicate Pixel entry collapsed cleanly.",
             fieldAttributions: [
                 .init(id: "duration", field: "Active duration", value: "30m", sourceOrReason: "Peloton"),
                 .init(id: "distance", field: "Distance", value: "14.2 km", sourceOrReason: "Peloton"),
@@ -1510,27 +1744,24 @@ extension HealthDashboard {
                         id: "t1-peloton",
                         source: "Peloton",
                         summary: "07:12–07:42 · 30m",
-                        richness: 6,
                         windowText: "07:12–07:42",
                         durationText: "30m",
-                        plainCapabilities: "Has heart rate, distance and energy",
-                        scoreBreakdown: "HR +3, Distance +2, Energy +1 (6 pts)"
+                        plainCapabilities: "Has heart rate, distance and active energy",
+                        richnessBreakdown: .init(components: [.hrSeries, .distance, .activeEnergy])
                     ),
                     .init(
                         id: "t1-ultra3",
                         source: "Apple Watch Ultra 3",
                         summary: "07:30–07:58 · 28m",
-                        richness: 4,
                         windowText: "07:30–07:58",
                         durationText: "28m",
-                        plainCapabilities: "Has heart rate and energy",
-                        scoreBreakdown: "HR +3, Energy +1 (4 pts)"
+                        plainCapabilities: "Has heart rate and active energy",
+                        richnessBreakdown: .init(components: [.hrSeries, .activeEnergy])
                     )
                 ],
                 category: .cardio,
                 subtitle: "30m vs 28m · Possible duplicate",
-                plainSourceReason: "Peloton includes heart rate, distance and energy.",
-                richnessDisclosure: "Peloton: HR +3, Distance +2, Energy +1 (6 pts) · Apple Watch Ultra 3: HR +3, Energy +1 (4 pts).",
+                plainSourceReason: "Peloton includes heart rate, distance and active energy.",
                 triageReason: "Start times differ by 18m (outside 15m auto-merge window) with 53% overlap.",
                 decision: .pending
             ),
@@ -1542,27 +1773,24 @@ extension HealthDashboard {
                         id: "t2-hearthfit",
                         source: "Hearth Fit",
                         summary: "17:05–17:50 · 45m",
-                        richness: 5,
                         windowText: "17:05–17:50",
                         durationText: "45m",
                         plainCapabilities: "Has completed sets and lifting volume",
-                        scoreBreakdown: "Completed sets +5 (5 pts)"
+                        richnessBreakdown: .init(components: [.hearthFitSets])
                     ),
                     .init(
                         id: "t2-pixel",
                         source: "Pixel / Health Connect",
                         summary: "17:10–17:48 · 38m",
-                        richness: 2,
                         windowText: "17:10–17:48",
                         durationText: "38m",
-                        plainCapabilities: "Has duration and active energy",
-                        scoreBreakdown: "Active energy +1, Core tag +1 (2 pts)"
+                        plainCapabilities: "Has active energy",
+                        richnessBreakdown: .init(components: [.activeEnergy])
                     )
                 ],
                 category: .strength,
                 subtitle: "45m vs 38m · Possible duplicate",
                 plainSourceReason: "Hearth Fit includes completed sets and lifting volume.",
-                richnessDisclosure: "Hearth Fit: Completed sets +5 (5 pts) · Pixel / Health Connect: Active energy +1, Core tag +1 (2 pts).",
                 triageReason: "Strength and Core activity types require your review before merging.",
                 decision: .pending
             )
@@ -1578,27 +1806,24 @@ extension HealthDashboard {
                     id: "c1-peloton",
                     source: "Peloton",
                     summary: "07:12–07:42 · 30m",
-                    richness: 6,
                     windowText: "07:12–07:42",
                     durationText: "30m",
-                    plainCapabilities: "Has heart rate, distance and energy",
-                    scoreBreakdown: "HR +3, Distance +2, Energy +1 (6 pts)"
+                    plainCapabilities: "Has heart rate, distance and active energy",
+                    richnessBreakdown: .init(components: [.hrSeries, .distance, .activeEnergy])
                 ),
                 .init(
                     id: "c1-ultra3",
                     source: "Apple Watch Ultra 3",
                     summary: "07:30–07:58 · 28m",
-                    richness: 4,
                     windowText: "07:30–07:58",
                     durationText: "28m",
-                    plainCapabilities: "Has heart rate and energy",
-                    scoreBreakdown: "HR +3, Energy +1 (4 pts)"
+                    plainCapabilities: "Has heart rate and active energy",
+                    richnessBreakdown: .init(components: [.hrSeries, .activeEnergy])
                 )
             ],
             category: .cardio,
             subtitle: "Peloton (07:12–07:42) vs Apple Watch Ultra 3 (07:30–07:58)",
             plainSourceReason: "Two devices resolved this pair offline before syncing.",
-            richnessDisclosure: "Peloton: HR +3, Distance +2, Energy +1 (6 pts) · Apple Watch Ultra 3: HR +3, Energy +1 (4 pts).",
             triageReason: "Two devices resolved this pair offline before syncing. Newest never wins silently — both decisions stay preserved until you choose one.",
             decision: .conflict(
                 .init(
