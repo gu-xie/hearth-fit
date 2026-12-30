@@ -1678,6 +1678,399 @@ fn criterion_21_keep_separate_and_split_persist_across_replay_and_sqlite_restart
     }
 }
 
+#[test]
+fn criterion_21_undo_reverts_only_target_decision_and_preserves_later_unrelated_decisions() {
+    let build_three_groups = || {
+        // Group 1: Auto-matching run pair (will receive Decision 1: KeepSeparate).
+        let g1_watch = make_record(
+            Ecosystem::AppleHealth,
+            "undo-g1-watch",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-25T07:00:00Z",
+            "2026-06-25T07:40:00Z",
+            attr(
+                Ecosystem::AppleHealth,
+                Some("Watch Alpha"),
+                Some("watch-alpha"),
+                DeviceKind::WatchOrWearable,
+            ),
+            WorkoutMetrics {
+                hr_series_count: 240,
+                distance_meters: Some(6_400.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+        let g1_phone = make_record(
+            Ecosystem::HealthConnect,
+            "undo-g1-phone",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-25T07:00:20Z",
+            "2026-06-25T07:40:15Z",
+            attr(
+                Ecosystem::HealthConnect,
+                Some("Phone Beta"),
+                Some("phone-beta"),
+                DeviceKind::Phone,
+            ),
+            WorkoutMetrics {
+                distance_meters: Some(6_350.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+
+        // Group 2: Review-only Run + Walk pair (will receive later unrelated Decision 2: Merge).
+        let g2_run = make_record(
+            Ecosystem::AppleHealth,
+            "undo-g2-run",
+            WorkoutSubtype::RunningOutdoor,
+            "2026-06-25T12:00:00Z",
+            "2026-06-25T12:35:00Z",
+            attr(
+                Ecosystem::AppleHealth,
+                Some("Watch Alpha"),
+                Some("watch-alpha"),
+                DeviceKind::WatchOrWearable,
+            ),
+            WorkoutMetrics {
+                hr_series_count: 210,
+                distance_meters: Some(5_000.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+        let g2_walk = make_record(
+            Ecosystem::HealthConnect,
+            "undo-g2-walk",
+            WorkoutSubtype::Walking,
+            "2026-06-25T12:00:30Z",
+            "2026-06-25T12:35:20Z",
+            attr(
+                Ecosystem::HealthConnect,
+                Some("Phone Beta"),
+                Some("phone-beta"),
+                DeviceKind::Phone,
+            ),
+            WorkoutMetrics {
+                active_energy_kcal: Some(280.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+
+        // Group 3: Auto-matching indoor cycling pair (will receive later unrelated Decision 3: SetManualPrimary).
+        let g3_equip = make_record(
+            Ecosystem::AppleHealth,
+            "undo-g3-equip",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-25T17:00:00Z",
+            "2026-06-25T17:45:00Z",
+            attr(
+                Ecosystem::AppleHealth,
+                Some("Trainer Studio"),
+                Some("trainer-1"),
+                DeviceKind::ConnectedEquipment,
+            ),
+            WorkoutMetrics {
+                hr_series_count: 270,
+                distance_meters: Some(18_000.0),
+                active_energy_kcal: Some(460.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+        let g3_phone = make_record(
+            Ecosystem::HealthConnect,
+            "undo-g3-phone",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-25T17:00:10Z",
+            "2026-06-25T17:45:10Z",
+            attr(
+                Ecosystem::HealthConnect,
+                Some("Phone Beta"),
+                Some("phone-beta"),
+                DeviceKind::Phone,
+            ),
+            WorkoutMetrics {
+                active_energy_kcal: Some(440.0),
+                ..WorkoutMetrics::default()
+            },
+        );
+
+        (g1_watch, g1_phone, g2_run, g2_walk, g3_equip, g3_phone)
+    };
+
+    let assert_post_undo_state = |engine: &DedupeEngine<MemoryStore>,
+                                  g1_watch: &SourceWorkoutRecord,
+                                  g1_phone: &SourceWorkoutRecord,
+                                  g2_run: &SourceWorkoutRecord,
+                                  g2_walk: &SourceWorkoutRecord,
+                                  g3_equip: &SourceWorkoutRecord,
+                                  g3_phone: &SourceWorkoutRecord| {
+        assert_eq!(
+            engine.canonical_workouts().len(),
+            3,
+            "Group 1 should re-merge while Group 2 manual merge and Group 3 remain intact"
+        );
+        assert!(engine.unresolved_triage_items().is_empty());
+
+        // Group 1: Decision 1 (KeepSeparate) was reverted -> auto-merged again.
+        let cw1 = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys.contains(&g1_watch.key))
+            .expect("group 1 canonical workout");
+        assert!(!cw1.is_manual_group);
+        assert!(!cw1.possible_duplicate);
+        assert_eq!(cw1.source_keys.len(), 2);
+        assert!(cw1.source_keys.contains(&g1_phone.key));
+
+        // Group 2: Later unrelated Decision 2 (Merge with manual_primary) survived intact.
+        let cw2 = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys.contains(&g2_run.key))
+            .expect("group 2 canonical workout");
+        assert!(cw2.is_manual_group);
+        assert!(!cw2.possible_duplicate);
+        assert_eq!(cw2.source_keys.len(), 2);
+        assert!(cw2.source_keys.contains(&g2_walk.key));
+        assert_eq!(cw2.primary_key, g2_walk.key);
+        assert_eq!(cw2.manual_primary.as_ref(), Some(&g2_walk.key));
+
+        // Group 3: Later unrelated Decision 3 (SetManualPrimary) survived intact.
+        let cw3 = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys.contains(&g3_equip.key))
+            .expect("group 3 canonical workout");
+        assert!(!cw3.is_manual_group);
+        assert_eq!(cw3.source_keys.len(), 2);
+        assert!(cw3.source_keys.contains(&g3_phone.key));
+        assert_eq!(cw3.primary_key, g3_phone.key);
+        assert_eq!(cw3.manual_primary.as_ref(), Some(&g3_phone.key));
+    };
+
+    // Part A (MemoryStore): d1 = KeepSeparate(g1), d2 = Merge(g2), d3 = SetManualPrimary(g3),
+    // then Undo(d1) reverts ONLY d1 while preserving d2 and d3.
+    {
+        let (g1_watch, g1_phone, g2_run, g2_walk, g3_equip, g3_phone) = build_three_groups();
+        let mut engine = DedupeEngine::new(MemoryStore::new()).expect("memory engine init");
+        for rec in [
+            &g1_watch, &g1_phone, &g2_run, &g2_walk, &g3_equip, &g3_phone,
+        ] {
+            engine.upsert_record(rec.clone()).expect("ingest record");
+        }
+
+        // Initially: g1 (1 merged) + g2 (2 separate) + g3 (1 merged) = 4 canonical workouts.
+        assert_eq!(engine.canonical_workouts().len(), 4);
+        let g3_cid = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys.contains(&g3_equip.key))
+            .expect("group 3 canonical")
+            .id
+            .clone();
+        assert_eq!(
+            engine
+                .canonical_workouts()
+                .iter()
+                .find(|w| w.id == g3_cid)
+                .expect("group 3")
+                .primary_key,
+            g3_equip.key
+        );
+
+        let d1 = engine
+            .apply_triage_action(TriageAction::KeepSeparate {
+                keys: vec![g1_watch.key.clone(), g1_phone.key.clone()],
+            })
+            .expect("d1 keep separate on group 1");
+        let _d2 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![g2_run.key.clone(), g2_walk.key.clone()],
+                manual_primary: Some(g2_walk.key.clone()),
+            })
+            .expect("d2 merge on group 2");
+        let _d3 = engine
+            .apply_triage_action(TriageAction::SetManualPrimary {
+                canonical_id: g3_cid,
+                primary_key: g3_phone.key.clone(),
+            })
+            .expect("d3 set manual primary on group 3");
+
+        // Before Undo: g1 (2 separate) + g2 (1 merged) + g3 (1 merged) = 4 canonical workouts.
+        assert_eq!(engine.canonical_workouts().len(), 4);
+        assert!(engine.unresolved_triage_items().is_empty());
+
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .expect("undo d1 only");
+
+        assert_post_undo_state(
+            &engine, &g1_watch, &g1_phone, &g2_run, &g2_walk, &g3_equip, &g3_phone,
+        );
+    }
+
+    // Part B (MemoryStore): d1 = Merge(g2), d2 = KeepSeparate(g1), then Undo(d1) reverts ONLY
+    // the Merge on g2 while preserving KeepSeparate on g1.
+    {
+        let (g1_watch, g1_phone, g2_run, g2_walk, _, _) = build_three_groups();
+        let mut engine = DedupeEngine::new(MemoryStore::new()).expect("memory engine init");
+        for rec in [&g1_watch, &g1_phone, &g2_run, &g2_walk] {
+            engine.upsert_record(rec.clone()).expect("ingest record");
+        }
+
+        let d1 = engine
+            .apply_triage_action(TriageAction::Merge {
+                keys: vec![g2_run.key.clone(), g2_walk.key.clone()],
+                manual_primary: None,
+            })
+            .expect("d1 merge on group 2");
+        let _d2 = engine
+            .apply_triage_action(TriageAction::KeepSeparate {
+                keys: vec![g1_watch.key.clone(), g1_phone.key.clone()],
+            })
+            .expect("d2 keep separate on group 1");
+
+        // Before Undo: g1 (2 separate) + g2 (1 merged) = 3 canonical workouts.
+        assert_eq!(engine.canonical_workouts().len(), 3);
+        assert!(engine.unresolved_triage_items().is_empty());
+
+        engine
+            .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+            .expect("undo d1 merge only");
+
+        // After Undo(d1): g2 reverts to 2 separate review workouts (1 unresolved triage item),
+        // while g1 stays kept separate (2 separate non-duplicate workouts, NOT in triage).
+        assert_eq!(engine.canonical_workouts().len(), 4);
+        let g1_a = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys == vec![g1_watch.key.clone()])
+            .expect("g1_watch stays separate");
+        let g1_b = engine
+            .canonical_workouts()
+            .iter()
+            .find(|w| w.source_keys == vec![g1_phone.key.clone()])
+            .expect("g1_phone stays separate");
+        assert!(!g1_a.possible_duplicate);
+        assert!(!g1_b.possible_duplicate);
+
+        let unresolved = engine.unresolved_triage_items();
+        assert_eq!(unresolved.len(), 1);
+        assert!(unresolved[0].record_keys.contains(&g2_run.key));
+        assert!(unresolved[0].record_keys.contains(&g2_walk.key));
+    }
+
+    // Part C (SqliteStore): Verify surgical Undo and survival of later unrelated decisions persist
+    // across SqliteStore close/reopen restart and subsequent upload replay.
+    #[cfg(feature = "sqlite")]
+    {
+        let dir = tempfile::tempdir().expect("tempdir for surgical undo sqlite test");
+        let db_path = dir.path().join("dedupe_c21_surgical_undo.sqlite");
+        let (g1_watch, g1_phone, g2_run, g2_walk, g3_equip, g3_phone) = build_three_groups();
+
+        let d1 = {
+            let store = SqliteStore::open(&db_path).expect("open sqlite");
+            let mut engine = DedupeEngine::new(store).expect("sqlite engine init");
+            for rec in [
+                &g1_watch, &g1_phone, &g2_run, &g2_walk, &g3_equip, &g3_phone,
+            ] {
+                engine.upsert_record(rec.clone()).expect("ingest record");
+            }
+
+            let g3_cid = engine
+                .canonical_workouts()
+                .iter()
+                .find(|w| w.source_keys.contains(&g3_equip.key))
+                .expect("group 3 canonical")
+                .id
+                .clone();
+
+            let d1 = engine
+                .apply_triage_action(TriageAction::KeepSeparate {
+                    keys: vec![g1_watch.key.clone(), g1_phone.key.clone()],
+                })
+                .expect("d1 keep separate on group 1");
+            engine
+                .apply_triage_action(TriageAction::Merge {
+                    keys: vec![g2_run.key.clone(), g2_walk.key.clone()],
+                    manual_primary: Some(g2_walk.key.clone()),
+                })
+                .expect("d2 merge on group 2");
+            engine
+                .apply_triage_action(TriageAction::SetManualPrimary {
+                    canonical_id: g3_cid,
+                    primary_key: g3_phone.key.clone(),
+                })
+                .expect("d3 set manual primary on group 3");
+
+            engine
+                .apply_triage_action(TriageAction::Undo {
+                    decision_id: d1.clone(),
+                })
+                .expect("undo d1 before restart");
+
+            assert_eq!(engine.canonical_workouts().len(), 3);
+            assert!(engine.unresolved_triage_items().is_empty());
+            d1
+        };
+
+        // Close and reopen SqliteStore: verify d1 remains undone while d2 and d3 survive intact.
+        {
+            let store = SqliteStore::open(&db_path).expect("reopen sqlite");
+            let mut engine = DedupeEngine::new(store).expect("reload sqlite engine");
+
+            assert_eq!(engine.canonical_workouts().len(), 3);
+            assert!(engine.unresolved_triage_items().is_empty());
+
+            let cw1 = engine
+                .canonical_workouts()
+                .iter()
+                .find(|w| w.source_keys.contains(&g1_watch.key))
+                .expect("group 1 merged after restart");
+            assert!(!cw1.is_manual_group);
+            assert_eq!(cw1.source_keys.len(), 2);
+            assert!(cw1.source_keys.contains(&g1_phone.key));
+
+            let cw2 = engine
+                .canonical_workouts()
+                .iter()
+                .find(|w| w.source_keys.contains(&g2_run.key))
+                .expect("group 2 manual merge survives restart");
+            assert!(cw2.is_manual_group);
+            assert_eq!(cw2.source_keys.len(), 2);
+            assert!(cw2.source_keys.contains(&g2_walk.key));
+            assert_eq!(cw2.primary_key, g2_walk.key);
+            assert_eq!(cw2.manual_primary.as_ref(), Some(&g2_walk.key));
+
+            let cw3 = engine
+                .canonical_workouts()
+                .iter()
+                .find(|w| w.source_keys.contains(&g3_equip.key))
+                .expect("group 3 manual primary survives restart");
+            assert!(!cw3.is_manual_group);
+            assert_eq!(cw3.source_keys.len(), 2);
+            assert!(cw3.source_keys.contains(&g3_phone.key));
+            assert_eq!(cw3.primary_key, g3_phone.key);
+            assert_eq!(cw3.manual_primary.as_ref(), Some(&g3_phone.key));
+
+            // Re-undoing d1 after restart must be rejected.
+            assert!(
+                engine
+                    .apply_triage_action(TriageAction::Undo { decision_id: d1 })
+                    .is_err(),
+                "already-undone decision must remain rejected after SQLite restart"
+            );
+
+            // Replaying bumped-revision uploads must preserve d2 and d3 while keeping g1 merged.
+            for mut rec in [g1_watch, g1_phone, g2_run, g2_walk, g3_equip, g3_phone] {
+                rec.revision = 2;
+                engine.upsert_record(rec).expect("replay bumped revision");
+            }
+            assert_eq!(engine.canonical_workouts().len(), 3);
+            assert!(engine.unresolved_triage_items().is_empty());
+        }
+    }
+}
+
 // ============================================================================
 // Acceptance Criterion 22: Late Data & Deletions
 // ============================================================================

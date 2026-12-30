@@ -198,7 +198,7 @@ fn attr(
     )
 }
 
-fn synthetic_source_slots() -> [(Ecosystem, &'static str, &'static str, DeviceKind); 4] {
+fn synthetic_source_slots() -> [(Ecosystem, &'static str, &'static str, DeviceKind); 6] {
     [
         (
             Ecosystem::AppleHealth,
@@ -217,6 +217,18 @@ fn synthetic_source_slots() -> [(Ecosystem, &'static str, &'static str, DeviceKi
             "Trainer Hub",
             "trainer-01",
             DeviceKind::ConnectedEquipment,
+        ),
+        (
+            Ecosystem::HealthConnect,
+            "Trainer Hub",
+            "trainer-01",
+            DeviceKind::ConnectedEquipment,
+        ),
+        (
+            Ecosystem::AppleHealth,
+            "Phone Fitness",
+            "phone-ios",
+            DeviceKind::Phone,
         ),
         (
             Ecosystem::HearthFit,
@@ -251,8 +263,8 @@ fn assert_core_invariants<S: DedupeStore>(
     let snap = engine.state_snapshot();
     let canonicals = engine.canonical_workouts();
 
-    // Invariant 1: Every live source workout belongs to exactly 1 canonical workout,
-    // and every auto-merged canonical group has 1..=4 members.
+    // Invariant 1: Every live source workout belongs to exactly 1 canonical workout
+    // (auto-merged canonical groups may span arbitrary multi-source cliques of any size >= 1).
     let mut seen_keys: BTreeSet<RecordKey> = BTreeSet::new();
     for cw in canonicals {
         assert!(
@@ -266,13 +278,6 @@ fn assert_core_invariants<S: DedupeStore>(
             cw.primary_key,
             cw.source_keys
         );
-        if !cw.is_manual_group {
-            assert!(
-                cw.source_keys.len() <= 4,
-                "seed {seed} ({phase}): auto group exceeds 4 members: {}",
-                cw.source_keys.len()
-            );
-        }
         for key in &cw.source_keys {
             assert!(
                 snap.source_records.contains_key(key),
@@ -474,7 +479,7 @@ struct SeedWorkload {
 fn build_seed_workload(seed: u64, rng: &mut SplitMix64) -> SeedWorkload {
     let day_base = BASE_EPOCH_MS + (seed as i64) * 86_400_000;
     let slots = synthetic_source_slots();
-    let group_size = 1 + rng.range_usize(4); // 1..=4 sources
+    let group_size = 1 + rng.range_usize(6); // 1..=6 sources (including 5- and 6-source cliques)
     let base_subtype = pick_workout_subtype(rng);
     let group_start = day_base + 7 * 60 * MINUTE_MS;
     let group_dur_min = rng.range_i64(25, 55);

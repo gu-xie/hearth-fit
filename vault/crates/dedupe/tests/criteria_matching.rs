@@ -424,6 +424,225 @@ fn criterion_12_four_source_strength_and_four_source_cycling_cliques_merge() {
 }
 
 #[test]
+fn criterion_12_five_sources_peloton_both_stores_watch_iphone_pixel_and_larger_n() {
+    let peloton_attr = |ecosystem: Ecosystem| {
+        SourceAttribution::new(
+            ecosystem,
+            Some("Peloton".to_string()),
+            Some("peloton-bike-1".to_string()),
+            DeviceKind::ConnectedEquipment,
+        )
+    };
+    let pixel_attr = || {
+        SourceAttribution::new(
+            Ecosystem::HealthConnect,
+            Some("Pixel Fitness".to_string()),
+            Some("pixel-phone".to_string()),
+            DeviceKind::Phone,
+        )
+    };
+
+    // Case A: 5 sources (Peloton via Apple Health + Peloton via Health Connect + Watch + iPhone + Pixel)
+    // within the 15-minute window -> 1 canonical workout containing all 5 sources.
+    {
+        let mut engine = new_engine();
+        let peloton_ah = build_record(
+            "ah-peloton-ride-5",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-15T10:00:00Z",
+            "2026-06-15T10:45:00Z",
+            peloton_attr(Ecosystem::AppleHealth),
+        );
+        let peloton_hc = build_record(
+            "hc-peloton-ride-5",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-15T10:00:30Z",
+            "2026-06-15T10:45:30Z",
+            peloton_attr(Ecosystem::HealthConnect),
+        );
+        let watch = build_record(
+            "ah-watch-ride-5",
+            WorkoutSubtype::CyclingOutdoor,
+            "2026-06-15T10:02:00Z",
+            "2026-06-15T10:47:00Z",
+            watch_alpha_attr(),
+        );
+        let iphone = build_record(
+            "ah-iphone-ride-5",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-15T10:04:00Z",
+            "2026-06-15T10:48:00Z",
+            phone_ios_attr(),
+        );
+        let pixel = build_record(
+            "hc-pixel-ride-5",
+            WorkoutSubtype::CyclingIndoor,
+            "2026-06-15T10:06:00Z",
+            "2026-06-15T10:50:00Z",
+            pixel_attr(),
+        );
+
+        for rec in [&peloton_ah, &peloton_hc, &watch, &iphone, &pixel] {
+            engine.upsert_record(rec.clone()).unwrap();
+        }
+
+        assert_single_merged_workout(
+            &engine,
+            &[
+                peloton_ah.key,
+                peloton_hc.key,
+                watch.key,
+                iphone.key,
+                pixel.key,
+            ],
+        );
+    }
+
+    // Case B: Larger N (7 distinct sources) all pairwise matching -> 1 canonical workout with all 7 sources.
+    {
+        let mut engine = new_engine();
+        let records = [
+            build_record(
+                "n7-peloton-ah",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:00:00Z",
+                "2026-06-16T11:00:00Z",
+                peloton_attr(Ecosystem::AppleHealth),
+            ),
+            build_record(
+                "n7-peloton-hc",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:01:00Z",
+                "2026-06-16T11:01:00Z",
+                peloton_attr(Ecosystem::HealthConnect),
+            ),
+            build_record(
+                "n7-watch-ah",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-16T10:02:00Z",
+                "2026-06-16T11:02:00Z",
+                watch_alpha_attr(),
+            ),
+            build_record(
+                "n7-iphone-ah",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:03:00Z",
+                "2026-06-16T11:03:00Z",
+                phone_ios_attr(),
+            ),
+            build_record(
+                "n7-pixel-hc",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:04:00Z",
+                "2026-06-16T11:04:00Z",
+                pixel_attr(),
+            ),
+            build_record(
+                "n7-wearable-hc",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:05:00Z",
+                "2026-06-16T11:05:00Z",
+                wearable_beta_attr(),
+            ),
+            build_record(
+                "n7-local-hf",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-16T10:06:00Z",
+                "2026-06-16T11:06:00Z",
+                app_local_attr(),
+            ),
+        ];
+
+        for rec in &records {
+            engine.upsert_record(rec.clone()).unwrap();
+        }
+
+        let expected_keys: Vec<RecordKey> = records.iter().map(|r| r.key.clone()).collect();
+        assert_single_merged_workout(&engine, &expected_keys);
+    }
+
+    // Case C: 6-source group with 1 failing pair (r1 at 10:00-11:00 vs r6 at 10:16-11:16 -> 16m > 15m;
+    // all other 14 pairs auto-match) -> 0 auto-merges, 6 separate workouts + 1 FailedClique triage item.
+    {
+        let mut engine = new_engine();
+        let records = [
+            build_record(
+                "n6-fail-1",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-17T10:00:00Z",
+                "2026-06-17T11:00:00Z",
+                peloton_attr(Ecosystem::AppleHealth),
+            ),
+            build_record(
+                "n6-fail-2",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-17T10:04:00Z",
+                "2026-06-17T11:04:00Z",
+                peloton_attr(Ecosystem::HealthConnect),
+            ),
+            build_record(
+                "n6-fail-3",
+                WorkoutSubtype::CyclingOutdoor,
+                "2026-06-17T10:06:00Z",
+                "2026-06-17T11:06:00Z",
+                watch_alpha_attr(),
+            ),
+            build_record(
+                "n6-fail-4",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-17T10:08:00Z",
+                "2026-06-17T11:08:00Z",
+                phone_ios_attr(),
+            ),
+            build_record(
+                "n6-fail-5",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-17T10:12:00Z",
+                "2026-06-17T11:12:00Z",
+                pixel_attr(),
+            ),
+            build_record(
+                "n6-fail-6",
+                WorkoutSubtype::CyclingIndoor,
+                "2026-06-17T10:16:00Z",
+                "2026-06-17T11:16:00Z",
+                wearable_beta_attr(),
+            ),
+        ];
+
+        for rec in &records {
+            engine.upsert_record(rec.clone()).unwrap();
+        }
+
+        let canonical = engine.canonical_workouts();
+        assert_eq!(
+            canonical.len(),
+            6,
+            "6-source group with 1 failing pair must not partially auto-merge"
+        );
+        assert!(canonical
+            .iter()
+            .all(|w| w.possible_duplicate && w.source_keys.len() == 1));
+
+        let triage = engine.unresolved_triage_items();
+        assert_eq!(triage.len(), 1);
+        assert_eq!(triage[0].kind, TriageKind::FailedClique);
+        assert_eq!(triage[0].status, TriageStatus::Unresolved);
+        assert!(triage[0].reasons.contains(&TriageReason::FailedClique));
+        assert!(triage[0].reasons.contains(&TriageReason::StartDiffExceeded));
+        assert!(triage[0].reasons.contains(&TriageReason::EndDiffExceeded));
+        assert_eq!(triage[0].record_keys.len(), 6);
+        for rec in &records {
+            assert!(
+                triage[0].record_keys.contains(&rec.key),
+                "FailedClique triage item missing key {:?}",
+                rec.key
+            );
+        }
+    }
+}
+
+#[test]
 fn criterion_13_same_connected_bike_across_stores_merges_and_replays_idempotently() {
     let mut engine = new_engine();
     let ah_bike = build_record(
