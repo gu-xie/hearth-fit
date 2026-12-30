@@ -115,7 +115,7 @@ struct EditGymView: View {
                     .padding(.horizontal, 12)
                     .frame(minHeight: 46)
                     .background(Brand.surface, in: Plate())
-                Picker("Units", selection: Binding(get: { gym.unit }, set: changeUnits)) {
+                Picker("Units", selection: Binding(get: { gym.unit }, set: { changeUnits($0) })) {
                     ForEach(WeightUnit.allCases, id: \.self) { unit in
                         Text(unit.rawValue).tag(unit)
                     }
