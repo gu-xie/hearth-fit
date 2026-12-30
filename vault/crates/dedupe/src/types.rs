@@ -428,13 +428,7 @@ impl DevicePriorityPolicy {
         effective_from_ms: TimestampMs,
         primary_watch_device_id: Option<String>,
     ) -> u64 {
-        let next_version = self
-            .versions
-            .iter()
-            .map(|v| v.version)
-            .max()
-            .unwrap_or(0)
-            + 1;
+        let next_version = self.versions.iter().map(|v| v.version).max().unwrap_or(0) + 1;
         self.versions.push(PolicyVersion {
             version: next_version,
             effective_from_ms,
@@ -883,10 +877,7 @@ pub fn parse_rfc3339_to_ms(input: &str) -> Result<TimestampMs, DedupeError> {
 
     let rest = &s[19..];
     let (millis, tz_part) = if let Some(after_dot) = rest.strip_prefix('.') {
-        let digit_len = after_dot
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let digit_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
         if digit_len == 0 {
             return Err(err());
         }
@@ -922,7 +913,9 @@ pub fn parse_rfc3339_to_ms(input: &str) -> Result<TimestampMs, DedupeError> {
     let days = days_from_civil(year, month, day);
     let local_secs = days
         .checked_mul(86_400)
-        .and_then(|d| d.checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)))
+        .and_then(|d| {
+            d.checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))
+        })
         .ok_or_else(err)?;
     let utc_secs = local_secs.checked_sub(tz_offset_secs).ok_or_else(err)?;
     utc_secs

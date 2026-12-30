@@ -1,6 +1,4 @@
-use crate::types::{
-    DevicePriorityPolicy, PassiveIntervalSample, ReconciledPassiveInterval,
-};
+use crate::types::{DevicePriorityPolicy, PassiveIntervalSample, ReconciledPassiveInterval};
 
 /// Deterministically allocates an integer total across proportional segment weights
 /// using the largest-remainder method (ties broken by lowest segment index),

@@ -1,0 +1,73 @@
+name: Dedupe Rust CI
+
+on:
+  push:
+    paths:
+      - "vault/crates/dedupe/**"
+      - ".github/workflows/dedupe-rust.yml"
+  pull_request:
+    paths:
+      - "vault/crates/dedupe/**"
+      - ".github/workflows/dedupe-rust.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-and-test:
+    name: Format, Clippy, Test, and Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Public-repo hygiene check
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          forbidden_files="$(git ls-files | grep -iE '(^|/)(AGENTS|CLAUDE|GEMINI)\.md$' || true)"
+          if [ -n "$forbidden_files" ]; then
+            echo "::error::Forbidden tracked files detected:"
+            echo "$forbidden_files"
+            exit 1
+          fi
+
+          octet='(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+          rfc1918="(^|[^0-9.])(10\.${octet}\.${octet}\.${octet}|172\.(1[6-9]|2[0-9]|3[0-1])\.${octet}\.${octet}|192\.168\.${octet}\.${octet})([^0-9.]|$)"
+          private_ips="$(grep -rnIE --exclude-dir=target "$rfc1918" vault/crates/dedupe || true)"
+          if [ -n "$private_ips" ]; then
+            echo "::error::Private RFC1918 IP address detected under vault/crates/dedupe:"
+            echo "$private_ips"
+            exit 1
+          fi
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vault/crates/dedupe -> target
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path vault/crates/dedupe/Cargo.toml --check
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path vault/crates/dedupe/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --manifest-path vault/crates/dedupe/Cargo.toml
+
+      - name: Run tests (no default features)
+        run: cargo test --manifest-path vault/crates/dedupe/Cargo.toml --no-default-features

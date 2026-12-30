@@ -78,7 +78,10 @@ impl<S: DedupeStore> DedupeEngine<S> {
         todo!("keep privately or delete an orphaned Hearth Fit review")
     }
 
-    pub fn apply_triage_action(&mut self, _action: TriageAction) -> Result<DecisionId, DedupeError> {
+    pub fn apply_triage_action(
+        &mut self,
+        _action: TriageAction,
+    ) -> Result<DecisionId, DedupeError> {
         todo!("apply Merge, KeepSeparate, Split, SetManualPrimary, or Undo and persist")
     }
 
@@ -103,7 +106,9 @@ impl<S: DedupeStore> DedupeEngine<S> {
         _origin_prefix: impl Into<String>,
         _deleted_at_ms: TimestampMs,
     ) -> Result<usize, DedupeError> {
-        todo!("soft-delete and tombstone matching passive samples including colon-suffixed children")
+        todo!(
+            "soft-delete and tombstone matching passive samples including colon-suffixed children"
+        )
     }
 
     pub fn reconcile_passive(&self) -> Vec<ReconciledPassiveInterval> {

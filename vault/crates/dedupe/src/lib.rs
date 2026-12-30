@@ -19,7 +19,7 @@ pub use matching::{compute_overlap, evaluate_pair, partition_auto_components};
 pub use passive::{allocate_integer_largest_remainder, reconcile_passive_intervals};
 pub use richness::{compare_member_priority, resolve_group_view, score_record};
 pub use sleep::reconcile_sleep_sessions;
+pub use store::MemoryStore;
 #[cfg(feature = "sqlite")]
 pub use store::SqliteStore;
-pub use store::MemoryStore;
 pub use types::*;
