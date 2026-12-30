@@ -71,3 +71,6 @@ jobs:
 
       - name: Run tests (no default features)
         run: cargo test --manifest-path vault/crates/dedupe/Cargo.toml --no-default-features
+
+      - name: Run deterministic simulation tests (2,000 seeds)
+        run: cargo run --release --manifest-path vault/crates/dedupe/Cargo.toml --example dst -- --seeds 2000
