@@ -1,0 +1,1002 @@
+use pulsebridge_core::backup::{
+    capture_vault_state_snapshot, create_encrypted_migration_backup,
+    restore_encrypted_migration_backup, PhoneSnapshotSpec, TableDigest,
+};
+use pulsebridge_core::db::{Database, MasterKey, LATEST_SCHEMA_VERSION};
+use pulsebridge_core::migration::{
+    deterministic_legacy_set_id, imported_review_lookup_key, migrate_vault_and_hearthfit_snapshots,
+    ExplicitWorkoutLink, MigrationInput, PhoneTrainingExport, APPLE_REFERENCE_EPOCH_SECONDS,
+};
+use pulsebridge_core::vault::EncryptedSqlVault;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+const HK_STRENGTH_UUID: &str = "11111111-1111-4111-8111-111111111111";
+const HC_STRENGTH_UUID: &str = "22222222-2222-4222-8222-222222222222";
+const HK_RUN_UUID: &str = "33333333-3333-4333-8333-333333333333";
+const HC_RIDE_UUID: &str = "44444444-4444-4444-8444-444444444444";
+
+const IOS_REVIEW_NAMESPACE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ANDROID_REVIEW_NAMESPACE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+const GYM_SHARED_ID: &str = "10000000-0000-4000-8000-000000000001";
+const GYM_IOS_HOME_ID: &str = "10000000-0000-4000-8000-000000000002";
+const GYM_ANDROID_TRAVEL_ID: &str = "10000000-0000-4000-8000-000000000003";
+
+const ROUTINE_IOS_ID: &str = "20000000-0000-4000-8000-000000000001";
+const ROUTINE_ANDROID_ID: &str = "20000000-0000-4000-8000-000000000002";
+
+const WORKOUT_IOS_COMPLETED_ID: &str = "30000000-0000-4000-8000-000000000001";
+const WORKOUT_IOS_ACTIVE_ID: &str = "30000000-0000-4000-8000-000000000002";
+const WORKOUT_ANDROID_COMPLETED_ID: &str = "30000000-0000-4000-8000-000000000003";
+
+const SET_IOS_EXPLICIT_ID: &str = "40000000-0000-4000-8000-000000000001";
+const SET_ANDROID_EXPLICIT_ID: &str = "40000000-0000-4000-8000-000000000002";
+
+fn apple_ref(rfc3339: &str) -> f64 {
+    let dt = chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    (dt.timestamp() as f64 + dt.timestamp_subsec_nanos() as f64 / 1e9)
+        - APPLE_REFERENCE_EPOCH_SECONDS
+}
+
+/// Builds a genuine Vault v0.2.0 (`schema_version = 2`) SQLCipher database populated with
+/// devices, raw workouts, active + review-held workout pairs, manual unpair rules, sync targets,
+/// mirror components, tombstones, and an encrypted secret.
+fn seed_v0_2_0_vault_db(db_path: &Path, key: &MasterKey) {
+    let db = Database::open_file_up_to_version(db_path, key, 2).unwrap();
+    assert_eq!(db.schema_version().unwrap(), 2);
+
+    let now = "2026-01-15T12:00:00Z";
+    db.conn()
+        .execute(
+            "INSERT INTO devices (id, ecosystem, device_tier, display_name, created_at)
+             VALUES ('ios-test-phone-1', 'ios', 'phone', 'Synthetic iOS Phone', ?1),
+                    ('android-test-phone-1', 'android', 'phone', 'Synthetic Android Phone', ?1)",
+            [now],
+        )
+        .unwrap();
+
+    // Strength workouts (paired iOS <-> Android) overlapping WORKOUT_IOS_COMPLETED_ID,
+    // plus a standalone iOS HealthKit run and Android Health Connect ride.
+    db.conn()
+        .execute(
+            "INSERT INTO raw_workouts (
+                id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
+                title, start_time, end_time, elapsed_duration_sec, active_duration_sec,
+                route_status, route_revision, source_route_revision, ingested_at
+             ) VALUES
+                ('rw_ios_strength', 'ios', ?2, 'ios-test-phone-1', 'traditionalStrengthTraining', 'strength_training',
+                 'Upper Strength', '2026-01-10T10:01:00Z', '2026-01-10T10:44:00Z', 2580, 2580, 'none', 0, 0, ?1),
+                ('rw_and_strength', 'android', ?3, 'android-test-phone-1', 'WEIGHTLIFTING', 'strength_training',
+                 'Upper Strength', '2026-01-10T10:02:00Z', '2026-01-10T10:43:00Z', 2460, 2460, 'none', 0, 0, ?1),
+                ('rw_ios_run', 'ios', ?4, 'ios-test-phone-1', 'running', 'running',
+                 'Morning Tempo Run', '2026-01-11T07:00:00Z', '2026-01-11T07:40:00Z', 2400, 2400, 'complete', 2, 2, ?1),
+                ('rw_and_ride', 'android', ?5, 'android-test-phone-1', 'BIKING', 'cycling',
+                 'Park Loop Ride', '2026-01-12T08:00:00Z', '2026-01-12T08:50:00Z', 3000, 3000, 'complete', 1, 1, ?1)",
+            rusqlite::params![
+                now,
+                HK_STRENGTH_UUID.to_uppercase(),
+                HC_STRENGTH_UUID.to_uppercase(),
+                HK_RUN_UUID.to_uppercase(),
+                HC_RIDE_UUID.to_uppercase(),
+            ],
+        )
+        .unwrap();
+
+    // Triage decisions: one auto_matched pair, one needs_review pair, and one manual_unpair_rule.
+    db.conn()
+        .execute(
+            "INSERT INTO workout_pairs (id, ios_workout_id, android_workout_id, match_status, overlap_a_ratio, overlap_b_ratio, reason, created_at, updated_at)
+             VALUES ('pair_strength_1', 'rw_ios_strength', 'rw_and_strength', 'auto_matched', 0.96, 0.98, 'high overlap', ?1, ?1),
+                    ('pair_review_1', 'rw_ios_run', 'rw_and_ride', 'needs_review', 0.15, 0.12, 'triage candidate', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO manual_unpair_rules (ios_workout_id, android_workout_id, reason, created_at)
+             VALUES ('rw_ios_run', 'rw_and_ride', 'user confirmed distinct sessions', ?1)",
+            [now],
+        )
+        .unwrap();
+
+    // Mirror mappings (sync_targets + mirror_components) and tombstones.
+    db.conn()
+        .execute(
+            "INSERT INTO sync_targets (id, entity_type, canonical_id, target_ecosystem, desired_state, desired_revision, applied_revision, content_hash, state, updated_at)
+             VALUES ('st_1', 'workout', 'rw_ios_run', 'android', 'upsert', 2, 2, 'hash_run_v2', 'synced', ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO mirror_components (id, target_id, component_kind, sync_identifier, destination_record_type, destination_local_id, desired_revision, applied_revision, content_hash, is_deleted, updated_at)
+             VALUES ('mc_1', 'st_1', 'workout', 'pb:workout:rw_ios_run:android', 'ExerciseSessionRecord', 'hc-mirror-run-99', 2, 2, 'hash_run_v2', 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO tombstones (ecosystem, entity_type, origin_record_id, classification, revision, deleted_at)
+             VALUES ('android', 'workout', 'hc-deleted-mirror-77', 'user_deleted_mirror', 1, ?1),
+                    ('ios', 'activity_sample', 'hk-deleted-steps-12', 'source_deletion', 1, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    // Encrypted secret row in v0.2.0 secrets table.
+    let shared = Arc::new(Mutex::new(db));
+    let vault = EncryptedSqlVault::new(shared.clone(), key).unwrap();
+    vault.set("vault.synthetic_token", "synthetic-secret-value-42").unwrap();
+}
+
+/// Synthetic iOS Hearth Fit v1 JSON using Swift Codable conventions:
+/// - Apple Reference Epoch floats for all Dates
+/// - Flat alternating JSON arrays for enum-keyed & Double-keyed maps
+/// - Uppercase UUID strings
+fn build_ios_training_json() -> String {
+    let gym_shared = json!({
+        "id": GYM_SHARED_ID.to_uppercase(),
+        "name": "Synthetic Iron Club",
+        "equipment": ["barbell", "bench", "rack", "dumbbells", "lowCable", "chestPressMachine"],
+        "unit": "lb",
+        "bar": { "minimum": 45.0, "increment": 5.0, "maximum": 315.0 },
+        "dumbbell": { "minimum": 5.0, "increment": 5.0, "maximum": 80.0 },
+        "barPlates": [45.0, 25.0, 10.0, 5.0, 2.5],
+        "barPlatePairs": [45.0, 2, 25.0, 2, 10.0, 2, 5.0, 2, 2.5, 2],
+        "usePlateIncrements": true,
+        "customRanges": [
+            "lowCable", { "minimum": 10.0, "increment": 5.0, "maximum": 150.0 }
+        ]
+    });
+
+    let gym_home = json!({
+        "id": GYM_IOS_HOME_ID.to_uppercase(),
+        "name": "Synthetic Home Rack",
+        "equipment": ["dumbbells"],
+        "unit": "lb",
+        "bar": { "minimum": 45.0, "increment": 5.0, "maximum": 225.0 },
+        "dumbbell": { "minimum": 10.0, "increment": 5.0, "maximum": 50.0, "available": [10.0, 20.0, 35.0, 50.0] },
+        "singleDumbbell": true
+    });
+
+    let log = json!({
+        "version": 1,
+        "gyms": [gym_shared, gym_home],
+        "selectedGymID": GYM_SHARED_ID.to_uppercase(),
+        "defaultSplit": "Push",
+        "pausedDays": ["Upper / Lower", "Upper body"],
+        "strengthProfile": {
+            "experience": "Training regularly",
+            "age": "18–39",
+            "sex": "Male",
+            "references": ["benchPress", { "load": 185.0, "unit": "lb", "reps": 5 }],
+            "preferredName": "SyntheticLifter"
+        },
+        "health": {
+            "importWorkouts": true,
+            "useForRecovery": true,
+            "includeMetrics": true,
+            "remindToTrack": false,
+            "reviewStoreID": IOS_REVIEW_NAMESPACE.to_uppercase()
+        },
+        "routines": [
+            {
+                "id": ROUTINE_IOS_ID.to_uppercase(),
+                "name": "Push Power A",
+                "split": "Push",
+                "minutes": 45,
+                "unit": "lb",
+                "sourceGymName": "Synthetic Iron Club",
+                "defaultMode": "adapt",
+                "updatedAt": apple_ref("2026-01-09T18:00:00Z"),
+                "lifts": [
+                    {
+                        "id": "50000000-0000-4000-8000-000000000001",
+                        "exercise": "benchPress",
+                        "pinned": true,
+                        "sets": [
+                            { "load": 135.0, "reps": 5, "isWarmup": true },
+                            { "load": 185.0, "reps": 5, "isWarmup": false }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "minutes": 45,
+        "preferences": ["benchPress", "Preferred", "backSquat", "Less often"],
+        "preferenceNotes": ["benchPress", "Pause 1s on chest"],
+        "loadingSchemes": ["benchPress", "topSetBackOff"],
+        "recoveryOverrides": [
+            "Chest", { "value": 65, "setAt": apple_ref("2026-01-11T09:00:00Z") }
+        ],
+        "variability": "balanced",
+        "goal": "strength",
+        "trainingDaysPerWeek": 4,
+        "startWithSuggestions": true,
+        "restAlertsEnabled": true,
+        "anchorHeavyBarbellFirst": true,
+        "coachPriority": { "split": "Push", "exercise": "benchPress" },
+        "stationNotes": [
+            {
+                "gymID": GYM_SHARED_ID.to_uppercase(),
+                "exercise": "machineChestPress",
+                "station": "Converging Press 2",
+                "seat": 4,
+                "grip": "middle"
+            }
+        ],
+        "weeklyGoal": ["Push", 14, "Pull", 14, "Legs", 12],
+        "history": [
+            {
+                "id": WORKOUT_IOS_COMPLETED_ID.to_uppercase(),
+                "plan": {
+                    "gym": gym_shared,
+                    "split": "Push",
+                    "minutes": 45,
+                    "lifts": [
+                        {
+                            "exercise": "benchPress",
+                            "sets": [
+                                { "load": 135.0, "reps": 5, "isWarmup": true },
+                                { "load": 185.0, "reps": 5, "isWarmup": false }
+                            ]
+                        }
+                    ]
+                },
+                "startedAt": apple_ref("2026-01-10T10:00:00Z"),
+                "finishedAt": apple_ref("2026-01-10T10:45:00Z"),
+                "completed": [
+                    {
+                        "id": SET_IOS_EXPLICIT_ID.to_uppercase(),
+                        "exercise": "benchPress",
+                        "actual": { "load": 135.0, "reps": 5, "isWarmup": true },
+                        "loggedAt": apple_ref("2026-01-10T10:05:00Z")
+                    },
+                    {
+                        "exercise": "benchPress",
+                        "actual": { "load": 185.0, "reps": 5, "isWarmup": false },
+                        "repsInReserve": 2,
+                        "loggedAt": apple_ref("2026-01-10T10:12:00Z")
+                    }
+                ],
+                "review": {
+                    "split": "Push",
+                    "customMuscles": [],
+                    "effort": 8,
+                    "feelings": ["Chest", "Sore", "Shoulders", "Fine"],
+                    "notes": "Strong bar speed on top set."
+                }
+            }
+        ],
+        "active": {
+            "id": WORKOUT_IOS_ACTIVE_ID.to_uppercase(),
+            "plan": {
+                "gym": gym_shared,
+                "split": "Pull",
+                "minutes": 30,
+                "lifts": [
+                    {
+                        "exercise": "barbellRow",
+                        "sets": [
+                            { "load": 135.0, "reps": 8, "isWarmup": false },
+                            { "load": 135.0, "reps": 8, "isWarmup": false }
+                        ]
+                    }
+                ]
+            },
+            "startedAt": apple_ref("2026-01-15T11:30:00Z"),
+            "completed": [
+                {
+                    "exercise": "barbellRow",
+                    "actual": { "load": 135.0, "reps": 8, "isWarmup": false },
+                    "repsInReserve": 3,
+                    "loggedAt": apple_ref("2026-01-15T11:35:00Z")
+                }
+            ],
+            "preparedSet": {
+                "workout": WORKOUT_IOS_ACTIVE_ID.to_uppercase(),
+                "exercise": "barbellRow",
+                "set": 1,
+                "load": 140.0,
+                "reps": 8
+            },
+            "restStartedAt": apple_ref("2026-01-15T11:35:00Z"),
+            "restUntil": apple_ref("2026-01-15T11:37:00Z")
+        }
+    });
+    serde_json::to_string_pretty(&log).unwrap()
+}
+
+fn build_ios_imported_reviews_json() -> String {
+    let run_key = imported_review_lookup_key(IOS_REVIEW_NAMESPACE, HK_RUN_UUID);
+    let unmatched_key = imported_review_lookup_key(
+        IOS_REVIEW_NAMESPACE,
+        "99999999-9999-4999-8999-999999999999",
+    );
+    let reviews = json!({
+        run_key: {
+            "customMuscles": ["Quads", "Calves"],
+            "effort": 7,
+            "feelings": ["Quads", "Sore", "Calves", "Fine"],
+            "notes": "Steady aerobic tempo run."
+        },
+        unmatched_key: {
+            "customMuscles": ["Core"],
+            "effort": 6,
+            "feelings": ["Core", "Fine"],
+            "notes": "Unmatched external review preserved losslessly."
+        }
+    });
+    serde_json::to_string_pretty(&reviews).unwrap()
+}
+
+/// Synthetic Android Hearth Fit v1 JSON exercising standard JSON objects + ISO-8601 string dates.
+fn build_android_training_json() -> String {
+    let gym_shared = json!({
+        "id": GYM_SHARED_ID,
+        "name": "Synthetic Iron Club",
+        "equipment": ["barbell", "bench", "rack", "dumbbells", "lowCable", "chestPressMachine"],
+        "unit": "lb",
+        "bar": { "minimum": 45.0, "increment": 5.0, "maximum": 315.0 },
+        "dumbbell": { "minimum": 5.0, "increment": 5.0, "maximum": 80.0 },
+        "barPlates": [45.0, 25.0, 10.0, 5.0, 2.5],
+        "barPlatePairs": { "45.0": 2, "25.0": 2, "10.0": 2, "5.0": 2, "2.5": 2 },
+        "usePlateIncrements": true,
+        "customRanges": {
+            "lowCable": { "minimum": 10.0, "increment": 5.0, "maximum": 150.0 }
+        }
+    });
+
+    let gym_travel = json!({
+        "id": GYM_ANDROID_TRAVEL_ID,
+        "name": "Synthetic Hotel Gym",
+        "equipment": ["dumbbells", "pullUpBar"],
+        "unit": "kg",
+        "bar": { "minimum": 20.0, "increment": 2.5, "maximum": 140.0 },
+        "dumbbell": { "minimum": 2.5, "increment": 2.5, "maximum": 30.0 }
+    });
+
+    let log = json!({
+        "version": 1,
+        "gyms": [gym_shared, gym_travel],
+        "health": {
+            "importWorkouts": true,
+            "useForRecovery": true,
+            "includeMetrics": false,
+            "reviewStoreID": ANDROID_REVIEW_NAMESPACE
+        },
+        "routines": [
+            {
+                "id": ROUTINE_ANDROID_ID,
+                "name": "Travel Pull Express",
+                "split": "Pull",
+                "minutes": 30,
+                "unit": "kg",
+                "sourceGymName": "Synthetic Hotel Gym",
+                "defaultMode": "updateWeights",
+                "updatedAt": "2026-01-12T16:30:00Z",
+                "lifts": [
+                    {
+                        "id": "50000000-0000-4000-8000-000000000002",
+                        "exercise": "dumbbellRow",
+                        "pinned": false,
+                        "sets": [
+                            { "load": 25.0, "reps": 10, "isWarmup": false }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "preferences": { "dumbbellRow": "Preferred" },
+        "preferenceNotes": { "dumbbellRow": "Use straps on final set" },
+        "loadingSchemes": { "dumbbellRow": "doubleProgression" },
+        "weeklyGoal": { "Push": 14, "Pull": 14, "Legs": 12 },
+        "stationNotes": [
+            {
+                "gymID": GYM_SHARED_ID,
+                "exercise": "latPulldown",
+                "station": "Stack 3",
+                "seat": 2,
+                "grip": "wide"
+            }
+        ],
+        "history": [
+            {
+                "id": WORKOUT_ANDROID_COMPLETED_ID,
+                "plan": {
+                    "gym": gym_travel,
+                    "split": "Pull",
+                    "minutes": 30,
+                    "lifts": [
+                        {
+                            "exercise": "dumbbellRow",
+                            "sets": [
+                                { "load": 25.0, "reps": 10, "isWarmup": false }
+                            ]
+                        }
+                    ]
+                },
+                "startedAt": "2026-01-13T17:00:00Z",
+                "finishedAt": "2026-01-13T17:28:00Z",
+                "completed": [
+                    {
+                        "id": SET_ANDROID_EXPLICIT_ID,
+                        "exercise": "dumbbellRow",
+                        "actual": { "load": 25.0, "reps": 10, "isWarmup": false },
+                        "repsInReserve": 1,
+                        "loggedAt": "2026-01-13T17:10:00Z"
+                    }
+                ],
+                "review": {
+                    "split": "Pull",
+                    "customMuscles": [],
+                    "effort": 7,
+                    "feelings": { "Back": "Fine" },
+                    "notes": "Quick hotel pull session."
+                }
+            }
+        ]
+    });
+    serde_json::to_string_pretty(&log).unwrap()
+}
+
+fn build_android_imported_reviews_json() -> String {
+    let ride_key = imported_review_lookup_key(ANDROID_REVIEW_NAMESPACE, HC_RIDE_UUID);
+    let reviews = json!({
+        ride_key: {
+            "customMuscles": ["Quads", "Glutes"],
+            "effort": 6,
+            "feelings": { "Quads": "Fine" },
+            "notes": "Easy cadence endurance ride."
+        }
+    });
+    serde_json::to_string_pretty(&reviews).unwrap()
+}
+
+fn build_migration_input() -> MigrationInput {
+    MigrationInput {
+        exports: vec![
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: build_ios_training_json(),
+                imported_reviews_json: Some(build_ios_imported_reviews_json()),
+                review_namespace: None, // inferred from health.reviewStoreID
+            },
+            PhoneTrainingExport {
+                platform: "android".to_string(),
+                device_id: "android-test-phone-1".to_string(),
+                training_log_json: build_android_training_json(),
+                imported_reviews_json: Some(build_android_imported_reviews_json()),
+                review_namespace: None, // inferred from health.reviewStoreID
+            },
+        ],
+        explicit_links: vec![ExplicitWorkoutLink {
+            ecosystem: "ios".to_string(),
+            external_workout_id: HK_RUN_UUID.to_uppercase(),
+            canonical_workout_id: Some("rw_ios_run".to_string()),
+            raw_workout_id: Some("rw_ios_run".to_string()),
+            training_workout_id: None,
+            link_source: "explicit_healthkit_link".to_string(),
+        }],
+    }
+}
+
+fn collect_all_files_recursively(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_all_files_recursively(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn migrate_v0_2_0_vault_with_ios_and_android_snapshots_is_lossless_and_idempotent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x42; 32]);
+
+    seed_v0_2_0_vault_db(&db_path, &key);
+
+    // Capture exact v0.2.0 pre-migration table digests so we can prove zero mutation of v0.2.0 data.
+    let pre_snapshot = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 2);
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+    assert!(!pre_snapshot.tables.contains_key("training_workouts"));
+
+    let input = build_migration_input();
+
+    // Run 1: Upgrade v2 -> v3 and import both iOS & Android Hearth Fit snapshots.
+    let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report1.from_schema_version, 2);
+    assert_eq!(report1.to_schema_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(db.schema_version().unwrap(), 3);
+
+    // Verify counts on Run 1:
+    // 3 unique gyms (shared deduplicated cleanly across iOS & Android + iOS home + Android travel)
+    assert_eq!(report1.gyms.inserted, 3);
+    assert_eq!(report1.gyms.updated, 0);
+    // 2 routines
+    assert_eq!(report1.routines.inserted, 2);
+    // 3 workouts (iOS completed + iOS active + Android completed)
+    assert_eq!(report1.workouts.inserted, 3);
+    // 4 sets (2 in iOS completed [1 explicit, 1 legacy UUIDv5] + 1 in iOS active [legacy UUIDv5] + 1 in Android completed)
+    assert_eq!(report1.sets.inserted, 4);
+    assert_eq!(report1.legacy_sets_assigned_uuidv5, 2);
+    // 5 reviews (2 session-attached + 2 resolved imported reviews + 1 unresolved opaque imported review)
+    assert_eq!(report1.reviews.inserted, 5);
+    assert_eq!(report1.resolved_imported_reviews, 2);
+    assert_eq!(report1.unresolved_imported_reviews, 1);
+    // 4 HealthKit / Health Connect links covering all 4 raw_workouts
+    assert_eq!(report1.healthkit_links.inserted, 4);
+
+    // Verify deterministic UUIDv5 legacy set ID matches helper.
+    let expected_legacy_id = deterministic_legacy_set_id(
+        WORKOUT_IOS_COMPLETED_ID,
+        1,
+        "benchPress",
+        "2026-01-10T10:12:00Z",
+        false,
+    );
+    let (legacy_load, legacy_reps, legacy_rir): (f64, i64, Option<i64>) = db
+        .conn()
+        .query_row(
+            "SELECT load, reps, reps_in_reserve FROM training_sets WHERE id = ?1",
+            [&expected_legacy_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(legacy_load, 185.0);
+    assert_eq!(legacy_reps, 5);
+    assert_eq!(legacy_rir, Some(2));
+
+    // Verify HealthKit strength UUID linked to BOTH paired canonical workout ID AND local training_workout_id.
+    let (hk_canonical, hk_raw, hk_training): (String, Option<String>, Option<String>) = db
+        .conn()
+        .query_row(
+            "SELECT canonical_workout_id, raw_workout_id, training_workout_id
+             FROM healthkit_workout_links
+             WHERE ecosystem = 'ios' AND external_workout_id = ?1",
+            [HK_STRENGTH_UUID],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(hk_canonical, "pair_strength_1");
+    assert_eq!(hk_raw.as_deref(), Some("rw_ios_strength"));
+    assert_eq!(hk_training.as_deref(), Some(WORKOUT_IOS_COMPLETED_ID));
+
+    // Verify paired Android Health Connect strength UUID ALSO links to the same canonical + training workout.
+    let (hc_canonical, hc_raw, hc_training): (String, Option<String>, Option<String>) = db
+        .conn()
+        .query_row(
+            "SELECT canonical_workout_id, raw_workout_id, training_workout_id
+             FROM healthkit_workout_links
+             WHERE ecosystem = 'android' AND external_workout_id = ?1",
+            [HC_STRENGTH_UUID],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(hc_canonical, "pair_strength_1");
+    assert_eq!(hc_raw.as_deref(), Some("rw_and_strength"));
+    assert_eq!(hc_training.as_deref(), Some(WORKOUT_IOS_COMPLETED_ID));
+
+    // Verify resolved ImportedReviews for iOS run & Android ride + preserved unresolved opaque review.
+    let run_notes: String = db
+        .conn()
+        .query_row(
+            "SELECT notes FROM training_reviews WHERE ecosystem = 'ios' AND external_workout_id = ?1",
+            [HK_RUN_UUID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(run_notes, "Steady aerobic tempo run.");
+
+    let ride_notes: String = db
+        .conn()
+        .query_row(
+            "SELECT notes FROM training_reviews WHERE ecosystem = 'android' AND external_workout_id = ?1",
+            [HC_RIDE_UUID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ride_notes, "Easy cadence endurance ride.");
+
+    let opaque_count: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM training_reviews WHERE target_kind = 'imported_workout' AND external_workout_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(opaque_count, 1);
+
+    // Verify all preference scopes were preserved (both iOS & Android health_settings + station_notes).
+    let pref_scopes: BTreeMap<String, i64> = {
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT scope, count(*) FROM training_preferences GROUP BY scope")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(pref_scopes.get("health_settings"), Some(&2));
+    assert_eq!(pref_scopes.get("station_notes"), Some(&2));
+    assert_eq!(pref_scopes.get("exercise_pref"), Some(&3));
+    assert_eq!(pref_scopes.get("exercise_note"), Some(&2));
+    assert_eq!(pref_scopes.get("loading_scheme"), Some(&2));
+    assert_eq!(pref_scopes.get("weekly_goal"), Some(&3));
+    assert_eq!(pref_scopes.get("paused_day"), Some(&1));
+    assert_eq!(pref_scopes.get("recovery_override"), Some(&1));
+    assert_eq!(pref_scopes.get("strength_profile"), Some(&1));
+    assert_eq!(pref_scopes.get("coach_priority"), Some(&1));
+    assert!(pref_scopes.get("setting").copied().unwrap_or(0) >= 8);
+
+    // Verify 100% verbatim preservation of all v0.2.0 tables (raw_workouts, workout_pairs,
+    // manual_unpair_rules, sync_targets, mirror_components, tombstones, devices, secrets).
+    let post_run1 = capture_vault_state_snapshot(&db).unwrap();
+    for table in [
+        "devices",
+        "raw_workouts",
+        "workout_pairs",
+        "manual_unpair_rules",
+        "sync_targets",
+        "mirror_components",
+        "tombstones",
+        "secrets",
+    ] {
+        assert_eq!(
+            post_run1.tables.get(table),
+            pre_snapshot.tables.get(table),
+            "v0.2.0 table '{table}' must be preserved verbatim during migration"
+        );
+    }
+
+    // Run 2 (Idempotency): Re-running with the exact same inputs creates 0 duplicates and 0 updates.
+    let report2 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report2.from_schema_version, 3);
+    assert_eq!(report2.to_schema_version, 3);
+    assert_eq!(report2.total_inserted(), 0, "second run must insert 0 rows");
+    assert_eq!(report2.total_updated(), 0, "second run must update 0 rows");
+    assert_eq!(report2.total_unchanged(), report1.total_inserted());
+
+    let post_run2 = capture_vault_state_snapshot(&db).unwrap();
+    for table in [
+        "training_gyms",
+        "training_routines",
+        "training_workouts",
+        "training_sets",
+        "training_preferences",
+        "training_reviews",
+        "healthkit_workout_links",
+    ] {
+        let d1: &TableDigest = post_run1.tables.get(table).unwrap();
+        let d2: &TableDigest = post_run2.tables.get(table).unwrap();
+        assert_eq!(
+            d1, d2,
+            "table '{table}' must have identical row counts and field digests after idempotent 2nd run"
+        );
+    }
+    assert_eq!(post_run2.tables.get("migration_runs").unwrap().row_count, 1);
+}
+
+#[test]
+fn encrypted_backup_and_verified_rollback_restores_exact_v0_2_0_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live_dir = tmp.path().join("live_vault");
+    let phones_dir = tmp.path().join("phones");
+    let backup_dir = tmp.path().join("backup_out");
+    fs::create_dir_all(&live_dir).unwrap();
+    fs::create_dir_all(&phones_dir).unwrap();
+
+    let db_path = live_dir.join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x77; 32]);
+    let key_hex = key.to_hex();
+
+    // Place plaintext key files in live_dir to verify backup NEVER copies them.
+    fs::write(live_dir.join("master.key"), &key_hex).unwrap();
+    fs::write(live_dir.join("relay.token"), "synthetic-relay-token-xyz").unwrap();
+
+    seed_v0_2_0_vault_db(&db_path, &key);
+
+    // Write live phone export files.
+    let ios_training_path = phones_dir.join("ios_training.json");
+    let ios_reviews_path = phones_dir.join(format!("{}.json", IOS_REVIEW_NAMESPACE.to_uppercase()));
+    let android_training_path = phones_dir.join("android_training.json");
+    let android_reviews_path =
+        phones_dir.join(format!("{}.json", ANDROID_REVIEW_NAMESPACE.to_uppercase()));
+
+    let orig_ios_training = build_ios_training_json();
+    let orig_ios_reviews = build_ios_imported_reviews_json();
+    let orig_android_training = build_android_training_json();
+    let orig_android_reviews = build_android_imported_reviews_json();
+
+    fs::write(&ios_training_path, &orig_ios_training).unwrap();
+    fs::write(&ios_reviews_path, &orig_ios_reviews).unwrap();
+    fs::write(&android_training_path, &orig_android_training).unwrap();
+    fs::write(&android_reviews_path, &orig_android_reviews).unwrap();
+
+    let phone_specs = vec![
+        PhoneSnapshotSpec {
+            id: "ios-training".to_string(),
+            platform: "ios".to_string(),
+            kind: "training_log".to_string(),
+            source_path: ios_training_path.clone(),
+        },
+        PhoneSnapshotSpec {
+            id: "ios-reviews".to_string(),
+            platform: "ios".to_string(),
+            kind: "imported_reviews".to_string(),
+            source_path: ios_reviews_path.clone(),
+        },
+        PhoneSnapshotSpec {
+            id: "android-training".to_string(),
+            platform: "android".to_string(),
+            kind: "training_log".to_string(),
+            source_path: android_training_path.clone(),
+        },
+        PhoneSnapshotSpec {
+            id: "android-reviews".to_string(),
+            platform: "android".to_string(),
+            kind: "imported_reviews".to_string(),
+            source_path: android_reviews_path.clone(),
+        },
+    ];
+
+    // Refuses backing up into live directory.
+    assert!(create_encrypted_migration_backup(&db_path, &key, &live_dir, &phone_specs).is_err());
+
+    let pre_state = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+    assert_eq!(pre_state.schema_version, 2);
+
+    // Create encrypted pre-migration backup.
+    let manifest =
+        create_encrypted_migration_backup(&db_path, &key, &backup_dir, &phone_specs).unwrap();
+    assert_eq!(manifest.pre_migration_state, pre_state);
+    assert_eq!(manifest.phone_snapshots.len(), 4);
+
+    // Verify ZERO plaintext keys and ZERO unencrypted health/training data anywhere in backup_dir.
+    assert!(!backup_dir.join("master.key").exists());
+    assert!(!backup_dir.join("relay.token").exists());
+
+    let mut all_backup_files = Vec::new();
+    collect_all_files_recursively(&backup_dir, &mut all_backup_files);
+    assert_eq!(all_backup_files.len(), 6); // pulsebridge.db + backup_manifest.json + 4 .enc files
+
+    let forbidden_plaintexts = [
+        key_hex.as_str(),
+        "synthetic-relay-token-xyz",
+        "Synthetic Iron Club",
+        "Strong bar speed on top set.",
+        "Steady aerobic tempo run.",
+        "Easy cadence endurance ride.",
+        "SyntheticLifter",
+        "Morning Tempo Run",
+    ];
+    for file_path in &all_backup_files {
+        let raw = fs::read(file_path).unwrap();
+        let lossy = String::from_utf8_lossy(&raw);
+        for needle in &forbidden_plaintexts {
+            assert!(
+                !lossy.contains(needle),
+                "backup file {} leaked plaintext sentinel '{}'",
+                file_path.display(),
+                needle
+            );
+        }
+    }
+
+    // Perform full migration (schema v2 -> v3) and simulate subsequent mutations on live DB & phones.
+    {
+        let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        let report = migrate_vault_and_hearthfit_snapshots(&mut db, &build_migration_input()).unwrap();
+        assert_eq!(report.to_schema_version, 3);
+        db.append_audit("info", "post-migrate", "post-migration write")
+            .unwrap();
+    }
+    fs::write(&ios_training_path, "{\"mutated\": true}").unwrap();
+    fs::write(&android_reviews_path, "{}").unwrap();
+
+    // Verify live DB is indeed v3 prior to rollback.
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 3);
+    }
+
+    // Execute rollback.
+    let rollback = restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).unwrap();
+    assert_eq!(rollback.restored_schema_version, 2);
+    assert_eq!(rollback.restored_phone_snapshots, 4);
+    assert_eq!(rollback.restored_state, pre_state);
+
+    // Re-open live DB without auto-migrating and assert exact v0.2.0 restoration.
+    let restored_db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    assert_eq!(restored_db.schema_version().unwrap(), 2);
+    let restored_state = capture_vault_state_snapshot(&restored_db).unwrap();
+    assert_eq!(restored_state, pre_state);
+    assert!(!restored_state.tables.contains_key("training_workouts"));
+
+    // Assert restored secret still decrypts cleanly.
+    let shared = Arc::new(Mutex::new(restored_db));
+    let vault = EncryptedSqlVault::new(shared, &key).unwrap();
+    assert_eq!(
+        vault
+            .get("vault.synthetic_token")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "synthetic-secret-value-42"
+    );
+
+    // Assert every phone file is byte-for-byte identical to pre-migration snapshot.
+    assert_eq!(fs::read_to_string(&ios_training_path).unwrap(), orig_ios_training);
+    assert_eq!(fs::read_to_string(&ios_reviews_path).unwrap(), orig_ios_reviews);
+    assert_eq!(
+        fs::read_to_string(&android_training_path).unwrap(),
+        orig_android_training
+    );
+    assert_eq!(
+        fs::read_to_string(&android_reviews_path).unwrap(),
+        orig_android_reviews
+    );
+}
+
+#[test]
+fn rollback_fails_closed_on_wrong_key_or_tampered_backup_without_mutating_live_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live_dir = tmp.path().join("live");
+    let phones_dir = tmp.path().join("phones");
+    let backup_dir = tmp.path().join("backup");
+    fs::create_dir_all(&live_dir).unwrap();
+    fs::create_dir_all(&phones_dir).unwrap();
+
+    let db_path = live_dir.join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x33; 32]);
+    let wrong_key = MasterKey::from_bytes([0x99; 32]);
+
+    seed_v0_2_0_vault_db(&db_path, &key);
+    let ios_path = phones_dir.join("ios_training.json");
+    fs::write(&ios_path, build_ios_training_json()).unwrap();
+
+    let specs = vec![PhoneSnapshotSpec {
+        id: "ios-training".to_string(),
+        platform: "ios".to_string(),
+        kind: "training_log".to_string(),
+        source_path: ios_path.clone(),
+    }];
+    create_encrypted_migration_backup(&db_path, &key, &backup_dir, &specs).unwrap();
+
+    // Upgrade live DB to v3 and mutate phone file so we can prove failed rollbacks never touch them.
+    {
+        let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        migrate_vault_and_hearthfit_snapshots(&mut db, &build_migration_input()).unwrap();
+    }
+    let live_v3_state = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+    assert_eq!(live_v3_state.schema_version, 3);
+    let mutated_phone = "{\"live_after_migration\": true}";
+    fs::write(&ios_path, mutated_phone).unwrap();
+
+    // 1. Wrong key fails closed without mutating live DB or phone file.
+    assert!(restore_encrypted_migration_backup(&backup_dir, &db_path, &wrong_key, None).is_err());
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(capture_vault_state_snapshot(&db).unwrap(), live_v3_state);
+    }
+    assert_eq!(fs::read_to_string(&ios_path).unwrap(), mutated_phone);
+
+    // 2. Tampering 1 byte in sealed phone ciphertext fails closed.
+    let enc_path = backup_dir.join("snapshots/ios-training.enc");
+    let orig_enc = fs::read(&enc_path).unwrap();
+    let mut tampered_enc = orig_enc.clone();
+    let last_idx = tampered_enc.len() - 1;
+    tampered_enc[last_idx] ^= 0x01;
+    fs::write(&enc_path, &tampered_enc).unwrap();
+
+    assert!(restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).is_err());
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(capture_vault_state_snapshot(&db).unwrap(), live_v3_state);
+    }
+    assert_eq!(fs::read_to_string(&ios_path).unwrap(), mutated_phone);
+
+    // 3. Even if manifest ciphertext_sha256 is forged to match tampered ciphertext, XChaCha20-Poly1305 AEAD fails closed!
+    let manifest_path = backup_dir.join("backup_manifest.json");
+    let orig_manifest_raw = fs::read_to_string(&manifest_path).unwrap();
+    let mut manifest_val: serde_json::Value = serde_json::from_str(&orig_manifest_raw).unwrap();
+    use sha2::{Digest, Sha256};
+    let forged_sha = hex::encode(Sha256::digest(&tampered_enc));
+    manifest_val["phone_snapshots"][0]["ciphertext_sha256"] = serde_json::Value::String(forged_sha);
+    fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest_val).unwrap(),
+    )
+    .unwrap();
+
+    let err = restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).unwrap_err();
+    assert!(
+        err.to_string().contains("decrypt") || err.to_string().contains("authenticate"),
+        "expected AEAD decrypt failure, got: {err}"
+    );
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(capture_vault_state_snapshot(&db).unwrap(), live_v3_state);
+    }
+
+    // Restore valid phone .enc + manifest, then tamper backup SQLCipher DB file.
+    fs::write(&enc_path, &orig_enc).unwrap();
+    fs::write(&manifest_path, &orig_manifest_raw).unwrap();
+
+    let bak_db_path = backup_dir.join("pulsebridge.db");
+    let mut tampered_db = fs::read(&bak_db_path).unwrap();
+    tampered_db[64] ^= 0xFF;
+    fs::write(&bak_db_path, &tampered_db).unwrap();
+
+    assert!(restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).is_err());
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(capture_vault_state_snapshot(&db).unwrap(), live_v3_state);
+    }
+}
+
+#[test]
+fn invalid_hearthfit_inputs_fail_closed_without_upgrading_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x55; 32]);
+    seed_v0_2_0_vault_db(&db_path, &key);
+
+    let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    assert_eq!(db.schema_version().unwrap(), 2);
+
+    // Unsupported version fails before touching schema.
+    let bad_version = MigrationInput {
+        exports: vec![PhoneTrainingExport {
+            platform: "ios".to_string(),
+            device_id: "ios-test-phone-1".to_string(),
+            training_log_json: r#"{"version": 99, "gyms": []}"#.to_string(),
+            imported_reviews_json: None,
+            review_namespace: None,
+        }],
+        explicit_links: Vec::new(),
+    };
+    assert!(migrate_vault_and_hearthfit_snapshots(&mut db, &bad_version).is_err());
+    assert_eq!(db.schema_version().unwrap(), 2);
+
+    // Odd-length Swift alternating map fails cleanly.
+    let bad_swift_map = MigrationInput {
+        exports: vec![PhoneTrainingExport {
+            platform: "ios".to_string(),
+            device_id: "ios-test-phone-1".to_string(),
+            training_log_json: r#"{"version": 1, "gyms": [], "preferences": ["benchPress"]}"#
+                .to_string(),
+            imported_reviews_json: None,
+            review_namespace: None,
+        }],
+        explicit_links: Vec::new(),
+    };
+    assert!(migrate_vault_and_hearthfit_snapshots(&mut db, &bad_swift_map).is_err());
+    assert_eq!(db.schema_version().unwrap(), 2);
+}
