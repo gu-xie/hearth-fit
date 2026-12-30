@@ -218,7 +218,17 @@ async fn canonical_feed_get(
         None => Utc::now().date_naive(),
     };
     let tz_offset_minutes = q.tz_offset_minutes.unwrap_or(0);
-    let sleep_goal_hours = q.sleep_goal_hours.unwrap_or(DEFAULT_SLEEP_GOAL_HOURS);
+    let sleep_goal_hours = match q.sleep_goal_hours {
+        Some(v) if !v.is_finite() || v <= 0.0 => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_sleep_goal",
+                "Query parameter 'sleep_goal_hours' must be a finite positive number",
+            );
+        }
+        Some(v) => v,
+        None => DEFAULT_SLEEP_GOAL_HOURS,
+    };
 
     let Ok(db) = state.db.lock() else {
         return json_err(
