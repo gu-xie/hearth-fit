@@ -79,6 +79,7 @@ internal data class HealthViewState(
         val visible = if (missingPermission) it.copy(sleep = emptyList(), hrvMs = emptyMap()) else it
         HealthMetrics(visible, goalMinutes, route.timeline)
     }
+    val readinessText get() = metrics?.readiness?.toString() ?: "—"
     val suggestLighterDay get() = !suggestionDismissed && metrics?.readiness in 0..54
     val conflicts get() = route.workouts.filter { it.conflict != null }
     val unresolved get() = route.workouts.count { it.needsReview }
@@ -97,7 +98,8 @@ internal data class HealthViewState(
     fun missingReason(metric: Metric) = when {
         missingPermission && metric in setOf(Metric.Sleep, Metric.Hrv, Metric.Readiness) ->
             "Health Connect permission required"
-        metric == Metric.Readiness && day != null -> day.readinessReason ?: "No data recorded"
+        metric == Metric.Readiness && day != null -> day.readinessReason ?:
+            if (goalMinutes != day.components.goalMinutes) "Waiting for updated sleep goal" else "No data recorded"
         offline -> "No cached data"
         else -> "No data recorded"
     }

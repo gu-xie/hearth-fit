@@ -11,7 +11,7 @@ class VaultInputTest {
 
     @Test fun vaultComponentsOverrideRawChanges() {
         assertEquals(82, day.copy(hrvMs = mapOf(key to 12), restingBpm = 96).readiness(480))
-        assertEquals(29, day.copy(components = VaultReadinessComponents(mapOf(key to 0), 0)).readiness(480))
+        assertEquals(29, day.copy(components = day.components.copy(readiness = 29)).readiness(480))
         assertNull(day.copy(components = VaultReadinessComponents()).readiness(480))
     }
 
@@ -31,10 +31,24 @@ class VaultInputTest {
         assertNull(enough.copy(readinessKey = other, hrvMs = mapOf(other to 64)).readiness(480))
     }
 
-    @Test fun longerRecordingBeatsMoreStages() {
-        val long = SleepRecord("long", "A", 0, 500, 430, 1)
-        val short = SleepRecord("short", "B", 20, 460, 435, 4, true)
-        assertEquals(long, sleepEntries(listOf(short, long)).single().primary)
+    @Test fun stagesThenTimeAsleepThenDevice() {
+        val long = SleepRecord("long", "A", 0, 470, 450, 1)
+        val short = SleepRecord("short", "B", 20, 520, 435, 4, true)
+        fun winner(a: SleepRecord, b: SleepRecord) = sleepEntries(listOf(b, a)).single().primary
+        assertEquals(long, winner(short, long))
+        assertEquals(short, winner(short, long.copy(stages = 0)))
+        assertEquals(short, winner(short, long.copy(asleepMinutes = 435)))
+        val preferred = short.copy(id = "preferred", primaryWatch = true)
+        assertEquals(preferred, winner(short, preferred))
+    }
+
+    @Test fun absentVaultReadinessShowsDashAndReason() {
+        val missing = day.components.copy(readiness = null, missingReasons = listOf("sleep_missing"))
+        val state = HealthViewState(day.copy(components = missing))
+        assertEquals("—", state.readinessText)
+        assertEquals("Missing sleep", state.missingReason(Metric.Readiness))
+        assertNull(day.copy(components = day.components.copy(sleepScore = null)).readiness(480))
+        assertNull(day.copy(components = missing.copy(missingReasons = emptyList())).readiness(480))
     }
 
     @Test fun suppliedRichnessOutranksFieldCount() {
@@ -58,5 +72,21 @@ class VaultInputTest {
         assertEquals(90, syntheticVault.trends90(end).size)
         val failed = VaultHealthRepository { _, _ -> error("offline") }
         assertTrue(runCatching { failed.trends90(end) }.isFailure)
+    }
+
+    @Test fun canonicalFeedDecodesScoresAndMissingReasons() {
+        val json = """
+            {"health_summary":{"date":"2028-01-10","readiness":{"status":"ready","score":86.5,
+            "components":{"hrv_score":85.0,"rhr_score":85.0,"sleep_score":90.0},
+            "inputs":{"hrv_device_id":"watch","hrv_method":"sdnn","sleep_goal_hours":8.0},
+            "missing_reasons":[]}}}
+        """
+        val date = LocalDate.parse("2028-01-10")
+        assertEquals(87, day.withCanonicalReadiness(json, date).readiness(480))
+        val missing = json.replace("86.5", "null").replace("ready", "not_enough_data")
+            .replace("[]", """["hrv_baseline_insufficient","rhr_missing"]""")
+        val state = HealthViewState(day.withCanonicalReadiness(missing, date))
+        assertEquals("—", state.readinessText)
+        assertEquals("Not enough HRV baseline data · Missing resting heart rate", state.missingReason(Metric.Readiness))
     }
 }

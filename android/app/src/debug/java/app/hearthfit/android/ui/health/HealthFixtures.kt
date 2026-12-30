@@ -47,6 +47,8 @@ internal enum class HealthFixture {
             components = VaultReadinessComponents(
                 hrvScores = if (permission || building) emptyMap() else mapOf(HrvKey("watch", HrvMethod.SDNN) to if (low) 30 else 80),
                 restingScore = if (low) 30 else 70,
+                sleepScore = if (low) 67 else 97,
+                readiness = if (permission || building) null else if (low) 41 else 82,
             ),
             steps = when (this) {
                 Low -> 5480

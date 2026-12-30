@@ -33,14 +33,14 @@ class HealthFixtureTest {
         assertEquals(low.route, low.previewLighter().keepPlanned().route)
     }
 
-    @Test fun globalGoalRoundsHalfUpAndCapsSleep() {
-        assertEquals(83, normal.setGoal(360).metrics?.readiness)
-        assertEquals(76, normal.setGoal(600).navigate(HealthPage.Sleep).metrics?.readiness)
+    @Test fun globalGoalWaitsForVaultRefresh() {
+        assertNull(normal.setGoal(360).metrics?.readiness)
+        assertNull(normal.setGoal(600).navigate(HealthPage.Sleep).metrics?.readiness)
         assertEquals(480, normal.setGoal(495).setGoal(DEFAULT_SLEEP_GOAL).goalMinutes)
         assertThrows(IllegalArgumentException::class.java) { normal.setGoal(481) }
         assertThrows(IllegalArgumentException::class.java) { normal.setGoal(615) }
         val exactlyHalf = day.copy(sleep = listOf(SleepRecord("s", "Watch", 0, 440, 440)))
-        assertEquals(81, exactlyHalf.readiness(480))
+        assertEquals(82, exactlyHalf.readiness(480))
     }
 
     @Test fun everyInputIsRequiredEvenAfterGoalChange() {
@@ -54,7 +54,7 @@ class HealthFixtureTest {
             day.copy(history = day.history.take(6) + Night()),
             day.copy(history = day.history.take(6) + List(22) { Night(460, mapOf(HrvKey("tracker", HrvMethod.RMSSD) to 70), 51) }),
         )) {
-            assertNull(partial.readiness(495))
+            assertNull(partial.readiness(480))
             assertFalse(partial.readinessReason.isNullOrBlank())
         }
         for (scenario in listOf(HealthFixture.Permission, HealthFixture.Empty, HealthFixture.Building)) {

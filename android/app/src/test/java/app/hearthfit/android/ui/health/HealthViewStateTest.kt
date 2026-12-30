@@ -28,7 +28,7 @@ class HealthViewStateTest {
             readinessKey = HrvKey("watch", HrvMethod.SDNN),
             components = VaultReadinessComponents(
                 hrvScores = mapOf(HrvKey("watch", HrvMethod.SDNN) to 80),
-                restingScore = 70,
+                restingScore = 70, sleepScore = 88, readiness = 79,
             ),
         )
         assertEquals(listOf(null, "7 h 0 min", null, "60 ms", "52 bpm", null),

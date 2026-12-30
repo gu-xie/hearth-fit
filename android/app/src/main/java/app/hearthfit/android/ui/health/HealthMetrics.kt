@@ -12,6 +12,7 @@ internal data class SleepRecord(
     val asleepMinutes: Int,
     val stages: Int = 0,
     val watch: Boolean = false,
+    val primaryWatch: Boolean = false,
 ) {
     init {
         require(asleepMinutes > 0 && asleepMinutes <= endMinute - startMinute)
@@ -20,7 +21,12 @@ internal data class SleepRecord(
 
 internal data class SleepEntry(val records: List<SleepRecord>) {
     val primary = records.minWith(
-        compareByDescending<SleepRecord> { it.endMinute - it.startMinute }.thenByDescending { it.watch }.thenBy { it.id },
+        compareByDescending<SleepRecord> { it.stages > 0 }
+            .thenByDescending { it.asleepMinutes }
+            .thenByDescending { it.watch }
+            .thenByDescending { it.watch && it.primaryWatch }
+            .thenBy { it.startMinute }
+            .thenBy { it.id },
     )
 }
 
@@ -47,6 +53,10 @@ internal data class HrvKey(val deviceId: String, val method: HrvMethod)
 internal data class VaultReadinessComponents(
     val hrvScores: Map<HrvKey, Int> = emptyMap(),
     val restingScore: Int? = null,
+    val sleepScore: Int? = null,
+    val readiness: Int? = null,
+    val missingReasons: List<String> = emptyList(),
+    val goalMinutes: Int = DEFAULT_SLEEP_GOAL,
 )
 
 internal data class HealthDay(
@@ -80,6 +90,16 @@ internal data class HealthDay(
     }
 
     val readinessReason: String? get() = when {
+        components.missingReasons.isNotEmpty() -> components.missingReasons.joinToString(" · ") {
+            when (it) {
+                "hrv_missing" -> "Missing HRV"
+                "rhr_missing" -> "Missing resting heart rate"
+                "sleep_missing" -> "Missing sleep"
+                "hrv_baseline_insufficient" -> "Not enough HRV baseline data"
+                "rhr_baseline_insufficient" -> "Not enough resting heart rate baseline data"
+                else -> "Readiness unavailable"
+            }
+        }
         history.isEmpty() && sleep.isEmpty() -> "No nights synced yet"
         mainSleep == null -> "Missing sleep"
         (hrvMs[readinessKey] ?: 0) <= 0 -> "Missing HRV"
@@ -87,16 +107,14 @@ internal data class HealthDay(
         baselineNights < 7 -> "Not enough data · $baselineNights/7 nights"
         components.hrvScores[readinessKey] !in 0..100 -> "Missing HRV score"
         components.restingScore !in 0..100 -> "Missing resting heart rate score"
+        components.sleepScore !in 0..100 -> "Missing sleep score"
+        components.readiness !in 0..100 -> "Readiness unavailable"
         else -> null
     }
 
     fun readiness(goalMinutes: Int): Int? {
         require(validGoal(goalMinutes))
-        if (readinessReason != null) return null
-        // Integer tenths keep exact half points from rounding down in binary floating point.
-        val vitals = 4 * components.hrvScores.getValue(checkNotNull(readinessKey)) + 3 * checkNotNull(components.restingScore)
-        val minutes = checkNotNull(mainSleep).asleepMinutes.coerceAtMost(goalMinutes)
-        return ((vitals + 5) * goalMinutes + 300 * minutes) / (10 * goalMinutes)
+        return components.readiness.takeIf { readinessReason == null && components.goalMinutes == goalMinutes }
     }
 }
 
