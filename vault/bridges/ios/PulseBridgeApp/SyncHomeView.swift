@@ -1,9 +1,6 @@
 #if canImport(SwiftUI)
 import PulseBridgeKit
 import SwiftUI
-#if canImport(HealthKit)
-import HealthKit
-#endif
 
 public struct SyncHomeView: View {
     public let credentials: SyncCredentials?
@@ -13,7 +10,7 @@ public struct SyncHomeView: View {
     @State private var isSyncing = false
     @State private var statusText = "Not paired — pair with Mac mini Vault first"
     @State private var lastSyncLabel = "Never"
-    @State private var appliedCount = 0
+    @State private var pushedBatchesCount = 0
 
     public init(
         credentials: SyncCredentials? = nil,
@@ -28,14 +25,14 @@ public struct SyncHomeView: View {
     public var body: some View {
         NavigationStack {
             List {
-                Section("Apple Health ↔ Mac mini Vault") {
+                Section("Apple Health → Mac mini Vault (Read-Only)") {
                     HStack {
                         Image(systemName: credentials != nil ? "checkmark.shield.fill" : "exclamationmark.shield")
                             .foregroundStyle(credentials != nil ? .green : .orange)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(credentials != nil ? statusText : "Not paired — pair with Mac mini Vault first")
                                 .font(.subheadline.weight(.semibold))
-                            Text("Last sync: \(lastSyncLabel) · Applied ops: \(appliedCount)")
+                            Text("Last sync: \(lastSyncLabel) · Pushed batches: \(pushedBatchesCount)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -45,7 +42,7 @@ public struct SyncHomeView: View {
                         Task { await runRealSync() }
                     } label: {
                         HStack {
-                            Text(isSyncing ? "Syncing encrypted outbox…" : "Sync Now")
+                            Text(isSyncing ? "Uploading encrypted Apple Health deltas…" : "Sync Now")
                             Spacer()
                             if isSyncing { ProgressView() }
                         }
@@ -53,8 +50,8 @@ public struct SyncHomeView: View {
                     .disabled(isSyncing || credentials == nil)
                 }
 
-                Section("Background HealthKit Delivery") {
-                    Text("PulseBridgeKit owns HKObserverQuery and HKAnchoredObjectQuery natively with crash-safe SQLite WAL queues and authenticated X25519 v2 envelopes.")
+                Section("Read-Only Apple Health Delivery") {
+                    Text("PulseBridgeKit requests read-only Apple Health access (toShare: []) and pushes anchored deltas to your encrypted Mac mini Vault via X25519 v2 envelopes. Outbound writes and deletions to Apple Health are permanently disabled.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -73,48 +70,16 @@ public struct SyncHomeView: View {
         defer { isSyncing = false }
 
         do {
+            var pushed = 0
             for pending in try queue.pendingBatches() {
                 _ = try await client.pushBatch(credentials: credentials, batch: pending)
                 try queue.removeBatch(batchId: pending.batchId)
+                pushed += 1
             }
 
-            let afterSeq = try queue.lastAppliedSeq()
-            let pull = try await client.pullTargets(credentials: credentials, afterSeq: afterSeq)
-
-            #if canImport(HealthKit) && os(iOS)
-            let hk = HealthKitBridge()
-            guard hk.isAvailable() else {
-                statusText = "HealthKit unavailable on this device; operations held for retry"
-                return
-            }
-
-            let execResult = await OutboxSyncExecutor.apply(
-                operations: pull.operations,
-                store: LiveHealthKitSyncStore(bridge: hk),
-                queue: queue
-            )
-            let acks = execResult.acks
-            let allApplied = execResult.allApplied
-
-            var ackRejected = false
-            if !acks.isEmpty {
-                let ackResp = try await client.ackTargets(credentials: credentials, acks: acks)
-                if ackResp.ignoredStale > 0 || ackResp.applied < acks.count {
-                    ackRejected = true
-                }
-            }
-            if allApplied && !ackRejected {
-                try queue.setLastAppliedSeq(pull.nextSeq)
-            }
-            let succeeded = acks.filter { $0.status != "failed" }.count
-            appliedCount += ackRejected ? 0 : succeeded
+            pushedBatchesCount += pushed
             lastSyncLabel = ISO8601DateFormatter().string(from: Date())
-            statusText = (allApplied && !ackRejected)
-                ? "Vault paired · Applied \(succeeded) HealthKit ops (v2 E2EE)"
-                : "Applied \(succeeded)/\(acks.count) ops — rejected/failed ops retained for retry"
-            #else
-            statusText = "Pulled \(pull.operations.count) ops (HealthKit writes require iOS device)"
-            #endif
+            statusText = "Vault paired · Pushed \(pushed) batches (read-only Apple Health sync, v2 E2EE)"
         } catch SyncClientError.deviceRevoked {
             statusText = "Device access revoked in Vault — re-pair required"
         } catch SyncClientError.vaultOffline {

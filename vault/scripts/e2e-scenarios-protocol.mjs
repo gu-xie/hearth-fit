@@ -66,7 +66,11 @@ async function main() {
   const ownerHeaders = { authorization: `Bearer ${ownerToken}` };
 
   try {
-    await waitHealth();
+    const health = await waitHealth();
+    assert(
+      health.outbound_health_writes === "disabled" && health.outbox_pending === 0,
+      `Expected read-only cutover healthz, got ${JSON.stringify(health)}`,
+    );
 
     // Unauthenticated overview & pair/init must return 401
     const unauthOv = await req("/api/v1/overview?date=2026-12-30");
@@ -178,36 +182,25 @@ async function main() {
         deletions: [],
       }),
     });
-    assert(s1Push.status === 200 && s1Push.json.accepted_workouts === 2, "Scenario 1 push failed");
+    assert(
+      s1Push.status === 200 &&
+        s1Push.json.accepted_workouts === 2 &&
+        s1Push.json.has_outbound_changes === false,
+      "Scenario 1 push failed",
+    );
 
-    // iPhone pulls Scenario 1 targets & ACKs with Apple Health UUIDs
+    // Read-only cutover: iPhone pull MUST return 0 outbound operations
     const iosPull1 = await req("/api/v1/sync/pull?after_seq=0", {
       headers: { authorization: `Bearer ${iosToken}` },
     });
     assert(
-      iosPull1.status === 200 && iosPull1.json.operations.length >= 3,
-      `iPhone should receive steps + 2 workouts, got ${JSON.stringify(iosPull1.json)}`,
+      iosPull1.status === 200 &&
+        iosPull1.json.operations.length === 0 &&
+        iosPull1.json.has_more === false,
+      `Read-only cutover must return empty outbox, got ${JSON.stringify(iosPull1.json)}`,
     );
-    const iosSeq1 = iosPull1.json.next_seq;
-    const ackItems = iosPull1.json.operations.map((op, idx) => ({
-      outbox_seq: op.seq,
-      target_id: op.target_id,
-      applied_revision: op.desired_revision,
-      status: "synced",
-      components: (op.components ?? []).map((c, cidx) => ({
-        component_kind: c.component_kind,
-        sync_identifier: c.sync_identifier,
-        destination_local_id: `HK-UUID-${idx}-${cidx}`,
-      })),
-    }));
-    const iosAck1 = await req("/api/v1/sync/ack", {
-      method: "POST",
-      headers: { authorization: `Bearer ${iosToken}` },
-      body: JSON.stringify({ acks: ackItems }),
-    });
-    assert(iosAck1.status === 200 && iosAck1.json.applied === ackItems.length, "iOS ACK failed");
 
-    // Pixel user approves Stage-2 GPS route -> independent workout_route outbox item emitted with preserve_parent_uuid!
+    // Pixel user approves Stage-2 GPS route -> stored in Vault with 0 outbound route ops
     const routeAttach = await req("/api/v1/workouts/hc-lunch-walk/route", {
       method: "POST",
       headers: { authorization: `Bearer ${andToken}` },
@@ -221,15 +214,17 @@ async function main() {
       }),
     });
     assert(
-      routeAttach.status === 200 && routeAttach.json.emitted_route_outbox_seq > iosSeq1,
+      routeAttach.status === 200 && routeAttach.json.emitted_route_outbox_seq === null,
       `Stage-2 route attach failed: ${JSON.stringify(routeAttach)}`,
     );
 
-    const iosPullRoute = await req(`/api/v1/sync/pull?after_seq=${iosSeq1}`, {
+    const iosPullRoute = await req("/api/v1/sync/pull?after_seq=0", {
       headers: { authorization: `Bearer ${iosToken}` },
     });
-    const routeTarget = iosPullRoute.json.operations.find((i) => i.entity_type === "route");
-    assert(routeTarget && routeTarget.payload.preserve_parent_uuid === true, "Expected UUID-preserving route target");
+    assert(
+      iosPullRoute.status === 200 && iosPullRoute.json.operations.length === 0,
+      `Read-only cutover must not emit route outbox ops, got ${JSON.stringify(iosPullRoute.json)}`,
+    );
 
     // 3. Scenario 2 & 3: Apple Watch pushes Morning Sprint + uncovered steps + 15 dual-wear walk minutes; Pixel pushes matching Sprint + 15 walk minutes
     const walkApple = [82, 92, 96, 98, 95, 100, 102, 97, 94, 99, 101, 96, 93, 91, 84];
@@ -390,9 +385,17 @@ async function main() {
     });
     assert(blocked.status === 403 && blocked.json.code === "device_revoked", `Expected 403 device_revoked, got ${blocked.status}`);
 
+    const diag = await req("/api/v1/diagnostics", { headers: ownerHeaders });
+    assert(
+      diag.status === 200 &&
+        diag.json.outbound_health_writes === "disabled" &&
+        diag.json.outbox_pending === 0,
+      `Expected read-only diagnostics, got ${JSON.stringify(diag.json)}`,
+    );
+
     console.log("PulseBridge Scenarios 1-3 Clean-DB Protocol E2E PASS:", {
       unifiedSteps: ov.json.unified.steps,
-      stage2RoutePreservesParentUuid: true,
+      outboundHealthWrites: diag.json.outbound_health_writes,
       autoPairedSprint: cmps.json.comparisons[0].pair_id,
       minuteByMinuteDualSamples: audit.json.raw_dual_minutes.length,
       revokedDeviceStatus: blocked.status,

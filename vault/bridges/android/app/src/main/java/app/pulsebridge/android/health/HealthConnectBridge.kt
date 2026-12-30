@@ -4,16 +4,17 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.changes.Change
 import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
-import androidx.health.connect.client.request.ChangesTokenRequest
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.request.ChangesTokenRequest
 import kotlin.reflect.KClass
-
-import androidx.health.connect.client.records.Record
 
 data class ChangePageResult(
     val upsertedRecords: List<Record>,
@@ -23,13 +24,37 @@ data class ChangePageResult(
 )
 
 /**
- * Health Connect delta-sync coordinator enforcing:
- * 1. Token-before-read bootstrap (never misses changes written during initial backfill).
- * 2. Complete `hasMore` drain loop before advancing persisted per-type change tokens.
- * 3. Preserves full upserted `Record` payloads for E2EE serialization (H7).
+ * Strictly read-only Health Connect delta-sync coordinator enforcing:
+ * 1. Read-only Health Connect permissions (`READ_ONLY_PERMISSIONS`; 0 write permissions).
+ * 2. Token-before-read bootstrap (never misses changes written during initial backfill).
+ * 3. Complete `hasMore` drain loop before advancing persisted per-type change tokens.
+ * 4. Preserves full upserted `Record` payloads for E2EE serialization with zero writes/deletes.
  */
 class HealthConnectBridge(private val client: HealthConnectClient) {
     companion object {
+        const val OUTBOUND_HEALTH_WRITES_ENABLED = false
+
+        const val PERMISSION_READ_EXERCISE_ROUTES =
+            "android.permission.health.READ_EXERCISE_ROUTES"
+
+        const val PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND =
+            "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+
+        /**
+         * Explicit read-only Health Connect permission set (never requests any WRITE_* permission).
+         */
+        val READ_ONLY_PERMISSIONS: Set<String> = setOf(
+            HealthPermission.getReadPermission(StepsRecord::class),
+            HealthPermission.getReadPermission(DistanceRecord::class),
+            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+            HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class),
+            HealthPermission.getReadPermission(HeartRateRecord::class),
+            HealthPermission.getReadPermission(ExerciseSessionRecord::class),
+            HealthPermission.getReadPermission(ElevationGainedRecord::class),
+            PERMISSION_READ_EXERCISE_ROUTES,
+            PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND,
+        )
+
         val SYNCED_RECORD_TYPES = setOf(
             StepsRecord::class,
             DistanceRecord::class,
@@ -77,7 +102,7 @@ class HealthConnectBridge(private val client: HealthConnectClient) {
     }
 
     /**
-     * Pulls all change pages for `token`, preserving the exact `recordTypes` scope if the token expired (H7).
+     * Pulls all change pages for `token`, preserving the exact `recordTypes` scope if the token expired.
      */
     suspend fun pullDelta(
         token: String,

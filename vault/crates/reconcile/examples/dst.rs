@@ -1,24 +1,30 @@
-//! Deterministic Simulation Testing (DST) harness for PulseBridge v2.
+//! Deterministic Simulation Testing (DST) harness for PulseBridge read-only cutover.
 //!
 //! Exercises 2,000+ seeded PRNG fault-injection scenarios across two simulated phones
 //! (`iphone_duo` + `pixel_phone`) and the SQLCipher-backed `SyncEngine`, verifying hard
-//! safety and eventual-convergence invariants on every transition:
-//!   1. Native source records are NEVER deleted by bridge retractions.
-//!   2. Stale/reordered ACKs never regress `applied_revision` or resurrect retracted targets.
-//!   3. No workout ever has >1 active pair; containment cooldowns never auto-pair.
-//!   4. Deleted workouts reject late Stage-2 route enrichment and never resurrect.
-//!   5. After fault injection subsides and phones drain outboxes, every physical mirror
-//!      component in both phones' simulated native health stores converges 1:1 with
-//!      `sync_targets` desired state with zero orphaned mirrors.
+//! read-only cutover invariants on every transition:
+//!   1. Zero outbound health writes or retractions are ever emitted (`pull_outbox` is always empty,
+//!      `push_batch.has_outbound_changes == false`, `attach_route.emitted_route_outbox_seq == None`).
+//!   2. Pre-existing legacy queued outbox rows (both `upsert` and `retract`) are blocked by
+//!      `enforce_readonly_cutover` and never dispatched.
+//!   3. Existing preserved mirrors (`mirror_components` + `sync_targets`) stay intact, never mutate
+//!      on stale ACKs, collapse without duplicating when re-ingested from Apple Health / Health Connect,
+//!      and classify user mirror deletions as `UserDeletedMirror` without deleting native origins.
+//!   4. No workout ever has >1 active pair; containment cooldowns never auto-pair.
+//!   5. Deleted workouts reject late Stage-2 route enrichment and never resurrect.
 
 use chrono::{DateTime, Utc};
 use pulsebridge_core::db::{Database, MasterKey};
 use pulsebridge_core::types::{DeviceTier, Ecosystem, GpsPoint, MetricType, RouteStatus};
+use pulsebridge_reconcile::cutover::{
+    enforce_readonly_cutover, read_cutover_status, BLOCKED_OUTBOX_ACK_MARKER,
+};
 use pulsebridge_reconcile::engine::{
     snapshot_sync_targets, AckRequest, ComponentAck, OutboxAckItem, PushActivitySample,
     PushBatchRequest, PushDeletion, PushWorkout, RouteAttachRequest, SyncEngine,
 };
-use std::collections::{BTreeMap, HashSet};
+use rusqlite::params;
+use std::collections::HashSet;
 use std::time::Instant;
 
 struct SplitMix64(u64);
@@ -43,21 +49,85 @@ impl SplitMix64 {
     }
 }
 
-#[derive(Default)]
-struct SimulatedPhoneStore {
-    native_ids: HashSet<String>,
-    /// mirror sync_identifier -> (target_id, applied_revision, local_id)
-    mirrors: BTreeMap<String, (String, i64, String)>,
-    pull_cursor: i64,
-    pending_acks: Vec<OutboxAckItem>,
-    stale_ack_replay_pool: Vec<OutboxAckItem>,
-    next_uuid_seq: u64,
-}
-
 fn ts(base: i64, offset_sec: i64) -> String {
     DateTime::<Utc>::from_timestamp(base + offset_sec, 0)
         .unwrap()
         .to_rfc3339()
+}
+
+fn seed_legacy_upgrade_state(db: &mut Database, seed: u64) -> Result<(String, String, usize), String> {
+    let now = "2026-12-30T00:00:00Z";
+    let orig_workout_id = format!("w_legacy_orig_{seed}");
+    let mirror_hk_uuid = format!("HK-LEGACY-MIRROR-{seed}");
+    let mirror_hc_hr_id = format!("hc-legacy-hr-{seed}");
+
+    db.conn()
+        .execute(
+            "INSERT INTO raw_workouts (
+                id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
+                is_indoor, title, start_time, end_time, start_zone_offset_sec, end_zone_offset_sec,
+                elapsed_duration_sec, active_duration_sec, reported_distance_m, gps_distance_m,
+                active_calories_kcal, total_calories_kcal, avg_hr_bpm, max_hr_bpm, elevation_gain_m,
+                route_status, route_revision, source_route_revision, sync_version, source_revision, is_deleted, ingested_at
+             ) VALUES (
+                ?1, 'android', ?2, 'fitbit_air', 'EXERCISE_TYPE_WEIGHTLIFTING', 'strength_traditional',
+                1, 'Legacy Strength', '2026-12-29T18:00:00Z', '2026-12-29T18:45:00Z', 0, 0,
+                2700, 2700, NULL, NULL, NULL, 290.0, 128.0, 155.0, NULL,
+                'none', 0, 0, 1, 1, 0, ?3
+             )",
+            params![orig_workout_id, format!("hc-legacy-orig-{seed}"), now],
+        )
+        .map_err(|e| e.to_string())?;
+
+    let tgt_w = format!("tgt_legacy_w_{seed}");
+    let tgt_hr = format!("tgt_legacy_hr_{seed}");
+    db.conn()
+        .execute(
+            "INSERT INTO sync_targets (
+                id, entity_type, canonical_id, target_ecosystem, desired_state,
+                desired_revision, applied_revision, content_hash, state, updated_at
+             ) VALUES
+                (?1, 'workout', ?2, 'ios', 'retract', 2, 1, 'hash-w', 'retract_pending', ?3),
+                (?4, 'interval', ?5, 'android', 'upsert', 1, 1, 'hash-hr', 'queued', ?3)",
+            params![tgt_w, orig_workout_id, now, tgt_hr, format!("iv:heart_rate_bpm:{seed}"),],
+        )
+        .map_err(|e| e.to_string())?;
+
+    db.conn()
+        .execute(
+            "INSERT INTO mirror_components (
+                id, target_id, component_kind, sync_identifier, destination_record_type,
+                destination_local_id, desired_revision, applied_revision, content_hash, is_deleted, updated_at
+             ) VALUES
+                (?1, ?2, 'workout', ?3, 'HKWorkout', ?4, 2, 1, 'hash-w', 0, ?5),
+                (?6, ?7, 'heart_rate', ?8, 'heart_rate_bpm', ?9, 1, 1, 'hash-hr', 0, ?5)",
+            params![
+                format!("mc_w_{seed}"),
+                tgt_w,
+                format!("pb:w:{orig_workout_id}:workout"),
+                mirror_hk_uuid,
+                now,
+                format!("mc_hr_{seed}"),
+                tgt_hr,
+                format!("pb:iv:android:heart_rate_bpm:{seed}"),
+                mirror_hc_hr_id,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+    db.conn()
+        .execute(
+            "INSERT INTO sync_outbox (
+                target_id, target_ecosystem, op_kind, entity_type, canonical_id,
+                desired_revision, payload_json, created_at, acked_at
+             ) VALUES
+                (?1, 'ios', 'retract', 'workout', ?2, 2, '{}', ?3, NULL),
+                (?4, 'android', 'upsert', 'interval', ?5, 1, '{}', ?3, NULL)",
+            params![tgt_w, orig_workout_id, now, tgt_hr, format!("iv:heart_rate_bpm:{seed}")],
+        )
+        .map_err(|e| e.to_string())?;
+
+    Ok((mirror_hk_uuid, mirror_hc_hr_id, 2))
 }
 
 fn run_seed(seed: u64) -> Result<(), String> {
@@ -66,26 +136,38 @@ fn run_seed(seed: u64) -> Result<(), String> {
         .map_err(|e| format!("db open: {e}"))?;
     SyncEngine::ensure_default_policy(&db).map_err(|e| e.to_string())?;
 
-    let base_ts: i64 = 1_798_600_000; // 2026-12-30
-    let mut ios = SimulatedPhoneStore::default();
-    let mut and = SimulatedPhoneStore::default();
+    // Half of seeds simulate an upgrade from a legacy DB with queued writes + existing mirrors;
+    // the other half simulate a fresh install.
+    let legacy_state = if seed % 2 == 0 {
+        Some(seed_legacy_upgrade_state(&mut db, seed)?)
+    } else {
+        None
+    };
+
+    let report = enforce_readonly_cutover(&mut db).map_err(|e| e.to_string())?;
+    let expected_mirrors = legacy_state.as_ref().map(|(_, _, n)| *n).unwrap_or(0);
+    if report.outbound_health_writes != "disabled"
+        || report.preserved_mirror_components != expected_mirrors
+        || report.blocked_legacy_outbox_ops != expected_mirrors
+    {
+        return Err(format!("unexpected cutover report on seed {seed}: {report:?}"));
+    }
+
+    let initial_targets_snapshot = snapshot_sync_targets(&db).map_err(|e| e.to_string())?;
+    let base_ts: i64 = 1_798_600_000;
     let mut batch_seq = 0u64;
-    let mut created_ios_workouts: Vec<String> = Vec::new();
     let mut created_and_workouts: Vec<String> = Vec::new();
     let mut deleted_and_workouts: HashSet<String> = HashSet::new();
 
-    // Run 14 randomized fault-injected ticks per seed
     for step in 0..14 {
-        let action = rng.range(8);
+        let action = rng.range(9);
         match action {
-            // 0: Push overlapping or solo passive steps from iOS and/or Android
+            // 0: Push passive steps + duplicate batch retry
             0 => {
                 let start = (step as i64) * 600 + (rng.range(2) as i64) * 120;
                 let dur = if rng.chance(50) { 600 } else { 300 };
                 let eco = if rng.chance(50) { Ecosystem::Ios } else { Ecosystem::Android };
                 let oid = format!("step-{}-{step}-{}", eco.as_str(), rng.range(999));
-                let phone = if eco == Ecosystem::Ios { &mut ios } else { &mut and };
-                phone.native_ids.insert(oid.clone());
                 batch_seq += 1;
                 let batch = PushBatchRequest {
                     batch_id: format!("b-{seed}-{batch_seq}"),
@@ -97,11 +179,7 @@ fn run_seed(seed: u64) -> Result<(), String> {
                         } else {
                             "fitbit_air".to_string()
                         },
-                        device_tier: if rng.chance(80) {
-                            DeviceTier::Watch
-                        } else {
-                            DeviceTier::Phone
-                        },
+                        device_tier: if rng.chance(80) { DeviceTier::Watch } else { DeviceTier::Phone },
                         metric_type: MetricType::Steps,
                         start_time: ts(base_ts, start),
                         end_time: ts(base_ts, start + dur),
@@ -117,112 +195,116 @@ fn run_seed(seed: u64) -> Result<(), String> {
                     deletions: vec![],
                 };
                 let dev = if eco == Ecosystem::Ios { "iphone_duo" } else { "pixel_phone" };
-                SyncEngine::push_batch(&mut db, dev, eco, &batch).map_err(|e| e.to_string())?;
-                // Simulate lost HTTP response -> exact duplicate retry with same batch_id!
+                let resp = SyncEngine::push_batch(&mut db, dev, eco, &batch).map_err(|e| e.to_string())?;
+                if resp.has_outbound_changes {
+                    return Err("push_batch reported has_outbound_changes=true under read-only cutover".to_string());
+                }
                 if rng.chance(40) {
-                    let dup = SyncEngine::push_batch(&mut db, dev, eco, &batch)
-                        .map_err(|e| e.to_string())?;
-                    if !dup.duplicate_batch {
-                        return Err("duplicate batch_id was not detected".to_string());
+                    let dup = SyncEngine::push_batch(&mut db, dev, eco, &batch).map_err(|e| e.to_string())?;
+                    if !dup.duplicate_batch || dup.has_outbound_changes {
+                        return Err("duplicate batch_id failed read-only check".to_string());
                     }
                 }
             }
-            // 1: Push dual-recorded workout (staggered arrival across ecosystems)
+            // 1: Dual-recorded workout
             1 => {
                 let start = 3600 + (step as i64) * 4000;
                 let dur = 1800 + (rng.range(600) as i64);
                 let ios_oid = format!("hk-dual-{seed}-{step}");
                 let and_oid = format!("hc-dual-{seed}-{step}");
-                ios.native_ids.insert(ios_oid.clone());
-                and.native_ids.insert(and_oid.clone());
-                created_ios_workouts.push(ios_oid.clone());
                 created_and_workouts.push(and_oid.clone());
 
                 batch_seq += 1;
-                let b_ios = PushBatchRequest {
-                    batch_id: format!("b-{seed}-{batch_seq}"),
-                    pushed_at: ts(base_ts, start + dur + 60),
-                    activity_samples: vec![],
-                    workouts: vec![PushWorkout {
-                        origin_record_id: ios_oid,
-                        device_id: "apple_watch_ultra_3".to_string(),
-                        raw_activity_type: "running".to_string(),
-                        is_indoor: false,
-                        title: "Dual Run".to_string(),
-                        start_time: ts(base_ts, start),
-                        end_time: ts(base_ts, start + dur),
-                        start_zone_offset_sec: -21600,
-                        end_zone_offset_sec: -21600,
-                        elapsed_duration_sec: dur,
-                        active_duration_sec: dur,
-                        reported_distance_m: Some(5000.0),
-                        gps_distance_m: Some(4980.0),
-                        active_calories_kcal: Some(360.0),
-                        total_calories_kcal: None,
-                        avg_hr_bpm: Some(152.0),
-                        max_hr_bpm: Some(182.0),
-                        elevation_gain_m: Some(30.0),
-                        route_status: RouteStatus::Complete,
-                        route_revision: 1,
-                        source_revision: 1,
-                        hr_samples: vec![],
-                        gps_points: vec![],
-                        pause_intervals: vec![],
-                    }],
-                    deletions: vec![],
-                };
-                SyncEngine::push_batch(&mut db, "iphone_duo", Ecosystem::Ios, &b_ios)
-                    .map_err(|e| e.to_string())?;
-
-                // Sometimes Android pulls & mirrors BEFORE Fitbit uploads its matching run (late-arrival race!)
-                if rng.chance(60) {
-                    drain_phone_once(&mut db, Ecosystem::Android, "pixel_phone", &mut and, &mut rng)?;
+                let r_ios = SyncEngine::push_batch(
+                    &mut db,
+                    "iphone_duo",
+                    Ecosystem::Ios,
+                    &PushBatchRequest {
+                        batch_id: format!("b-{seed}-{batch_seq}"),
+                        pushed_at: ts(base_ts, start + dur + 60),
+                        activity_samples: vec![],
+                        workouts: vec![PushWorkout {
+                            origin_record_id: ios_oid,
+                            device_id: "apple_watch_ultra_3".to_string(),
+                            raw_activity_type: "running".to_string(),
+                            is_indoor: false,
+                            title: "Dual Run".to_string(),
+                            start_time: ts(base_ts, start),
+                            end_time: ts(base_ts, start + dur),
+                            start_zone_offset_sec: -21600,
+                            end_zone_offset_sec: -21600,
+                            elapsed_duration_sec: dur,
+                            active_duration_sec: dur,
+                            reported_distance_m: Some(5000.0),
+                            gps_distance_m: Some(4980.0),
+                            active_calories_kcal: Some(360.0),
+                            total_calories_kcal: None,
+                            avg_hr_bpm: Some(152.0),
+                            max_hr_bpm: Some(182.0),
+                            elevation_gain_m: Some(30.0),
+                            route_status: RouteStatus::Complete,
+                            route_revision: 1,
+                            source_revision: 1,
+                            hr_samples: vec![],
+                            gps_points: vec![],
+                            pause_intervals: vec![],
+                        }],
+                        deletions: vec![],
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if r_ios.has_outbound_changes {
+                    return Err("dual iOS workout emitted outbound changes".to_string());
                 }
 
                 batch_seq += 1;
-                let b_and = PushBatchRequest {
-                    batch_id: format!("b-{seed}-{batch_seq}"),
-                    pushed_at: ts(base_ts, start + dur + 180),
-                    activity_samples: vec![],
-                    workouts: vec![PushWorkout {
-                        origin_record_id: and_oid,
-                        device_id: "fitbit_air".to_string(),
-                        raw_activity_type: "EXERCISE_TYPE_RUNNING".to_string(),
-                        is_indoor: false,
-                        title: "Dual Run".to_string(),
-                        start_time: ts(base_ts, start + 10),
-                        end_time: ts(base_ts, start + dur + 5),
-                        start_zone_offset_sec: -21600,
-                        end_zone_offset_sec: -21600,
-                        elapsed_duration_sec: dur - 5,
-                        active_duration_sec: dur - 5,
-                        reported_distance_m: Some(5080.0),
-                        gps_distance_m: None,
-                        active_calories_kcal: None,
-                        total_calories_kcal: Some(410.0),
-                        avg_hr_bpm: Some(150.0),
-                        max_hr_bpm: Some(179.0),
-                        elevation_gain_m: None,
-                        route_status: RouteStatus::PendingForegroundConsent,
-                        route_revision: 0,
-                        source_revision: 1,
-                        hr_samples: vec![],
-                        gps_points: vec![],
-                        pause_intervals: vec![],
-                    }],
-                    deletions: vec![],
-                };
-                SyncEngine::push_batch(&mut db, "pixel_phone", Ecosystem::Android, &b_and)
-                    .map_err(|e| e.to_string())?;
+                let r_and = SyncEngine::push_batch(
+                    &mut db,
+                    "pixel_phone",
+                    Ecosystem::Android,
+                    &PushBatchRequest {
+                        batch_id: format!("b-{seed}-{batch_seq}"),
+                        pushed_at: ts(base_ts, start + dur + 180),
+                        activity_samples: vec![],
+                        workouts: vec![PushWorkout {
+                            origin_record_id: and_oid,
+                            device_id: "fitbit_air".to_string(),
+                            raw_activity_type: "EXERCISE_TYPE_RUNNING".to_string(),
+                            is_indoor: false,
+                            title: "Dual Run".to_string(),
+                            start_time: ts(base_ts, start + 10),
+                            end_time: ts(base_ts, start + dur + 5),
+                            start_zone_offset_sec: -21600,
+                            end_zone_offset_sec: -21600,
+                            elapsed_duration_sec: dur - 5,
+                            active_duration_sec: dur - 5,
+                            reported_distance_m: Some(5080.0),
+                            gps_distance_m: None,
+                            active_calories_kcal: None,
+                            total_calories_kcal: Some(410.0),
+                            avg_hr_bpm: Some(150.0),
+                            max_hr_bpm: Some(179.0),
+                            elevation_gain_m: None,
+                            route_status: RouteStatus::PendingForegroundConsent,
+                            route_revision: 0,
+                            source_revision: 1,
+                            hr_samples: vec![],
+                            gps_points: vec![],
+                            pause_intervals: vec![],
+                        }],
+                        deletions: vec![],
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if r_and.has_outbound_changes {
+                    return Err("dual Android workout emitted outbound changes".to_string());
+                }
             }
-            // 2: Containment cooldown (14m walk inside 52m run -> MUST NOT auto-pair!)
+            // 2: Containment cooldown (14m walk inside 52m run -> MUST NOT auto-pair)
             2 => {
                 let start = 40_000 + (step as i64) * 5000;
                 let ios_oid = format!("hk-long-{seed}-{step}");
                 let and_oid = format!("hc-cool-{seed}-{step}");
-                ios.native_ids.insert(ios_oid.clone());
-                and.native_ids.insert(and_oid.clone());
-                created_ios_workouts.push(ios_oid.clone());
                 created_and_workouts.push(and_oid.clone());
 
                 batch_seq += 1;
@@ -305,11 +387,10 @@ fn run_seed(seed: u64) -> Result<(), String> {
                 )
                 .map_err(|e| e.to_string())?;
             }
-            // 3: Solo Fitbit workout + optional Stage-2 route attach
+            // 3: Solo workout + Stage-2 route attach (must store GPS and emit None)
             3 => {
                 let start = 90_000 + (step as i64) * 3000;
                 let and_oid = format!("hc-solo-{seed}-{step}");
-                and.native_ids.insert(and_oid.clone());
                 created_and_workouts.push(and_oid.clone());
                 batch_seq += 1;
                 SyncEngine::push_batch(
@@ -352,7 +433,7 @@ fn run_seed(seed: u64) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
 
                 if rng.chance(60) {
-                    let _ = SyncEngine::attach_route(
+                    let route_resp = SyncEngine::attach_route(
                         &mut db,
                         Ecosystem::Android,
                         &and_oid,
@@ -368,10 +449,14 @@ fn run_seed(seed: u64) -> Result<(), String> {
                             }],
                             elevation_gain_m: Some(10.0),
                         },
-                    );
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if route_resp.emitted_route_outbox_seq.is_some() {
+                        return Err("attach_route emitted outbox seq under read-only cutover".to_string());
+                    }
                 }
             }
-            // 4: Delete an existing Android workout & attempt late route attach (must fail!)
+            // 4: Delete an Android workout & verify late route attach fails
             4 if !created_and_workouts.is_empty() => {
                 let idx = rng.range(created_and_workouts.len() as u64) as usize;
                 let oid = created_and_workouts[idx].clone();
@@ -395,7 +480,6 @@ fn run_seed(seed: u64) -> Result<(), String> {
                     )
                     .map_err(|e| e.to_string())?;
 
-                    // Late route attach MUST be rejected!
                     let res = SyncEngine::attach_route(
                         &mut db,
                         Ecosystem::Android,
@@ -422,226 +506,207 @@ fn run_seed(seed: u64) -> Result<(), String> {
                 SyncEngine::append_policy_version(&mut db, next_watch, &eff, "DST policy flip")
                     .map_err(|e| e.to_string())?;
             }
-            // 6: Replay stale/reordered ACKs from pool (must never regress applied_revision!)
+            // 6: Replay stale ACKs (must return applied=0, ignored_stale=1 and leave mirrors untouched)
             6 => {
-                for (eco, dev, phone) in [
-                    (Ecosystem::Ios, "iphone_duo", &mut ios),
-                    (Ecosystem::Android, "pixel_phone", &mut and),
-                ] {
-                    if !phone.stale_ack_replay_pool.is_empty() {
-                        let before = snapshot_sync_targets(&db).map_err(|e| e.to_string())?;
-                        let sample = phone.stale_ack_replay_pool[0].clone();
-                        SyncEngine::ack_outbox(
-                            &mut db,
-                            dev,
-                            eco,
-                            &AckRequest { acks: vec![sample] },
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let after = snapshot_sync_targets(&db).map_err(|e| e.to_string())?;
-                        for (tid, (_, _, _, app_before, _)) in &before {
-                            if let Some((_, _, _, app_after, _)) = after.get(tid) {
-                                if app_after < app_before {
-                                    return Err(format!(
-                                        "stale ACK regressed applied_revision on {tid}: {app_before} -> {app_after}"
-                                    ));
-                                }
-                            }
-                        }
+                let ack_resp = SyncEngine::ack_outbox(
+                    &mut db,
+                    "iphone_duo",
+                    Ecosystem::Ios,
+                    &AckRequest {
+                        acks: vec![OutboxAckItem {
+                            outbox_seq: 1,
+                            target_id: format!("tgt_legacy_w_{seed}"),
+                            applied_revision: 2,
+                            status: "retracted".to_string(),
+                            components: vec![ComponentAck {
+                                component_kind: "workout".to_string(),
+                                sync_identifier: format!("pb:w:w_legacy_orig_{seed}:workout"),
+                                destination_local_id: Some(format!("HK-LEGACY-MIRROR-{seed}")),
+                            }],
+                        }],
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if ack_resp.applied != 0 || ack_resp.ignored_stale != 1 {
+                    return Err(format!("ack_outbox did not ignore stale ack: {ack_resp:?}"));
+                }
+            }
+            // 7: Re-ingest legacy mirrored workout and HR child sample -> must collapse with 0 duplicates!
+            7 => {
+                if let Some((ref mirror_hk_uuid, ref mirror_hc_hr_id, _)) = legacy_state {
+                    batch_seq += 1;
+                    let w_resp = SyncEngine::push_batch(
+                        &mut db,
+                        "iphone_duo",
+                        Ecosystem::Ios,
+                        &PushBatchRequest {
+                            batch_id: format!("b-collapse-w-{seed}-{batch_seq}"),
+                            pushed_at: ts(base_ts, 210_000 + step as i64),
+                            activity_samples: vec![],
+                            workouts: vec![PushWorkout {
+                                origin_record_id: mirror_hk_uuid.clone(),
+                                device_id: "apple_watch_ultra_3".to_string(),
+                                raw_activity_type: "traditionalStrengthTraining".to_string(),
+                                is_indoor: true,
+                                title: "Legacy Strength".to_string(),
+                                start_time: "2026-12-29T18:00:00Z".to_string(),
+                                end_time: "2026-12-29T18:45:00Z".to_string(),
+                                start_zone_offset_sec: 0,
+                                end_zone_offset_sec: 0,
+                                elapsed_duration_sec: 2700,
+                                active_duration_sec: 2700,
+                                reported_distance_m: None,
+                                gps_distance_m: None,
+                                active_calories_kcal: None,
+                                total_calories_kcal: Some(290.0),
+                                avg_hr_bpm: Some(128.0),
+                                max_hr_bpm: Some(155.0),
+                                elevation_gain_m: None,
+                                route_status: RouteStatus::None,
+                                route_revision: 0,
+                                source_revision: 1,
+                                hr_samples: vec![],
+                                gps_points: vec![],
+                                pause_intervals: vec![],
+                            }],
+                            deletions: vec![],
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if w_resp.collapsed_mirrors != 1 || w_resp.accepted_workouts != 0 {
+                        return Err(format!("mirrored workout did not collapse cleanly: {w_resp:?}"));
+                    }
+
+                    batch_seq += 1;
+                    let hr_resp = SyncEngine::push_batch(
+                        &mut db,
+                        "pixel_phone",
+                        Ecosystem::Android,
+                        &PushBatchRequest {
+                            batch_id: format!("b-collapse-hr-{seed}-{batch_seq}"),
+                            pushed_at: ts(base_ts, 210_100 + step as i64),
+                            activity_samples: vec![PushActivitySample {
+                                origin_record_id: format!("{mirror_hc_hr_id}:0"),
+                                device_id: "fitbit_air".to_string(),
+                                device_tier: DeviceTier::Watch,
+                                metric_type: MetricType::HeartRateBpm,
+                                start_time: "2026-12-29T18:10:00Z".to_string(),
+                                end_time: "2026-12-29T18:10:00Z".to_string(),
+                                start_zone_offset_sec: 0,
+                                end_zone_offset_sec: 0,
+                                tz_name: None,
+                                int_value: None,
+                                real_value: Some(130.0),
+                                recording_method: "automatically_recorded".to_string(),
+                                source_revision: 1,
+                            }],
+                            workouts: vec![],
+                            deletions: vec![],
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if hr_resp.collapsed_mirrors != 1 || hr_resp.accepted_samples != 0 {
+                        return Err(format!("mirrored HR child did not collapse cleanly: {hr_resp:?}"));
                     }
                 }
             }
-            // 7: Drain one phone with simulated crashes/interrupted ACKs
+            // 8: Delete preserved mirror -> must classify as user_deleted_mirror and keep origin live!
             _ => {
-                if rng.chance(50) {
-                    drain_phone_once(&mut db, Ecosystem::Ios, "iphone_duo", &mut ios, &mut rng)?;
-                } else {
-                    drain_phone_once(&mut db, Ecosystem::Android, "pixel_phone", &mut and, &mut rng)?;
+                if let Some((ref mirror_hk_uuid, _, _)) = legacy_state {
+                    batch_seq += 1;
+                    SyncEngine::push_batch(
+                        &mut db,
+                        "iphone_duo",
+                        Ecosystem::Ios,
+                        &PushBatchRequest {
+                            batch_id: format!("b-del-mirror-{seed}-{batch_seq}"),
+                            pushed_at: ts(base_ts, 220_000 + step as i64),
+                            activity_samples: vec![],
+                            workouts: vec![],
+                            deletions: vec![PushDeletion {
+                                entity_type: "workout".to_string(),
+                                origin_record_id: mirror_hk_uuid.clone(),
+                                classification: None,
+                            }],
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+
+                    let orig_live: i64 = db
+                        .conn()
+                        .query_row(
+                            "SELECT count(*) FROM raw_workouts WHERE id = ?1 AND is_deleted = 0",
+                            [format!("w_legacy_orig_{seed}")],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    if orig_live != 1 {
+                        return Err("deleting preserved mirror deleted origin workout!".to_string());
+                    }
                 }
             }
         }
 
-        // Per-step safety invariant: no workout may have >1 active pair, and no native ID deleted!
-        check_step_invariants(&db, &ios, &and)?;
+        // Per-step read-only invariants
+        check_step_invariants(&db, &initial_targets_snapshot, expected_mirrors)?;
     }
 
-    // Quiescence phase: drain both phones completely without faults until convergence
-    for _ in 0..16 {
-        let mut rng_clean = SplitMix64(0);
-        let a = drain_phone_clean(&mut db, Ecosystem::Ios, "iphone_duo", &mut ios)?;
-        let b = drain_phone_clean(&mut db, Ecosystem::Android, "pixel_phone", &mut and)?;
-        let _ = &mut rng_clean;
-        if !a && !b {
-            break;
-        }
-    }
-
-    // Final convergence check: every sync_target must have applied_revision == desired_revision,
-    // and every mirror in simulated phone stores must match desired_state == 'upsert' with zero orphans!
-    verify_final_convergence(&db, &ios, &and)?;
-    let _ = created_ios_workouts;
     Ok(())
-}
-
-fn drain_phone_once(
-    db: &mut Database,
-    eco: Ecosystem,
-    dev: &str,
-    phone: &mut SimulatedPhoneStore,
-    rng: &mut SplitMix64,
-) -> Result<(), String> {
-    // First flush any previously buffered ACKs (recovered after simulated crash)
-    if !phone.pending_acks.is_empty() && !rng.chance(25) {
-        let acks = std::mem::take(&mut phone.pending_acks);
-        SyncEngine::ack_outbox(db, dev, eco, &AckRequest { acks }).map_err(|e| e.to_string())?;
-    }
-
-    let pull = SyncEngine::pull_outbox(db, eco, phone.pull_cursor, 4, 64_000)
-        .map_err(|e| e.to_string())?;
-    if pull.operations.is_empty() {
-        return Ok(());
-    }
-
-    let mut batch_acks = Vec::new();
-    let mut batch_end_seq = phone.pull_cursor;
-    for op in &pull.operations {
-        let ack = apply_op_to_phone(phone, op)?;
-        phone.stale_ack_replay_pool.push(ack.clone());
-        if phone.stale_ack_replay_pool.len() > 8 {
-            phone.stale_ack_replay_pool.remove(0);
-        }
-        batch_acks.push(ack);
-        batch_end_seq = op.seq;
-        // Simulate crash mid-batch BEFORE sending ACK and WITHOUT advancing pull_cursor!
-        if rng.chance(30) {
-            return Ok(());
-        }
-    }
-
-    // Either drop ACK response (leaving pull_cursor unadvanced for real retry/coalescing)
-    // or send ACK and advance pull_cursor ONLY if Vault accepts every ACK (production parity)!
-    if rng.chance(20) {
-        // Buffer half the time, or drop completely so next pull exercises lost-ACK recovery!
-        if rng.chance(50) {
-            phone.pending_acks.extend(batch_acks);
-        }
-    } else {
-        let ack_resp = SyncEngine::ack_outbox(db, dev, eco, &AckRequest { acks: batch_acks.clone() })
-            .map_err(|e| e.to_string())?;
-        if ack_resp.ignored_stale == 0 && ack_resp.applied == batch_acks.len() {
-            phone.pull_cursor = batch_end_seq;
-        }
-    }
-    Ok(())
-}
-
-fn drain_phone_clean(
-    db: &mut Database,
-    eco: Ecosystem,
-    dev: &str,
-    phone: &mut SimulatedPhoneStore,
-) -> Result<bool, String> {
-    let mut did_work = false;
-    if !phone.pending_acks.is_empty() {
-        let acks = std::mem::take(&mut phone.pending_acks);
-        SyncEngine::ack_outbox(db, dev, eco, &AckRequest { acks }).map_err(|e| e.to_string())?;
-        did_work = true;
-    }
-    let pull = SyncEngine::pull_outbox(db, eco, phone.pull_cursor, 100, 1_000_000)
-        .map_err(|e| e.to_string())?;
-    if pull.operations.is_empty() {
-        return Ok(did_work);
-    }
-    let mut acks = Vec::new();
-    for op in &pull.operations {
-        acks.push(apply_op_to_phone(phone, op)?);
-    }
-    let ack_resp = SyncEngine::ack_outbox(db, dev, eco, &AckRequest { acks: acks.clone() })
-        .map_err(|e| e.to_string())?;
-    // Production-equivalent cursor guard: only advance pull_cursor when every ACK is accepted!
-    if ack_resp.ignored_stale == 0 && ack_resp.applied == acks.len() {
-        phone.pull_cursor = pull.next_seq;
-    }
-    Ok(true)
-}
-
-fn apply_op_to_phone(
-    phone: &mut SimulatedPhoneStore,
-    op: &pulsebridge_reconcile::engine::OutboxOperation,
-) -> Result<OutboxAckItem, String> {
-    let mut comp_acks = Vec::new();
-    for c in &op.components {
-        if op.op_kind == "retract" {
-            // Hard safety invariant: retraction MUST NEVER touch native source IDs!
-            if phone.native_ids.contains(&c.sync_identifier) {
-                return Err(format!("attempted to delete native record {}", c.sync_identifier));
-            }
-            // Match production SyncHomeView.swift: reconcile BOTH local mirror AND server UUID,
-            // deleting local mirror if present and reporting serverUUID ?? localUUID!
-            let local_id = phone
-                .mirrors
-                .get(&c.sync_identifier)
-                .map(|(_, _, lid)| lid.clone());
-            if let Some((_, rev, _)) = phone.mirrors.get(&c.sync_identifier) {
-                if op.desired_revision >= *rev {
-                    phone.mirrors.remove(&c.sync_identifier);
-                }
-            }
-            comp_acks.push(ComponentAck {
-                component_kind: c.component_kind.clone(),
-                sync_identifier: c.sync_identifier.clone(),
-                destination_local_id: c.destination_local_id.clone().or(local_id),
-            });
-        } else {
-            // Reuse existing materialization if already at >= desired_revision (matches SyncHomeView.swift),
-            // otherwise mint a fresh unique per-attempt UUID to expose lost-ACK UUID drift!
-            let local_id = if let Some((_, rev, existing_lid)) = phone.mirrors.get(&c.sync_identifier) {
-                if *rev >= op.desired_revision {
-                    existing_lid.clone()
-                } else {
-                    phone.next_uuid_seq += 1;
-                    let fresh = format!("local_{}_r{}_n{}", c.sync_identifier, op.desired_revision, phone.next_uuid_seq);
-                    phone.mirrors.insert(
-                        c.sync_identifier.clone(),
-                        (op.target_id.clone(), op.desired_revision, fresh.clone()),
-                    );
-                    fresh
-                }
-            } else {
-                phone.next_uuid_seq += 1;
-                let fresh = format!("local_{}_r{}_n{}", c.sync_identifier, op.desired_revision, phone.next_uuid_seq);
-                phone.mirrors.insert(
-                    c.sync_identifier.clone(),
-                    (op.target_id.clone(), op.desired_revision, fresh.clone()),
-                );
-                fresh
-            };
-            comp_acks.push(ComponentAck {
-                component_kind: c.component_kind.clone(),
-                sync_identifier: c.sync_identifier.clone(),
-                destination_local_id: Some(local_id),
-            });
-        }
-    }
-    Ok(OutboxAckItem {
-        outbox_seq: op.seq,
-        target_id: op.target_id.clone(),
-        applied_revision: op.desired_revision,
-        status: if op.op_kind == "retract" {
-            "retracted".to_string()
-        } else {
-            "synced".to_string()
-        },
-        components: comp_acks,
-    })
 }
 
 fn check_step_invariants(
     db: &Database,
-    ios: &SimulatedPhoneStore,
-    and: &SimulatedPhoneStore,
+    initial_targets_snapshot: &pulsebridge_reconcile::engine::TargetSnapshotMap,
+    expected_mirrors: usize,
 ) -> Result<(), String> {
-    // 1. No auto_matched pair may have containment ratio < 0.65
+    // 1. Pull outbox MUST ALWAYS be empty on both ecosystems
+    for eco in [Ecosystem::Ios, Ecosystem::Android] {
+        let pull = SyncEngine::pull_outbox(db, eco, 0, 100, 1_000_000).map_err(|e| e.to_string())?;
+        if !pull.operations.is_empty() || pull.has_more {
+            return Err(format!("pull_outbox returned operations on {}: {pull:?}", eco.as_str()));
+        }
+    }
+
+    // 2. Zero unacked rows may ever exist in sync_outbox
+    let unacked: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM sync_outbox WHERE acked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if unacked != 0 {
+        return Err(format!("found {unacked} unacked sync_outbox rows under read-only cutover"));
+    }
+
+    // 3. Preserved sync_targets and mirror_components must remain completely untouched
+    let cur_targets = snapshot_sync_targets(db).map_err(|e| e.to_string())?;
+    if &cur_targets != initial_targets_snapshot {
+        return Err("sync_targets mutated under read-only cutover!".to_string());
+    }
+    let status = read_cutover_status(db).map_err(|e| e.to_string())?;
+    if status.outbound_health_writes != "disabled"
+        || status.outbox_pending != 0
+        || status.preserved_mirror_components != expected_mirrors
+    {
+        return Err(format!("cutover status invariant violated: {status:?}"));
+    }
+
+    // 4. All blocked legacy outbox ops retain the blocked marker
+    let blocked_count: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM sync_outbox WHERE acked_at = ?1",
+            [BLOCKED_OUTBOX_ACK_MARKER],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if blocked_count as usize != expected_mirrors {
+        return Err(format!("expected {expected_mirrors} blocked outbox ops, got {blocked_count}"));
+    }
+
+    // 5. No auto_matched pair may violate containment (< 0.65)
     let bad_containment: i64 = db
         .conn()
         .query_row(
@@ -655,67 +720,6 @@ fn check_step_invariants(
         return Err(format!("containment violation: {bad_containment} auto_matched pairs < 0.65"));
     }
 
-    // 2. Mirror stores must never overlap native_ids
-    for id in ios.mirrors.keys() {
-        if ios.native_ids.contains(id) {
-            return Err(format!("iOS mirror collided with native id {id}"));
-        }
-    }
-    for id in and.mirrors.keys() {
-        if and.native_ids.contains(id) {
-            return Err(format!("Android mirror collided with native id {id}"));
-        }
-    }
-    Ok(())
-}
-
-fn verify_final_convergence(
-    db: &Database,
-    ios: &SimulatedPhoneStore,
-    and: &SimulatedPhoneStore,
-) -> Result<(), String> {
-    let targets = snapshot_sync_targets(db).map_err(|e| e.to_string())?;
-    for (tid, (eco, desired, des_rev, app_rev, state)) in &targets {
-        if app_rev != des_rev {
-            return Err(format!(
-                "target {tid} ({eco}) failed to converge: applied {app_rev} != desired {des_rev} (state={state})"
-            ));
-        }
-        let expected_state = if desired == "retract" { "retracted" } else { "synced" };
-        if state != expected_state {
-            return Err(format!("target {tid} state={state}, expected {expected_state}"));
-        }
-        // Invariant: Every live 'upsert' target MUST own at least one non-deleted physical mirror_component!
-        if desired == "upsert" {
-            let comp_count: i64 = db
-                .conn()
-                .query_row(
-                    "SELECT count(*) FROM mirror_components WHERE target_id = ?1 AND is_deleted = 0",
-                    [tid],
-                    |r| r.get(0),
-                )
-                .map_err(|e| e.to_string())?;
-            if comp_count == 0 {
-                return Err(format!(
-                    "H1 violation: live upsert target {tid} ({eco}) has 0 physical mirror_components!"
-                ));
-            }
-        }
-    }
-
-    // Every physical component in mirror stores must correspond to a live 'upsert' target!
-    for (eco_str, phone) in [("ios", ios), ("android", and)] {
-        for (sync_id, (tid, rev, _)) in &phone.mirrors {
-            let Some((teco, desired, des_rev, _, _)) = targets.get(tid) else {
-                return Err(format!("orphaned mirror {sync_id} on {eco_str}"));
-            };
-            if teco != eco_str || desired != "upsert" || rev != des_rev {
-                return Err(format!(
-                    "stale/orphaned mirror {sync_id} on {eco_str}: desired={desired}, rev={rev}/{des_rev}"
-                ));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -740,7 +744,7 @@ fn main() {
         }
     }
     println!(
-        "PulseBridge DST PASS: {seeds} seeds verified with 0 invariant violations in {:.2}s",
+        "PulseBridge Read-Only Cutover DST PASS: {seeds} seeds verified with 0 invariant violations in {:.2}s",
         start.elapsed().as_secs_f64()
     );
 }

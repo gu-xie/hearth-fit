@@ -15,6 +15,7 @@ use pulsebridge_core::e2ee::{
     open_authenticated_envelope, seal_authenticated_envelope, sha256_hex, E2eeEnvelope,
 };
 use pulsebridge_core::types::{Ecosystem, GpsPoint, HrSamplePoint};
+use pulsebridge_reconcile::cutover::{read_cutover_status, CutoverStatus};
 use pulsebridge_reconcile::engine::{
     AckRequest, PushBatchRequest, RouteAttachRequest, SyncEngine,
 };
@@ -290,6 +291,18 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
         .read()
         .map(|r| r.clone())
         .unwrap_or_default();
+    let cutover = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| read_cutover_status(&db).ok())
+        .unwrap_or(CutoverStatus {
+            outbound_health_writes: "disabled".to_string(),
+            outbox_pending: 0,
+            blocked_legacy_outbox_ops: 0,
+            preserved_mirror_components: 0,
+            preserved_sync_targets: 0,
+        });
     Json(serde_json::json!({
         "ok": true,
         "service": "pulsebridge-vault",
@@ -298,6 +311,10 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
         "paused": state.is_paused(),
         "db_size_bytes": state.db_size_bytes(),
         "keychain_active": state.keychain_active,
+        "outbound_health_writes": cutover.outbound_health_writes,
+        "outbox_pending": cutover.outbox_pending,
+        "blocked_legacy_outbox_ops": cutover.blocked_legacy_outbox_ops,
+        "preserved_mirror_components": cutover.preserved_mirror_components,
         "relay": relay,
     }))
 }
@@ -1486,18 +1503,20 @@ async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    let outbox_pending: i64 = db
-        .conn()
-        .query_row(
-            "SELECT count(*) FROM sync_targets WHERE state IN ('queued', 'retract_pending')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let cutover = read_cutover_status(&db).unwrap_or(CutoverStatus {
+        outbound_health_writes: "disabled".to_string(),
+        outbox_pending: 0,
+        blocked_legacy_outbox_ops: 0,
+        preserved_mirror_components: 0,
+        preserved_sync_targets: 0,
+    });
 
     Json(serde_json::json!({
         "sensitive_values_hidden": true,
-        "outbox_pending": outbox_pending,
+        "outbound_health_writes": cutover.outbound_health_writes,
+        "outbox_pending": cutover.outbox_pending,
+        "blocked_legacy_outbox_ops": cutover.blocked_legacy_outbox_ops,
+        "preserved_mirror_components": cutover.preserved_mirror_components,
         "logs": logs
     }))
     .into_response()
