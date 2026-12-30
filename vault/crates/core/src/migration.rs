@@ -1363,6 +1363,7 @@ pub fn migrate_vault_and_hearthfit_snapshots(
     )?;
 
     tx.commit()?;
+    crate::dedupe_bridge::sync_vault_to_dedupe_engine(db)?;
     Ok(report)
 }
 

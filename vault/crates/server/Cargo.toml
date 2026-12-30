@@ -11,6 +11,7 @@ anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+hearth-dedupe.workspace = true
 http.workspace = true
 pulsebridge-compare.workspace = true
 pulsebridge-core.workspace = true

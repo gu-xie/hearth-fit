@@ -63,6 +63,27 @@ mod tests {
         assert_eq!(ov["counts"]["pending_gps"], 1);
         assert_eq!(ov["counts"]["needs_review"], 1);
         assert_eq!(ov["counts"]["active_pairs"], 1);
+        assert!(ov["canonical_revision"].as_i64().unwrap_or(0) >= 1);
+        assert_eq!(ov["counts"]["canonical_workouts"], 2);
+        assert_eq!(ov["canonical_workouts"].as_array().unwrap().len(), 2);
+        assert_eq!(ov["canonical_daily_totals"]["workout_count"], 2);
+
+        // /api/v1/triage returns both M1 pairs and hearth-dedupe canonical triage items
+        let triage_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/triage")
+                    .header("authorization", format!("Bearer {owner_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(triage_resp.status(), StatusCode::OK);
+        let triage = read_json(triage_resp).await;
+        assert!(triage["canonical_revision"].as_i64().unwrap_or(0) >= 1);
+        assert!(triage["canonical_triage_items"].is_array());
 
         // 2. Pair a new device via authenticated /pair/init -> /pair/complete
         let init_resp = app
@@ -177,6 +198,8 @@ mod tests {
                 hr_samples: vec![],
                 gps_points: vec![],
                 pause_intervals: vec![],
+                originating_app: None,
+                device_kind: None,
             }],
             deletions: vec![],
         };

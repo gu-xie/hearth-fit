@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/dedupe",
     "crates/reconcile",
     "crates/compare",
     "crates/server",
@@ -16,6 +17,7 @@ repository = "https://github.com/gu-xie/hearth-fit"
 
 [workspace.dependencies]
 pulsebridge-core = { path = "crates/core" }
+hearth-dedupe = { path = "crates/dedupe" }
 pulsebridge-reconcile = { path = "crates/reconcile" }
 pulsebridge-compare = { path = "crates/compare" }
 pulsebridge-server = { path = "crates/server" }

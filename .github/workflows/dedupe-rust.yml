@@ -58,19 +58,19 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: vault/crates/dedupe -> target
+          workspaces: vault -> target
 
       - name: Check formatting
-        run: cargo fmt --manifest-path vault/crates/dedupe/Cargo.toml --check
+        run: cargo fmt --manifest-path vault/Cargo.toml -p hearth-dedupe -- --check
 
       - name: Run Clippy
-        run: cargo clippy --manifest-path vault/crates/dedupe/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path vault/Cargo.toml -p hearth-dedupe --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --manifest-path vault/crates/dedupe/Cargo.toml
+        run: cargo test --manifest-path vault/Cargo.toml -p hearth-dedupe
 
       - name: Run tests (no default features)
-        run: cargo test --manifest-path vault/crates/dedupe/Cargo.toml --no-default-features
+        run: cargo test --manifest-path vault/Cargo.toml -p hearth-dedupe --no-default-features
 
       - name: Run deterministic simulation tests (2,000 seeds)
-        run: cargo run --release --manifest-path vault/crates/dedupe/Cargo.toml --example dst -- --seeds 2000
+        run: cargo run --release --manifest-path vault/Cargo.toml -p hearth-dedupe --example dst -- --seeds 2000
