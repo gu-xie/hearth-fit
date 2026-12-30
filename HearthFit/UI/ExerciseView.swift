@@ -209,6 +209,7 @@ struct ExerciseView: View {
     @State private var loadedPreferenceNote = false
     let gym: Gym
     let exercise: Exercise
+    var startInSwaps = false
 
     private var initial: String {
         (store.loads[exercise] ?? store.suggestions[exercise]?.load)?.loadLabel ?? ""
@@ -243,103 +244,57 @@ struct ExerciseView: View {
 
     var body: some View {
         let stack = NavigationStack {
-            GeometryReader { geo in
-                let wide = geo.size.width >= 580 && type <= .xxLarge
-                if wide {
-                    let horizontalPadding: CGFloat = 18
-                    let contentWidth = max(0, min(geo.size.width, 1040) - horizontalPadding * 2)
-                    let usable = max(0, contentWidth - 22)
-                    let leadingWidth = max(0, (usable * 0.47).rounded(.down))
-                    HStack(alignment: .top, spacing: 22) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 14) {
-                                heroStage(maxWidth: 460)
-                                metadataChipStrip
-                                if let amount = currentAmount, showsRamp {
-                                    diagramCard(top: amount)
-                                } else if let summary = bodyweightSummary {
-                                    planSummaryCard(summary)
-                                }
+            Group {
+                if startInSwaps {
+                    swapPickerContent
+                        .navigationTitle("Replace for today")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close", systemImage: "xmark") { dismiss() }
+                                    .labelStyle(.iconOnly)
+                                    .tint(Brand.text)
                             }
-                            .padding(.top, 8)
-                            .padding(.bottom, 24)
                         }
-                        .frame(width: leadingWidth)
-                        .frame(maxHeight: .infinity, alignment: .top)
-
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 14) {
-                                weightAndSchemeCard(includeDiagram: false)
-                                ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
-                                removeFromTodayCard
-                            }
-                            .padding(.top, 8)
-                            .padding(.bottom, 24)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    }
-                    .padding(.horizontal, horizontalPadding)
-                    .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .top)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .toolbarBackground(Brand.canvas, for: .navigationBar)
+                        .toolbarBackground(.visible, for: .navigationBar)
                 } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            heroStage(maxWidth: .infinity)
-                            metadataChipStrip
-                            weightAndSchemeCard(includeDiagram: true)
-                            ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
-                            removeFromTodayCard
+                    detailContent
+                        .background(Brand.canvas.ignoresSafeArea())
+                        .navigationTitle(exercise.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .scrollDismissesKeyboard(.interactively)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close", systemImage: "xmark") { dismiss() }
+                                    .labelStyle(.iconOnly)
+                                    .tint(Brand.text)
+                            }
+                            ToolbarItem(placement: .principal) {
+                                Text(exercise.title).font(.headline)
+                                    .lineLimit(2).minimumScaleFactor(0.8)
+                                    .multilineTextAlignment(.center)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            ToolbarItem(placement: .primaryAction) {
+                                Button { showingSwaps = true } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "arrow.left.arrow.right")
+                                        Text("Swap")
+                                    }
+                                }
+                                .accessibilityLabel("Swap")
+                                .accessibilityIdentifier("swapExercise")
+                            }
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                        .padding(.bottom, 24)
-                        .frame(maxWidth: 640)
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            .background(Brand.canvas.ignoresSafeArea())
-            .navigationTitle(exercise.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .scrollDismissesKeyboard(.interactively)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                        .labelStyle(.iconOnly)
-                        .tint(Brand.text)
-                }
-                ToolbarItem(placement: .principal) {
-                    Text(exercise.title).font(.headline)
-                        .lineLimit(2).minimumScaleFactor(0.8)
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { showingSwaps = true } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.left.arrow.right")
-                            Text("Swap")
+                        .toolbarBackground(Brand.canvas, for: .navigationBar)
+                        .toolbarBackground(.visible, for: .navigationBar)
+                        .navigationDestination(isPresented: $showingSwaps) {
+                            swapPickerContent
+                                .navigationTitle("Replace for today")
+                                .navigationBarTitleDisplayMode(.inline)
                         }
-                    }
-                    .accessibilityLabel("Swap")
-                    .accessibilityIdentifier("swapExercise")
                 }
-            }
-            .toolbarBackground(Brand.canvas, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .navigationDestination(isPresented: $showingSwaps) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Alternatives to \(exercise.title.lowercased()) at \(gym.name). Your exercise preferences stay the same.")
-                            .font(.subheadline).foregroundStyle(Brand.secondary)
-                        replacementsCard
-                    }
-                    .frame(maxWidth: 640)
-                    .padding(18)
-                }
-                .pageSurface()
-                .navigationTitle("Replace for today")
-                .navigationBarTitleDisplayMode(.inline)
             }
             .onAppear {
                 if !loadedPreferenceNote {
@@ -360,6 +315,77 @@ struct ExerciseView: View {
             stack.presentationSizing(.page)
         } else {
             stack
+        }
+    }
+
+    private var swapPickerContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Alternatives to \(exercise.title.lowercased()) at \(gym.name). Your exercise preferences stay the same.")
+                    .font(.subheadline).foregroundStyle(Brand.secondary)
+                replacementsCard
+            }
+            .frame(maxWidth: 640)
+            .padding(18)
+        }
+        .pageSurface()
+    }
+
+    private var detailContent: some View {
+        GeometryReader { geo in
+            let wide = geo.size.width >= 580 && type <= .xxLarge
+            if wide {
+                let horizontalPadding: CGFloat = 18
+                let contentWidth = max(0, min(geo.size.width, 1040) - horizontalPadding * 2)
+                let usable = max(0, contentWidth - 22)
+                let leadingWidth = max(0, (usable * 0.47).rounded(.down))
+                HStack(alignment: .top, spacing: 22) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            heroStage(maxWidth: 460)
+                            metadataChipStrip
+                            if let amount = currentAmount, showsRamp {
+                                diagramCard(top: amount)
+                            } else if let summary = bodyweightSummary {
+                                planSummaryCard(summary)
+                            }
+                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
+                    }
+                    .frame(width: leadingWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            weightAndSchemeCard(includeDiagram: false)
+                            ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                            removeFromTodayCard
+                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
+                .padding(.horizontal, horizontalPadding)
+                .frame(maxWidth: 1040, maxHeight: .infinity, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        heroStage(maxWidth: .infinity)
+                        metadataChipStrip
+                        weightAndSchemeCard(includeDiagram: true)
+                        ExercisePreferenceCard(exercise: exercise, note: $preferenceNote) { dismiss() }
+                        removeFromTodayCard
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: 640)
+                    .frame(maxWidth: .infinity)
+                }
+            }
         }
     }
 

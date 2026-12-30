@@ -190,6 +190,12 @@ struct TrainingLog: Codable, Equatable {
         try active?.addLift(lift)
     }
 
+    mutating func swapActiveLift(_ original: Exercise, with replacement: PlannedLift) throws {
+        guard active != nil else { throw TrainingError.staleSet }
+        guard preferences[replacement.exercise] != .excluded else { throw TrainingError.unsupported }
+        try active?.swapLift(original, with: replacement)
+    }
+
     mutating func removeActiveLift(at index: Int) throws {
         guard active != nil else { throw TrainingError.staleSet }
         try active?.removeUpcomingLift(at: index)

@@ -35,9 +35,7 @@ final class RestTimerUITests: XCTestCase {
     }
 
     private func startBodyweight(_ app: XCUIApplication) {
-        let choice = app.buttons["setup.workout.Bodyweight"]
-        XCTAssertTrue(choice.waitForExistence(timeout: 8))
-        choice.tap()
+        app.finishSetup("Bodyweight", requireReview: false)
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5))
         app.buttons["start"].tap()
         XCTAssertTrue(app.buttons["logSet"].waitForExistence(timeout: 5))
@@ -200,7 +198,7 @@ final class RestTimerUITests: XCTestCase {
 
     func testWarmupCorrectionUsesAvailableWeightsAndRecomputesPlateChanges() {
         let app = launch()
-        app.buttons["setup.workout.Full gym"].tap()
+        app.finishSetup("Full gym", requireReview: false)
         app.buttons["start"].tap()
         let log = app.buttons["logSet"]
         XCTAssertTrue(log.waitForExistence(timeout: 5))
@@ -235,7 +233,7 @@ final class RestTimerUITests: XCTestCase {
 
     func testCorrectFinalSetBeforeFinishing() {
         let app = launch()
-        app.buttons["setup.workout.Bodyweight"].tap()
+        app.finishSetup("Bodyweight", requireReview: false)
         app.buttons["sessionMode"].tap()
         app.buttons["Light day"].tap()
         app.buttons["start"].tap()
@@ -365,9 +363,11 @@ final class RestTimerUITests: XCTestCase {
 
     func testCorrectAtLargestTextSize() throws {
         let app = launch(extraArgs: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        let choice = app.buttons["setup.workout.Bodyweight"]
-        for _ in 0..<5 where !choice.isHittable { app.swipeUp() }
-        choice.tap()
+        app.openGymChoices(days: 1)
+        let bodyweight = app.buttons["setup.Bodyweight"]
+        for _ in 0..<5 where !bodyweight.isHittable { app.swipeUp() }
+        bodyweight.tap()
+        app.finishSetupFromGym(requireReview: false)
         app.buttons["start"].tap()
         app.buttons["logSet"].tap()
         let receipt = app.buttons["editLastSet"]

@@ -4,6 +4,7 @@ struct ActivePlanSheet: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
+    @State private var swapTarget: Exercise?
     @State private var actionError: String?
 
     var body: some View {
@@ -17,6 +18,8 @@ struct ActivePlanSheet: View {
                             ForEach(Array(lifts.enumerated()), id: \.element.exercise) { index, lift in
                                 let locked = index < firstUnstarted
                                 let done = session.completed.filter { $0.exercise == lift.exercise }.count >= lift.sets.count
+                                let canSwap = session.canSwapLift(at: index)
+                                    && !store.eligibleActiveReplacements(for: lift.exercise).isEmpty
                                 VStack(alignment: .leading, spacing: 6) {
                                     HStack(alignment: .center, spacing: 8) {
                                         Plate(cut: 2)
@@ -100,6 +103,21 @@ struct ActivePlanSheet: View {
                                         }
                                     }
 
+                                    if canSwap {
+                                        Button {
+                                            swapTarget = lift.exercise
+                                        } label: {
+                                            Label("Swap", systemImage: "arrow.left.arrow.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(Brand.accent)
+                                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityLabel("Swap \(lift.exercise.title)")
+                                        .accessibilityIdentifier("active.swap.\(lift.exercise.rawValue)")
+                                    }
+
                                     if !locked && index + 1 < lifts.count {
                                         let next = lifts[index + 1]
                                         let paired = lift.supersetID != nil && next.supersetID == lift.supersetID
@@ -130,7 +148,7 @@ struct ActivePlanSheet: View {
                         } header: {
                             Text("Session lifts").foregroundStyle(Brand.secondary)
                         } footer: {
-                            Text("Started lifts stay locked so your logged sets stay intact. Pair two adjacent upcoming lifts to alternate working sets round by round.")
+                            Text("Completed sets stay with their original lift, and started supersets stay locked to preserve round order. Pair two adjacent upcoming lifts to alternate working sets round by round.")
                                 .foregroundStyle(Brand.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -156,7 +174,14 @@ struct ActivePlanSheet: View {
                     }
                     .formSurface()
                     .sheet(isPresented: $adding) {
-                        AddActiveLiftSheet(gym: session.plan.gym, light: session.plan.split == .light)
+                        ActiveLiftPickerSheet(gym: session.plan.gym, light: session.plan.split == .light)
+                    }
+                    .sheet(item: $swapTarget) { exercise in
+                        ActiveLiftPickerSheet(
+                            gym: session.plan.gym,
+                            light: session.plan.split == .light,
+                            replacing: exercise
+                        )
                     }
                 } else {
                     ContentUnavailableView(
@@ -189,35 +214,58 @@ struct ActivePlanSheet: View {
     }
 }
 
-private struct AddActiveLiftSheet: View {
+struct ActiveLiftPickerSheet: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let gym: Gym
     let light: Bool
+    var replacing: Exercise? = nil
     @State private var search = ""
     @State private var selectedWeighted: Exercise?
     @State private var addError: String?
 
+    private var eligible: [Exercise] {
+        if let replacing {
+            return store.eligibleActiveReplacements(for: replacing)
+        }
+        return store.eligibleActiveAdditions
+    }
+
     private var matches: [Exercise] {
-        store.eligibleActiveAdditions.filter { $0.matchesLibrarySearch(search) }
+        eligible.filter { $0.matchesLibrarySearch(search) }
+    }
+
+    private func isSimilar(_ exercise: Exercise) -> Bool {
+        guard let replacing else { return false }
+        return exercise.isCore == replacing.isCore
+            && (exercise.movement == replacing.movement || exercise.muscle == replacing.muscle)
     }
 
     var body: some View {
         NavigationStack {
             List {
                 if matches.isEmpty {
-                    Text("No eligible exercises match this search.")
+                    Text(eligible.isEmpty
+                        ? "No other exercises fit this gym and your preferences."
+                        : "No eligible exercises match this search.")
                         .foregroundStyle(Brand.secondary)
                 }
                 ForEach(matches) { exercise in
                     Button {
                         if gym.range(for: exercise) != nil {
                             selectedWeighted = exercise
-                        } else if store.addActiveLift(exercise) {
-                            dismiss()
                         } else {
-                            addError = store.message ?? "Couldn’t add this exercise."
-                            store.message = nil
+                            let ok = if let replacing {
+                                store.swapActiveLift(replacing, with: exercise)
+                            } else {
+                                store.addActiveLift(exercise)
+                            }
+                            if ok {
+                                dismiss()
+                            } else {
+                                addError = store.message ?? (replacing == nil ? "Couldn’t add this exercise." : "Couldn’t swap this exercise.")
+                                store.message = nil
+                            }
                         }
                     } label: {
                         HStack(spacing: 10) {
@@ -225,15 +273,25 @@ private struct AddActiveLiftSheet: View {
                                 .fill(Brand.color(for: exercise.muscle.group))
                                 .frame(width: 4, height: 24)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(exercise.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Brand.text)
+                                HStack(spacing: 6) {
+                                    Text(exercise.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(Brand.text)
+                                    if isSimilar(exercise) {
+                                        Text("Similar")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Brand.accent)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Brand.raised, in: Plate(cut: 3))
+                                    }
+                                }
                                 Text("\(exercise.muscle.rawValue) · \(exercise.equipmentLabel)")
                                     .font(.caption)
                                     .foregroundStyle(Brand.secondary)
                             }
                             Spacer(minLength: 4)
-                            Image(systemName: "plus")
+                            Image(systemName: replacing == nil ? "plus" : "arrow.left.arrow.right")
                                 .font(.footnote.bold())
                                 .foregroundStyle(Brand.accent)
                         }
@@ -242,12 +300,13 @@ private struct AddActiveLiftSheet: View {
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Brand.surface)
+                    .accessibilityLabel(replacing == nil ? "Add \(exercise.title)" : "Swap for \(exercise.title)")
                     .accessibilityIdentifier("pickActiveLift.\(exercise.rawValue)")
                 }
             }
             .formSurface()
             .searchable(text: $search, prompt: "Exercise, muscle or equipment")
-            .navigationTitle("Add exercise")
+            .navigationTitle(replacing.map { "Swap \($0.title)" } ?? "Add exercise")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Brand.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -262,9 +321,15 @@ private struct AddActiveLiftSheet: View {
                         exercise: exercise,
                         gym: gym,
                         range: range,
-                        initial: store.log.suggestion(for: exercise, in: gym, light: light)?.load ?? range.minimum
+                        initial: store.log.suggestion(for: exercise, in: gym, light: light)?.load ?? range.minimum,
+                        swapping: replacing != nil
                     ) { load in
-                        if store.addActiveLift(exercise, topLoad: load) {
+                        let ok = if let replacing {
+                            store.swapActiveLift(replacing, with: exercise, topLoad: load)
+                        } else {
+                            store.addActiveLift(exercise, topLoad: load)
+                        }
+                        if ok {
                             dismiss()
                             return true
                         }
@@ -290,14 +355,23 @@ private struct ConfirmActiveLiftLoadSheet: View {
     let exercise: Exercise
     let gym: Gym
     let range: LoadRange
+    let swapping: Bool
     let onConfirm: (Double) -> Bool
     @State private var input: String
     @State private var confirmError: String?
 
-    init(exercise: Exercise, gym: Gym, range: LoadRange, initial: Double, onConfirm: @escaping (Double) -> Bool) {
+    init(
+        exercise: Exercise,
+        gym: Gym,
+        range: LoadRange,
+        initial: Double,
+        swapping: Bool = false,
+        onConfirm: @escaping (Double) -> Bool
+    ) {
         self.exercise = exercise
         self.gym = gym
         self.range = range
+        self.swapping = swapping
         self.onConfirm = onConfirm
         _input = State(initialValue: initial.loadLabel)
     }
@@ -325,12 +399,12 @@ private struct ConfirmActiveLiftLoadSheet: View {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
+                    Button(swapping ? "Swap" : "Add") {
                         guard let value = input.number, range.contains(value) else { return }
                         if onConfirm(value) {
                             dismiss()
                         } else {
-                            confirmError = store.message ?? "Couldn’t add this exercise."
+                            confirmError = store.message ?? (swapping ? "Couldn’t swap this exercise." : "Couldn’t add this exercise.")
                             store.message = nil
                         }
                     }

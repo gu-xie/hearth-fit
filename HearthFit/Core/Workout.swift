@@ -610,6 +610,48 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         plan.lifts.append(appended)
     }
 
+    func canSwapLift(at index: Int) -> Bool {
+        finishedAt == nil
+            && plan.lifts.indices.contains(index)
+            && (index >= firstUnstartedLiftIndex
+                || (next?.lift == index && plan.supersetPartner(of: index) == nil))
+    }
+
+    mutating func swapLift(_ original: Exercise, with replacement: PlannedLift) throws {
+        guard let index = plan.lifts.firstIndex(where: { $0.exercise == original }),
+              canSwapLift(at: index)
+        else { throw TrainingError.staleSet }
+        guard plan.gym.supports(replacement.exercise),
+              plan.split != .light || !replacement.exercise.heavy,
+              !plan.lifts.contains(where: { $0.exercise == replacement.exercise })
+        else { throw TrainingError.unsupported }
+        guard !replacement.sets.isEmpty,
+              replacement.sets.allSatisfy({ (1...999).contains($0.reps) && plan.gym.allowsLoad($0.load, for: replacement.exercise) })
+        else { throw TrainingError.invalidLoad }
+
+        let old = plan.lifts[index]
+        let logged = completed.filter { $0.exercise == original }.count
+        if logged == 0 {
+            var fresh = replacement
+            if old.supersetID != nil && fresh.hasCanonicalWarmups {
+                fresh.supersetID = old.supersetID
+            } else {
+                fresh.supersetID = nil
+                if let partner = plan.supersetPartner(of: index) {
+                    plan.lifts[partner].supersetID = nil
+                }
+            }
+            plan.lifts[index] = fresh
+        } else {
+            let kept = PlannedLift(exercise: old.exercise, sets: Array(old.sets.prefix(logged)), supersetID: nil)
+            var fresh = replacement
+            fresh.supersetID = nil
+            plan.lifts[index] = kept
+            plan.lifts.insert(fresh, at: index + 1)
+        }
+        discardDisplacedTarget()
+    }
+
     mutating func removeUpcomingLift(at index: Int) throws {
         guard finishedAt == nil else { throw TrainingError.staleSet }
         guard plan.lifts.indices.contains(index),
