@@ -1,0 +1,2 @@
+# Copy to local.properties if ANDROID_HOME is unset.
+sdk.dir=/absolute/path/to/Android/Sdk
