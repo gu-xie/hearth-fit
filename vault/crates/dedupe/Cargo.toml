@@ -18,3 +18,5 @@ rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[workspace]

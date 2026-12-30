@@ -6,9 +6,6 @@ use crate::types::{
 };
 use std::collections::{BTreeSet, VecDeque};
 
-/// Maximum number of distinct source records permitted in a single auto-matched clique.
-pub const MAX_AUTO_CLIQUE_SIZE: usize = 4;
-
 /// Computes exact overlap duration, overlap ratios, duration ratio, and boundary deltas.
 pub fn compute_overlap(a: &SourceWorkoutRecord, b: &SourceWorkoutRecord) -> OverlapStats {
     let overlap_ms = a
@@ -242,29 +239,9 @@ pub fn partition_auto_components(
             .map(|&idx| sorted[idx].key.clone())
             .collect();
 
-        if failing_pairs.is_empty() && component.len() <= MAX_AUTO_CLIQUE_SIZE {
+        if failing_pairs.is_empty() {
             analysis.auto_cliques.push(members);
         } else {
-            if failing_pairs.is_empty() {
-                // Every pair auto-matched, but the component exceeds MAX_AUTO_CLIQUE_SIZE.
-                for pos_i in 0..component.len() {
-                    for pos_j in (pos_i + 1)..component.len() {
-                        let i = component[pos_i];
-                        let j = component[pos_j];
-                        let overlap = match verdicts[i][j].as_ref() {
-                            Some(PairVerdict::AutoMatch(stats)) => *stats,
-                            _ => compute_overlap(sorted[i], sorted[j]),
-                        };
-                        failing_pairs.push(FailingPairDetail {
-                            key_a: sorted[i].key.clone(),
-                            key_b: sorted[j].key.clone(),
-                            overlap,
-                            reasons: vec![TriageReason::FailedClique],
-                        });
-                    }
-                }
-            }
-
             analysis.failed_cliques.push(FailedCliqueGroup {
                 members,
                 failing_pairs,
@@ -929,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn five_source_component_exceeds_clique_cap_and_fails_without_partial_merge() {
+    fn five_source_all_pairs_component_auto_merges_into_single_clique() {
         let ks = BTreeSet::new();
         let records: Vec<SourceWorkoutRecord> = (1..=5)
             .map(|idx| {
@@ -948,15 +925,191 @@ mod tests {
 
         let analysis = partition_auto_components(&refs, &ks);
         assert!(analysis.singletons.is_empty());
-        assert!(analysis.auto_cliques.is_empty());
-        assert_eq!(analysis.failed_cliques.len(), 1);
+        assert_eq!(analysis.auto_cliques.len(), 1);
+        assert_eq!(analysis.auto_cliques[0].len(), 5);
+        assert!(analysis.failed_cliques.is_empty());
 
-        let failed = &analysis.failed_cliques[0];
-        assert_eq!(failed.members.len(), 5);
-        assert_eq!(failed.failing_pairs.len(), 10);
-        for detail in &failed.failing_pairs {
-            assert_eq!(detail.reasons, vec![TriageReason::FailedClique]);
-        }
+        let expected_keys: Vec<RecordKey> = records.iter().map(|r| r.key.clone()).collect();
+        assert_eq!(analysis.auto_cliques[0], expected_keys);
+    }
+
+    #[test]
+    fn five_source_peloton_dual_store_watch_iphone_pixel_auto_merges() {
+        let ks = BTreeSet::new();
+
+        let mut peloton_ah = make_workout(
+            Ecosystem::AppleHealth,
+            "ah-peloton-ride",
+            Some("Peloton"),
+            Some("Peloton Bike+"),
+            WorkoutSubtype::CyclingIndoor,
+            BASE_MS,
+            BASE_MS + 45 * MIN,
+        );
+        peloton_ah.attribution.device_kind = DeviceKind::ConnectedEquipment;
+
+        let mut peloton_hc = make_workout(
+            Ecosystem::HealthConnect,
+            "hc-peloton-ride",
+            Some("Peloton"),
+            Some("Peloton Bike+"),
+            WorkoutSubtype::CyclingIndoor,
+            BASE_MS + 10_000,
+            BASE_MS + 45 * MIN + 10_000,
+        );
+        peloton_hc.attribution.device_kind = DeviceKind::ConnectedEquipment;
+
+        let watch_ultra = make_workout(
+            Ecosystem::AppleHealth,
+            "ah-watch-ultra-3",
+            Some("Apple Workout"),
+            Some("Apple Watch Ultra 3"),
+            WorkoutSubtype::CyclingIndoor,
+            BASE_MS + MIN,
+            BASE_MS + 46 * MIN,
+        );
+
+        let mut iphone = make_workout(
+            Ecosystem::AppleHealth,
+            "ah-iphone",
+            Some("Fitness"),
+            Some("iPhone"),
+            WorkoutSubtype::CyclingIndoor,
+            BASE_MS + 2 * MIN,
+            BASE_MS + 46 * MIN,
+        );
+        iphone.attribution.device_kind = DeviceKind::Phone;
+
+        let mut pixel = make_workout(
+            Ecosystem::HealthConnect,
+            "hc-pixel",
+            Some("Google Fit"),
+            Some("Pixel"),
+            WorkoutSubtype::CyclingIndoor,
+            BASE_MS + 90_000,
+            BASE_MS + 45 * MIN + 90_000,
+        );
+        pixel.attribution.device_kind = DeviceKind::Phone;
+
+        let refs = [&peloton_ah, &peloton_hc, &watch_ultra, &iphone, &pixel];
+        let distinct_signatures: BTreeSet<_> = refs
+            .iter()
+            .map(|r| r.attribution.source_signature())
+            .collect();
+        assert_eq!(distinct_signatures.len(), 5);
+
+        let analysis = partition_auto_components(&refs, &ks);
+        assert!(analysis.singletons.is_empty());
+        assert_eq!(analysis.auto_cliques.len(), 1);
+        assert_eq!(analysis.auto_cliques[0].len(), 5);
+        assert!(analysis.failed_cliques.is_empty());
+
+        let reversed = [&pixel, &iphone, &watch_ultra, &peloton_hc, &peloton_ah];
+        assert_eq!(partition_auto_components(&reversed, &ks), analysis);
+    }
+
+    #[test]
+    fn seven_source_all_pairs_clique_auto_merges_and_single_failing_pair_blocks_all() {
+        let ks = BTreeSet::new();
+        let ecosystems = [
+            Ecosystem::AppleHealth,
+            Ecosystem::AppleHealth,
+            Ecosystem::AppleHealth,
+            Ecosystem::HealthConnect,
+            Ecosystem::HealthConnect,
+            Ecosystem::HealthConnect,
+            Ecosystem::HearthFit,
+        ];
+
+        // Part 1: 7 distinct sources all pairwise matching -> 1 auto-clique of 7.
+        let matching_records: Vec<SourceWorkoutRecord> = (0..7)
+            .map(|idx| {
+                make_workout(
+                    ecosystems[idx],
+                    &format!("src-{}", idx + 1),
+                    Some(&format!("App{}", idx + 1)),
+                    Some(&format!("dev-{}", idx + 1)),
+                    WorkoutSubtype::RunningOutdoor,
+                    BASE_MS + (idx as i64) * MIN,
+                    BASE_MS + (60 + idx as i64) * MIN,
+                )
+            })
+            .collect();
+        let matching_refs: Vec<&SourceWorkoutRecord> = matching_records.iter().collect();
+
+        let auto_analysis = partition_auto_components(&matching_refs, &ks);
+        assert!(auto_analysis.singletons.is_empty());
+        assert_eq!(auto_analysis.auto_cliques.len(), 1);
+        assert_eq!(auto_analysis.auto_cliques[0].len(), 7);
+        assert!(auto_analysis.failed_cliques.is_empty());
+
+        // Part 2a: 7-source connected component where exactly 1 pair exceeds the 15m window
+        // (0m vs 16m -> 16m diff > 15m), while every other pair auto-matches -> entire component
+        // goes to failed_cliques with 0 partial auto-merges.
+        let offsets_min = [0_i64, 6, 7, 8, 9, 10, 16];
+        let window_records: Vec<SourceWorkoutRecord> = (0..7)
+            .map(|idx| {
+                make_workout(
+                    Ecosystem::AppleHealth,
+                    &format!("win-{}", idx + 1),
+                    Some(&format!("App{}", idx + 1)),
+                    Some(&format!("dev-{}", idx + 1)),
+                    WorkoutSubtype::RunningOutdoor,
+                    BASE_MS + offsets_min[idx] * MIN,
+                    BASE_MS + (60 + offsets_min[idx]) * MIN,
+                )
+            })
+            .collect();
+        let window_refs: Vec<&SourceWorkoutRecord> = window_records.iter().collect();
+
+        let window_failed = partition_auto_components(&window_refs, &ks);
+        assert!(window_failed.singletons.is_empty());
+        assert!(window_failed.auto_cliques.is_empty());
+        assert_eq!(window_failed.failed_cliques.len(), 1);
+        assert_eq!(window_failed.failed_cliques[0].members.len(), 7);
+        assert_eq!(window_failed.failed_cliques[0].failing_pairs.len(), 1);
+        assert_eq!(
+            window_failed.failed_cliques[0].failing_pairs[0].key_a,
+            window_records[0].key
+        );
+        assert_eq!(
+            window_failed.failed_cliques[0].failing_pairs[0].key_b,
+            window_records[6].key
+        );
+        assert_eq!(
+            window_failed.failed_cliques[0].failing_pairs[0].reasons,
+            vec![
+                TriageReason::StartDiffExceeded,
+                TriageReason::EndDiffExceeded,
+                TriageReason::FailedClique,
+            ]
+        );
+
+        // Part 2b: 7-source component where 1 pair is blocked by keep_separate -> entire 7-source
+        // component goes to failed_cliques with 0 partial auto-merges.
+        let mut ks_blocked = BTreeSet::new();
+        ks_blocked.insert(RecordKey::normalized_pair(
+            matching_records[0].key.clone(),
+            matching_records[6].key.clone(),
+        ));
+        let ks_failed = partition_auto_components(&matching_refs, &ks_blocked);
+        assert!(ks_failed.singletons.is_empty());
+        assert!(ks_failed.auto_cliques.is_empty());
+        assert_eq!(ks_failed.failed_cliques.len(), 1);
+        assert_eq!(ks_failed.failed_cliques[0].members.len(), 7);
+        assert_eq!(ks_failed.failed_cliques[0].failing_pairs.len(), 1);
+        assert_eq!(
+            ks_failed.failed_cliques[0].failing_pairs[0].key_a,
+            matching_records[0].key
+        );
+        assert_eq!(
+            ks_failed.failed_cliques[0].failing_pairs[0].key_b,
+            matching_records[6].key
+        );
+        assert_eq!(
+            ks_failed.failed_cliques[0].failing_pairs[0].reasons,
+            vec![TriageReason::FailedClique]
+        );
     }
 
     #[test]
