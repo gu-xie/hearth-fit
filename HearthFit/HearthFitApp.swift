@@ -159,7 +159,7 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal }
+    private enum Tab { case today, week, muscles, journal, health }
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
@@ -199,6 +199,8 @@ struct RootView: View {
                         .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
                     JournalView { tab = .today }
                         .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
+                    HealthDashboardView()
+                        .tabItem { Label("Health", systemImage: "heart.fill") }.tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)
