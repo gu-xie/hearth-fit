@@ -42,6 +42,8 @@ struct HealthSleepDetailView: View {
                                 .font(.caption)
                                 .monospacedDigit()
                                 .foregroundStyle(Brand.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.88)
                                 .multilineTextAlignment(.trailing)
                         }
 
@@ -163,7 +165,7 @@ struct HealthSleepDetailView: View {
 
     private func mainSleepSubtext(_ sleep: HealthDashboard.SleepSnapshot) -> String {
         if let eff = sleep.efficiencyPercent, let inBed = sleep.inBedText {
-            return "\(eff)% efficiency · \(inBed) in bed"
+            return "\(eff)% eff · \(inBed) in bed"
         }
         return sleep.unavailableReason ?? "No nights synced yet"
     }

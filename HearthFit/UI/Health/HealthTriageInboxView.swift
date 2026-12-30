@@ -227,10 +227,11 @@ struct HealthTriageInboxView: View {
                             highlighted: resolvedRecord?.choseLocal == false
                         )
                     }
+                    .fixedSize(horizontal: false, vertical: true)
 
                     if isUnresolved {
-                        WrapLayout(spacing: 8, lineSpacing: 8) {
-                            Button("Keep \(conflict.localDevice) (\(shortChoiceName(conflict.local)))") {
+                        HStack(spacing: 8) {
+                            Button {
                                 withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
                                     resolvedConflicts[workout.id] = ResolvedConflictRecord(
                                         conflict: conflict,
@@ -239,11 +240,16 @@ struct HealthTriageInboxView: View {
                                     dashboard.workouts[index].resolveConflict(useLocal: true)
                                 }
                                 onToast("Applied \(conflict.localDevice) (\(shortChoiceName(conflict.local))) decision · Originals preserved\(offlineToastSuffix)")
+                            } label: {
+                                Text("Keep \(conflict.localDevice) (\(shortChoiceName(conflict.local)))")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                                    .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(HealthPlateButtonStyle(variant: .accent, cut: 7, compact: true))
                             .accessibilityIdentifier("health.triage.conflict.keepLocal")
 
-                            Button("Keep \(conflict.remoteDevice) (\(shortChoiceName(conflict.remote)))") {
+                            Button {
                                 withAnimation(HealthTheme.microAnimation(reduceMotion: reduceMotion)) {
                                     resolvedConflicts[workout.id] = ResolvedConflictRecord(
                                         conflict: conflict,
@@ -252,6 +258,11 @@ struct HealthTriageInboxView: View {
                                     dashboard.workouts[index].resolveConflict(useLocal: false)
                                 }
                                 onToast("Applied \(conflict.remoteDevice) (\(shortChoiceName(conflict.remote))) decision · Originals preserved\(offlineToastSuffix)")
+                            } label: {
+                                Text("Keep \(conflict.remoteDevice) (\(shortChoiceName(conflict.remote)))")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                                    .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(HealthPlateButtonStyle(variant: .secondary, cut: 7, compact: true))
                             .accessibilityIdentifier("health.triage.conflict.keepRemote")
@@ -295,7 +306,7 @@ struct HealthTriageInboxView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Brand.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -357,10 +368,11 @@ struct HealthTriageInboxView: View {
                             }
                         }
                         .padding(9)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .background(Brand.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
+                .fixedSize(horizontal: false, vertical: true)
 
                 // Collapsed "Why this source?" disclosure for scoring details
                 if !workout.richnessDisclosure.isEmpty {
