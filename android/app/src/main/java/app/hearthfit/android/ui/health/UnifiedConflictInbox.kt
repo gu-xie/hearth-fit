@@ -14,6 +14,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -27,8 +28,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 internal const val PULSEBRIDGE_E2EE_MEDIA_TYPE = "application/vnd.pulsebridge.e2ee+json"
+private const val SYNC_CONFLICTS_PATH = "/api/v1/sync/conflicts"
 private const val CANONICAL_FEED_PATH = "/api/v1/sync/canonical/feed"
 private const val CANONICAL_CONFLICTS_PREFIX = "/api/v1/sync/canonical/triage/conflicts"
+private const val TRIAGE_DECISION_ENTITY_TYPE = "triage_decision"
 private val CONFLICT_ID_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val unifiedConflictJson = Json {
     ignoreUnknownKeys = true
@@ -37,6 +40,7 @@ private val unifiedConflictJson = Json {
 
 internal enum class ConflictKind {
     SyncConflict,
+    TrainingField,
     CanonicalTriage,
 }
 
@@ -68,6 +72,10 @@ internal data class UnifiedConflict(
     val second: ConflictOption,
     val syncConflict: VaultConflict? = null,
     val canonicalConflict: CanonicalTriageConflictWire? = null,
+    val trainingConflict: TrainingFieldConflictWire? = null,
+    val entityType: String? = null,
+    val fieldName: String? = null,
+    val conflictReason: String? = null,
 )
 
 @Serializable
@@ -77,6 +85,47 @@ internal data class E2eeEnvelopeWire(
     @SerialName("ephemeral_pubkey_b64") val ephemeralPubkeyB64: String,
     @SerialName("nonce_b64") val nonceB64: String,
     @SerialName("ciphertext_b64") val ciphertextB64: String,
+)
+
+@Serializable
+internal data class TrainingFieldConflictWire(
+    @SerialName("conflict_id") val conflictId: String,
+    @SerialName("entity_type") val entityType: String,
+    @SerialName("entity_id") val entityId: String,
+    @SerialName("field_name") val fieldName: String,
+    @SerialName("conflict_kind") val conflictKind: String,
+    @SerialName("base_revision") val baseRevision: Long = 0,
+    @SerialName("accepted_revision") val acceptedRevision: Long = 0,
+    @SerialName("accepted_value") val acceptedValue: JsonElement,
+    @SerialName("accepted_by_device_id") val acceptedByDeviceId: String,
+    @SerialName("incoming_value") val incomingValue: JsonElement,
+    @SerialName("incoming_by_device_id") val incomingByDeviceId: String,
+    @SerialName("incoming_mutation_id") val incomingMutationId: String = "",
+    val status: String,
+    @SerialName("resolved_value") val resolvedValue: JsonElement? = null,
+    @SerialName("resolved_by_device_id") val resolvedByDeviceId: String? = null,
+    @SerialName("resolved_revision") val resolvedRevision: Long? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("resolved_at") val resolvedAt: String? = null,
+)
+
+@Serializable
+internal data class TrainingConflictListResponseWire(
+    @SerialName("current_revision") val currentRevision: Long = 0,
+    @SerialName("open_count") val openCount: Int = 0,
+    val conflicts: List<TrainingFieldConflictWire> = emptyList(),
+)
+
+@Serializable
+internal data class ResolveTrainingConflictRequestWire(
+    val choice: String,
+)
+
+@Serializable
+internal data class ResolveTrainingConflictResponseWire(
+    val ok: Boolean,
+    @SerialName("vault_revision") val vaultRevision: Long = 0,
+    val conflict: TrainingFieldConflictWire,
 )
 
 @Serializable
@@ -143,12 +192,21 @@ internal class UnifiedConflictRefreshException(
     errors.values.firstOrNull(),
 )
 
-// Pluggable sender-authenticated v2 E2EE codec for `/api/v1/sync/canonical/` endpoints.
-// Live paired transports seal/open v2 `E2eeEnvelopeWire` payloads bound to `(method, path)`
-// without ever bypassing mandatory E2EE framing.
+// Sender-authenticated v2 E2EE codec for `/api/v1/sync/canonical/` and relayed `/api/v1/sync/` endpoints.
+// Production callers use `PulseBridgeE2eeV2Codec` (Noise-IK dual-DH X25519 + HKDF-SHA256 + XChaCha20-Poly1305)
+// without ever bypassing mandatory v2 E2EE framing.
 internal interface CanonicalE2eeCodec {
     fun seal(method: String, path: String, plaintext: ByteArray): ByteArray
     fun open(method: String, path: String, envelopeBytes: ByteArray): ByteArray
+}
+
+internal interface TrainingFieldConflictTransport {
+    suspend fun fetchOpenConflicts(): List<TrainingFieldConflictWire>
+
+    suspend fun resolveConflict(
+        conflictId: String,
+        choice: VaultChoice,
+    ): ResolveTrainingConflictResponseWire
 }
 
 internal interface CanonicalTriageConflictTransport {
@@ -160,6 +218,155 @@ internal interface CanonicalTriageConflictTransport {
         mutationId: String,
         decidedAt: String? = null,
     ): ResolveCanonicalTriageConflictResponseWire
+}
+
+/**
+ * HTTPS-only device-authenticated transport for non-triage training-field conflicts
+ * (`/api/v1/sync/conflicts?status=open` and `/api/v1/sync/conflicts/{conflict_id}/resolve`).
+ *
+ * Filters out `entity_type == "triage_decision"` so there is zero overlap with `VaultConflictInbox`.
+ * Supports optional sender-authenticated v2 E2EE (`PulseBridgeE2eeV2Codec`) for relayed traffic.
+ */
+internal class HttpTrainingFieldConflictTransport(
+    base: HttpUrl,
+    private val deviceToken: () -> String,
+    private val e2eeCodec: CanonicalE2eeCodec? = null,
+    client: OkHttpClient = OkHttpClient(),
+) : TrainingFieldConflictTransport {
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        localKeypair: E2eeKeypair,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            localKeypair = localKeypair,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
+    init {
+        require(base.isHttps) { "Training conflict endpoint must use HTTPS" }
+    }
+
+    private val http = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val conflictsEndpoint = base.newBuilder()
+        .addPathSegments("api/v1/sync/conflicts")
+        .build()
+
+    private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
+    private val jsonMediaType = "application/json".toMediaType()
+
+    override suspend fun fetchOpenConflicts(): List<TrainingFieldConflictWire> {
+        val url = conflictsEndpoint.newBuilder()
+            .addQueryParameter("status", "open")
+            .build()
+        val builder = Request.Builder().url(url).get()
+        if (e2eeCodec != null) {
+            builder.header("x-pulsebridge-e2ee", "1")
+        }
+        val body = send(
+            method = "GET",
+            canonicalPath = SYNC_CONFLICTS_PATH,
+            request = builder,
+        )
+        return unifiedConflictJson.decodeFromString<TrainingConflictListResponseWire>(body)
+            .conflicts
+            .filter { it.status == "open" && it.entityType != TRIAGE_DECISION_ENTITY_TYPE }
+    }
+
+    override suspend fun resolveConflict(
+        conflictId: String,
+        choice: VaultChoice,
+    ): ResolveTrainingConflictResponseWire {
+        require(CONFLICT_ID_REGEX.matches(conflictId)) {
+            "Invalid training conflict_id: $conflictId"
+        }
+        val canonicalPath = "$SYNC_CONFLICTS_PATH/$conflictId/resolve"
+        val url = conflictsEndpoint.newBuilder()
+            .addPathSegment(conflictId)
+            .addPathSegment("resolve")
+            .build()
+        val plaintext = unifiedConflictJson
+            .encodeToString(ResolveTrainingConflictRequestWire(choice = choice.wire))
+            .encodeToByteArray()
+
+        val requestBody = if (e2eeCodec != null) {
+            e2eeCodec.seal("POST", canonicalPath, plaintext).toRequestBody(e2eeMediaType)
+        } else {
+            plaintext.toRequestBody(jsonMediaType)
+        }
+        val body = send(
+            method = "POST",
+            canonicalPath = canonicalPath,
+            request = Request.Builder().url(url).post(requestBody),
+        )
+        val response = unifiedConflictJson.decodeFromString<ResolveTrainingConflictResponseWire>(body)
+        val expectedStatus = "resolved_${choice.wire}"
+        check(
+            response.ok &&
+                response.conflict.conflictId == conflictId &&
+                response.conflict.status == expectedStatus,
+        ) {
+            "Unexpected training conflict resolution response for $conflictId: ok=${response.ok}, status=${response.conflict.status}"
+        }
+        return response
+    }
+
+    private suspend fun send(
+        method: String,
+        canonicalPath: String,
+        request: Request.Builder,
+    ): String = withContext(Dispatchers.IO) {
+        val token = deviceToken().also {
+            require(it.isNotBlank()) { "Device bearer token must not be blank" }
+        }
+        request.header("Authorization", "Bearer $token")
+        if (e2eeCodec != null) {
+            request.header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+        }
+        http.newCall(request.build()).execute().use { response ->
+            val rawBytes = response.body?.bytes()
+                ?: throw IOException("Missing training conflict response body")
+            if (!response.isSuccessful) {
+                val parsed = runCatching {
+                    unifiedConflictJson.decodeFromString<VaultErrorEnvelopeWire>(rawBytes.decodeToString())
+                }.getOrNull()
+                val detail = listOfNotNull(parsed?.error, parsed?.message).joinToString(": ")
+                val suffix = if (detail.isNotBlank()) " ($detail)" else ""
+                throw CanonicalTriageHttpException(
+                    statusCode = response.code,
+                    errorCode = parsed?.error,
+                    message = "Training conflict request failed (${response.code})$suffix",
+                )
+            }
+            val contentType = response.header("Content-Type").orEmpty()
+            val codec = e2eeCodec
+            if (codec != null) {
+                if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE)) {
+                    throw IOException(
+                        "Training conflict E2EE response must use $PULSEBRIDGE_E2EE_MEDIA_TYPE, got '$contentType'",
+                    )
+                }
+                codec.open(method, canonicalPath, rawBytes).decodeToString()
+            } else {
+                if (contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE)) {
+                    throw IOException("Received encrypted training conflict response without an E2EE codec")
+                }
+                rawBytes.decodeToString()
+            }
+        }
+    }
 }
 
 /**
@@ -177,6 +384,24 @@ internal class HttpCanonicalTriageConflictTransport(
     private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
 ) : CanonicalTriageConflictTransport {
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        localKeypair: E2eeKeypair,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            localKeypair = localKeypair,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
     init {
         require(base.isHttps) { "Canonical triage conflict endpoint must use HTTPS" }
     }
@@ -289,10 +514,13 @@ internal class HttpCanonicalTriageConflictTransport(
 }
 
 /**
- * Unified Android conflict inbox surfacing BOTH:
- * - Kind 1 (`ConflictKind.SyncConflict`): legacy sync conflicts via `VaultConflictInbox`
- *   (`/api/v1/sync/conflicts` -> `/api/v1/sync/conflicts/{id}/resolve`), and
- * - Kind 2 (`ConflictKind.CanonicalTriage`): canonical triage conflicts via `CanonicalTriageConflictTransport`
+ * Unified Android conflict inbox surfacing ALL THREE conflict classes:
+ * - Kind 1 (`ConflictKind.SyncConflict`): legacy triage sync conflicts via `VaultConflictInbox`
+ *   (`/api/v1/sync/conflicts?status=open&entity_type=triage_decision` -> `/api/v1/sync/conflicts/{id}/resolve`),
+ * - Kind 2 (`ConflictKind.TrainingField`): concurrent training-field edits & stale updates on deleted entities
+ *   via `TrainingFieldConflictTransport` (`/api/v1/sync/conflicts?status=open` excluding `triage_decision` ->
+ *   `/api/v1/sync/conflicts/{id}/resolve`), and
+ * - Kind 3 (`ConflictKind.CanonicalTriage`): canonical triage conflicts via `CanonicalTriageConflictTransport`
  *   (`/api/v1/sync/canonical/feed` -> `/api/v1/sync/canonical/triage/conflicts/{id}/resolve`).
  *
  * Neither offline decision ever wins automatically; any failure retains both choices visible.
@@ -302,14 +530,16 @@ internal class UnifiedConflictInbox(
     private val canonicalTransport: CanonicalTriageConflictTransport? = null,
     private val mutationIdGenerator: () -> String = { "resolve-${UUID.randomUUID()}" },
     private val decidedAtProvider: () -> String? = { null },
+    private val trainingTransport: TrainingFieldConflictTransport? = null,
 ) {
     init {
-        require(syncInbox != null || canonicalTransport != null) {
+        require(syncInbox != null || trainingTransport != null || canonicalTransport != null) {
             "UnifiedConflictInbox requires at least one conflict source"
         }
     }
 
     private val lock = Mutex()
+    private var trainingPending: List<TrainingFieldConflictWire> = emptyList()
     private var canonicalPending: List<CanonicalTriageConflictWire> = emptyList()
     private val pending = MutableStateFlow<List<UnifiedConflict>>(emptyList())
     private val refreshErrors = MutableStateFlow<Map<ConflictKind, Throwable>>(emptyMap())
@@ -327,6 +557,16 @@ internal class UnifiedConflictInbox(
         syncInbox?.let { inbox ->
             runCatching { inbox.refresh() }
                 .onFailure { errors[ConflictKind.SyncConflict] = it }
+        }
+
+        trainingTransport?.let { transport ->
+            runCatching { transport.fetchOpenConflicts() }
+                .onSuccess { fetched ->
+                    trainingPending = fetched.filter {
+                        it.status == "open" && it.entityType != TRIAGE_DECISION_ENTITY_TYPE
+                    }
+                }
+                .onFailure { errors[ConflictKind.TrainingField] = it }
         }
 
         canonicalTransport?.let { transport ->
@@ -369,6 +609,33 @@ internal class UnifiedConflictInbox(
                 item.copy(syncConflict = resolved)
             }
 
+            ConflictKind.TrainingField -> {
+                val transport = requireNotNull(trainingTransport) {
+                    "TrainingField source is not configured"
+                }
+                val current = trainingPending.firstOrNull { it.conflictId == item.id }
+                    ?: throw IllegalArgumentException("Open training conflict not found: ${item.id}")
+                val vaultChoice = when (choice) {
+                    UnifiedConflictChoice.First -> VaultChoice.KeepAccepted
+                    UnifiedConflictChoice.Second -> VaultChoice.ApplyIncoming
+                }
+                val expectedStatus = "resolved_${vaultChoice.wire}"
+                val response = transport.resolveConflict(
+                    conflictId = current.conflictId,
+                    choice = vaultChoice,
+                )
+                check(
+                    response.ok &&
+                        response.conflict.conflictId == current.conflictId &&
+                        response.conflict.status == expectedStatus,
+                ) {
+                    "Training conflict ${current.conflictId} was not confirmed as $expectedStatus"
+                }
+                trainingPending = trainingPending.filterNot { it.conflictId == current.conflictId }
+                republishLocked()
+                item.copy(trainingConflict = response.conflict)
+            }
+
             ConflictKind.CanonicalTriage -> {
                 val transport = requireNotNull(canonicalTransport) {
                     "CanonicalTriage source is not configured"
@@ -405,12 +672,15 @@ internal class UnifiedConflictInbox(
         val syncItems = syncInbox?.conflicts?.value.orEmpty()
             .filter { it.status == "open" }
             .map { it.toUnifiedConflict() }
+        val trainingItems = trainingPending
+            .filter { it.status == "open" && it.entityType != TRIAGE_DECISION_ENTITY_TYPE }
+            .map { it.toUnifiedConflict() }
         val canonicalItems = canonicalPending
             .filter { it.status == "open" }
             .map { it.toUnifiedConflict() }
 
         val deduped = LinkedHashMap<Pair<ConflictKind, String>, UnifiedConflict>()
-        for (item in syncItems + canonicalItems) {
+        for (item in syncItems + trainingItems + canonicalItems) {
             deduped.putIfAbsent(item.kind to item.id, item)
         }
         pending.value = deduped.values.sortedWith(
@@ -437,7 +707,39 @@ private fun VaultConflict.toUnifiedConflict(): UnifiedConflict = UnifiedConflict
     ),
     syncConflict = this,
     canonicalConflict = null,
+    trainingConflict = null,
+    entityType = TRIAGE_DECISION_ENTITY_TYPE,
+    fieldName = "decision",
+    conflictReason = "concurrent_field_edit",
 )
+
+private fun TrainingFieldConflictWire.toUnifiedConflict(): UnifiedConflict {
+    val acceptedSummary = formatJsonValueSummary(acceptedValue)
+    val incomingSummary = formatJsonValueSummary(incomingValue)
+    return UnifiedConflict(
+        id = conflictId,
+        kind = ConflictKind.TrainingField,
+        targetKey = "$entityType:$entityId.$fieldName",
+        first = ConflictOption(
+            deviceId = acceptedByDeviceId,
+            label = formatTrainingFieldLabel(fieldName, acceptedValue, conflictKind, isAccepted = true),
+            rawSummary = acceptedSummary,
+            timestamp = createdAt,
+        ),
+        second = ConflictOption(
+            deviceId = incomingByDeviceId,
+            label = formatTrainingFieldLabel(fieldName, incomingValue, conflictKind, isAccepted = false),
+            rawSummary = incomingSummary,
+            timestamp = createdAt,
+        ),
+        syncConflict = null,
+        canonicalConflict = null,
+        trainingConflict = this,
+        entityType = entityType,
+        fieldName = fieldName,
+        conflictReason = conflictKind,
+    )
+}
 
 private fun CanonicalTriageConflictWire.toUnifiedConflict(): UnifiedConflict = UnifiedConflict(
     id = conflictId,
@@ -447,6 +749,7 @@ private fun CanonicalTriageConflictWire.toUnifiedConflict(): UnifiedConflict = U
     second = proposalB.toConflictOption(),
     syncConflict = null,
     canonicalConflict = this,
+    trainingConflict = null,
 )
 
 private fun TriageConflictProposalWire.toConflictOption(): ConflictOption = ConflictOption(
@@ -461,6 +764,36 @@ private fun formatSyncActionLabel(raw: String): String = when (raw.trim().lowerc
     "keep_separate" -> "Keep separate"
     "undo" -> "Undo decision"
     else -> raw.trim().ifEmpty { "Unknown decision" }
+}
+
+private fun formatTrainingFieldLabel(
+    fieldName: String,
+    value: JsonElement,
+    conflictKind: String,
+    isAccepted: Boolean,
+): String {
+    val summary = formatJsonValueSummary(value)
+    if (conflictKind == "stale_update_on_deleted_entity") {
+        return if (isAccepted && (value is JsonNull || summary.equals("deleted", ignoreCase = true))) {
+            "Keep deleted"
+        } else if (isAccepted) {
+            "Keep current ($summary)"
+        } else {
+            "Restore edit ($summary)"
+        }
+    }
+    val readableField = fieldName
+        .split('_', '.')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+        .ifEmpty { "Value" }
+    return "$readableField: $summary"
+}
+
+private fun formatJsonValueSummary(value: JsonElement): String = when (value) {
+    is JsonNull -> "null"
+    is JsonPrimitive -> if (value.isString) value.content else value.toString()
+    else -> value.toString()
 }
 
 private fun formatCanonicalActionLabel(action: JsonElement): String {

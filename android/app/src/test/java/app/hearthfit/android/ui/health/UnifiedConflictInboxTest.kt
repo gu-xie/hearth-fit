@@ -810,4 +810,314 @@ class UnifiedConflictInboxTest {
         assertEquals("Split workout", item.second.label)
         assertEquals("Split (cw_10)", item.second.rawSummary)
     }
+
+    private val sampleTrainingWeightConflictJson = """
+        {
+          "conflict_id": "train-conflict-weight-1",
+          "entity_type": "set",
+          "entity_id": "set-42",
+          "field_name": "weight_lb",
+          "conflict_kind": "concurrent_field_edit",
+          "base_revision": 5,
+          "accepted_revision": 6,
+          "accepted_value": 185.0,
+          "accepted_by_device_id": "phone_alpha",
+          "incoming_value": 195.0,
+          "incoming_by_device_id": "phone_beta",
+          "incoming_mutation_id": "mut-set-9",
+          "status": "open",
+          "resolved_value": null,
+          "resolved_by_device_id": null,
+          "resolved_revision": null,
+          "created_at": "2026-12-30T18:30:00Z",
+          "resolved_at": null
+        }
+    """.trimIndent()
+
+    private val sampleTrainingDeletedConflictJson = """
+        {
+          "conflict_id": "train-conflict-deleted-2",
+          "entity_type": "workout",
+          "entity_id": "wk-88",
+          "field_name": "notes",
+          "conflict_kind": "stale_update_on_deleted_entity",
+          "base_revision": 7,
+          "accepted_revision": 8,
+          "accepted_value": null,
+          "accepted_by_device_id": "phone_alpha",
+          "incoming_value": "Updated notes offline",
+          "incoming_by_device_id": "phone_beta",
+          "incoming_mutation_id": "mut-wk-10",
+          "status": "open",
+          "resolved_value": null,
+          "resolved_by_device_id": null,
+          "resolved_revision": null,
+          "created_at": "2026-12-30T18:45:00Z",
+          "resolved_at": null
+        }
+    """.trimIndent()
+
+    @Test
+    fun allThreeConflictKindsLoadWithoutDuplicatesAndUseRealPulseBridgeE2eeV2Codec() = runBlocking {
+        // Synthetic X25519 keypairs for real end-to-end PulseBridgeE2eeV2Codec verification
+        val phoneKeypair = E2eeKeypair.fromSecretHex(
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        )
+        val vaultKeypair = E2eeKeypair.fromSecretHex(
+            "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+        )
+        val vaultSideCodec = PulseBridgeE2eeV2Codec(vaultKeypair, phoneKeypair.publicHex(), "phone_alpha")
+
+        val observedRequests = mutableListOf<String>()
+        var capturedTrainingResolveChoice: String? = null
+        var capturedCanonicalResolveResolution: String? = null
+
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("Bearer device-fixture-token", request.header("Authorization"))
+            assertNull(request.header("x-pulsebridge-owner-token"))
+            observedRequests += "${request.method} ${request.url.encodedPath}?${request.url.encodedQuery.orEmpty()}"
+
+            when {
+                // #24 VaultConflictInbox query (entity_type=triage_decision)
+                request.method == "GET" &&
+                    request.url.encodedPath == "/api/v1/sync/conflicts" &&
+                    request.url.queryParameter("entity_type") == "triage_decision" -> {
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
+                                .toResponseBody("application/json".toMediaType()),
+                        )
+                        .build()
+                }
+
+                // #24 TrainingField query (status=open, no entity_type filter, real v2 E2EE!)
+                // Server returns triage_decision + training conflicts; client must filter out triage_decision!
+                request.method == "GET" &&
+                    request.url.encodedPath == "/api/v1/sync/conflicts" &&
+                    request.url.queryParameter("entity_type") == null -> {
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    val rawTriageWithEntityType = """
+                        {
+                          "conflict_id": "sync-conflict-1",
+                          "entity_type": "triage_decision",
+                          "entity_id": "apple_health:wk_101|health_connect:wk_102",
+                          "field_name": "decision",
+                          "conflict_kind": "concurrent_field_edit",
+                          "accepted_value": "pair",
+                          "accepted_by_device_id": "phone_alpha",
+                          "incoming_value": "keep_separate",
+                          "incoming_by_device_id": "phone_beta",
+                          "status": "open"
+                        }
+                    """.trimIndent()
+                    val plain = """
+                        {
+                          "current_revision": 9,
+                          "open_count": 3,
+                          "conflicts": [
+                            $rawTriageWithEntityType,
+                            $sampleTrainingWeightConflictJson,
+                            $sampleTrainingDeletedConflictJson
+                          ]
+                        }
+                    """.trimIndent()
+                    val sealed = vaultSideCodec.seal("GET", "/api/v1/sync/conflicts", plain.encodeToByteArray())
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
+                        .build()
+                }
+
+                // #24 TrainingField resolve (real v2 E2EE!)
+                request.method == "POST" &&
+                    request.url.encodedPath == "/api/v1/sync/conflicts/train-conflict-weight-1/resolve" -> {
+                    assertTrue(request.body!!.contentType().toString().startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE))
+                    val buffer = Buffer()
+                    request.body!!.writeTo(buffer)
+                    val decryptedReq = vaultSideCodec.open(
+                        "POST",
+                        "/api/v1/sync/conflicts/train-conflict-weight-1/resolve",
+                        buffer.readByteArray(),
+                    ).decodeToString()
+                    capturedTrainingResolveChoice = testJson.parseToJsonElement(decryptedReq)
+                        .jsonObject["choice"]?.jsonPrimitive?.content
+
+                    val resolvedJson = sampleTrainingWeightConflictJson.replace("\"open\"", "\"resolved_apply_incoming\"")
+                    val responsePlain = """{"ok":true,"vault_revision":10,"conflict":$resolvedJson}"""
+                    val sealed = vaultSideCodec.seal(
+                        "POST",
+                        "/api/v1/sync/conflicts/train-conflict-weight-1/resolve",
+                        responsePlain.encodeToByteArray(),
+                    )
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
+                        .build()
+                }
+
+                // #32 Canonical feed (real v2 E2EE!)
+                request.method == "GET" && request.url.encodedPath == "/api/v1/sync/canonical/feed" -> {
+                    val plain = """{"vault_revision":13,"read_only_health":true,"triage_conflicts":[$sampleCanonicalConflictJson]}"""
+                    val sealed = vaultSideCodec.seal("GET", "/api/v1/sync/canonical/feed", plain.encodeToByteArray())
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
+                        .build()
+                }
+
+                // #32 Canonical triage conflict resolve (real v2 E2EE!)
+                request.method == "POST" &&
+                    request.url.encodedPath == "/api/v1/sync/canonical/triage/conflicts/triage_conflict_202/resolve" -> {
+                    assertTrue(request.body!!.contentType().toString().startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE))
+                    val buffer = Buffer()
+                    request.body!!.writeTo(buffer)
+                    val decryptedReq = vaultSideCodec.open(
+                        "POST",
+                        "/api/v1/sync/canonical/triage/conflicts/triage_conflict_202/resolve",
+                        buffer.readByteArray(),
+                    ).decodeToString()
+                    capturedCanonicalResolveResolution = testJson.parseToJsonElement(decryptedReq)
+                        .jsonObject["resolution"]?.jsonPrimitive?.content
+
+                    val resolvedJson = sampleCanonicalConflictJson.replace("\"open\"", "\"resolved_second\"")
+                    val responsePlain = """{"vault_revision":14,"conflict":$resolvedJson,"applied_decision_id":"dec-e2ee-1"}"""
+                    val sealed = vaultSideCodec.seal(
+                        "POST",
+                        "/api/v1/sync/canonical/triage/conflicts/triage_conflict_202/resolve",
+                        responsePlain.encodeToByteArray(),
+                    )
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
+                        .build()
+                }
+
+                else -> error("Unexpected request: ${request.method} ${request.url}")
+            }
+        }.build()
+
+        val base = "https://vault.invalid/".toHttpUrl()
+        val unified = UnifiedConflictInbox(
+            syncInbox = VaultConflictInbox(base, { "device-fixture-token" }, client),
+            trainingTransport = HttpTrainingFieldConflictTransport(
+                base = base,
+                deviceToken = { "device-fixture-token" },
+                localKeypair = phoneKeypair,
+                vaultPublicKeyHex = vaultKeypair.publicHex(),
+                deviceId = "phone_alpha",
+                client = client,
+            ),
+            canonicalTransport = HttpCanonicalTriageConflictTransport(
+                base = base,
+                deviceToken = { "device-fixture-token" },
+                localKeypair = phoneKeypair,
+                vaultPublicKeyHex = vaultKeypair.publicHex(),
+                deviceId = "phone_alpha",
+                client = client,
+            ),
+            mutationIdGenerator = { "mut-real-e2ee-1" },
+        )
+
+        unified.refresh()
+        // 1 SyncConflict + 2 TrainingField (triage_decision filtered out!) + 1 CanonicalTriage = 4 total
+        assertEquals(4, unified.conflicts.value.size)
+        assertEquals(1, unified.conflicts.value.count { it.kind == ConflictKind.SyncConflict })
+        assertEquals(2, unified.conflicts.value.count { it.kind == ConflictKind.TrainingField })
+        assertEquals(1, unified.conflicts.value.count { it.kind == ConflictKind.CanonicalTriage })
+
+        val weightItem = unified.conflicts.value.first { it.id == "train-conflict-weight-1" }
+        assertEquals("set", weightItem.entityType)
+        assertEquals("weight_lb", weightItem.fieldName)
+        assertEquals("concurrent_field_edit", weightItem.conflictReason)
+        assertEquals("Weight Lb: 185.0", weightItem.first.label)
+        assertEquals("Weight Lb: 195.0", weightItem.second.label)
+
+        val deletedItem = unified.conflicts.value.first { it.id == "train-conflict-deleted-2" }
+        assertEquals("workout", deletedItem.entityType)
+        assertEquals("notes", deletedItem.fieldName)
+        assertEquals("stale_update_on_deleted_entity", deletedItem.conflictReason)
+        assertEquals("Keep deleted", deletedItem.first.label)
+        assertEquals("Restore edit (Updated notes offline)", deletedItem.second.label)
+
+        // Resolve TrainingField conflict -> leaves SyncConflict, other TrainingField, and CanonicalTriage intact
+        val resolvedWeight = unified.resolve(weightItem, UnifiedConflictChoice.Second)
+        assertEquals("apply_incoming", capturedTrainingResolveChoice)
+        assertEquals("resolved_apply_incoming", resolvedWeight.trainingConflict?.status)
+        assertEquals(3, unified.conflicts.value.size)
+        assertTrue(unified.conflicts.value.any { it.kind == ConflictKind.SyncConflict })
+        assertTrue(unified.conflicts.value.any { it.kind == ConflictKind.CanonicalTriage })
+
+        // Resolve CanonicalTriage conflict through REAL PulseBridgeE2eeV2Codec
+        val canonicalItem = unified.conflicts.value.first { it.kind == ConflictKind.CanonicalTriage }
+        val resolvedCanonical = unified.resolve(canonicalItem, UnifiedConflictChoice.Second)
+        assertEquals("apply_second", capturedCanonicalResolveResolution)
+        assertEquals("resolved_second", resolvedCanonical.canonicalConflict?.status)
+        assertEquals(2, unified.conflicts.value.size)
+        assertEquals(
+            listOf(ConflictKind.SyncConflict, ConflictKind.TrainingField),
+            unified.conflicts.value.map { it.kind },
+        )
+    }
+
+    @Test
+    fun failedTrainingFieldResolveRetainsBothChoicesUntouched() = runBlocking {
+        val trainingWire = testJson.decodeFromString<TrainingFieldConflictWire>(sampleTrainingWeightConflictJson)
+        var attempts = 0
+        val failingTrainingTransport = object : TrainingFieldConflictTransport {
+            override suspend fun fetchOpenConflicts(): List<TrainingFieldConflictWire> = listOf(trainingWire)
+
+            override suspend fun resolveConflict(
+                conflictId: String,
+                choice: VaultChoice,
+            ): ResolveTrainingConflictResponseWire {
+                attempts++
+                if (attempts == 1) {
+                    throw IOException("HTTP 500 from vault")
+                }
+                // Return mismatched status on second attempt
+                return ResolveTrainingConflictResponseWire(
+                    ok = true,
+                    vaultRevision = 10,
+                    conflict = trainingWire.copy(status = "resolved_apply_incoming"),
+                )
+            }
+        }
+
+        val inbox = UnifiedConflictInbox(trainingTransport = failingTrainingTransport)
+        inbox.refresh()
+        val item = inbox.conflicts.value.single()
+
+        // HTTP/IO failure retains both choices
+        assertTrue(runCatching { inbox.resolve(item, UnifiedConflictChoice.First) }.exceptionOrNull() is IOException)
+        assertEquals(1, inbox.conflicts.value.size)
+        assertEquals("185.0", inbox.conflicts.value.single().first.rawSummary)
+        assertEquals("195.0", inbox.conflicts.value.single().second.rawSummary)
+
+        // Mismatched resolution status retains both choices
+        assertTrue(
+            runCatching { inbox.resolve(item, UnifiedConflictChoice.First) }.exceptionOrNull() is IllegalStateException,
+        )
+        assertEquals(1, inbox.conflicts.value.size)
+    }
 }
