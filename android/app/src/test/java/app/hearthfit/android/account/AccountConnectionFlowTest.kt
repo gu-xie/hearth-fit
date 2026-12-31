@@ -903,4 +903,84 @@ class AccountConnectionFlowTest {
         assertEquals(0, h.ackCalls)
         assertTrue(h.manager.state.value.errorMessage.orEmpty().contains("Rejected vault enrollment"))
     }
+
+    @Test
+    fun discoveryRetriesWithBackoffOnForegroundAndReconnectReusesCodeCapsRenewalsAndStopsOnDenial() = runBlocking {
+        // 1. Exponential backoff schedule: 2, 4, 8, 16, 32, 60, 60
+        assertEquals(2, AccountDiscoveryRetryPolicy.backoffSeconds(1))
+        assertEquals(4, AccountDiscoveryRetryPolicy.backoffSeconds(2))
+        assertEquals(8, AccountDiscoveryRetryPolicy.backoffSeconds(3))
+        assertEquals(16, AccountDiscoveryRetryPolicy.backoffSeconds(4))
+        assertEquals(32, AccountDiscoveryRetryPolicy.backoffSeconds(5))
+        assertEquals(60, AccountDiscoveryRetryPolicy.backoffSeconds(6))
+        assertEquals(60, AccountDiscoveryRetryPolicy.backoffSeconds(12))
+
+        val h = MockHarness(tempFolder.newFolder("discovery-retries"), testScope)
+        // Start signed in with no vault linked yet.
+        h.primaryVaultProvider = { null }
+        val startUrl = Uri.parse(h.manager.startGoogleSignIn { true }!!)
+        val state = startUrl.getQueryParameter("state")!!
+        assertTrue(
+            h.manager.handleAuthCallbackUri(
+                Uri.parse("$ANDROID_AUTH_REDIRECT_URI?code=${h.activeMobileCode}&state=$state"),
+            ),
+        )
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.NoVaultLinked)
+
+        // 2. Network drops then returns while app is in foreground, and vault is now linked.
+        h.primaryVaultProvider = { h.vaultSummary }
+        h.manager.onAppForegrounded()
+        h.manager.waitForDiscoveryRetry()
+        val firstWaiting = h.manager.state.value.phase as? AccountPairingPhase.AwaitingApproval
+        assertNotNull("Expected foreground discovery to create approval request", firstWaiting)
+
+        // 3. Background -> foreground -> reconnect MUST reuse the exact same unexpired requestId & matchCode.
+        h.manager.onAppBackgrounded()
+        h.manager.onAppForegrounded()
+        h.manager.onNetworkLost()
+        h.manager.onNetworkAvailable()
+        val reusedWaiting = h.manager.state.value.phase as? AccountPairingPhase.AwaitingApproval
+        assertNotNull(reusedWaiting)
+        assertEquals(firstWaiting!!.requestId, reusedWaiting!!.requestId)
+        assertEquals(firstWaiting.matchCode, reusedWaiting.matchCode)
+        // Drain any in-flight poll triggered by reconnect while status is still pending.
+        h.manager.pollApprovalOnce()
+
+        // 4. Expiry renews automatically at most 3 times in foreground, then stops at ApprovalExpired.
+        for (expectedRenewal in 1..3) {
+            h.approvalStatus = "expired"
+            h.manager.pollApprovalOnce()
+            h.approvalStatus = "pending"
+            assertEquals(expectedRenewal, h.manager.automaticRenewalCount)
+            assertTrue(
+                "Expected AwaitingApproval on renewal $expectedRenewal, got phase=${h.manager.state.value.phase}, err=${h.manager.state.value.errorMessage}",
+                h.manager.state.value.phase is AccountPairingPhase.AwaitingApproval,
+            )
+        }
+        // 4th expiry stops automatically renewing even on foreground/network events.
+        h.approvalStatus = "expired"
+        h.manager.pollApprovalOnce()
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalExpired)
+        h.manager.onAppBackgrounded()
+        h.manager.onAppForegrounded()
+        h.manager.waitForDiscoveryRetry()
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalExpired)
+        assertEquals(3, h.manager.automaticRenewalCount)
+
+        // 5. Explicit user retry resets renewal count; denial permanently stops automatic retries.
+        h.approvalStatus = "pending"
+        h.manager.requestApprovalForVault(h.vaultSummary)
+        assertEquals(0, h.manager.automaticRenewalCount)
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.AwaitingApproval)
+
+        h.approvalStatus = "denied"
+        h.manager.pollApprovalOnce()
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalDenied)
+        h.manager.onAppBackgrounded()
+        h.manager.onAppForegrounded()
+        h.manager.onNetworkLost()
+        h.manager.onNetworkAvailable()
+        h.manager.waitForDiscoveryRetry()
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalDenied)
+    }
 }

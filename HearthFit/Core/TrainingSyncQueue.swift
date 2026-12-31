@@ -1305,20 +1305,30 @@ enum TrainingLogSyncMapper {
 
     /// Extracts all unsynced local state from `TrainingLog` in dependency order for first-start
     /// local-before-pull upload (Item 3).
+    ///
+    /// When `log.hasUntouchedDefaults` is true (a fresh install that has not customized its gym
+    /// or training settings yet), starter gyms and default preferences are intentionally omitted
+    /// so enrolling with an existing vault never overwrites the vault's settings or inserts
+    /// phantom gyms. Any user-created workouts, sets, reviews, routines, day-plan overrides,
+    /// or triage decisions made before approval are still seeded and uploaded cleanly.
     static func initialSeedMutations(from log: TrainingLog) -> [TrainingMutationOp] {
         var ops: [TrainingMutationOp] = []
+        let untouchedDefaults = log.hasUntouchedDefaults
 
-        // 1. Gyms (only selected/custom gyms when user has completed setup, or gyms referenced by sessions)
-        let referencedGymIDs: Set<UUID> = {
-            var ids = Set<UUID>()
-            if let sel = log.selectedGymID { ids.insert(sel) }
-            if let active = log.active { ids.insert(active.plan.gym.id) }
-            for session in log.history { ids.insert(session.plan.gym.id) }
-            return ids
-        }()
-        for gym in log.gyms where referencedGymIDs.contains(gym.id) {
-            if let payload = gymPayload(from: gym) {
-                ops.append(.upsertGym(payload))
+        // 1. Gyms (skip untouched starter default gym; only upload customized gyms or gyms
+        //    needed when user has explicitly configured settings)
+        if !untouchedDefaults {
+            let referencedGymIDs: Set<UUID> = {
+                var ids = Set<UUID>()
+                if let sel = log.selectedGymID { ids.insert(sel) }
+                if let active = log.active { ids.insert(active.plan.gym.id) }
+                for session in log.history { ids.insert(session.plan.gym.id) }
+                return ids
+            }()
+            for gym in log.gyms where referencedGymIDs.contains(gym.id) {
+                if let payload = gymPayload(from: gym) {
+                    ops.append(.upsertGym(payload))
+                }
             }
         }
 
@@ -1343,8 +1353,13 @@ enum TrainingLogSyncMapper {
             }
         }
 
-        // 4. Safe training preferences (only non-default / explicit user choices)
-        if log.selectedGymID != nil {
+        // 4. Safe training preferences (only user-configured choices; never untouched fresh defaults)
+        if !untouchedDefaults, let selectedGymID = log.selectedGymID {
+            ops.append(.upsertPreference(PreferenceSyncPayload(
+                scope: "setting",
+                prefKey: "selectedGymID",
+                value: .string(selectedGymID.uuidString.lowercased())
+            )))
             ops.append(.upsertPreference(PreferenceSyncPayload(
                 scope: "setting",
                 prefKey: "defaultSplit",
@@ -1356,12 +1371,66 @@ enum TrainingLogSyncMapper {
                 value: .int(Int64(log.minutes))
             )))
         }
-        if let goal = log.goal {
-            ops.append(.upsertPreference(PreferenceSyncPayload(
-                scope: "setting",
-                prefKey: "goal",
-                value: .string(goal.rawValue)
-            )))
+        if !untouchedDefaults {
+            if let goal = log.goal {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "goal",
+                    value: .string(goal.rawValue)
+                )))
+            }
+            if let days = log.trainingDaysPerWeek {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "trainingDaysPerWeek",
+                    value: .int(Int64(days))
+                )))
+            }
+            if let variability = log.variability,
+               let encoded = try? TrainingJSONValue.fromEncodable(variability) {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "variability",
+                    value: encoded
+                )))
+            }
+            if let startWithSuggestions = log.startWithSuggestions {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "startWithSuggestions",
+                    value: .bool(startWithSuggestions)
+                )))
+            }
+            if let restAlertsEnabled = log.restAlertsEnabled {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "restAlertsEnabled",
+                    value: .bool(restAlertsEnabled)
+                )))
+            }
+            if let anchorHeavyBarbellFirst = log.anchorHeavyBarbellFirst {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "anchorHeavyBarbellFirst",
+                    value: .bool(anchorHeavyBarbellFirst)
+                )))
+            }
+            if let profile = log.strengthProfile,
+               let encoded = try? TrainingJSONValue.fromEncodable(profile) {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "strength_profile",
+                    prefKey: "default",
+                    value: encoded
+                )))
+            }
+            for (group, target) in log.weeklyGoal.sorted(by: { $0.key.rawValue < $1.key.rawValue })
+                where target != 12 {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "weekly_goal",
+                    prefKey: group.rawValue,
+                    value: .int(Int64(target))
+                )))
+            }
         }
         for (exercise, pref) in log.preferences.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where pref != .neutral {
             ops.append(.upsertPreference(PreferenceSyncPayload(
@@ -1393,17 +1462,20 @@ enum TrainingLogSyncMapper {
     /// Computes exact Vault mutations representing the local user commit from `before` to `after`.
     static func diff(before: TrainingLog, after: TrainingLog) -> [TrainingMutationOp] {
         var ops: [TrainingMutationOp] = []
+        let skipDefaultSettings = after.hasUntouchedDefaults
 
         // 1. Gyms
-        let beforeGyms = Dictionary(uniqueKeysWithValues: before.gyms.map { ($0.id, $0) })
-        let afterGyms = Dictionary(uniqueKeysWithValues: after.gyms.map { ($0.id, $0) })
-        for (id, gym) in afterGyms where beforeGyms[id] != gym {
-            if let payload = gymPayload(from: gym) {
-                ops.append(.upsertGym(payload))
+        if !skipDefaultSettings {
+            let beforeGyms = Dictionary(uniqueKeysWithValues: before.gyms.map { ($0.id, $0) })
+            let afterGyms = Dictionary(uniqueKeysWithValues: after.gyms.map { ($0.id, $0) })
+            for (id, gym) in afterGyms where beforeGyms[id] != gym {
+                if let payload = gymPayload(from: gym) {
+                    ops.append(.upsertGym(payload))
+                }
             }
-        }
-        for id in beforeGyms.keys where afterGyms[id] == nil {
-            ops.append(.deleteGym(id: id.uuidString.lowercased()))
+            for id in beforeGyms.keys where afterGyms[id] == nil {
+                ops.append(.deleteGym(id: id.uuidString.lowercased()))
+            }
         }
 
         // 2. Routines
@@ -1486,29 +1558,121 @@ enum TrainingLogSyncMapper {
         }
 
         // 4. Preferences diff
-        if before.defaultSplit != after.defaultSplit {
-            ops.append(.upsertPreference(PreferenceSyncPayload(
-                scope: "setting",
-                prefKey: "defaultSplit",
-                value: .string(after.defaultSplit.rawValue)
-            )))
-        }
-        if before.minutes != after.minutes {
-            ops.append(.upsertPreference(PreferenceSyncPayload(
-                scope: "setting",
-                prefKey: "minutes",
-                value: .int(Int64(after.minutes))
-            )))
-        }
-        if before.goal != after.goal {
-            if let goal = after.goal {
+        if !skipDefaultSettings {
+            if before.selectedGymID != after.selectedGymID {
+                if let selectedGymID = after.selectedGymID {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "selectedGymID",
+                        value: .string(selectedGymID.uuidString.lowercased())
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "selectedGymID"))
+                }
+            }
+            if before.defaultSplit != after.defaultSplit {
                 ops.append(.upsertPreference(PreferenceSyncPayload(
                     scope: "setting",
-                    prefKey: "goal",
-                    value: .string(goal.rawValue)
+                    prefKey: "defaultSplit",
+                    value: .string(after.defaultSplit.rawValue)
                 )))
-            } else {
-                ops.append(.deletePreference(scope: "setting", prefKey: "goal"))
+            }
+            if before.minutes != after.minutes {
+                ops.append(.upsertPreference(PreferenceSyncPayload(
+                    scope: "setting",
+                    prefKey: "minutes",
+                    value: .int(Int64(after.minutes))
+                )))
+            }
+            if before.goal != after.goal {
+                if let goal = after.goal {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "goal",
+                        value: .string(goal.rawValue)
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "goal"))
+                }
+            }
+            if before.trainingDaysPerWeek != after.trainingDaysPerWeek {
+                if let days = after.trainingDaysPerWeek {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "trainingDaysPerWeek",
+                        value: .int(Int64(days))
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "trainingDaysPerWeek"))
+                }
+            }
+            if before.strengthProfile != after.strengthProfile {
+                if let profile = after.strengthProfile,
+                   let encoded = try? TrainingJSONValue.fromEncodable(profile) {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "strength_profile",
+                        prefKey: "default",
+                        value: encoded
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "strength_profile", prefKey: "default"))
+                }
+            }
+            if before.variability != after.variability {
+                if let variability = after.variability,
+                   let encoded = try? TrainingJSONValue.fromEncodable(variability) {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "variability",
+                        value: encoded
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "variability"))
+                }
+            }
+            if before.startWithSuggestions != after.startWithSuggestions {
+                if let startWithSuggestions = after.startWithSuggestions {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "startWithSuggestions",
+                        value: .bool(startWithSuggestions)
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "startWithSuggestions"))
+                }
+            }
+            if before.restAlertsEnabled != after.restAlertsEnabled {
+                if let restAlertsEnabled = after.restAlertsEnabled {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "restAlertsEnabled",
+                        value: .bool(restAlertsEnabled)
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "restAlertsEnabled"))
+                }
+            }
+            if before.anchorHeavyBarbellFirst != after.anchorHeavyBarbellFirst {
+                if let anchorHeavyBarbellFirst = after.anchorHeavyBarbellFirst {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "setting",
+                        prefKey: "anchorHeavyBarbellFirst",
+                        value: .bool(anchorHeavyBarbellFirst)
+                    )))
+                } else {
+                    ops.append(.deletePreference(scope: "setting", prefKey: "anchorHeavyBarbellFirst"))
+                }
+            }
+            for group in TrainingGroup.splitGroups.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let beforeVal = before.weeklyGoal[group]
+                let afterVal = after.weeklyGoal[group]
+                if beforeVal != afterVal, let afterVal {
+                    ops.append(.upsertPreference(PreferenceSyncPayload(
+                        scope: "weekly_goal",
+                        prefKey: group.rawValue,
+                        value: .int(Int64(afterVal))
+                    )))
+                }
             }
         }
         let allExercises = Set(before.preferences.keys).union(after.preferences.keys)

@@ -1509,3 +1509,206 @@ fn pull_and_push_reconcile_prefixed_legacy_rows_exceeding_vault_revision_state()
     assert_eq!(stale_push.conflicts[0].accepted_value, json!("cardio"));
     assert_eq!(stale_push.conflicts[0].incoming_value, json!("rest"));
 }
+
+#[test]
+fn fresh_phone_untouched_defaults_never_overwrite_populated_vault_or_create_conflicts() {
+    let mut db = open_test_db();
+
+    // 1. Existing phone populates the vault with real gym, preferences, and workout history.
+    let seed = push_training_batch(
+        &mut db,
+        "ios-existing",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "existing-vault-seed".to_string(),
+            client_sent_at: None,
+            mutations: vec![
+                TrainingSyncMutation {
+                    mutation_id: "ex-gym".to_string(),
+                    base_revision: 0,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertGym(GymUpsertPayload {
+                        id: "gym-garage".to_string(),
+                        name: Some("Garage Gym".to_string()),
+                        unit: Some("kg".to_string()),
+                        equipment: Some(json!(["barbell", "dumbbells"])),
+                        bar_range: Some(json!({"minimum": 20.0, "increment": 2.5, "maximum": 200.0})),
+                        dumbbell_range: Some(json!({"minimum": 2.5, "increment": 2.5, "maximum": 40.0})),
+                        ..Default::default()
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "ex-pref-gym".to_string(),
+                    base_revision: 0,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "selectedGymID".to_string(),
+                        value: json!("gym-garage"),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "ex-pref-mins".to_string(),
+                    base_revision: 0,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "minutes".to_string(),
+                        value: json!(45),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "ex-pref-split".to_string(),
+                    base_revision: 0,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "defaultSplit".to_string(),
+                        value: json!("push"),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "ex-pref-goal".to_string(),
+                    base_revision: 0,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "goal".to_string(),
+                        value: json!("strength"),
+                    }),
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let populated_rev = seed.vault_revision;
+    assert_eq!(populated_rev, 1);
+
+    // 2. Fresh phone enrolls at base_revision = 0 and sends untouched default settings
+    //    (has_user_edit: false) alongside a default "Full gym" and default preferences.
+    let fresh_defaults = push_training_batch(
+        &mut db,
+        "ios-fresh-phone",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "fresh-phone-defaults".to_string(),
+            client_sent_at: None,
+            mutations: vec![
+                TrainingSyncMutation {
+                    mutation_id: "fresh-gym".to_string(),
+                    base_revision: 0,
+                    has_user_edit: false,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertGym(GymUpsertPayload {
+                        id: "gym-fresh-full-default".to_string(),
+                        name: Some("Full gym".to_string()),
+                        unit: Some("lb".to_string()),
+                        equipment: Some(json!(["barbell", "bench", "rack", "dumbbells"])),
+                        bar_range: Some(json!({"minimum": 45.0, "increment": 5.0, "maximum": 315.0})),
+                        dumbbell_range: Some(json!({"minimum": 5.0, "increment": 5.0, "maximum": 50.0})),
+                        ..Default::default()
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "fresh-pref-gym".to_string(),
+                    base_revision: 0,
+                    has_user_edit: false,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "selectedGymID".to_string(),
+                        value: json!("gym-fresh-full-default"),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "fresh-pref-mins".to_string(),
+                    base_revision: 0,
+                    has_user_edit: false,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "minutes".to_string(),
+                        value: json!(30),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "fresh-pref-split".to_string(),
+                    base_revision: 0,
+                    has_user_edit: false,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "defaultSplit".to_string(),
+                        value: json!("full"),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "fresh-pref-unset".to_string(),
+                    base_revision: 0,
+                    has_user_edit: false,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertPreference(PreferenceUpsertPayload {
+                        scope: "setting".to_string(),
+                        pref_key: "variability".to_string(),
+                        value: json!("balanced"),
+                    }),
+                },
+            ],
+        },
+    )
+    .unwrap();
+
+    // Untouched defaults MUST be ignored as NoOp with zero conflicts and zero vault mutation.
+    assert!(
+        fresh_defaults.conflicts.is_empty(),
+        "untouched defaults must never create sync conflicts, got: {:?}",
+        fresh_defaults.conflicts
+    );
+    for outcome in &fresh_defaults.outcomes {
+        assert_eq!(
+            outcome.status,
+            MutationOutcomeStatus::NoOp,
+            "untouched default {} should be NoOp",
+            outcome.entity_id
+        );
+    }
+    assert_eq!(fresh_defaults.vault_revision, populated_rev);
+
+    // Pull full vault state and verify existing gym & preferences are untouched.
+    let pull = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(pull.gyms.len(), 1);
+    assert_eq!(pull.gyms[0].id, "gym-garage");
+    assert_eq!(pull.gyms[0].name, "Garage Gym");
+    assert!(pull.open_conflicts.is_empty());
+
+    let prefs: std::collections::BTreeMap<(String, String), serde_json::Value> = pull
+        .preferences
+        .iter()
+        .map(|p| ((p.scope.clone(), p.pref_key.clone()), p.value.clone()))
+        .collect();
+    assert_eq!(
+        prefs.get(&("setting".to_string(), "selectedGymID".to_string())),
+        Some(&json!("gym-garage"))
+    );
+    assert_eq!(
+        prefs.get(&("setting".to_string(), "minutes".to_string())),
+        Some(&json!(45))
+    );
+    assert_eq!(
+        prefs.get(&("setting".to_string(), "defaultSplit".to_string())),
+        Some(&json!("push"))
+    );
+    assert_eq!(
+        prefs.get(&("setting".to_string(), "goal".to_string())),
+        Some(&json!("strength"))
+    );
+    assert!(
+        !prefs.contains_key(&("setting".to_string(), "variability".to_string())),
+        "untouched default preference must not be inserted into a populated vault"
+    );
+}

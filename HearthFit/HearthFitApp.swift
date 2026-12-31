@@ -73,11 +73,12 @@ struct HearthFitApp: App {
             identityStore: Self.deviceIdentityStore,
             webAuthLauncher: ASWebAuthenticationSessionLauncher(),
             trainingSync: trainingSync,
+            pathMonitor: SystemReplicaPathMonitor(),
             deviceDisplayNameProvider: { deviceName }
         )
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)
-        _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync))
+        _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync, healthV5: healthV5))
         _trainingSync = State(initialValue: trainingSync)
         _accountVault = State(initialValue: accountVault)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
@@ -414,9 +415,11 @@ struct RootView: View {
                 refreshHealth()
                 replicaConnectivity.setAppActive(true)
                 trainingSync.handleScenePhaseActive()
+                accountVault.handleScenePhaseActive()
                 Task { await healthImport.refresh() }
             } else {
                 replicaConnectivity.setAppActive(false)
+                accountVault.handleScenePhaseInactive()
                 healthImport.leaveForeground()
                 trainingSync.handleScenePhaseInactive()
             }

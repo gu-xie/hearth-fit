@@ -111,6 +111,10 @@ data class TrainingLog(
     val dayPlanOverride: DayPlanOverride? = null,
     // Optional synced duplicate-workout triage decisions keyed by "{ios_workout_id}::{android_workout_id}".
     val triageDecisions: Map<String, TriageDecisionEntry>? = null,
+    // True when onboarding v2 saved fresh-install defaults (Full gym, 30 min, balanced goal)
+    // before any user customization or vault sync. Cleared on explicit setting/gym edits or
+    // when adopting state from a paired vault so untouched defaults never overwrite vault data.
+    val usesUntouchedDefaults: Boolean? = null,
     @Serializable(with = SwiftMapSerializer::class)
     val weeklyGoal: Map<TrainingGroup, Int> = mapOf(
         TrainingGroup.push to 12,
@@ -126,6 +130,9 @@ data class TrainingLog(
 
     val gym: Gym?
         get() = gyms.firstOrNull { it.id == selectedGymID }
+
+    val hasUntouchedDefaults: Boolean
+        get() = usesUntouchedDefaults == true
 
     val savedRoutines: List<SavedRoutine>
         get() = routines ?: emptyList()
@@ -228,9 +235,59 @@ data class TrainingLog(
         return copy(
             gyms = updatedGyms,
             setupGymID = null,
-            selectedGymID = gym.id
+            selectedGymID = gym.id,
+            usesUntouchedDefaults = null,
         )
     }
+
+    /**
+     * Saves onboarding v2 fresh-install defaults (Full gym, 30 minutes, balanced goal) marked as
+     * untouched so enrolling with an existing vault never overwrites vault settings.
+     * No-op if the user already has a saved gym.
+     */
+    fun applyingFreshInstallDefaults(): TrainingLog {
+        if (selectedGymID != null) return this
+        val allEquipment = Equipment.entries.toSet()
+        val updatedGyms = gyms.toMutableList()
+        val existingFull = updatedGyms.firstOrNull { it.equipment == allEquipment }
+        val fullGym = existingFull ?: Gym(name = "Full gym", equipment = allEquipment).also {
+            updatedGyms.add(0, it)
+        }
+        return copy(
+            gyms = updatedGyms,
+            setupGymID = null,
+            selectedGymID = fullGym.id,
+            minutes = 30,
+            defaultSplit = Split.full,
+            goal = null,
+            usesUntouchedDefaults = true,
+        )
+    }
+
+    /**
+     * Returns true if any gym, routine, or training-setting field changed relative to [previous]
+     * (excluding workout logging, day-plan overrides, triage decisions, and health settings).
+     */
+    fun didCustomizeTrainingSettings(previous: TrainingLog): Boolean =
+        gyms != previous.gyms ||
+            selectedGymID != previous.selectedGymID ||
+            defaultSplit != previous.defaultSplit ||
+            pausedDays != previous.pausedDays ||
+            strengthProfile != previous.strengthProfile ||
+            routines != previous.routines ||
+            minutes != previous.minutes ||
+            preferences != previous.preferences ||
+            preferenceNotes != previous.preferenceNotes ||
+            loadingSchemes != previous.loadingSchemes ||
+            recoveryOverrides != previous.recoveryOverrides ||
+            variability != previous.variability ||
+            goal != previous.goal ||
+            trainingDaysPerWeek != previous.trainingDaysPerWeek ||
+            startWithSuggestions != previous.startWithSuggestions ||
+            restAlertsEnabled != previous.restAlertsEnabled ||
+            anchorHeavyBarbellFirst != previous.anchorHeavyBarbellFirst ||
+            coachPriority != previous.coachPriority ||
+            weeklyGoal != previous.weeklyGoal
 
     fun saveRoutine(routine: SavedRoutine): TrainingLog {
         val cleaned = routine.copy(name = routine.name.trimSwiftWhitespace())

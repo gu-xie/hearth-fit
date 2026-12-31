@@ -1200,6 +1200,28 @@ type EntityFieldRow = (Map<String, Value>, i64, String, bool);
 type SetFieldRow = (String, Map<String, Value>, i64, String, bool);
 type PrefFieldRow = (Map<String, Value>, i64, String);
 
+/// Returns true if the vault already contains any training data or non-zero revision.
+/// Used to guarantee untouched fresh-phone defaults (`has_user_edit == false`) never
+/// insert phantom starter gyms or default preferences into an already-populated vault.
+fn vault_has_existing_training_state(tx: &Transaction<'_>) -> Result<bool> {
+    if effective_vault_revision_conn(tx)? > 0 {
+        return Ok(true);
+    }
+    for sql in [
+        "SELECT EXISTS(SELECT 1 FROM training_gyms WHERE is_deleted = 0)",
+        "SELECT EXISTS(SELECT 1 FROM training_routines WHERE is_deleted = 0)",
+        "SELECT EXISTS(SELECT 1 FROM training_workouts WHERE is_deleted = 0)",
+        "SELECT EXISTS(SELECT 1 FROM training_preferences)",
+        "SELECT EXISTS(SELECT 1 FROM training_day_plan_overrides WHERE is_deleted = 0)",
+    ] {
+        let exists: bool = tx.query_row(sql, [], |r| r.get::<_, i64>(0).map(|n| n != 0))?;
+        if exists {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Core field-by-field merge engine for an existing live entity.
 /// Returns `(updated_fields_map, applied_field_names, conflict_ids, updated_meta)`.
 #[allow(clippy::too_many_arguments)]
@@ -1233,6 +1255,12 @@ fn merge_entity_fields(
             last_device_id: fallback_device_id.to_string(),
         }
     });
+
+    // Untouched defaults (`has_user_edit == false`) MUST NEVER overwrite existing vault state
+    // or create spurious sync conflicts on an existing live entity.
+    if !mutation.has_user_edit {
+        return Ok((current_fields.clone(), Vec::new(), Vec::new(), meta));
+    }
 
     let mut merged = current_fields.clone();
     let mut applied_fields = Vec::new();
@@ -2536,8 +2564,20 @@ fn apply_single_mutation(
                     cids,
                 ))
             } else {
+                // Never insert an untouched starter/default gym from a fresh phone into a vault
+                // that already has training state.
+                if !mutation.has_user_edit && vault_has_existing_training_state(tx)? {
+                    return Ok(MutationOutcome {
+                        mutation_id: mutation.mutation_id.clone(),
+                        entity_type: entity_type.as_str().to_string(),
+                        entity_id: p.id.clone(),
+                        status: MutationOutcomeStatus::NoOp,
+                        entity_revision: Some(batch_rev.current()),
+                        applied_fields: Vec::new(),
+                        conflict_ids: Vec::new(),
+                    });
+                }
                 let mut full = raw_patch;
-                full.entry("equipment".to_string()).or_insert_with(|| json!([]));
                 full.entry("single_dumbbell".to_string()).or_insert(Value::Null);
                 full.entry("bar_plates".to_string()).or_insert(Value::Null);
                 full.entry("bar_plate_pairs".to_string()).or_insert(Value::Null);
@@ -3264,6 +3304,19 @@ fn apply_single_mutation(
                     cids,
                 ))
             } else {
+                // Never insert untouched default preferences from a fresh phone into a vault
+                // that already has training state.
+                if !mutation.has_user_edit && vault_has_existing_training_state(tx)? {
+                    return Ok(MutationOutcome {
+                        mutation_id: mutation.mutation_id.clone(),
+                        entity_type: entity_type.as_str().to_string(),
+                        entity_id,
+                        status: MutationOutcomeStatus::NoOp,
+                        entity_revision: Some(batch_rev.current()),
+                        applied_fields: Vec::new(),
+                        conflict_ids: Vec::new(),
+                    });
+                }
                 let rev = batch_rev.allocate(tx)?;
                 persist_preference_fields(
                     tx,

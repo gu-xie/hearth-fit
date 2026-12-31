@@ -12,11 +12,16 @@ private struct ObserverCompletion: @unchecked Sendable {
 @MainActor @Observable
 final class AppleHealthImport {
     private static let root = URL.applicationSupportDirectory.appending(path: "HealthAnchors")
+    private static let localAnchorScope = "local"
     private let store = HKHealthStore()
     private let trends: TrainingSyncController
+    private weak var healthV5: HealthV5Store?
+    private let localPersistence: LocalHealthStorePersistence
+    private(set) var localHealthStore: LocalHealthStoreData
     private var observers: [HKObserverQuery] = []
     private var running: [AppleReadType: Task<Void, Never>] = [:]
     private(set) var enabled = false
+    private(set) var localReadEnabled = false
     private(set) var failed = Set<AppleReadType>()
     private(set) var denied = Set<AppleReadType>()
     private(set) var message: String?
@@ -30,7 +35,9 @@ final class AppleHealthImport {
     }
 
     func setAllowed(_ kind: AppleReadType, allowed: Bool) {
-        guard let scope, enabled, kind != .route else { return }
+        guard let activeScope = scope ?? (localReadEnabled ? Self.localAnchorScope : nil),
+              (enabled || localReadEnabled),
+              kind != .route else { return }
         if allowed {
             access.disabled.remove(kind)
             Task { await sync(kind) }
@@ -38,17 +45,28 @@ final class AppleHealthImport {
             access.disabled.insert(kind)
             running[kind]?.cancel()
         }
-        UserDefaults.standard.set(access.disabled.map(\.rawValue), forKey: "appleExcluded." + scope)
+        UserDefaults.standard.set(access.disabled.map(\.rawValue), forKey: "appleExcluded." + activeScope)
     }
 
-    init(trends: TrainingSyncController) {
+    init(
+        trends: TrainingSyncController,
+        healthV5: HealthV5Store? = nil,
+        localPersistence: LocalHealthStorePersistence = .application
+    ) {
         self.trends = trends
+        self.healthV5 = healthV5
+        self.localPersistence = localPersistence
+        self.localHealthStore = localPersistence.load()
         restore()
     }
 
+    private func isHealthKitUsable() -> Bool {
+        HKHealthStore.isHealthDataAvailable()
+            && ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil
+    }
+
     private func pairedScope() -> String? {
-        guard HKHealthStore.isHealthDataAvailable(),
-              ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
+        guard isHealthKitUsable(),
               let credentials = VaultCredentialsStore.resolveActiveCredentials() else { return nil }
         let key = credentials.vaultPubkeyHex + ":" + credentials.deviceId
         return SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -56,21 +74,58 @@ final class AppleHealthImport {
 
     private func restore() {
         let current = pairedScope()
-        guard current != scope else { return }
+        let credentials = isHealthKitUsable() ? VaultCredentialsStore.resolveActiveCredentials() : nil
+
+        // Preserve existing paired-user consent from `appleVaultImport` UserDefaults seamlessly.
+        let legacyVaultEnabled = current != nil && current == UserDefaults.standard.string(forKey: "appleVaultImport")
+        if legacyVaultEnabled, let credentials {
+            if !localHealthStore.consent.localReadEnabled {
+                localHealthStore.consent.localReadEnabled = true
+            }
+            if !localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) {
+                localHealthStore.consent.vaultUpload = .consentedVault(vaultPubkeyHex: credentials.vaultPubkeyHex.lowercased())
+            }
+            try? localPersistence.save(localHealthStore)
+        } else if let credentials,
+                  localHealthStore.consent.localReadEnabled,
+                  case .pendingAccountVault = localHealthStore.consent.vaultUpload {
+            if localHealthStore.consent.vaultUpload.resolveForApprovedPairing(vaultPubkeyHex: credentials.vaultPubkeyHex) {
+                if let current {
+                    UserDefaults.standard.set(current, forKey: "appleVaultImport")
+                }
+                try? localPersistence.save(localHealthStore)
+            }
+        }
+
+        let effectiveLocalEnabled = isHealthKitUsable() && localHealthStore.consent.localReadEnabled
+        let effectiveVaultEnabled: Bool = {
+            guard let credentials else { return false }
+            return legacyVaultEnabled || localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex)
+        }()
+
+        let nextScope = current ?? (effectiveLocalEnabled ? Self.localAnchorScope : nil)
+        guard nextScope != scope || effectiveVaultEnabled != enabled || effectiveLocalEnabled != localReadEnabled else {
+            return
+        }
+
         stop()
-        scope = current
-        enabled = current != nil && current == UserDefaults.standard.string(forKey: "appleVaultImport")
-        if let current {
-            let off = UserDefaults.standard.stringArray(forKey: "appleExcluded." + current) ?? []
+        scope = nextScope
+        localReadEnabled = effectiveLocalEnabled
+        enabled = effectiveVaultEnabled
+        if let nextScope {
+            let off = UserDefaults.standard.stringArray(forKey: "appleExcluded." + nextScope) ?? []
             access.disabled = Set(off.compactMap(AppleReadType.init(rawValue:)))
         }
-        if enabled { observe() }
+        if localReadEnabled || enabled { observe() }
         loadInventory()
+        if !enabled && localReadEnabled {
+            healthV5?.applyLocalHealthStore(localHealthStore)
+        }
     }
 
     private func loadInventory() {
-        guard enabled, let scope else { return }
-        let directory = Self.root.appending(path: scope)
+        guard (enabled || localReadEnabled), let activeScope = scope else { return }
+        let directory = Self.root.appending(path: activeScope)
         for kind in AppleReadType.allCases {
             let file = directory.appending(path: kind.rawValue)
             if let bytes = try? Data(contentsOf: file),
@@ -80,14 +135,68 @@ final class AppleHealthImport {
         }
     }
 
-    func connect() async {
-        restore()
-        guard let scope else { message = "Pair your Mac vault first."; return }
+    /// Requests the full 32-type read-only Apple Health set (excluding GPS routes) for unpaired
+    /// local reads (offline mode or Google onboarding before vault approval).
+    func connectLocal(
+        pendingAccountVaultUpload: Bool = false,
+        expectedVaultPubkeyHex: String? = nil
+    ) async {
+        guard isHealthKitUsable() else {
+            message = "Apple Health access is unavailable on this device."
+            return
+        }
         let token = generation
         do {
             try await store.requestAuthorization(toShare: [], read: AppleReadType.request)
-            guard pairedScope() == scope, token == generation else { return }
-            UserDefaults.standard.set(scope, forKey: "appleVaultImport")
+            guard token == generation else { return }
+            localHealthStore.consent.localReadEnabled = true
+            if pendingAccountVaultUpload {
+                localHealthStore.consent.vaultUpload = .pendingAccountVault(
+                    expectedVaultPubkeyHex: expectedVaultPubkeyHex?.lowercased()
+                )
+            } else if case .none = localHealthStore.consent.vaultUpload {
+                localHealthStore.consent.vaultUpload = .none
+            }
+            try? localPersistence.save(localHealthStore)
+            message = nil
+            restore()
+            await refresh()
+        } catch {
+            message = "Apple Health access is unavailable. Try again later."
+        }
+    }
+
+    /// Explicitly grants vault-upload consent for previously read local health data when an
+    /// offline user opts in during Settings -> "Link Google" or manual pairing.
+    func grantVaultUploadConsent(forVaultPubkeyHex vaultPubkeyHex: String) async {
+        localHealthStore.consent.localReadEnabled = true
+        localHealthStore.consent.vaultUpload = .consentedVault(vaultPubkeyHex: vaultPubkeyHex.lowercased())
+        try? localPersistence.save(localHealthStore)
+        if let paired = pairedScope() {
+            UserDefaults.standard.set(paired, forKey: "appleVaultImport")
+        }
+        restore()
+        await flushLocalHealthToVaultIfConsented()
+    }
+
+    func connect() async {
+        restore()
+        guard let currentPairedScope = pairedScope(),
+              let credentials = VaultCredentialsStore.resolveActiveCredentials() else {
+            // Unpaired device: enable local full-set read into LocalHealthStore so offline readiness works.
+            await connectLocal(pendingAccountVaultUpload: false)
+            return
+        }
+        let token = generation
+        do {
+            try await store.requestAuthorization(toShare: [], read: AppleReadType.request)
+            guard pairedScope() == currentPairedScope, token == generation else { return }
+            UserDefaults.standard.set(currentPairedScope, forKey: "appleVaultImport")
+            localHealthStore.consent.localReadEnabled = true
+            localHealthStore.consent.vaultUpload = .consentedVault(vaultPubkeyHex: credentials.vaultPubkeyHex.lowercased())
+            try? localPersistence.save(localHealthStore)
+            scope = currentPairedScope
+            localReadEnabled = true
             enabled = true
             loadInventory()
             message = nil
@@ -99,17 +208,22 @@ final class AppleHealthImport {
     func resetLocalData() {
         guard ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil else { return }
         disconnect()
+        localHealthStore = LocalHealthStoreData()
+        localPersistence.clear()
         try? FileManager.default.removeItem(at: Self.root)
     }
 
     func disconnect() {
         UserDefaults.standard.removeObject(forKey: "appleVaultImport")
+        localHealthStore.consent = LocalHealthConsentState()
+        try? localPersistence.save(localHealthStore)
         stop()
         Task { try? await store.disableAllBackgroundDelivery() }
     }
 
     private func stop() {
         enabled = false
+        localReadEnabled = false
         generation = UUID()
         routeConsent = false
         observers.forEach { store.stop($0) }
@@ -141,14 +255,44 @@ final class AppleHealthImport {
 
     func refresh() async {
         restore()
-        guard enabled else { return }
+        guard localReadEnabled || enabled else { return }
         let first: [AppleReadType] = [.sleepAnalysis, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate]
         for type in first + AppleReadType.standard.filter({ !first.contains($0) }) {
-            guard enabled, !Task.isCancelled else { return }
+            guard (localReadEnabled || enabled), !Task.isCancelled else { return }
             await sync(type)
-            if type == .restingHeartRate { trends.triggerTrendsRefresh() }
+            if type == .restingHeartRate {
+                if enabled {
+                    trends.triggerTrendsRefresh()
+                } else {
+                    healthV5?.applyLocalHealthStore(localHealthStore)
+                }
+            }
         }
-        if enabled { await trends.refreshTrendsNow() }
+        await flushLocalHealthToVaultIfConsented()
+        if enabled {
+            await trends.refreshTrendsNow()
+        } else if localReadEnabled {
+            healthV5?.applyLocalHealthStore(localHealthStore)
+        }
+    }
+
+    /// Flushes any locally collected health records to the paired Mac vault via the existing
+    /// mandatory E2EE v2 protocol when paired and vault-upload consent is granted.
+    func flushLocalHealthToVaultIfConsented() async {
+        guard enabled, let credentials = VaultCredentialsStore.resolveActiveCredentials() else { return }
+        var working = localHealthStore
+        do {
+            let outcome = try await LocalHealthVaultSyncer.syncPending(
+                store: &working,
+                credentials: credentials
+            )
+            if !outcome.skippedDueToConsent {
+                localHealthStore = working
+                try? localPersistence.save(localHealthStore)
+            }
+        } catch {
+            // Leave pending records unsent in LocalHealthStore for retry on next refresh.
+        }
     }
 
     private func observe() {
@@ -172,12 +316,13 @@ final class AppleHealthImport {
     private func sync(_ kind: AppleReadType) async {
         guard access.allows(kind, active: UIApplication.shared.applicationState == .active) else { return }
         if let pending = running[kind] { return await pending.value }
-        guard enabled, let scope, pairedScope() == scope, let type = kind.sampleType,
-              let credentials = VaultCredentialsStore.resolveActiveCredentials() else { return }
+        guard (localReadEnabled || enabled), let activeScope = scope, let type = kind.sampleType else { return }
+        let credentials = enabled ? VaultCredentialsStore.resolveActiveCredentials() : nil
+        if kind == .route && credentials == nil { return }
         let token = generation
         let task = Task {
             do {
-                try await drain(kind, type, scope, credentials)
+                try await drain(kind, type, activeScope, credentials)
                 guard generation == token else { return }
                 failed.remove(kind)
                 denied.remove(kind)
@@ -193,9 +338,9 @@ final class AppleHealthImport {
         if generation == token { running[kind] = nil }
     }
 
-    private func drain(_ kind: AppleReadType, _ type: HKSampleType, _ scope: String,
-                       _ credentials: SyncCredentials) async throws {
-        var directory = Self.root.appending(path: scope)
+    private func drain(_ kind: AppleReadType, _ type: HKSampleType, _ activeScope: String,
+                       _ credentials: SyncCredentials?) async throws {
+        var directory = Self.root.appending(path: activeScope)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true
@@ -210,7 +355,7 @@ final class AppleHealthImport {
         #endif
         var cursor = AppleCursor.start(bound: bound, previous: previous)
         func checkAccess() throws {
-            guard enabled, !Task.isCancelled, pairedScope() == scope,
+            guard (localReadEnabled || enabled), !Task.isCancelled, scope == activeScope,
                   access.allows(kind, active: UIApplication.shared.applicationState == .active)
             else { throw AppleImportError.interrupted }
         }
@@ -220,15 +365,30 @@ final class AppleHealthImport {
             try checkAccess()
             let empty = page.samples.isEmpty && page.removed.isEmpty
             if !empty {
-                let transport = AppleVaultTransport(credentials: credentials)
                 if kind == .route {
+                    guard let credentials else { throw AppleImportError.interrupted }
+                    let transport = AppleVaultTransport(credentials: credentials)
                     cursor.routeParents = try await AppleRoutes.sync(page, store: store, transport: transport,
                                                                      parents: cursor.routeParents ?? [:], checkAccess: checkAccess)
                 } else {
                     let records = try page.samples.map { try AppleObservation(kind: kind, sample: $0) }
-                    let batch = try AppleHealthBatch(kind: kind, observations: records, removed: page.removed, cursor: &cursor)
-                    try checkAccess()
-                    try await batch.send(using: transport)
+                    localHealthStore.ingest(kind: kind, observations: records, removed: page.removed)
+                    try? localPersistence.save(localHealthStore)
+
+                    if let credentials, localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) {
+                        let transport = AppleVaultTransport(credentials: credentials)
+                        let batch = try AppleHealthBatch(kind: kind, observations: records, removed: page.removed, cursor: &cursor)
+                        try checkAccess()
+                        try await batch.send(using: transport)
+                        localHealthStore.markUploadedToVault(
+                            kind: kind,
+                            observationIDs: records.map(\.id),
+                            removedIDs: page.removed.map(\.uuidString),
+                            sleepIndex: kind == .sleepAnalysis ? cursor.sleep : nil,
+                            vaultPubkeyHex: credentials.vaultPubkeyHex
+                        )
+                        try? localPersistence.save(localHealthStore)
+                    }
                 }
             }
             try checkAccess()

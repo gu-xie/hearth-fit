@@ -25,6 +25,8 @@ import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
 import app.hearthfit.android.platform.HealthConnectBackgroundSyncWorker
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
+import app.hearthfit.android.platform.LocalHealthConnectStore
+import app.hearthfit.android.platform.LocalHealthSyncOutcome
 import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.RestActivityAndroidClient
 import app.hearthfit.android.platform.RestAlertAndroidClient
@@ -42,12 +44,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class HearthFitApplication : Application() {
 
     internal val healthSession by lazy {
         HealthSession(File(noBackupFilesDir, "health/decisions-v1.json"))
+    }
+
+    internal val localHealthStore by lazy {
+        LocalHealthConnectStore(this)
     }
 
     internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -107,9 +114,30 @@ class HearthFitApplication : Application() {
     internal suspend fun uploadHealthConnectBatch(
         batch: HealthConnectVaultSyncBatch,
     ): Result<VaultHealthUploadAck>? {
-        if (batch.totalRecordCount == 0 && batch.tombstones.isEmpty()) return null
+        val creds = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }
+        if (batch.totalRecordCount > 0 || batch.tombstones.isNotEmpty()) {
+            localHealthStore.ingest(batch, pairedVaultPubkeyHex = creds?.vaultPublicKeyHex)
+        }
+        val activeCreds = creds ?: return null
         val client = healthUploadClient ?: return null
-        return client.uploadHealthBatch(batch)
+        val allowed = localHealthStore.resolvePendingConsentForPairing(activeCreds.vaultPublicKeyHex)
+        if (!allowed) return null
+        val pending = localHealthStore.buildPendingUploadBatch(activeCreds.vaultPublicKeyHex)
+        if (pending.totalRecordCount == 0 && pending.tombstones.isEmpty()) return null
+        return client.uploadHealthBatch(pending).also { result ->
+            if (result.isSuccess) {
+                localHealthStore.markUploaded(activeCreds.vaultPublicKeyHex, pending)
+            }
+        }
+    }
+
+    internal suspend fun syncPendingLocalHealthToVault(): Result<LocalHealthSyncOutcome>? {
+        val creds = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid } ?: return null
+        val client = healthUploadClient ?: return null
+        return localHealthStore.syncPendingToVault(
+            vaultPubkeyHex = creds.vaultPublicKeyHex,
+            uploadBatch = { batch -> client.uploadHealthBatch(batch) },
+        )
     }
 
     private var connectivityCallbackRegistered = false
@@ -195,6 +223,11 @@ class HearthFitApplication : Application() {
             queueFile = activeQueueFile(),
             trigger = if (credentials != null) TrainingSyncTrigger.Paired else TrainingSyncTrigger.Launch,
         )
+        if (credentials != null && credentials.isValid) {
+            applicationScope.launch {
+                runCatching { syncPendingLocalHealthToVault() }
+            }
+        }
     }
 
     /**
@@ -368,6 +401,11 @@ class HearthFitApplication : Application() {
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         onForegroundSync(TrainingSyncTrigger.Reconnect)
+                        accountConnectionManager.onNetworkAvailable()
+                    }
+
+                    override fun onLost(network: Network) {
+                        accountConnectionManager.onNetworkLost()
                     }
                 },
             )

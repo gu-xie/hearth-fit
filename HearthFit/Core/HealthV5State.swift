@@ -1746,6 +1746,48 @@ final class HealthV5Store {
         }
     }
 
+    /// Populates readiness, vitals, and 7D/30D/90D trends from the on-device `LocalHealthStoreData`
+    /// when the phone is unpaired (offline mode or waiting for vault approval). Never overwrites
+    /// authoritative vault data once linked.
+    func applyLocalHealthStore(_ localStore: LocalHealthStoreData, at date: Date? = nil) {
+        guard snapshot.connection != .linked else { return }
+        guard localStore.totalObservationCount > 0 else { return }
+        let targetDate = date ?? clock()
+        let sleepGoalMins = snapshot.bedtime.sleepGoal.minutes
+        let readiness = localStore.computeReadiness(
+            for: targetDate,
+            sleepGoalMinutes: sleepGoalMins,
+            calendar: effectiveCalendar
+        )
+        snapshot.readiness = readiness.readinessInput
+        if let rhrBpm = readiness.rhrBpm {
+            snapshot.rhr = HealthV5RHRReading(
+                deviceName: "Apple Health",
+                todayBpm: Int(rhrBpm.rounded()),
+                usualMedianBpm: readiness.rhrBaselineBpm.map { Int($0.rounded()) }
+            )
+        }
+        if let hrvMs = readiness.hrvMs,
+           let deviceId = readiness.hrvDeviceId,
+           let method = readiness.hrvMethod {
+            let series = HealthV5HRVSeries(
+                id: "\(deviceId):\(method.rawValue)",
+                deviceID: deviceId,
+                deviceName: "Apple Health",
+                method: method,
+                todayMs: Int(hrvMs.rounded()),
+                usualMedianMs: readiness.hrvBaselineMs.map { Int($0.rounded()) },
+                isReadinessInput: true
+            )
+            snapshot.hrvSeries = [series]
+        }
+        trendsRepository = localStore.buildLocalTrendsRepository(
+            through: targetDate,
+            sleepGoalMinutes: sleepGoalMins,
+            calendar: effectiveCalendar
+        )
+    }
+
     func markVaultTrendsFailed(_ message: String) {
         trendsLoadState = .failed(message)
         if snapshot.connection == .linked || snapshot.connection == .notLinked {

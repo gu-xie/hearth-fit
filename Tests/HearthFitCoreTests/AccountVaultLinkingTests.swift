@@ -1193,4 +1193,206 @@ struct AccountVaultLinkingTests {
         #expect(controller.isPaired == true)
         #expect(credStore.load() != nil)
     }
+
+    @Test("Onboarding v2: discovery retries with backoff on foreground and reconnect, reuses unexpired code, caps renewals at 3, stops on denial")
+    @MainActor
+    func discoveryRetriesBackoffForegroundReconnectAndRenewalLimits() async throws {
+        // 1. Verify exponential backoff schedule (2, 4, 8, 16, 32, 60, 60)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 1) == 2)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 2) == 4)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 3) == 8)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 4) == 16)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 5) == 32)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 6) == 60)
+        #expect(AccountDiscoveryRetryPolicy.backoffSeconds(attempt: 10) == 60)
+
+        let vaultKey = Curve25519.KeyAgreement.PrivateKey()
+        let vaultPubB64 = vaultKey.publicKey.rawRepresentation.base64EncodedString()
+        let vault = sampleVaultSummary(id: "vault-retry-1", name: "Studio Mac", vaultKey: vaultKey)
+
+        let sessionStore = InMemoryAccountSessionStore()
+        _ = sessionStore.save(StoredAccountSession(
+            baseURL: "https://app.hearthfit.app",
+            sessionToken: "sess-retry-1",
+            sessionId: "sid-retry-1",
+            expiresAt: "2027-01-14T18:00:00.000Z",
+            user: sampleUser(),
+            linkedVaultId: nil,
+            linkedVaultName: nil,
+            linkedVaultPubkeyHex: nil,
+            linkedDeviceId: "ios-retry-1",
+            isAccountLinkedPairing: false
+        ))
+        let credStore = InMemoryVaultCredentialsStore()
+        let identityStore = InMemoryDeviceIdentityStore()
+
+        let discoveryCalls = TestBox(0)
+        let createApprovalCalls = TestBox(0)
+        let pollCalls = TestBox(0)
+        let vaultAvailable = TestBox(false)
+        let networkOffline = TestBox(true)
+        let approvalStatus = TestBox<ApprovalRequestStatus>(.pending)
+        let recordedSleeps = TestBox<[Int]>([])
+
+        let controlPlane = AccountControlPlaneClient(baseURL: URL(string: "https://app.hearthfit.app")!) { req in
+            let path = req.url!.path
+            if req.httpMethod == "GET" && path == "/api/v1/vaults/primary" {
+                discoveryCalls.value += 1
+                if networkOffline.value {
+                    throw URLError(.notConnectedToInternet)
+                }
+                let resp = PrimaryVaultResponse(vault: vaultAvailable.value ? vault : nil, reason: nil)
+                return (try JSONEncoder().encode(resp), httpResponse(url: req.url!, status: 200))
+            }
+            if req.httpMethod == "POST" && path == "/api/v1/devices/approval-requests" {
+                createApprovalCalls.value += 1
+                approvalStatus.value = .pending
+                let body = try JSONDecoder().decode(CreateApprovalRequestBody.self, from: req.httpBody!)
+                let reqID = "par-retry-\(createApprovalCalls.value)"
+                let matchCode = try AccountKeyMatching.matchingCode(
+                    requestId: reqID,
+                    deviceId: body.deviceId,
+                    devicePubkey: body.devicePubkeyX25519,
+                    vaultPubkey: vaultPubB64
+                )
+                let resp = CreateApprovalRequestResponse(
+                    requestId: reqID,
+                    vaultId: vault.id,
+                    vaultPubkeyX25519: vaultPubB64,
+                    status: "pending",
+                    matchCode: matchCode,
+                    expiresAt: "2027-01-01T00:00:00.000Z",
+                    pollIntervalSeconds: 2
+                )
+                return (try JSONEncoder().encode(resp), httpResponse(url: req.url!, status: 201))
+            }
+            if req.httpMethod == "GET" && path.hasPrefix("/api/v1/devices/approval-requests/") {
+                pollCalls.value += 1
+                let reqID = String(path.dropFirst("/api/v1/devices/approval-requests/".count))
+                let resp = PollApprovalRequestResponse(
+                    requestId: reqID,
+                    vaultId: vault.id,
+                    status: approvalStatus.value,
+                    matchCode: "000-000",
+                    expiresAt: "2027-01-01T00:00:00.000Z",
+                    approvedAt: nil,
+                    approvedBy: nil,
+                    sealedEnrollment: nil
+                )
+                return (try JSONEncoder().encode(resp), httpResponse(url: req.url!, status: 200))
+            }
+            if req.httpMethod == "GET" && path == "/api/v1/devices" {
+                return (try JSONEncoder().encode(ListDevicesResponse(devices: [])), httpResponse(url: req.url!, status: 200))
+            }
+            return (Data(), httpResponse(url: req.url!, status: 404))
+        }
+
+        let fixedNow = Date(timeIntervalSince1970: 1_798_740_000) // before 2027-01-01
+        let controller = AccountVaultController(
+            controlPlane: controlPlane,
+            sessionStore: sessionStore,
+            credentialsStore: credStore,
+            identityStore: identityStore,
+            webAuthLauncher: MockWebAuthLauncher(),
+            now: { fixedNow },
+            sleepSeconds: { seconds in
+                recordedSleeps.value.append(seconds)
+                // Pause backoff loop after recording so test drives deterministic transitions
+                throw CancellationError()
+            }
+        )
+
+        // 2. Foreground while offline -> records failure and schedules initial 2s backoff retry
+        controller.handleScenePhaseActive()
+        await controller.waitForDiscoveryRetry()
+        #expect(discoveryCalls.value == 1)
+        #expect(controller.consecutiveDiscoveryFailures == 1)
+
+        // 3. Reconnect with no vault yet -> immediately retries discovery, hits .noVaultLinked
+        networkOffline.value = false
+        controller.handleReachabilityChange(.unsatisfied)
+        controller.handleReachabilityChange(.satisfied)
+        await controller.waitForDiscoveryRetry()
+        #expect(discoveryCalls.value == 2)
+        #expect(controller.phase == AccountPairingPhase.noVaultLinked)
+
+        // 4. Mac vault gets linked; returning to foreground immediately discovers & requests approval!
+        vaultAvailable.value = true
+        controller.handleScenePhaseInactive()
+        controller.handleScenePhaseActive()
+        await controller.waitForDiscoveryRetry()
+        guard case .awaitingApproval(let firstPending) = controller.phase else {
+            Issue.record("Expected awaitingApproval after foreground discovery, got \(String(describing: controller.phase))")
+            return
+        }
+        #expect(createApprovalCalls.value == 1)
+
+        // 5. Background + foreground + reconnect while request is UNEXPIRED MUST reuse exact same requestId & matchCode!
+        controller.handleScenePhaseInactive()
+        controller.handleScenePhaseActive()
+        controller.handleReachabilityChange(.unsatisfied)
+        controller.handleReachabilityChange(.satisfied)
+        guard case .awaitingApproval(let reusedPending) = controller.phase else {
+            Issue.record("Expected unexpired awaitingApproval to be preserved")
+            return
+        }
+        #expect(reusedPending.requestId == firstPending.requestId)
+        #expect(reusedPending.matchCode == firstPending.matchCode)
+        #expect(createApprovalCalls.value == 1)
+
+        // 6. Expiry renews automatically at most 3 times (each with a new code), then stops at .approvalExpired!
+        var seenCodes: Set<String> = [firstPending.matchCode]
+        for expectedRenewal in 1...3 {
+            controller.stopApprovalPolling()
+            approvalStatus.value = .expired
+            guard case .awaitingApproval(let current) = controller.phase else {
+                Issue.record("Expected awaitingApproval before renewal \(expectedRenewal)")
+                return
+            }
+            _ = await controller.pollApprovalOnce(pending: current)
+            #expect(controller.automaticRenewalCount == expectedRenewal)
+            guard case .awaitingApproval(let renewed) = controller.phase else {
+                Issue.record("Expected renewed awaitingApproval on renewal \(expectedRenewal)")
+                return
+            }
+            #expect(renewed.requestId != current.requestId)
+            seenCodes.insert(renewed.matchCode)
+        }
+        #expect(createApprovalCalls.value == 4) // 1 initial + 3 automatic renewals
+        #expect(seenCodes.count >= 2)
+
+        // 4th expiry MUST NOT auto-renew: stays in .approvalExpired even after foreground return!
+        controller.stopApprovalPolling()
+        approvalStatus.value = .expired
+        guard case .awaitingApproval(let fourthPending) = controller.phase else {
+            Issue.record("Expected 4th awaitingApproval")
+            return
+        }
+        _ = await controller.pollApprovalOnce(pending: fourthPending)
+        #expect(controller.phase == AccountPairingPhase.approvalExpired(vaultName: vault.deviceName))
+        controller.handleScenePhaseInactive()
+        controller.handleScenePhaseActive()
+        await controller.waitForDiscoveryRetry()
+        #expect(createApprovalCalls.value == 4)
+        #expect(controller.phase == AccountPairingPhase.approvalExpired(vaultName: vault.deviceName))
+
+        // 7. Explicit user retry resets renewal counter; denial stops all automatic retries!
+        approvalStatus.value = .pending
+        await controller.requestApproval(for: vault)
+        #expect(controller.automaticRenewalCount == 0)
+        #expect(createApprovalCalls.value == 5)
+        approvalStatus.value = .denied
+        if case .awaitingApproval(let deniedPending) = controller.phase {
+            _ = await controller.pollApprovalOnce(pending: deniedPending)
+        }
+        #expect(controller.phase == AccountPairingPhase.approvalDenied(vaultName: vault.deviceName))
+        let discoveryBeforeForeground = discoveryCalls.value
+        controller.handleScenePhaseInactive()
+        controller.handleScenePhaseActive()
+        controller.handleReachabilityChange(.unsatisfied)
+        controller.handleReachabilityChange(.satisfied)
+        await controller.waitForDiscoveryRetry()
+        #expect(discoveryCalls.value == discoveryBeforeForeground)
+        #expect(createApprovalCalls.value == 5)
+    }
 }

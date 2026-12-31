@@ -493,7 +493,8 @@ internal fun RootView(
             val granted = runCatching { adapter.getGrantedPermissions() }.getOrDefault(emptySet())
             if (granted.none { it in HealthConnectReadSet.ALL_26_READ_PERMISSIONS }) return@launch
 
-            // Phase A: incremental read + best-effort E2EE Vault upload (zero health values in logs).
+            // Phase A: incremental read -> persist into LocalHealthConnectStore (so unpaired reads
+            // power offline readiness and survive until pairing) -> E2EE Vault upload when paired & consented.
             val syncResult = runCatching {
                 adapter.syncIncrementalToVaultPayload(now = Instant.now(clock))
             }.getOrNull()
@@ -501,10 +502,32 @@ internal fun RootView(
                 if (BuildConfig.DEBUG) {
                     store.health.updateTypeSummaries(syncResult.summaries)
                 }
-                runCatching { app.uploadHealthConnectBatch(syncResult.batch) }
+                if (syncResult.batch.totalRecordCount > 0 || syncResult.batch.tombstones.isNotEmpty()) {
+                    val activeVaultPubkey = app.vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }?.vaultPublicKeyHex
+                    app.localHealthStore.ingest(
+                        syncResult.batch,
+                        now = Instant.now(clock),
+                        pairedVaultPubkeyHex = activeVaultPubkey,
+                    )
+                }
+                runCatching { app.syncPendingLocalHealthToVault() }
             }
 
-            // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot for Health detail screens.
+            // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot (including local §11 readiness
+            // from LocalHealthConnectStore when unpaired, or fallback windowed read).
+            val storeSnapshot = app.localHealthStore.buildLocalSnapshot(
+                referenceDate = referenceDate,
+                sleepGoalMinutes = healthUi.core.goalMinutes,
+                zoneId = ZoneId.systemDefault(),
+            )
+            if (storeSnapshot.todayDay != null || storeSnapshot.trendDays.isNotEmpty()) {
+                withContext(Dispatchers.Main.immediate) {
+                    localHealthConnectSnapshot = storeSnapshot
+                    healthUi = healthUi.withLocalHealthConnectSnapshot(storeSnapshot)
+                }
+                return@launch
+            }
+
             val hasPhaseBSignalPermission =
                 HealthConnectReadSet.READ_SLEEP in granted ||
                     HealthConnectReadSet.READ_HEART_RATE_VARIABILITY in granted ||
@@ -1020,10 +1043,15 @@ internal fun RootView(
 
     DisposableEffect(lifecycleOwner, store, liveAccess) {
         val observer = LifecycleEventObserver { _, event ->
+            val app = context.applicationContext as? HearthFitApplication
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> pausedSinceLastResume = true
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedSinceLastResume = true
+                    app?.accountConnectionManager?.onAppBackgrounded()
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     handleForegroundSync(refreshTrends = pausedSinceLastResume)
+                    app?.accountConnectionManager?.onAppForegrounded()
                     pausedSinceLastResume = false
                 }
                 else -> Unit
