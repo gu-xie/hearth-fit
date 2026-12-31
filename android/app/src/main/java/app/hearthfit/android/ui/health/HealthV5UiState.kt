@@ -93,10 +93,16 @@ internal data class ReminderPromptState(
 internal data class TomorrowPreview(
     val dayLabel: String,
     val title: String,
-    val durationMinutes: Int,
-    val totalSets: Int,
-    val openingSummary: String,
-)
+    val durationMinutes: Int? = null,
+    val totalSets: Int? = null,
+    val openingSummary: String = "",
+) {
+    val statsLabel: String
+        get() = listOfNotNull(
+            durationMinutes?.let { "$it min" },
+            totalSets?.let { "$it sets" },
+        ).joinToString(" · ").ifEmpty { "—" }
+}
 
 internal data class HealthV5SleepStagesMeta(
     val deepMinutes: Int,
@@ -259,6 +265,36 @@ internal data class HealthV5UiState(
             hasWakeTime = wakeTimeLabel != null || resolvedBedtimeLabel != null,
             isTraveling = travelNotice != null || edgeDayMode == EdgeDayMode.Travel,
         )
+
+    /**
+     * Derives travel wake rationale strictly from real overnight readings or missing reasons
+     * plus the active [travelNotice] — zero fabricated copy or hardcoded numbers.
+     */
+    fun travelWakeReason(): String {
+        val travelPrefix = travelNotice?.let { notice ->
+            "Adjusted to local clock (${notice.offsetLabel} · ${notice.city})."
+        }
+        val score = readinessScore
+        val day = core.day
+        val driverDetail = when {
+            score == null -> readinessMissingReason ?: "No overnight readings yet"
+            day == null -> "Based on available overnight readings"
+            else -> {
+                val parts = buildList {
+                    if (!core.missingPermission) {
+                        day.mainSleep?.asleepMinutes?.let { add("${formatDurationMinutes(it)} sleep") }
+                        activeHrvKey?.let { key ->
+                            day.hrvMs[key]?.let { add("HRV $it ms") }
+                        }
+                    }
+                    day.restingBpm?.let { add("RHR $it bpm") }
+                }
+                if (parts.isEmpty()) "Based on available overnight readings"
+                else parts.joinToString(" · ")
+            }
+        }
+        return listOfNotNull(travelPrefix, driverDetail).joinToString(" ")
+    }
 
     val hasAnyConflict: Boolean get() = vaultConflicts.isNotEmpty() || core.conflicts.isNotEmpty()
 
@@ -690,11 +726,27 @@ internal data class HealthV5UiState(
             alertsExpanded = if (next.size + vaultConflicts.size + core.conflicts.size + core.unresolved == 0) false else alertsExpanded,
         )
     }
-    fun moveMissedWorkoutToTomorrow(planTitle: String = "Push A"): HealthV5UiState =
+    fun moveMissedWorkoutToTomorrow(
+        planTitle: String = "Push A",
+        durationMinutes: Int? = null,
+        totalSets: Int? = null,
+        openingSummary: String = "",
+    ): HealthV5UiState =
         copy(
             missedWorkoutMovedToTomorrow = true,
-            tomorrowPreview = tomorrowPreview?.copy(title = planTitle)
-                ?: TomorrowPreview("Thursday", planTitle, 52, 9, "Barbell Bench Press 3×6"),
+            tomorrowPreview = tomorrowPreview?.copy(
+                title = planTitle,
+                durationMinutes = durationMinutes ?: tomorrowPreview.durationMinutes,
+                totalSets = totalSets ?: tomorrowPreview.totalSets,
+                openingSummary = openingSummary.ifBlank { tomorrowPreview.openingSummary },
+            ) ?: TomorrowPreview(
+                dayLabel = scoreDate.plusDays(1).dayOfWeek.name.lowercase(Locale.US)
+                    .replaceFirstChar { it.titlecase(Locale.US) },
+                title = planTitle,
+                durationMinutes = durationMinutes,
+                totalSets = totalSets,
+                openingSummary = openingSummary,
+            ),
             toastMessage = "$planTitle moved to tomorrow",
         )
     fun undoMoveMissedWorkout(originalTomorrow: TomorrowPreview? = null): HealthV5UiState =

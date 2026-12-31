@@ -51,8 +51,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -65,6 +68,8 @@ import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
+import app.hearthfit.android.platform.HealthV5ReminderTime
+import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
 import app.hearthfit.android.ui.health.EffortReviewBottomSheet
@@ -154,8 +159,16 @@ internal fun RootView(
         }
     }
 
+    val morningScheduler = remember(context) { MorningNotificationScheduler.create(context) }
+
     var selectedTab by rememberSaveable { mutableStateOf(launchTab) }
-    var healthUi by remember { mutableStateOf(initialHealthUi ?: HealthV5UiState()) }
+    var healthUi by remember {
+        mutableStateOf(
+            initialHealthUi ?: HealthV5UiState(
+                reminderPrompt = morningScheduler.initialPromptState(),
+            ),
+        )
+    }
     var guideRequest by remember { mutableStateOf<GuideRequest?>(null) }
     var liveCoachRequest by remember { mutableStateOf<LiveCoachRequest?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -257,6 +270,13 @@ internal fun RootView(
             }
     }
 
+    // Deliver the local-only "Your day is ready" morning reminder once overnight readiness arrives.
+    LaunchedEffect(healthUi.readinessScore, healthUi.scoreDate, initialHealthUi) {
+        if (healthUi.readinessScore != null && initialHealthUi == null) {
+            morningScheduler.notifyIfDayReadyToday(healthUi.scoreDate)
+        }
+    }
+
     // Load 90-day trends strictly from a bound VaultHealthRepository (never fabricated in release).
     LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal) {
         val repo = trendRepository ?: return@LaunchedEffect
@@ -326,6 +346,19 @@ internal fun RootView(
                 healthUi = healthUi.copy(core = transform(healthUi.core))
             }
         }
+    }
+
+    val onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = { selectedTime ->
+        onRequestNotificationPermission { _ -> }
+        morningScheduler.enable(selectedTime)
+        onUiChange(
+            healthUi.selectReminderBackupTime(selectedTime.displayLabel).enableReminder(),
+        )
+    }
+
+    val onDismissMorningReminder: () -> Unit = {
+        morningScheduler.dismissPrompt()
+        onUiChange(healthUi.dismissReminder())
     }
 
     val onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { conflict, choice ->
@@ -559,6 +592,8 @@ internal fun RootView(
                                             onUiChange = onUiChange,
                                             onCoreChange = onCoreChange,
                                             onResolveVaultConflict = onResolveVaultConflict,
+                                            onEnableMorningReminder = onEnableMorningReminder,
+                                            onDismissMorningReminder = onDismissMorningReminder,
                                             onOpenBodyDetails = {
                                                 onCoreChange { it.home() }
                                                 onUiChange(healthUi.closeTrends())
@@ -780,6 +815,7 @@ internal fun HearthBottomBar(
 ) {
     val brand = Brand.colors
     val colors = remember(brand) { HealthColors(brand) }
+    val compactIconsOnly = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
     val badgeContainer = if (hasUnresolvedConflict) Brand.danger else Brand.caution
     val badgeContent = when {
         hasUnresolvedConflict -> Brand.onAccent
@@ -830,19 +866,23 @@ internal fun HearthBottomBar(
                             ) {
                                 Icon(
                                     imageVector = tab.iconVector(),
-                                    contentDescription = null,
+                                    contentDescription = if (compactIconsOnly) tab.label else null,
                                 )
                             }
                         }
                     },
-                    label = {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            ),
-                            maxLines = 1,
-                        )
+                    label = if (compactIconsOnly) {
+                        null
+                    } else {
+                        {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
                     },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = colors.m3PillFg,
@@ -851,7 +891,15 @@ internal fun HearthBottomBar(
                         unselectedIconColor = Brand.secondary,
                         unselectedTextColor = Brand.secondary,
                     ),
-                    modifier = Modifier.testTag(tab.testTag()),
+                    modifier = Modifier
+                        .testTag(tab.testTag())
+                        .then(
+                            if (compactIconsOnly) {
+                                Modifier.semantics { contentDescription = tab.label }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
             }
         }

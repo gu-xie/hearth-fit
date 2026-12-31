@@ -1,5 +1,7 @@
 package app.hearthfit.android.ui.today
 
+import app.hearthfit.android.ui.health.TomorrowPreview
+import app.hearthfit.core.DayPlanKind
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.ExerciseTier
 import app.hearthfit.core.Gym
@@ -10,19 +12,25 @@ import app.hearthfit.core.Split
 import app.hearthfit.core.TrainingLog
 import app.hearthfit.core.WeightUnit
 import app.hearthfit.core.WorkoutStore
+import app.hearthfit.core.WorkoutStoreSnapshot
+import app.hearthfit.core.WorkoutTiming
 import app.hearthfit.core.loadLabel
 import app.hearthfit.core.planner
+import app.hearthfit.core.suggestion
 import app.hearthfit.core.tier
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * 8 v5 Workout Type pills: 6 map 1:1 onto core [Split] values; [Cardio] and [Rest]
- * stay purely in UI state so `android/core/` requires zero edits.
+ * persist & sync via [TrainingLog.dayPlanOverride] (`DayPlanKind.cardio` / `DayPlanKind.rest`).
  */
 internal enum class V5WorkoutSplitPill(
     val label: String,
     val coreSplit: Split?,
+    val dayPlanKind: DayPlanKind? = null,
 ) {
     Push("Push", Split.push),
     Pull("Pull", Split.pull),
@@ -30,12 +38,12 @@ internal enum class V5WorkoutSplitPill(
     Upper("Upper", Split.upper),
     Lower("Lower", Split.lower),
     FullBody("Full Body", Split.full),
-    Cardio("Cardio", null),
-    Rest("Rest", null),
+    Cardio("Cardio", null, DayPlanKind.cardio),
+    Rest("Rest", null, DayPlanKind.rest),
 }
 
 /**
- * 3 v5 Session Pace modes wired directly onto existing [WorkoutStore] methods.
+ * 3 v5 Session Pace modes wired directly onto [WorkoutStore] methods.
  */
 internal enum class V5WorkoutMode(val label: String) {
     Normal("Normal"),
@@ -50,14 +58,24 @@ internal data class ExerciseWarmupSplit(
 )
 
 internal data class TodayWorkoutStats(
-    val minutes: Int,
-    val totalSets: Int,
-    val volumeText: String,
-)
+    val minutes: Int?,
+    val totalSets: Int?,
+    val volumeText: String?,
+) {
+    val statsLine: String
+        get() {
+            val parts = buildList {
+                minutes?.let { add("$it min") }
+                totalSets?.let { add("$it sets") }
+                volumeText?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            return if (parts.isEmpty()) "—" else parts.joinToString(" · ")
+        }
+}
 
 /**
  * Maps all 4 old-Today jobs (Split/Mode/Mix, Pin/Swap/Undo, Like/Avoid + Exclude -> Swap now,
- * and Heavy Compound Ascending Warm-Up Ramps) onto shipped [WorkoutStore] APIs without touching `core/`.
+ * and Heavy Compound Ascending Warm-Up Ramps) onto shipped [WorkoutStore] APIs.
  */
 internal object TodayWorkoutControlsHelper {
     val preferenceReasons: List<String> = listOf(
@@ -68,15 +86,17 @@ internal object TodayWorkoutControlsHelper {
 
     fun activeSplitPill(
         store: WorkoutStore,
-        uiOnlySplit: V5WorkoutSplitPill?,
+        snapshot: WorkoutStoreSnapshot,
     ): V5WorkoutSplitPill {
-        if (uiOnlySplit == V5WorkoutSplitPill.Cardio || uiOnlySplit == V5WorkoutSplitPill.Rest) {
-            return uiOnlySplit
+        when (snapshot.dayPlanOverride) {
+            DayPlanKind.cardio -> return V5WorkoutSplitPill.Cardio
+            DayPlanKind.rest -> return V5WorkoutSplitPill.Rest
+            null -> Unit
         }
-        val effectiveSplit = if (store.split == Split.light || store.split == Split.fresh) {
+        val effectiveSplit = if (snapshot.split == Split.light || snapshot.split == Split.fresh) {
             store.nextDay
         } else {
-            store.split
+            snapshot.split
         }
         return V5WorkoutSplitPill.entries.firstOrNull { it.coreSplit == effectiveSplit }
             ?: V5WorkoutSplitPill.Push
@@ -89,26 +109,32 @@ internal object TodayWorkoutControlsHelper {
     }
 
     /**
-     * Applies a split pill selection. Returns a UI-only override ([Cardio]/[Rest]) or `null`
-     * when a core [Split] was activated on [store].
+     * Persists Cardio/Rest via [WorkoutStore.selectDayPlan] or activates a strength [Split]
+     * (which clears any saved [DayPlanOverride] inside [WorkoutStore.switchTo]).
      */
     fun applySplitPill(
         pill: V5WorkoutSplitPill,
         store: WorkoutStore,
-    ): V5WorkoutSplitPill? {
-        val target = pill.coreSplit ?: return pill
+    ) {
+        pill.dayPlanKind?.let { kind ->
+            store.selectDayPlan(kind)
+            return
+        }
+        val target = pill.coreSplit ?: return
         if (target == store.nextDay && !store.isReplay) {
             store.resumeRotation()
         } else {
             store.switchTo(target)
         }
-        return null
     }
 
     fun applyMode(
         mode: V5WorkoutMode,
         store: WorkoutStore,
     ) {
+        if (store.activeDayPlanOverride != null) {
+            store.clearDayPlanOverride()
+        }
         when (mode) {
             V5WorkoutMode.Normal -> {
                 if (store.split == Split.light) {
@@ -139,6 +165,7 @@ internal object TodayWorkoutControlsHelper {
         store: WorkoutStore,
         held: Set<Exercise>,
     ): Boolean = store.log.active == null &&
+        store.activeDayPlanOverride == null &&
         store.exercises.isNotEmpty() &&
         held.size < store.exercises.size
 
@@ -266,20 +293,28 @@ internal object TodayWorkoutControlsHelper {
         }
     }
 
+    /**
+     * Computes real planned workout stats strictly from [store] previews.
+     * Never fabricates set counts or durations when unavailable (e.g. Cardio/Rest/empty gym).
+     */
     fun computeWorkoutStats(
         store: WorkoutStore,
+        snapshot: WorkoutStoreSnapshot,
         gym: Gym,
     ): TodayWorkoutStats {
-        val previews = store.exercises.mapNotNull { store.preview(it) }
-        val workingSets = previews.flatMap { lift -> lift.sets.filterNot { it.isWarmup } }
-        val totalSets = workingSets.size.coerceAtLeast(store.exercises.size * 3)
-        val totalVolume = workingSets.sumOf { it.load * it.reps }.roundToInt()
-        val volumeText = if (totalVolume > 0) {
-            "${String.format(Locale.US, "%,d", totalVolume)} ${gym.unit.rawValue}"
-        } else {
-            "Bodyweight"
+        if (snapshot.dayPlanOverride != null || snapshot.exercises.isEmpty()) {
+            return TodayWorkoutStats(minutes = null, totalSets = null, volumeText = null)
         }
-        val estimatedMinutes = store.timing?.estimatedMinutes ?: store.minutes
+        val previews = snapshot.exercises.mapNotNull { store.preview(it) }
+        val workingSets = previews.flatMap { lift -> lift.sets.filterNot { it.isWarmup } }
+        val totalSets = workingSets.size.takeIf { it > 0 }
+        val totalVolume = workingSets.sumOf { it.load * it.reps }.roundToInt()
+        val volumeText = when {
+            totalSets == null -> null
+            totalVolume > 0 -> "${String.format(Locale.US, "%,d", totalVolume)} ${gym.unit.rawValue}"
+            else -> "Bodyweight"
+        }
+        val estimatedMinutes = store.timing?.estimatedMinutes
         return TodayWorkoutStats(
             minutes = estimatedMinutes,
             totalSets = totalSets,
@@ -287,12 +322,79 @@ internal object TodayWorkoutControlsHelper {
         )
     }
 
+    /**
+     * Derives tomorrow's planned session strictly from [store.log.gym] and rotation.
+     * Leaves duration/sets `null` (rendered as `—`) whenever a real plan cannot be computed.
+     */
+    fun computeTomorrowPreview(
+        store: WorkoutStore,
+        gym: Gym,
+        scoreDate: LocalDate,
+    ): TomorrowPreview {
+        val nextSplit = store.upcomingDays.drop(1).firstOrNull() ?: store.nextDay
+        val dayLabel = scoreDate.plusDays(1)
+            .format(DateTimeFormatter.ofPattern("EEEE", Locale.US))
+        val plannedExercises = store.log.planner(
+            gym = gym,
+            split = nextSplit,
+            minutes = store.log.minutes,
+            at = store.coachDate,
+            including = store.recoveryActivities,
+        ).exercises()
+
+        val lifts = plannedExercises.mapNotNull { exercise ->
+            val range = gym.range(exercise)
+            val load = if (range != null) {
+                store.log.suggestion(
+                    exercise,
+                    gym,
+                    light = nextSplit == Split.light,
+                    at = store.coachDate,
+                )?.load ?: range.minimum
+            } else {
+                null
+            }
+            runCatching {
+                PlannedLift.build(
+                    exercise = exercise,
+                    inGym = gym,
+                    topLoad = load,
+                    light = nextSplit == Split.light,
+                    scheme = store.log.loadingScheme(exercise),
+                    history = store.log.history,
+                    goal = store.log.effectiveGoal,
+                )
+            }.getOrNull()
+        }
+
+        val workingSets = lifts.flatMap { lift -> lift.sets.filterNot { it.isWarmup } }
+        val totalSets = workingSets.size.takeIf { it > 0 }
+        val durationMin = lifts.takeIf { it.isNotEmpty() }
+            ?.let { WorkoutTiming(it, store.log.minutes).estimatedMinutes }
+        val openingSummary = lifts.firstOrNull()?.let { firstLift ->
+            val firstWorking = firstLift.sets.filterNot { it.isWarmup }
+            if (firstWorking.isNotEmpty()) {
+                "${firstLift.exercise.title} ${firstWorking.size}×${firstWorking.first().reps}"
+            } else {
+                firstLift.exercise.title
+            }
+        } ?: ""
+
+        return TomorrowPreview(
+            dayLabel = dayLabel,
+            title = nextSplit.rawValue,
+            durationMinutes = durationMin,
+            totalSets = totalSets,
+            openingSummary = openingSummary,
+        )
+    }
+
     fun splitTitle(
         store: WorkoutStore,
-        uiOnlySplit: V5WorkoutSplitPill?,
-    ): String = when (uiOnlySplit) {
-        V5WorkoutSplitPill.Cardio -> "Cardio Session"
-        V5WorkoutSplitPill.Rest -> "Rest Day"
-        else -> store.activeRoutineName ?: store.split.rawValue
+        snapshot: WorkoutStoreSnapshot,
+    ): String = when (snapshot.dayPlanOverride) {
+        DayPlanKind.cardio -> "Cardio"
+        DayPlanKind.rest -> "Rest Day"
+        null -> snapshot.activeRoutineName ?: snapshot.split.rawValue
     }
 }

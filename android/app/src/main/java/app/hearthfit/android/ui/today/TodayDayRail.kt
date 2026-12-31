@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ThumbsUpDown
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +82,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningReminderNotification
 import app.hearthfit.android.ui.LiveCoachRequest
 import app.hearthfit.android.ui.LocalAppActions
@@ -125,6 +127,7 @@ import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
 import app.hearthfit.android.ui.theme.isReduceMotionEnabled
+import app.hearthfit.core.DayPlanKind
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.Gym
 import app.hearthfit.core.Preference
@@ -147,6 +150,8 @@ internal fun TodayDayRail(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
+    onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = {},
+    onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit,
     onOpenReviewQueue: () -> Unit,
     onOpenFullWorkoutView: () -> Unit,
@@ -164,7 +169,7 @@ internal fun TodayDayRail(
     val fontScale = LocalDensity.current.fontScale
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
 
-    var uiOnlySplit by remember { mutableStateOf<V5WorkoutSplitPill?>(null) }
+    var showCardioRecordDialog by remember { mutableStateOf(false) }
     var swapSheetExercise by remember { mutableStateOf<Exercise?>(null) }
     var preferenceSheetExercise by remember { mutableStateOf<Exercise?>(null) }
     var originalTomorrowBeforeMove by remember { mutableStateOf<TomorrowPreview?>(null) }
@@ -183,17 +188,18 @@ internal fun TodayDayRail(
     }
 
     val scrollState = rememberScrollState()
-    val activeSplitPill = TodayWorkoutControlsHelper.activeSplitPill(store, uiOnlySplit)
+    val activeSplitPill = TodayWorkoutControlsHelper.activeSplitPill(store, snapshot)
     val activeMode = TodayWorkoutControlsHelper.activeMode(store)
-    val stats = remember(snapshot.revision, gym, store.minutes, store.split) {
-        TodayWorkoutControlsHelper.computeWorkoutStats(store, gym)
+    val stats = remember(snapshot.revision, gym, store.minutes, snapshot.split, snapshot.dayPlanOverride) {
+        TodayWorkoutControlsHelper.computeWorkoutStats(store, snapshot, gym)
     }
-    val planTitle = TodayWorkoutControlsHelper.splitTitle(store, uiOnlySplit)
+    val planTitle = TodayWorkoutControlsHelper.splitTitle(store, snapshot)
     val readinessScore = healthUi.readinessScore
     val scoreDate = healthUi.scoreDate
     val canUseLighter = store.canUseLighterPlan(readinessScore, scoreDate)
     val canUndoLighter = store.canUndoLighterPlan
-    val effectiveIsRestDay = healthUi.edgeDayMode == EdgeDayMode.RestDay || uiOnlySplit == V5WorkoutSplitPill.Rest
+    val effectiveIsRestDay = healthUi.edgeDayMode == EdgeDayMode.RestDay || snapshot.dayPlanOverride == DayPlanKind.rest
+    val isCardioDay = snapshot.dayPlanOverride == DayPlanKind.cardio
     val effectiveWakeHeadline = HealthV5Copy.wakeVerdictHeadline(
         readinessScore = readinessScore,
         isScheduledDayOff = effectiveIsRestDay,
@@ -218,16 +224,8 @@ internal fun TodayDayRail(
         healthUi.firstWeek != null ||
         healthUi.core.day != null
 
-    val tomorrowPreview = healthUi.tomorrowPreview ?: remember(store.upcomingDays, store.minutes) {
-        val nextSplit = store.upcomingDays.drop(1).firstOrNull() ?: store.nextDay
-        TomorrowPreview(
-            dayLabel = healthUi.scoreDate.plusDays(1)
-                .format(DateTimeFormatter.ofPattern("EEEE", Locale.US)),
-            title = nextSplit.rawValue,
-            durationMinutes = store.minutes,
-            totalSets = 9,
-            openingSummary = "${nextSplit.rawValue} planned session",
-        )
+    val tomorrowPreview = healthUi.tomorrowPreview ?: remember(snapshot.revision, gym, healthUi.scoreDate) {
+        TodayWorkoutControlsHelper.computeTomorrowPreview(store, gym, healthUi.scoreDate)
     }
 
     Box(
@@ -581,7 +579,7 @@ internal fun TodayDayRail(
 
                 // 4. Workout Stop (Normal / Expanded / Rest / Missed / Completed + Two Workouts)
                 when {
-                    effectiveIsRestDay -> {
+                    effectiveIsRestDay && !healthUi.workoutExpanded -> {
                         DayRailStop(
                             timeLabel = "Day\nOff",
                             isMuted = true,
@@ -603,21 +601,30 @@ internal fun TodayDayRail(
                                     style = HealthType.sub,
                                     color = Brand.secondary,
                                 )
-                                ActionChip(
-                                    text = "Log workout anyway",
-                                    onClick = {
-                                        uiOnlySplit = null
-                                        onUiChange(
-                                            healthUi.copy(
-                                                edgeDayMode = EdgeDayMode.None,
-                                                workoutExpanded = true,
-                                            ),
-                                        )
-                                    },
-                                    style = ActionChipStyle.Outlined,
-                                    trailingIcon = Icons.Rounded.ChevronRight,
-                                    testTag = "today.logWorkoutAnyway",
-                                )
+                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                                    ActionChip(
+                                        text = "Customize",
+                                        onClick = { onUiChange(healthUi.setWorkoutExpanded(true)) },
+                                        style = ActionChipStyle.Secondary,
+                                        leadingIcon = Icons.Rounded.Tune,
+                                        testTag = "today.customizeWorkout",
+                                    )
+                                    ActionChip(
+                                        text = "Log workout anyway",
+                                        onClick = {
+                                            store.clearDayPlanOverride()
+                                            onUiChange(
+                                                healthUi.copy(
+                                                    edgeDayMode = EdgeDayMode.None,
+                                                    workoutExpanded = true,
+                                                ),
+                                            )
+                                        },
+                                        style = ActionChipStyle.Outlined,
+                                        trailingIcon = Icons.Rounded.ChevronRight,
+                                        testTag = "today.logWorkoutAnyway",
+                                    )
+                                }
                             }
                         }
                     }
@@ -662,7 +669,15 @@ internal fun TodayDayRail(
                                             text = "Move to tomorrow",
                                             onClick = {
                                                 originalTomorrowBeforeMove = healthUi.tomorrowPreview
-                                                onUiChange(healthUi.moveMissedWorkoutToTomorrow(planTitle))
+                                                val opening = store.exercises.firstOrNull()?.title.orEmpty()
+                                                onUiChange(
+                                                    healthUi.moveMissedWorkoutToTomorrow(
+                                                        planTitle = planTitle,
+                                                        durationMinutes = stats.minutes,
+                                                        totalSets = stats.totalSets,
+                                                        openingSummary = opening,
+                                                    ),
+                                                )
                                             },
                                             style = ActionChipStyle.Secondary,
                                             testTag = "today.moveToTomorrow",
@@ -751,7 +766,7 @@ internal fun TodayDayRail(
                                     }
                                 }
                                 Text(
-                                    text = "${stats.minutes} min · ${stats.totalSets} sets · ${stats.volumeText}",
+                                    text = stats.statsLine,
                                     style = HealthType.subTabular,
                                     color = Brand.secondary,
                                 )
@@ -835,17 +850,17 @@ internal fun TodayDayRail(
                     }
 
                     else -> {
-                        // Planned Workout Stop (Collapsed or Expanded 1-tap controls)
+                        // Planned Workout Stop (Collapsed or Expanded 1-tap controls; also handles saved Cardio & Rest)
                         DayRailStop(
-                            timeLabel = "8:00\nAM",
+                            timeLabel = if (effectiveIsRestDay) "Day\nOff" else "8:00\nAM",
                             isActive = healthUi.workoutExpanded,
                             nodeColor = if (healthUi.workoutExpanded) Brand.accent else colors.dayRail.node,
                             accessibilityLabel = HealthV5Copy.workoutStopA11yLabel(
                                 planName = planTitle,
                                 mode = activeMode.label,
-                                durationMin = stats.minutes,
-                                totalSets = stats.totalSets,
-                                volumeText = stats.volumeText,
+                                durationMin = stats.minutes ?: 0,
+                                totalSets = stats.totalSets ?: 0,
+                                volumeText = stats.volumeText ?: "—",
                                 expanded = healthUi.workoutExpanded,
                             ),
                         ) {
@@ -855,15 +870,21 @@ internal fun TodayDayRail(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    text = "Workout · ${activeMode.label}",
+                                    text = when {
+                                        isCardioDay -> "Cardio · Saved plan"
+                                        effectiveIsRestDay -> "Scheduled day off"
+                                        else -> "Workout · ${activeMode.label}"
+                                    },
                                     style = HealthType.caption,
                                     color = Brand.secondary,
                                 )
-                                Text(
-                                    text = "0 of ${stats.totalSets} sets",
-                                    style = HealthType.captionTabular,
-                                    color = Brand.secondary,
-                                )
+                                stats.totalSets?.let { totalSets ->
+                                    Text(
+                                        text = "0 of $totalSets sets",
+                                        style = HealthType.captionTabular,
+                                        color = Brand.secondary,
+                                    )
+                                }
                             }
 
                             ChamferedPlate(
@@ -885,7 +906,11 @@ internal fun TodayDayRail(
                                             color = Brand.text,
                                         )
                                         Text(
-                                            text = "${stats.minutes} min · ${stats.totalSets} sets · ${stats.volumeText}",
+                                            text = when {
+                                                isCardioDay -> "Record on watch or Peloton · merges automatically"
+                                                effectiveIsRestDay -> "Active recovery · Walk, stretch, or stay off your feet"
+                                                else -> stats.statsLine
+                                            },
                                             style = HealthType.subTabular,
                                             color = Brand.secondary,
                                         )
@@ -991,7 +1016,13 @@ internal fun TodayDayRail(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         MainActionButton(
-                                            onClick = onStartWorkout,
+                                            onClick = {
+                                                if (isCardioDay) {
+                                                    showCardioRecordDialog = true
+                                                } else {
+                                                    onStartWorkout()
+                                                }
+                                            },
                                             modifier = Modifier.testTag("today.startWorkout"),
                                         ) {
                                             Row(
@@ -1003,20 +1034,28 @@ internal fun TodayDayRail(
                                                     contentDescription = null,
                                                     modifier = Modifier.size(18.dp),
                                                 )
-                                                Text(if (store.needsWeights) "Review weights" else "Start workout")
+                                                Text(
+                                                    when {
+                                                        isCardioDay -> "Start cardio"
+                                                        store.needsWeights -> "Review weights"
+                                                        else -> "Start workout"
+                                                    },
+                                                )
                                             }
                                         }
-                                        ActionChip(
-                                            text = "Guide",
-                                            onClick = { onOpenGuide(null) },
-                                            style = ActionChipStyle.Secondary,
-                                            leadingIcon = Icons.Rounded.PlayCircleOutline,
-                                            testTag = "today.guide",
-                                        )
+                                        if (!isCardioDay) {
+                                            ActionChip(
+                                                text = "Guide",
+                                                onClick = { onOpenGuide(null) },
+                                                style = ActionChipStyle.Secondary,
+                                                leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                                testTag = "today.guide",
+                                            )
+                                        }
                                     }
 
                                     // Opening lift row with quick Pin/Swap so existing instrumented tests stay green
-                                    store.exercises.firstOrNull()?.let { firstLift ->
+                                    if (!isCardioDay) store.exercises.firstOrNull()?.let { firstLift ->
                                         val isHeld = firstLift in snapshot.held
                                         val nextLine = TodayWorkoutControlsHelper.formatNextLiftSummary(store, gym)
                                             ?: "Next: ${firstLift.title}"
@@ -1108,7 +1147,10 @@ internal fun TodayDayRail(
                                                 ActionChip(
                                                     text = pill.label,
                                                     onClick = {
-                                                        uiOnlySplit = TodayWorkoutControlsHelper.applySplitPill(pill, store)
+                                                        TodayWorkoutControlsHelper.applySplitPill(pill, store)
+                                                        if (pill != V5WorkoutSplitPill.Rest && healthUi.edgeDayMode == EdgeDayMode.RestDay) {
+                                                            onUiChange(healthUi.copy(edgeDayMode = EdgeDayMode.None))
+                                                        }
                                                     },
                                                     style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
                                                     testTag = "today.split.${pill.name}",
@@ -1127,11 +1169,10 @@ internal fun TodayDayRail(
                                         val canMix = TodayWorkoutControlsHelper.canMixUnpinned(store, snapshot.held)
                                         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
                                             V5WorkoutMode.entries.forEach { mode ->
-                                                val selected = mode == activeMode
+                                                val selected = mode == activeMode && snapshot.dayPlanOverride == null
                                                 ActionChip(
                                                     text = mode.label,
                                                     onClick = {
-                                                        uiOnlySplit = null
                                                         TodayWorkoutControlsHelper.applyMode(mode, store)
                                                     },
                                                     style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
@@ -1187,89 +1228,124 @@ internal fun TodayDayRail(
                                     }
 
                                     // 3. Per-exercise cards with Pin / Swap / Like-Avoid / Warm-up ramp
-                                    if (uiOnlySplit == V5WorkoutSplitPill.Cardio) {
-                                        ChamferedPlate(
-                                            cut = HealthLayout.chamferSm,
-                                            containerColor = Brand.raised,
-                                            borderColor = Brand.separator,
-                                        ) {
-                                            Text("Cardio session", style = HealthType.sectionHeading, color = Brand.text)
-                                            Text(
-                                                text = "Track cardio with your watch or log a quick standalone session.",
-                                                style = HealthType.sub,
-                                                color = Brand.secondary,
-                                            )
-                                        }
-                                    } else {
-                                        Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-                                            store.exercises.forEach { lift ->
-                                                val isHeld = lift in snapshot.held
-                                                val preview = store.preview(lift)
-                                                val warmupSplit = TodayWorkoutControlsHelper.warmupSplit(store, lift)
-                                                val preference = store.log.preferences[lift] ?: Preference.neutral
-                                                val isWarmupExpanded = warmupExpandedState.getOrPut(lift) {
-                                                    warmupSplit.autoExpanded
-                                                }
-
-                                                ExpandedExerciseControlCard(
-                                                    lift = lift,
-                                                    gym = gym,
-                                                    plannedSummary = TodayWorkoutControlsHelper.formatPlannedSetsSummary(preview, gym.unit),
-                                                    held = isHeld,
-                                                    preference = preference,
-                                                    warmupSplit = warmupSplit,
-                                                    warmupExpanded = isWarmupExpanded,
-                                                    isWarmupChecked = { idx -> warmupCheckedState["${lift.rawValue}:$idx"] == true },
-                                                    onToggleWarmupChecked = { idx ->
-                                                        val key = "${lift.rawValue}:$idx"
-                                                        warmupCheckedState[key] = !(warmupCheckedState[key] ?: false)
-                                                    },
-                                                    onToggleWarmupExpanded = {
-                                                        warmupExpandedState[lift] = !isWarmupExpanded
-                                                    },
-                                                    onOpenDetail = { onOpenExerciseDetail(lift, false) },
-                                                    onTogglePin = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        store.toggleHold(lift)
-                                                    },
-                                                    onSwap = { swapSheetExercise = lift },
-                                                    onPreference = { preferenceSheetExercise = lift },
+                                    when (snapshot.dayPlanOverride) {
+                                        DayPlanKind.cardio -> {
+                                            ChamferedPlate(
+                                                cut = HealthLayout.chamferSm,
+                                                containerColor = Brand.raised,
+                                                borderColor = Brand.separator,
+                                                testTag = "today.cardioPlanCard",
+                                            ) {
+                                                Text("Cardio day saved", style = HealthType.sectionHeading, color = Brand.text)
+                                                Text(
+                                                    text = "Record it on your watch or Peloton — it'll merge here.",
+                                                    style = HealthType.sub,
+                                                    color = Brand.secondary,
                                                 )
+                                            }
+                                        }
+
+                                        DayPlanKind.rest -> {
+                                            ChamferedPlate(
+                                                cut = HealthLayout.chamferSm,
+                                                containerColor = Brand.raised,
+                                                borderColor = Brand.separator,
+                                                testTag = "today.restPlanCard",
+                                            ) {
+                                                Text("Rest day saved", style = HealthType.sectionHeading, color = Brand.text)
+                                                Text(
+                                                    text = "Active recovery · Walk, stretch, or stay off your feet.",
+                                                    style = HealthType.sub,
+                                                    color = Brand.secondary,
+                                                )
+                                            }
+                                        }
+
+                                        null -> {
+                                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
+                                                store.exercises.forEach { lift ->
+                                                    val isHeld = lift in snapshot.held
+                                                    val preview = store.preview(lift)
+                                                    val warmupSplit = TodayWorkoutControlsHelper.warmupSplit(store, lift)
+                                                    val preference = store.log.preferences[lift] ?: Preference.neutral
+                                                    val isWarmupExpanded = warmupExpandedState.getOrPut(lift) {
+                                                        warmupSplit.autoExpanded
+                                                    }
+
+                                                    ExpandedExerciseControlCard(
+                                                        lift = lift,
+                                                        gym = gym,
+                                                        plannedSummary = TodayWorkoutControlsHelper.formatPlannedSetsSummary(preview, gym.unit),
+                                                        held = isHeld,
+                                                        preference = preference,
+                                                        warmupSplit = warmupSplit,
+                                                        warmupExpanded = isWarmupExpanded,
+                                                        isWarmupChecked = { idx -> warmupCheckedState["${lift.rawValue}:$idx"] == true },
+                                                        onToggleWarmupChecked = { idx ->
+                                                            val key = "${lift.rawValue}:$idx"
+                                                            warmupCheckedState[key] = !(warmupCheckedState[key] ?: false)
+                                                        },
+                                                        onToggleWarmupExpanded = {
+                                                            warmupExpandedState[lift] = !isWarmupExpanded
+                                                        },
+                                                        onOpenDetail = { onOpenExerciseDetail(lift, false) },
+                                                        onTogglePin = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            store.toggleHold(lift)
+                                                        },
+                                                        onSwap = { swapSheetExercise = lift },
+                                                        onPreference = { preferenceSheetExercise = lift },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
 
-                                    // Expanded bottom actions: Start workout, Guide, Weights, Equipment
+                                    // Expanded bottom actions: Start workout / Start cardio, Guide, Weights, Equipment
                                     WrapRow(
                                         spacing = HealthLayout.space2,
                                         lineSpacing = HealthLayout.space2,
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         MainActionButton(
-                                            onClick = onStartWorkout,
+                                            onClick = {
+                                                if (isCardioDay) {
+                                                    showCardioRecordDialog = true
+                                                } else {
+                                                    onStartWorkout()
+                                                }
+                                            },
                                             modifier = Modifier.testTag("today.startWorkout"),
                                         ) {
-                                            Text(if (store.needsWeights) "Review weights" else "Start workout")
+                                            Text(
+                                                when {
+                                                    isCardioDay -> "Start cardio"
+                                                    store.needsWeights -> "Review weights"
+                                                    else -> "Start workout"
+                                                },
+                                            )
                                         }
-                                        ActionChip(
-                                            text = "Guide",
-                                            onClick = { onOpenGuide(null) },
-                                            style = ActionChipStyle.Secondary,
-                                            leadingIcon = Icons.Rounded.PlayCircleOutline,
-                                            testTag = "today.guide",
-                                        )
-                                        if (store.exercises.any { gym.range(it) != null }) {
+                                        if (!isCardioDay && !effectiveIsRestDay) {
                                             ActionChip(
-                                                text = "Weights",
-                                                onClick = onOpenWeights,
+                                                text = "Guide",
+                                                onClick = { onOpenGuide(null) },
+                                                style = ActionChipStyle.Secondary,
+                                                leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                                testTag = "today.guide",
+                                            )
+                                            if (store.exercises.any { gym.range(it) != null }) {
+                                                ActionChip(
+                                                    text = "Weights",
+                                                    onClick = onOpenWeights,
+                                                    style = ActionChipStyle.Secondary,
+                                                )
+                                            }
+                                            ActionChip(
+                                                text = "Equipment",
+                                                onClick = onOpenEquipment,
                                                 style = ActionChipStyle.Secondary,
                                             )
                                         }
-                                        ActionChip(
-                                            text = "Equipment",
-                                            onClick = onOpenEquipment,
-                                            style = ActionChipStyle.Secondary,
-                                        )
                                     }
                                 }
                             }
@@ -1340,15 +1416,15 @@ internal fun TodayDayRail(
                                     text = HealthV5Copy.REMINDER_PRIMARY_CTA,
                                     onClick = {
                                         MorningReminderNotification.ensureChannel(context)
-                                        actions.requestNotificationPermission { _ -> }
-                                        onUiChange(healthUi.enableReminder())
+                                        val selectedTime = HealthV5ReminderTime.fromLabel(healthUi.reminderPrompt.backupTime)
+                                        onEnableMorningReminder(selectedTime)
                                     },
                                     style = ActionChipStyle.Primary,
                                     testTag = "today.enableReminder",
                                 )
                                 ActionChip(
                                     text = HealthV5Copy.REMINDER_SECONDARY_CTA,
-                                    onClick = { onUiChange(healthUi.dismissReminder()) },
+                                    onClick = onDismissMorningReminder,
                                     style = ActionChipStyle.Secondary,
                                     testTag = "today.dismissReminder",
                                 )
@@ -1608,7 +1684,7 @@ internal fun TodayDayRail(
                     }
                 }
 
-                // 8. Tomorrow Stop (0-tap visibility)
+                // 8. Tomorrow Stop (0-tap visibility; never fabricates set counts)
                 DayRailStop(
                     timeLabel = "${tomorrowPreview.dayLabel.take(3)}\nNext",
                     isMuted = true,
@@ -1621,10 +1697,11 @@ internal fun TodayDayRail(
                         openingSummary = tomorrowPreview.openingSummary,
                     ),
                 ) {
+                    val tomorrowStats = tomorrowPreview.statsLabel
                     WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
                         Text("Tomorrow", style = HealthType.caption, color = Brand.secondary)
                         Text(
-                            text = "${tomorrowPreview.durationMinutes} min · ${tomorrowPreview.totalSets} sets",
+                            text = tomorrowStats,
                             style = HealthType.captionTabular,
                             color = Brand.secondary,
                         )
@@ -1636,15 +1713,21 @@ internal fun TodayDayRail(
                         testTag = "today.tomorrowCard",
                     ) {
                         Text(
-                            text = "${tomorrowPreview.title} · ${tomorrowPreview.durationMinutes} min · ${tomorrowPreview.totalSets} sets",
+                            text = if (tomorrowStats == "—") {
+                                tomorrowPreview.title
+                            } else {
+                                "${tomorrowPreview.title} · $tomorrowStats"
+                            },
                             style = HealthType.sectionHeading,
                             color = Brand.text,
                         )
-                        Text(
-                            text = tomorrowPreview.openingSummary,
-                            style = HealthType.sub,
-                            color = Brand.secondary,
-                        )
+                        if (tomorrowPreview.openingSummary.isNotBlank()) {
+                            Text(
+                                text = tomorrowPreview.openingSummary,
+                                style = HealthType.sub,
+                                color = Brand.secondary,
+                            )
+                        }
                     }
                 }
             }
@@ -1699,6 +1782,37 @@ internal fun TodayDayRail(
                 }
             }
         }
+    }
+
+    // Cardio day Start message dialog (never launches a strength session)
+    if (showCardioRecordDialog) {
+        AlertDialog(
+            onDismissRequest = { showCardioRecordDialog = false },
+            title = {
+                Text(
+                    text = "Cardio session",
+                    style = HealthType.sectionHeading,
+                    color = Brand.text,
+                )
+            },
+            text = {
+                Text(
+                    text = "Record it on your watch or Peloton — it'll merge here",
+                    style = HealthType.body,
+                    color = Brand.secondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showCardioRecordDialog = false },
+                    modifier = Modifier.testTag("today.cardioRecordDialog.ok"),
+                ) {
+                    Text("OK", color = Brand.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            containerColor = Brand.surface,
+            modifier = Modifier.testTag("today.cardioRecordDialog"),
+        )
     }
 
     // Replacement picker sheet ("Choose a replacement")
@@ -1922,7 +2036,7 @@ private fun ExpandedExerciseControlCard(
             }
             if (preference != Preference.neutral) {
                 HealthStatusPill(
-                    text = preference.rawValue,
+                    text = if (preference == Preference.preferred) "More often" else preference.rawValue,
                     tone = if (preference == Preference.preferred) HealthTone.Success else HealthTone.Caution,
                 )
             }
@@ -2608,7 +2722,7 @@ private fun buildWakeRationale(
         }
     }
     if (healthUi.travelNotice != null) {
-        return "Adjusted to local clock · recovery above your usual range"
+        return healthUi.travelWakeReason()
     }
     if (isRestDay) {
         return "Scheduled day off · recovery tracked calmly"

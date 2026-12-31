@@ -79,6 +79,10 @@
             android:name=".platform.RestTimerActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".platform.MorningReminderReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

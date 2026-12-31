@@ -798,6 +798,21 @@ class HearthFitInstrumentedTests {
                     bounds.right <= rootRight + 2f,
                 )
             }
+
+            // PR #42 Fix #5: at 200% font scale, bottom tabs use accessible icon-only mode
+            // with full contentDescriptions and zero truncated text labels.
+            listOf(
+                "tab.today" to "Today",
+                "tab.week" to "Week",
+                "tab.muscles" to "Muscles",
+                "tab.journal" to "Journal",
+                "tab.health" to "Health",
+            ).forEach { (tag, label) ->
+                waitForTag(tag).assertIsDisplayed().assertContentDescriptionContains(label)
+            }
+            assertNoText("Muscl")
+            assertNoText("Journ")
+            assertNoText("Healt")
         }
 
         launchApp(
@@ -822,6 +837,118 @@ class HearthFitInstrumentedTests {
                     bounds.right <= rootRight + 2f,
                 )
             }
+        }
+    }
+
+    /**
+     * PR #42 Fix #1: Cardio and Rest split pills persist via WorkoutStore (`dayPlanOverride`),
+     * Cardio Start opens the non-strength merge dialog (never launches ActiveWorkoutView), and
+     * Rest Day switches back cleanly to Push.
+     */
+    @Test
+    fun testV5ReviewFix42CardioRestPersistenceAndDialog() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "normal",
+        ).use {
+            // Switch to Cardio -> collapse -> verify Cardio stop + Start dialog (no ActiveWorkout)
+            tapTag("today.customizeWorkout")
+            tapTag("today.split.Cardio")
+            tapTag("today.customizeWorkout")
+            scrollAndAssertDisplayed(waitForTag("today.workoutCard"))
+            waitForText("Cardio", substring = true).assertIsDisplayed()
+
+            tapTag("today.startWorkout")
+            waitForTag("today.cardioRecordDialog").assertIsDisplayed()
+            waitForText("Record it on your watch or Peloton — it'll merge here").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("active.logSet").assertCountEquals(0)
+            tapTag("today.cardioRecordDialog.ok")
+            waitUntilTagGone("today.cardioRecordDialog")
+
+            // Switch to Rest -> collapse -> verify persisted Rest Day ("Time to recover" / "Rest Day")
+            tapTag("today.customizeWorkout")
+            tapTag("today.split.Rest")
+            tapTag("today.customizeWorkout")
+            waitForTagWithText("today.wakeVerdict", "Time to recover").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.restDayCard"))
+            waitForText("Rest Day", substring = true).assertIsDisplayed()
+
+            // Switch back to Push -> clears dayPlanOverride and restores strength plan
+            tapTag("today.customizeWorkout")
+            tapTag("today.split.Push")
+            tapTag("today.customizeWorkout")
+            scrollAndAssertDisplayed(waitForTag("today.workoutCard"))
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+        }
+    }
+
+    /**
+     * PR #42 Fix #2: Fresh default/release launch (no debug healthScenario override) surfaces the
+     * First-Morning Reminder prompt from `MorningNotificationScheduler`, and tapping
+     * "Enable reminder" schedules, hides, and persists it in `hearth_morning_reminder_prefs`.
+     */
+    @Test
+    fun testV5ReviewFix42FirstMorningReleasePromptAndSchedule() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("hearth_morning_reminder_prefs", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        launchApp(
+            seedGym = true,
+            tab = "today",
+        ).use {
+            scrollAndAssertDisplayed(waitForTag("today.reminderPrompt"))
+            waitForText("Get a quiet nudge when your day is ready", substring = true)
+                .assertIsDisplayed()
+
+            tapTag("today.enableReminder")
+            waitUntilTagGone("today.reminderPrompt")
+            assertTrue(
+                "Expected morning reminder enabled to persist in SharedPreferences",
+                prefs.getBoolean("enabled", false),
+            )
+            assertTrue(
+                "Expected morning reminder promptHandled to persist in SharedPreferences",
+                prefs.getBoolean("prompt_handled", false),
+            )
+        }
+    }
+
+    /**
+     * PR #42 Fixes #3, #4, #5a: "More often" preference badge (never "Preferred"), and Travel wake
+     * rationale displaying real overnight drivers (sleep, HRV, RHR) instead of fabricated copy.
+     */
+    @Test
+    fun testV5ReviewFix42MoreOftenBadgeAndTravelDrivers() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "normal",
+        ).use {
+            tapTag("today.customizeWorkout")
+            tapTag("today.preference.benchPress")
+            scrollAndAssertDisplayed(waitForTag("today.prefOption.preferred"))
+            tapTag("today.prefOption.preferred")
+            tapTag("today.prefSave")
+            waitUntilTagGone("today.prefSave")
+
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+            waitForText("More often", substring = true).assertIsDisplayed()
+            assertNoText("Preferred")
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "travel",
+        ).use {
+            waitForTag("today.travelBanner").assertIsDisplayed()
+            waitForText("Adjusted to local clock (+7h · London).", substring = true)
+                .assertIsDisplayed()
+            waitForText("7h 42m sleep", substring = true).assertIsDisplayed()
+            waitForText("HRV 64 ms", substring = true).assertIsDisplayed()
+            waitForText("RHR 51 bpm", substring = true).assertIsDisplayed()
         }
     }
 

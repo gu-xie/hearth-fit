@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.ui.GuideRequest
 import app.hearthfit.android.ui.LiveCoachRequest
 import app.hearthfit.android.ui.LocalAppActions
@@ -171,6 +172,8 @@ internal fun WorkoutView(
     onUiChange: (HealthV5UiState) -> Unit = {},
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = {},
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
+    onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = {},
+    onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit = {},
     onOpenReviewQueue: () -> Unit = {},
 ) {
@@ -319,6 +322,8 @@ internal fun WorkoutView(
             onUiChange = onUiChange,
             onCoreChange = onCoreChange,
             onResolveVaultConflict = onResolveVaultConflict,
+            onEnableMorningReminder = onEnableMorningReminder,
+            onDismissMorningReminder = onDismissMorningReminder,
             onOpenBodyDetails = onOpenBodyDetails,
             onOpenReviewQueue = onOpenReviewQueue,
             onOpenFullWorkoutView = { showFullWorkoutView = true },
