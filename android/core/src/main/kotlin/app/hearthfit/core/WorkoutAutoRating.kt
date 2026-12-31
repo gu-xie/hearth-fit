@@ -159,6 +159,7 @@ enum class SessionFeelAdjustment(val label: String, val effortDelta: Int) {
 }
 
 /** Automatic (or manually overridden) workout effort, §11 strain contribution, and muscle load. */
+@Serializable
 data class WorkoutAutoRating(
     val effort: Int,
     val method: WorkoutRatingMethod,

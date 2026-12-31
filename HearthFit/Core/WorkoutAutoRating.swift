@@ -164,7 +164,7 @@ enum SessionFeelAdjustment: String, CaseIterable, Equatable, Sendable {
 }
 
 /// Automatic (or manually overridden) workout effort, §11 strain contribution, and muscle load.
-struct WorkoutAutoRating: Equatable, Sendable {
+struct WorkoutAutoRating: Codable, Equatable, Sendable {
     let effort: Int
     let method: WorkoutRatingMethod
     let isEdited: Bool

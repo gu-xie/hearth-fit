@@ -35,6 +35,21 @@ struct AppleReadSetTests {
             let type = try #require(kind.sampleType, "Expected \(kind.rawValue)")
             #expect(AppleReadType.request.contains(type))
         }
+
+        // Journal cardio workout reads (`AppleReadType.workoutMetricTypes`) must remain a
+        // strict subset of the shared 33-type contract and include basal energy, distance, and cycling cadence.
+        let workoutIdentifiers = Set(AppleReadType.workoutMetricTypes.map(\.rawValue))
+        #expect(workoutIdentifiers.count == 10)
+        #expect(workoutIdentifiers.isSubset(of: Set(table.ios_read_types)))
+        for required in ["HKWorkoutType", "heartRate", "activeEnergyBurned", "basalEnergyBurned",
+                         "distanceWalkingRunning", "distanceCycling", "distanceSwimming", "cyclingCadence"] {
+            #expect(workoutIdentifiers.contains(required), "Missing cardio workout read type \(required)")
+        }
+        #expect(!workoutIdentifiers.contains(AppleReadType.route.rawValue))
+        let workoutRequestWithMetrics = AppleReadType.workoutRequestTypes(includeMetrics: true)
+        #expect(!workoutRequestWithMetrics.contains(HKSeriesType.workoutRoute()))
+        #expect(workoutRequestWithMetrics.isSubset(of: AppleReadType.request))
+        #expect(AppleReadType.workoutRequestTypes(includeMetrics: false) == [HKObjectType.workoutType()])
     }
 
     @Test func canonicalUnits() throws {

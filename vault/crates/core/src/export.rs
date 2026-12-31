@@ -105,6 +105,16 @@ pub struct ExportRawWorkout {
     pub source_revision: i64,
     pub is_deleted: bool,
     pub ingested_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_calories_kcal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calories_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calories_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hr_zones_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1011,6 +1021,11 @@ fn query_raw_workouts(conn: &Connection) -> Result<Vec<ExportRawWorkout>> {
     let has_originating_app = column_exists(conn, "raw_workouts", "originating_app")?;
     let has_device_kind = column_exists(conn, "raw_workouts", "device_kind")?;
     let has_source_route_rev = column_exists(conn, "raw_workouts", "source_route_revision")?;
+    let has_source_display = column_exists(conn, "raw_workouts", "source_display_name")?;
+    let has_resolved_kcal = column_exists(conn, "raw_workouts", "resolved_calories_kcal")?;
+    let has_cal_kind = column_exists(conn, "raw_workouts", "calories_kind")?;
+    let has_cal_label = column_exists(conn, "raw_workouts", "calories_label")?;
+    let has_hr_zones = column_exists(conn, "raw_workouts", "hr_zones_json")?;
 
     let orig_app_expr = if has_originating_app {
         "originating_app"
@@ -1027,6 +1042,31 @@ fn query_raw_workouts(conn: &Connection) -> Result<Vec<ExportRawWorkout>> {
     } else {
         "route_revision"
     };
+    let src_display_expr = if has_source_display {
+        "source_display_name"
+    } else {
+        "NULL"
+    };
+    let resolved_kcal_expr = if has_resolved_kcal {
+        "resolved_calories_kcal"
+    } else {
+        "NULL"
+    };
+    let cal_kind_expr = if has_cal_kind {
+        "calories_kind"
+    } else {
+        "NULL"
+    };
+    let cal_label_expr = if has_cal_label {
+        "calories_label"
+    } else {
+        "NULL"
+    };
+    let hr_zones_expr = if has_hr_zones {
+        "hr_zones_json"
+    } else {
+        "NULL"
+    };
 
     let sql = format!(
         "SELECT id, ecosystem, origin_record_id, device_id, {orig_app_expr}, {dev_kind_expr},
@@ -1035,7 +1075,8 @@ fn query_raw_workouts(conn: &Connection) -> Result<Vec<ExportRawWorkout>> {
                 active_duration_sec, reported_distance_m, gps_distance_m, active_calories_kcal,
                 total_calories_kcal, avg_hr_bpm, max_hr_bpm, elevation_gain_m, route_status,
                 route_revision, {src_route_expr}, sync_version, source_revision, is_deleted,
-                ingested_at
+                ingested_at, {src_display_expr}, {resolved_kcal_expr}, {cal_kind_expr},
+                {cal_label_expr}, {hr_zones_expr}
          FROM raw_workouts
          ORDER BY start_time ASC, id ASC"
     );
@@ -1072,6 +1113,11 @@ fn query_raw_workouts(conn: &Connection) -> Result<Vec<ExportRawWorkout>> {
             source_revision: r.get(27)?,
             is_deleted: r.get::<_, i64>(28)? != 0,
             ingested_at: r.get(29)?,
+            source_display_name: r.get(30)?,
+            resolved_calories_kcal: r.get(31)?,
+            calories_kind: r.get(32)?,
+            calories_label: r.get(33)?,
+            hr_zones_json: r.get(34)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()

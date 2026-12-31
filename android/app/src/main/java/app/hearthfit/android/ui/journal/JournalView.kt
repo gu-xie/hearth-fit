@@ -1365,7 +1365,9 @@ private fun HealthWorkoutFacts(
             FactRow("Ended", dateFormatter.format(workout.endedAt), "healthEndedDate")
             FactRow("Active time", formatDuration(workout.duration), "healthDuration")
             workout.distanceLabel(locale)?.let { FactRow("Distance", it, "healthDistance") }
-            workout.energyLabel()?.let { FactRow("Active energy", it, "healthEnergy") }
+            workout.energyLabel()?.let {
+                FactRow(workout.caloriesLabel ?: "Active energy", it, "healthEnergy")
+            }
             workout.averageHeartRateLabel()?.let { FactRow("Average heart rate", it, "healthAverageHR") }
             workout.maximumHeartRateLabel()?.let { FactRow("Peak heart rate", it, "healthMaximumHR") }
             workout.effortLabel()?.let { FactRow("Effort", it, "healthEffort") }

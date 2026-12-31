@@ -18,6 +18,25 @@ enum AppleReadType: String, Codable, CaseIterable, Sendable {
 
     static var request: Set<HKObjectType> { Set(standard.compactMap(\.sampleType)) }
 
+    /// Exact subset of contract types requested by Journal workout import (`AppleHealthClient`).
+    static let workoutMetricTypes: [Self] = [
+        .workout,
+        .heartRate,
+        .activeEnergyBurned,
+        .basalEnergyBurned,
+        .distanceWalkingRunning,
+        .distanceCycling,
+        .distanceSwimming,
+        .cyclingCadence,
+        .workoutEffortScore,
+        .estimatedWorkoutEffortScore,
+    ]
+
+    static func workoutRequestTypes(includeMetrics: Bool) -> Set<HKObjectType> {
+        guard includeMetrics else { return [HKObjectType.workoutType()] }
+        return Set(workoutMetricTypes.compactMap(\.sampleType))
+    }
+
     var sampleType: HKSampleType? {
         switch self {
         case .workout: return HKObjectType.workoutType()

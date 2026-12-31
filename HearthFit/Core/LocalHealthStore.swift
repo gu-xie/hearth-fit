@@ -70,7 +70,16 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
     enum StoredPayload: Codable, Equatable, Sendable {
         case quantity(Double)
         case sleep(String)
-        case workout(activity: UInt, indoor: Bool, seconds: Double, distance: Double?, energy: Double?)
+        case workout(
+            activity: UInt,
+            indoor: Bool,
+            seconds: Double,
+            distance: Double?,
+            energy: Double?,
+            totalEnergy: Double? = nil,
+            averageHeartRate: Double? = nil,
+            maximumHeartRate: Double? = nil
+        )
     }
 
     let kind: AppleReadType
@@ -99,13 +108,16 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
             self.payload = .quantity(value)
         case .sleep(let stage):
             self.payload = .sleep(stage)
-        case .workout(let activity, let indoor, let seconds, let distance, let energy):
+        case .workout(let activity, let indoor, let seconds, let distance, let energy, let totalEnergy, let averageHeartRate, let maximumHeartRate):
             self.payload = .workout(
                 activity: activity,
                 indoor: indoor,
                 seconds: seconds,
                 distance: distance,
-                energy: energy
+                energy: energy,
+                totalEnergy: totalEnergy,
+                averageHeartRate: averageHeartRate,
+                maximumHeartRate: maximumHeartRate
             )
         }
     }
@@ -114,8 +126,17 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
         let obsPayload: AppleObservation.Payload = switch payload {
         case .quantity(let value): .quantity(value)
         case .sleep(let stage): .sleep(stage)
-        case .workout(let activity, let indoor, let seconds, let distance, let energy):
-            .workout(activity: activity, indoor: indoor, seconds: seconds, distance: distance, energy: energy)
+        case .workout(let activity, let indoor, let seconds, let distance, let energy, let totalEnergy, let averageHeartRate, let maximumHeartRate):
+            .workout(
+                activity: activity,
+                indoor: indoor,
+                seconds: seconds,
+                distance: distance,
+                energy: energy,
+                totalEnergy: totalEnergy,
+                averageHeartRate: averageHeartRate,
+                maximumHeartRate: maximumHeartRate
+            )
         }
         return AppleObservation(
             kind: kind,

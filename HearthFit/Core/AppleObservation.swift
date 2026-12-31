@@ -17,7 +17,16 @@ struct AppleObservation: Sendable {
     enum Payload: Sendable {
         case quantity(Double)
         case sleep(String)
-        case workout(activity: UInt, indoor: Bool, seconds: Double, distance: Double?, energy: Double?)
+        case workout(
+            activity: UInt,
+            indoor: Bool,
+            seconds: Double,
+            distance: Double?,
+            energy: Double?,
+            totalEnergy: Double? = nil,
+            averageHeartRate: Double? = nil,
+            maximumHeartRate: Double? = nil
+        )
     }
 
 }
@@ -60,12 +69,38 @@ extension AppleObservation {
             default: throw AppleImportError.invalidSample
             }
         case let workout as HKWorkout:
-            let kcal = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
-            return .workout(activity: workout.workoutActivityType.rawValue,
-                            indoor: workout.metadata?[HKMetadataKeyIndoorWorkout] as? Bool ?? false, seconds: workout.duration,
-                               distance: workout.totalDistance?.doubleValue(for: .meter()), energy: kcal)
+            let activeKcal = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?
+                .sumQuantity()?.doubleValue(for: .kilocalorie())
+            let basalKcal = workout.statistics(for: HKQuantityType(.basalEnergyBurned))?
+                .sumQuantity()?.doubleValue(for: .kilocalorie())
+            let totalKcal: Double? = {
+                if let activeKcal, let basalKcal, activeKcal.isFinite, basalKcal.isFinite {
+                    return activeKcal + basalKcal
+                }
+                return Self.legacyTotalEnergyKcal(from: workout)
+            }()
+            let bpm = HKUnit.count().unitDivided(by: .minute())
+            let hrStats = workout.statistics(for: HKQuantityType(.heartRate))
+            let avgHR = hrStats?.averageQuantity()?.doubleValue(for: bpm)
+            let maxHR = hrStats?.maximumQuantity()?.doubleValue(for: bpm)
+            return .workout(
+                activity: workout.workoutActivityType.rawValue,
+                indoor: workout.metadata?[HKMetadataKeyIndoorWorkout] as? Bool ?? false,
+                seconds: workout.duration,
+                distance: workout.totalDistance?.doubleValue(for: .meter()),
+                energy: activeKcal,
+                totalEnergy: totalKcal,
+                averageHeartRate: avgHR,
+                maximumHeartRate: maxHR
+            )
         default: throw AppleImportError.invalidSample
         }
+    }
+
+    @available(iOS, deprecated: 18.0)
+    @available(macOS, deprecated: 15.0)
+    private static func legacyTotalEnergyKcal(from workout: HKWorkout) -> Double? {
+        workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
     }
 }
 

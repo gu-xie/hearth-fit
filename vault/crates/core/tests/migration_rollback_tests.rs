@@ -1809,9 +1809,9 @@ fn v7_to_v8_health_read_set_migration_rebuilds_tombstones_and_rollback_preserves
 
     // 3. Upgrade v7 -> v8 and verify preservation + expanded schema capabilities.
     {
-        let db = Database::open_file(&db_path, &key).unwrap();
-        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
-        assert_eq!(LATEST_SCHEMA_VERSION, 8);
+        let db = Database::open_file_up_to_version(&db_path, &key, 8).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 8);
+        const { assert!(LATEST_SCHEMA_VERSION >= 8) };
 
         let preserved_tombstones: i64 = db
             .conn()

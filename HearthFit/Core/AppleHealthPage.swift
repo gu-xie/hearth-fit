@@ -30,12 +30,15 @@ struct AppleHealthPage {
 }
 
 struct AppleCursor: Codable {
+    static let currentCardioBackfillVersion = CardioWorkoutBackfill.currentVersion
+
     var since: Date
     var anchor: Data?
     var inventory = AppleInventory()
     var recount = false
     var sleep: AppleSleepIndex?
     var routeParents: [String: String]?
+    var cardioBackfillVersion: Int?
 
     static func start(now: Date = Date(), bound: Date?, previous: Self?) -> Self {
         let initial = now.addingTimeInterval(-91 * 86400)
@@ -43,6 +46,32 @@ struct AppleCursor: Codable {
         let start = max(initial, bound ?? .distantPast)
         if let previous, previous.bound == bound { return previous }
         return Self(since: start, bound: bound)
+    }
+
+    static func requiresCardioBackfill(for kind: AppleReadType) -> Bool {
+        switch kind {
+        case .workout, .activeEnergyBurned, .basalEnergyBurned, .heartRate: true
+        default: false
+        }
+    }
+
+    /// Resets the HealthKit anchor once for pre-backfill cursors so already-imported
+    /// workouts, calories, and heart-rate samples are re-read and pushed to the vault
+    /// without manual re-import. Idempotent once `cardioBackfillVersion` is stamped.
+    @discardableResult
+    mutating func prepareOneTimeCardioBackfill(for kind: AppleReadType) -> Bool {
+        guard Self.requiresCardioBackfill(for: kind),
+              (cardioBackfillVersion ?? 0) < Self.currentCardioBackfillVersion else {
+            return false
+        }
+        anchor = nil
+        recount = true
+        return true
+    }
+
+    mutating func markCardioBackfillComplete(for kind: AppleReadType) {
+        guard Self.requiresCardioBackfill(for: kind) else { return }
+        cardioBackfillVersion = Self.currentCardioBackfillVersion
     }
 
     private var bound: Date?

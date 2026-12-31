@@ -58,6 +58,7 @@ object HealthConnectV1Permissions {
     val READ_RESTING_HEART_RATE: String = HealthConnectReadSet.READ_RESTING_HEART_RATE
     val READ_STEPS: String = HealthConnectReadSet.READ_STEPS
     val READ_ACTIVE_CALORIES: String = HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED
+    val READ_TOTAL_CALORIES: String = HealthConnectReadSet.READ_TOTAL_CALORIES_BURNED
     val READ_DISTANCE: String = HealthConnectReadSet.READ_DISTANCE
     val READ_ELEVATION_GAINED: String = HealthConnectReadSet.READ_ELEVATION_GAINED
 

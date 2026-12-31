@@ -17,22 +17,7 @@ final class AppleHealthClient: WorkoutHealthClient {
     var available: Bool { HKHealthStore.isHealthDataAvailable() }
 
     private func readTypes(includeMetrics: Bool) -> Set<HKObjectType> {
-        guard includeMetrics else { return [type] }
-        var types: Set<HKObjectType> = [
-            type,
-            heartRate,
-            activeEnergy,
-            basalEnergy,
-            distanceWalkingRunning,
-            distanceCycling,
-            distanceSwimming,
-            cyclingCadence,
-        ]
-        if #available(iOS 18, *) {
-            types.insert(HKQuantityType(.workoutEffortScore))
-            types.insert(HKQuantityType(.estimatedWorkoutEffortScore))
-        }
-        return types
+        AppleReadType.workoutRequestTypes(includeMetrics: includeMetrics)
     }
 
     func workoutReadPrompt() async -> WorkoutReadPrompt {

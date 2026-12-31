@@ -354,6 +354,8 @@ final class AppleHealthImport {
         }
         #endif
         var cursor = AppleCursor.start(bound: bound, previous: previous)
+        let runningCardioBackfill = cursor.prepareOneTimeCardioBackfill(for: kind)
+        let sourceRevision = runningCardioBackfill ? 2 : 1
         func checkAccess() throws {
             guard (localReadEnabled || enabled), !Task.isCancelled, scope == activeScope,
                   access.allows(kind, active: UIApplication.shared.applicationState == .active)
@@ -377,7 +379,13 @@ final class AppleHealthImport {
 
                     if let credentials, localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) {
                         let transport = AppleVaultTransport(credentials: credentials)
-                        let batch = try AppleHealthBatch(kind: kind, observations: records, removed: page.removed, cursor: &cursor)
+                        let batch = try AppleHealthBatch(
+                            kind: kind,
+                            observations: records,
+                            removed: page.removed,
+                            cursor: &cursor,
+                            sourceRevision: sourceRevision
+                        )
                         try checkAccess()
                         try await batch.send(using: transport)
                         localHealthStore.markUploadedToVault(
@@ -411,6 +419,9 @@ final class AppleHealthImport {
                 cursor.recount = false
             }
             cursor.anchor = page.anchor
+            if empty && runningCardioBackfill {
+                cursor.markCardioBackfillComplete(for: kind)
+            }
             try JSONEncoder().encode(cursor).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             inventory[kind] = cursor.inventory
             if empty { return }
