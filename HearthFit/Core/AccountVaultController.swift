@@ -576,6 +576,10 @@ final class AccountVaultController {
         approvalPollTask = nil
     }
 
+    func waitForApprovalPolling() async {
+        await approvalPollTask?.value
+    }
+
     private func startApprovalPolling(pending: PendingApprovalState, identity: LocalDeviceIdentity) {
         stopApprovalPolling()
         approvalPollTask = Task { @MainActor [weak self] in
@@ -697,14 +701,14 @@ final class AccountVaultController {
                 _ = sessionStore.save(updatedSession)
                 session = updatedSession
 
+                // Start normal E2EE v2 sync and upload any offline edits queued before pairing.
+                trainingSync?.configurePairing(credentials: credentials, triggerSync: triggerSyncOnPairing)
+
                 // Acknowledge receipt so control plane scrubs sealed_enrollment from D1.
                 _ = try? await controlPlane.ackApprovalRequest(
                     sessionToken: currentSession.sessionToken,
                     requestId: pending.requestId
                 )
-
-                // Start normal E2EE v2 sync and upload any offline edits queued before pairing.
-                trainingSync?.configurePairing(credentials: credentials, triggerSync: triggerSyncOnPairing)
 
                 phase = .paired(
                     vaultName: pending.vault.deviceName,

@@ -392,10 +392,8 @@ struct AccountVaultLinkingTests {
         let signedIn = await controller.signInWithGoogle()
         #expect(signedIn == true)
 
-        // Wait briefly for the background poll loop (zero sleep) to process pending -> approved -> ack.
-        for _ in 0..<25 where !controller.isPaired {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        // Deterministically await the background approval poll task (pending -> approved -> configurePairing -> ack).
+        await controller.waitForApprovalPolling()
 
         #expect(controller.isPaired == true)
         #expect(ackCalled.value == true)
