@@ -19,11 +19,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Ensure origin/main ref is available
+        run: |
+          set -euo pipefail
+          GIT_TERMINAL_PROMPT=0 git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main \
+            || git rev-parse --verify refs/remotes/origin/main >/dev/null
+          git rev-parse --verify origin/main
+
       - name: Verify guard script self-tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Check emails, private IPv4 ranges, and banned agent files
+      - name: Check emails, private IPv4 ranges, and banned agent files (branch copy)
         run: python3 .github/scripts/public-repo-guard.py
+
+      - name: Check emails, private IPv4 ranges, and banned agent files (origin/main copy)
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          MAIN_GUARD_SCRIPT="${tmp_dir}/public-repo-guard.py"
+          git show origin/main:.github/scripts/public-repo-guard.py > "${MAIN_GUARD_SCRIPT}"
+          python3 -I "${MAIN_GUARD_SCRIPT}" --repo-root .
 
       - name: Install gitleaks
         env:
@@ -38,8 +54,20 @@ jobs:
           tar -xzf "/tmp/${archive}" -C /usr/local/bin gitleaks
           gitleaks version
 
-      - name: Scan working tree for secrets
+      - name: Scan working tree for secrets (branch copy)
         run: gitleaks dir . --config .gitleaks.toml --redact --verbose
 
-      - name: Scan git history for secrets
+      - name: Scan git history for secrets (branch copy)
         run: gitleaks git . --config .gitleaks.toml --redact --verbose --log-opts="HEAD"
+
+      - name: Scan working tree and git history for secrets (origin/main copy)
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "${tmp_dir}"' EXIT
+          MAIN_GITLEAKS_TOML="${tmp_dir}/gitleaks.toml"
+          git show origin/main:.gitleaks.toml > "${MAIN_GITLEAKS_TOML}"
+          status=0
+          gitleaks dir . --config "${MAIN_GITLEAKS_TOML}" --redact --verbose || status=1
+          gitleaks git . --config "${MAIN_GITLEAKS_TOML}" --redact --verbose --log-opts="HEAD" || status=1
+          exit "${status}"
