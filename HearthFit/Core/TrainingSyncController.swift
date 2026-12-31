@@ -1060,8 +1060,9 @@ final class TrainingSyncController {
         } catch {
             lastSyncError = error.localizedDescription
             healthV5?.applyTrainingSyncError(error.localizedDescription)
-            if let healthV5, healthV5.snapshot.connection == .linked {
+            if let healthV5, healthV5.snapshot.connection == .linked || healthV5.snapshot.connection == .notLinked {
                 healthV5.snapshot.connection = .offline
+                healthV5.snapshot.statusLabel = "Offline"
             }
             if Self.shouldRefreshTrends(for: trigger) {
                 _ = await refreshTrendsNow()

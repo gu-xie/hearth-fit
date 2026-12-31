@@ -122,6 +122,194 @@ struct VaultTrendsDayRecord: Decodable, Equatable, Sendable {
     }
 }
 
+struct VaultTrendsScalarBaseline: Decodable, Equatable, Sendable {
+    static let defaultMinDays = 7
+
+    let median: Double?
+    let daysCount: Int
+    let minDays: Int
+    let daysNeeded: Int
+
+    enum CodingKeys: String, CodingKey {
+        case median
+        case daysCount = "days_count"
+        case minDays = "min_days"
+        case daysNeeded = "days_needed"
+    }
+
+    init(
+        median: Double? = nil,
+        daysCount: Int = 0,
+        minDays: Int = VaultTrendsScalarBaseline.defaultMinDays,
+        daysNeeded: Int? = nil
+    ) {
+        let clampedMin = max(minDays, VaultTrendsScalarBaseline.defaultMinDays)
+        let clampedCount = max(0, daysCount)
+        self.median = median.flatMap { $0.isFinite ? $0 : nil }
+        self.daysCount = clampedCount
+        self.minDays = clampedMin
+        self.daysNeeded = daysNeeded.map { max(0, $0) } ?? max(0, clampedMin - clampedCount)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawMedian = try container.decodeIfPresent(Double.self, forKey: .median)
+        let rawDaysCount = try container.decodeIfPresent(Int.self, forKey: .daysCount) ?? 0
+        let rawMinDays = try container.decodeIfPresent(Int.self, forKey: .minDays) ?? Self.defaultMinDays
+        let rawDaysNeeded = try container.decodeIfPresent(Int.self, forKey: .daysNeeded)
+        self.init(
+            median: rawMedian,
+            daysCount: rawDaysCount,
+            minDays: rawMinDays,
+            daysNeeded: rawDaysNeeded
+        )
+    }
+
+    static func empty(minDays: Int = VaultTrendsScalarBaseline.defaultMinDays) -> Self {
+        let required = max(minDays, defaultMinDays)
+        return Self(median: nil, daysCount: 0, minDays: required, daysNeeded: required)
+    }
+}
+
+struct VaultTrendsHRVBaseline: Decodable, Equatable, Sendable {
+    let deviceId: String
+    let method: String
+    let sourceLabel: String
+    let medianMs: Double?
+    let daysCount: Int
+    let minDays: Int
+    let daysNeeded: Int
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case method
+        case sourceLabel = "source_label"
+        case medianMs = "median_ms"
+        case daysCount = "days_count"
+        case minDays = "min_days"
+        case daysNeeded = "days_needed"
+    }
+
+    init(
+        deviceId: String,
+        method: String,
+        sourceLabel: String = "",
+        medianMs: Double? = nil,
+        daysCount: Int = 0,
+        minDays: Int = VaultTrendsScalarBaseline.defaultMinDays,
+        daysNeeded: Int? = nil
+    ) {
+        let clampedMin = max(minDays, VaultTrendsScalarBaseline.defaultMinDays)
+        let clampedCount = max(0, daysCount)
+        self.deviceId = deviceId
+        self.method = method
+        self.sourceLabel = sourceLabel
+        self.medianMs = medianMs.flatMap { $0.isFinite ? $0 : nil }
+        self.daysCount = clampedCount
+        self.minDays = clampedMin
+        self.daysNeeded = daysNeeded.map { max(0, $0) } ?? max(0, clampedMin - clampedCount)
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let deviceId = try container.decode(String.self, forKey: .deviceId)
+        let method = try container.decode(String.self, forKey: .method)
+        let sourceLabel = try container.decodeIfPresent(String.self, forKey: .sourceLabel) ?? ""
+        let medianMs = try container.decodeIfPresent(Double.self, forKey: .medianMs)
+        let daysCount = try container.decodeIfPresent(Int.self, forKey: .daysCount) ?? 0
+        let minDays = try container.decodeIfPresent(Int.self, forKey: .minDays) ?? VaultTrendsScalarBaseline.defaultMinDays
+        let daysNeeded = try container.decodeIfPresent(Int.self, forKey: .daysNeeded)
+        self.init(
+            deviceId: deviceId,
+            method: method,
+            sourceLabel: sourceLabel,
+            medianMs: medianMs,
+            daysCount: daysCount,
+            minDays: minDays,
+            daysNeeded: daysNeeded
+        )
+    }
+
+    var scalarBaseline: VaultTrendsScalarBaseline {
+        VaultTrendsScalarBaseline(
+            median: medianMs,
+            daysCount: daysCount,
+            minDays: minDays,
+            daysNeeded: daysNeeded
+        )
+    }
+}
+
+struct VaultTrendsBaselines: Decodable, Equatable, Sendable {
+    let windowDays: Int
+    let minDays: Int
+    let from: String
+    let through: String
+    let readiness: VaultTrendsScalarBaseline
+    let sleepMinutes: VaultTrendsScalarBaseline
+    let strain: VaultTrendsScalarBaseline
+    let restingBpm: VaultTrendsScalarBaseline
+    let hrv: [VaultTrendsHRVBaseline]
+
+    enum CodingKeys: String, CodingKey {
+        case windowDays = "window_days"
+        case minDays = "min_days"
+        case from
+        case through
+        case readiness
+        case sleepMinutes = "sleep_minutes"
+        case strain
+        case restingBpm = "resting_bpm"
+        case hrv
+    }
+
+    init(
+        windowDays: Int = 28,
+        minDays: Int = VaultTrendsScalarBaseline.defaultMinDays,
+        from: String,
+        through: String,
+        readiness: VaultTrendsScalarBaseline = .empty(),
+        sleepMinutes: VaultTrendsScalarBaseline = .empty(),
+        strain: VaultTrendsScalarBaseline = .empty(),
+        restingBpm: VaultTrendsScalarBaseline = .empty(),
+        hrv: [VaultTrendsHRVBaseline] = []
+    ) {
+        self.windowDays = windowDays
+        self.minDays = max(minDays, VaultTrendsScalarBaseline.defaultMinDays)
+        self.from = from
+        self.through = through
+        self.readiness = readiness
+        self.sleepMinutes = sleepMinutes
+        self.strain = strain
+        self.restingBpm = restingBpm
+        self.hrv = hrv
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let windowDays = try container.decodeIfPresent(Int.self, forKey: .windowDays) ?? 28
+        let minDays = try container.decodeIfPresent(Int.self, forKey: .minDays) ?? VaultTrendsScalarBaseline.defaultMinDays
+        let from = try container.decode(String.self, forKey: .from)
+        let through = try container.decode(String.self, forKey: .through)
+        let readiness = try container.decodeIfPresent(VaultTrendsScalarBaseline.self, forKey: .readiness) ?? .empty(minDays: minDays)
+        let sleepMinutes = try container.decodeIfPresent(VaultTrendsScalarBaseline.self, forKey: .sleepMinutes) ?? .empty(minDays: minDays)
+        let strain = try container.decodeIfPresent(VaultTrendsScalarBaseline.self, forKey: .strain) ?? .empty(minDays: minDays)
+        let restingBpm = try container.decodeIfPresent(VaultTrendsScalarBaseline.self, forKey: .restingBpm) ?? .empty(minDays: minDays)
+        let hrv = try container.decodeIfPresent([VaultTrendsHRVBaseline].self, forKey: .hrv) ?? []
+        self.init(
+            windowDays: windowDays,
+            minDays: minDays,
+            from: from,
+            through: through,
+            readiness: readiness,
+            sleepMinutes: sleepMinutes,
+            strain: strain,
+            restingBpm: restingBpm,
+            hrv: hrv
+        )
+    }
+}
+
 struct VaultTrendsResponse: Decodable, Equatable, Sendable {
     let vaultRevision: Int64
     let readOnlyHealth: Bool
@@ -131,6 +319,7 @@ struct VaultTrendsResponse: Decodable, Equatable, Sendable {
     let sleepGoalHours: Double
     let isEstimate: Bool
     let days: [VaultTrendsDayRecord]
+    let baselines: VaultTrendsBaselines?
 
     enum CodingKeys: String, CodingKey {
         case vaultRevision = "vault_revision"
@@ -141,6 +330,7 @@ struct VaultTrendsResponse: Decodable, Equatable, Sendable {
         case sleepGoalHours = "sleep_goal_hours"
         case isEstimate = "is_estimate"
         case days
+        case baselines
     }
 
     init(
@@ -151,7 +341,8 @@ struct VaultTrendsResponse: Decodable, Equatable, Sendable {
         tzOffsetMinutes: Int = 0,
         sleepGoalHours: Double = 8.0,
         isEstimate: Bool = true,
-        days: [VaultTrendsDayRecord]
+        days: [VaultTrendsDayRecord],
+        baselines: VaultTrendsBaselines? = nil
     ) {
         self.vaultRevision = vaultRevision
         self.readOnlyHealth = readOnlyHealth
@@ -161,6 +352,7 @@ struct VaultTrendsResponse: Decodable, Equatable, Sendable {
         self.sleepGoalHours = sleepGoalHours
         self.isEstimate = isEstimate
         self.days = days
+        self.baselines = baselines
     }
 }
 
@@ -182,7 +374,7 @@ enum VaultTrendsError: Error, LocalizedError, Equatable, Sendable {
         case .vaultPaused:
             return "Local vault sync is paused right now."
         case .httpStatus:
-            return "Couldn’t reach your local vault to refresh 90-day trends."
+            return "Can't reach your Mac vault to refresh 90-day trends."
         case .invalidResponse:
             return "Received an invalid trends response from your local vault."
         }
@@ -319,7 +511,11 @@ struct PairedVaultTrendsClient: VaultTrendsFetching, Sendable {
 
         guard VaultTrendsDateFormat.parseDayComponents(decoded.from) != nil,
               VaultTrendsDateFormat.parseDayComponents(decoded.through) != nil,
-              decoded.days.allSatisfy({ VaultTrendsDateFormat.parseDayComponents($0.date) != nil })
+              decoded.days.allSatisfy({ VaultTrendsDateFormat.parseDayComponents($0.date) != nil }),
+              decoded.baselines.map({
+                  VaultTrendsDateFormat.parseDayComponents($0.from) != nil
+                      && VaultTrendsDateFormat.parseDayComponents($0.through) != nil
+              }) ?? true
         else {
             throw VaultTrendsError.invalidResponse
         }
@@ -392,6 +588,72 @@ enum VaultTrendsDateFormat {
     }
 }
 
+// MARK: - Shared Trends & Baseline Copy (Aligned Across iOS, Duo & Android)
+
+enum HealthTrendsCopy {
+    static let unpairedSubtitle = "Link your local vault to see 7D, 30D, and 90D trends"
+    static let offlineSubtitle = "Can't reach your Mac vault"
+    static let offlineSavedSubtitle = "Can't reach your Mac vault · showing saved history"
+    static let baselinesReadySubtitle = "28-day baselines from local history on Mac"
+    static let historyOnlySubtitle = "7D, 30D, and 90D history from your Mac vault"
+
+    static func subtitle(
+        connection: HealthV5ConnectionState,
+        loadState: HealthV5TrendsLoadState,
+        window: HealthV5TrendsWindow
+    ) -> String {
+        if connection == .notLinked || loadState == .unpaired {
+            return unpairedSubtitle
+        }
+        if connection == .offline {
+            return window.hasAnyData ? offlineSavedSubtitle : offlineSubtitle
+        }
+        if case .failed = loadState {
+            return window.hasAnyData ? offlineSavedSubtitle : offlineSubtitle
+        }
+        return window.hasAnyBaseline ? baselinesReadySubtitle : historyOnlySubtitle
+    }
+
+    static func buildingBaselineLine(daysNeeded: Int) -> String {
+        let count = max(1, daysNeeded)
+        return "\(count) more \(count == 1 ? "day" : "days") needed for usual baseline"
+    }
+
+    static func formatCompactNumber(_ value: Double) -> String {
+        let rounded = (value * 10.0).rounded() / 10.0
+        let whole = rounded.rounded()
+        if abs(rounded - whole) < 0.05 {
+            return String(Int(whole))
+        }
+        return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
+    }
+
+    static func formatOneDecimal(_ value: Double) -> String {
+        let rounded = (value * 10.0).rounded() / 10.0
+        return String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), rounded)
+    }
+
+    static func readinessBaselineLine(median: Double) -> String {
+        "Usual \(formatCompactNumber(median)) (28-day median)"
+    }
+
+    static func sleepBaselineLine(medianHours: Double) -> String {
+        "Usual \(formatOneDecimal(medianHours))h (28-day median)"
+    }
+
+    static func activityLoadBaselineLine(median: Double) -> String {
+        "Usual \(formatOneDecimal(median)) (28-day median)"
+    }
+
+    static func hrvBaselineLine(medianMs: Double) -> String {
+        "Usual \(formatCompactNumber(medianMs)) ms (28-day median)"
+    }
+
+    static func rhrBaselineLine(medianBpm: Double) -> String {
+        "Usual \(formatCompactNumber(medianBpm)) bpm (28-day median)"
+    }
+}
+
 // MARK: - Immutable Vault-Backed 90-Day Trends Repository
 
 /// Vault-backed 90-day trends repository for production and release builds.
@@ -399,7 +661,8 @@ enum VaultTrendsDateFormat {
 /// and `VaultHealthRepository` (`dailyReadings` / `trends90` with `HealthDay` records).
 ///
 /// Invariants:
-/// - Never invents baselines, usual ranges, or synthetic numbers.
+/// - Uses only the Vault's §11 28-day median baselines (excluding today, min 7 prior days).
+/// - Never invents usual ranges, local window medians, or synthetic numbers.
 /// - Gaps stay `nil`; measured `0` stays `0` / `0.0`.
 /// - Strictly separates HRV by `(device_id, method)` — never merges SDNN and RMSSD or devices.
 struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealthRepository, Equatable, Sendable {
@@ -410,6 +673,7 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
     let sleepGoalHours: Double
     let calendar: Calendar
     let throughDate: Date
+    let baselines: VaultTrendsBaselines?
 
     private let recordsByDay: [Date: VaultTrendsDayRecord]
     private let selectedSDNNDevice: SelectedHRVDevice?
@@ -427,6 +691,7 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
         self.tzOffsetMinutes = response.tzOffsetMinutes
         self.sleepGoalHours = response.sleepGoalHours
         self.calendar = calendar
+        self.baselines = response.baselines
 
         var indexed: [Date: VaultTrendsDayRecord] = [:]
         var latestDate: Date?
@@ -490,11 +755,18 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
             return HealthV5TrendPoint(id: "r-\(item.key)", label: item.label, value: value, day: item.day)
         }
         let readinessCount = readinessPoints.count { $0.value != nil }
+        let readinessBaseline = Self.resolveBaseline(
+            baselines?.readiness,
+            validate: { $0.isFinite && (0.0...100.0).contains($0) },
+            transform: { $0 },
+            formatReady: HealthTrendsCopy.readinessBaselineLine(median:)
+        )
         let readinessSeries = HealthV5TrendSeries(
             points: readinessPoints,
             usualRange: nil,
-            usualMedian: nil,
-            summaryNote: readinessCount > 0 ? "\(readinessCount) \(readinessCount == 1 ? "day" : "days")" : nil
+            usualMedian: readinessBaseline.median,
+            summaryNote: readinessCount > 0 ? "\(readinessCount) \(readinessCount == 1 ? "day" : "days")" : nil,
+            baselineNote: readinessBaseline.note
         )
 
         let sleepPoints = slotMeta.map { item in
@@ -502,11 +774,18 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
             return HealthV5TrendPoint(id: "s-\(item.key)", label: item.label, value: value, day: item.day)
         }
         let sleepCount = sleepPoints.count { $0.value != nil }
+        let sleepBaseline = Self.resolveBaseline(
+            baselines?.sleepMinutes,
+            validate: { $0.isFinite && $0 > 0 },
+            transform: { $0 / 60.0 },
+            formatReady: HealthTrendsCopy.sleepBaselineLine(medianHours:)
+        )
         let sleepSeries = HealthV5TrendSeries(
             points: sleepPoints,
             usualRange: nil,
-            usualMedian: nil,
-            summaryNote: sleepCount > 0 ? "\(sleepCount) \(sleepCount == 1 ? "night" : "nights")" : nil
+            usualMedian: sleepBaseline.median,
+            summaryNote: sleepCount > 0 ? "\(sleepCount) \(sleepCount == 1 ? "night" : "nights")" : nil,
+            baselineNote: sleepBaseline.note
         )
 
         let loadPoints = slotMeta.map { item in
@@ -514,11 +793,18 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
             return HealthV5TrendPoint(id: "l-\(item.key)", label: item.label, value: value, day: item.day)
         }
         let hasLoad = loadPoints.contains { $0.value != nil }
+        let loadBaseline = Self.resolveBaseline(
+            baselines?.strain,
+            validate: { $0.isFinite && $0 >= 0 },
+            transform: { $0 },
+            formatReady: HealthTrendsCopy.activityLoadBaselineLine(median:)
+        )
         let loadSeries = HealthV5TrendSeries(
             points: loadPoints,
             usualRange: nil,
-            usualMedian: nil,
-            summaryNote: hasLoad ? "Raw daily activity load" : nil
+            usualMedian: loadBaseline.median,
+            summaryNote: hasLoad ? "Raw daily activity load" : nil,
+            baselineNote: loadBaseline.note
         )
 
         let sdnnSeries = makeHRVSeries(
@@ -542,11 +828,18 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
             return HealthV5TrendPoint(id: "rhr-\(item.key)", label: item.label, value: value, day: item.day)
         }
         let rhrCount = rhrPoints.count { $0.value != nil }
+        let rhrBaseline = Self.resolveBaseline(
+            baselines?.restingBpm,
+            validate: { $0.isFinite && $0 > 0 },
+            transform: { $0 },
+            formatReady: HealthTrendsCopy.rhrBaselineLine(medianBpm:)
+        )
         let rhrSeries = HealthV5TrendSeries(
             points: rhrPoints,
             usualRange: nil,
-            usualMedian: nil,
-            summaryNote: rhrCount > 0 ? "\(rhrCount) \(rhrCount == 1 ? "night" : "nights")" : nil
+            usualMedian: rhrBaseline.median,
+            summaryNote: rhrCount > 0 ? "\(rhrCount) \(rhrCount == 1 ? "night" : "nights")" : nil,
+            baselineNote: rhrBaseline.note
         )
 
         return HealthV5TrendsWindow(
@@ -580,14 +873,55 @@ struct VaultBackedHealthV5TrendsRepository: HealthV5TrendsRepository, VaultHealt
         guard points.contains(where: { $0.value != nil }) else {
             return .empty
         }
+        let hrvScalarBaseline: VaultTrendsScalarBaseline? = baselines.map { baselines in
+            if let matched = baselines.hrv.first(where: {
+                $0.deviceId == selectedDevice.deviceId
+                    && $0.method.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == method
+            }) {
+                return matched.scalarBaseline
+            }
+            // Per contract-v2: device present only before through - 28 -> 0 prior days, 7 needed.
+            return .empty(minDays: baselines.minDays)
+        }
+        let resolved = Self.resolveBaseline(
+            hrvScalarBaseline,
+            validate: { $0.isFinite && $0 > 0 },
+            transform: { $0 },
+            formatReady: HealthTrendsCopy.hrvBaselineLine(medianMs:)
+        )
         let label = selectedDevice.sourceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = label.isEmpty ? displayMethod : "\(label) · \(displayMethod)"
         return HealthV5TrendSeries(
             points: points,
             usualRange: nil,
-            usualMedian: nil,
-            summaryNote: note
+            usualMedian: resolved.median,
+            summaryNote: note,
+            baselineNote: resolved.note
         )
+    }
+
+    private static func resolveBaseline(
+        _ baseline: VaultTrendsScalarBaseline?,
+        validate: (Double) -> Bool,
+        transform: (Double) -> Double,
+        formatReady: (Double) -> String
+    ) -> (median: Double?, note: String?) {
+        guard let baseline else {
+            return (nil, nil)
+        }
+        let requiredDays = max(baseline.minDays, VaultTrendsScalarBaseline.defaultMinDays)
+        if baseline.daysCount >= requiredDays,
+           let rawMedian = baseline.median,
+           validate(rawMedian) {
+            let scaled = transform(rawMedian)
+            guard scaled.isFinite else {
+                return (nil, HealthTrendsCopy.buildingBaselineLine(daysNeeded: requiredDays))
+            }
+            return (scaled, formatReady(scaled))
+        }
+        let computedNeeded = max(0, requiredDays - max(0, baseline.daysCount))
+        let needed = max(1, max(baseline.daysNeeded, computedNeeded))
+        return (nil, HealthTrendsCopy.buildingBaselineLine(daysNeeded: needed))
     }
 
     /// Picks a single device per HRV method (most recently active day; deterministic tie-break
@@ -669,14 +1003,22 @@ struct HealthV5TrendsEmptyState: Equatable, Sendable {
         case .failed(let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return Self(
-                title: "Vault unreachable",
+                title: "Can't reach your Mac vault",
                 detail: trimmed.isEmpty
-                    ? "Couldn’t reach your local vault. Connect to refresh 90-day trends."
+                    ? "Connect to your local vault to refresh 90-day trends."
                     : trimmed,
                 isLoading: false,
                 canRetry: true
             )
         case .idle, .loaded:
+            if connection == .offline {
+                return Self(
+                    title: HealthDetailEmptyReason.offline,
+                    detail: "Connect to your local vault to refresh 90-day trends.",
+                    isLoading: false,
+                    canRetry: true
+                )
+            }
             return Self(
                 title: "No trend history yet",
                 detail: "7D, 30D, and 90D trends appear once your local vault records daily health history.",

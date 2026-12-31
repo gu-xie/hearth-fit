@@ -112,7 +112,37 @@ struct VaultTrendsRepositoryTests {
               "distance_km": 0.0,
               "active_kcal": 0.0
             }
-          ]
+          ],
+          "baselines": {
+            "window_days": 28,
+            "min_days": 7,
+            "from": "2026-12-02",
+            "through": "2026-12-29",
+            "readiness": { "median": 82.5, "days_count": 14, "min_days": 7, "days_needed": 0 },
+            "sleep_minutes": { "median": 456.0, "days_count": 21, "min_days": 7, "days_needed": 0 },
+            "strain": { "median": 64.25, "days_count": 18, "min_days": 7, "days_needed": 0 },
+            "resting_bpm": { "median": 53.0, "days_count": 28, "min_days": 7, "days_needed": 0 },
+            "hrv": [
+              {
+                "device_id": "watch-ultra",
+                "method": "sdnn",
+                "source_label": "Apple Watch",
+                "median_ms": 60.0,
+                "days_count": 28,
+                "min_days": 7,
+                "days_needed": 0
+              },
+              {
+                "device_id": "ring-air",
+                "method": "rmssd",
+                "source_label": "Fitbit Air",
+                "median_ms": null,
+                "days_count": 5,
+                "min_days": 7,
+                "days_needed": 2
+              }
+            ]
+          }
         }
         """
 
@@ -160,6 +190,24 @@ struct VaultTrendsRepositoryTests {
         #expect(response.days[1].steps == 0)
         #expect(response.days[1].strain == 0.0)
         #expect(!response.days[1].isEmpty)
+
+        // Contract-v2 baselines parsed accurately
+        let baselines = try #require(response.baselines)
+        #expect(baselines.windowDays == 28)
+        #expect(baselines.minDays == 7)
+        #expect(baselines.from == "2026-12-02")
+        #expect(baselines.through == "2026-12-29")
+        #expect(baselines.readiness.median == 82.5)
+        #expect(baselines.readiness.daysCount == 14)
+        #expect(baselines.sleepMinutes.median == 456.0)
+        #expect(baselines.strain.median == 64.25)
+        #expect(baselines.restingBpm.median == 53.0)
+        #expect(baselines.hrv.count == 2)
+        #expect(baselines.hrv[0].deviceId == "watch-ultra")
+        #expect(baselines.hrv[0].medianMs == 60.0)
+        #expect(baselines.hrv[1].deviceId == "ring-air")
+        #expect(baselines.hrv[1].medianMs == nil)
+        #expect(baselines.hrv[1].daysNeeded == 2)
     }
 
     @Test("PairedVaultTrendsClient fails closed on plaintext JSON, wrong sender key, wrong path AAD, bad HTTP status, and insecure remote HTTP")
@@ -239,6 +287,18 @@ struct VaultTrendsRepositoryTests {
         }
         await #expect(throws: VaultTrendsError.invalidResponse) {
             _ = try await badDateClient.fetchTrends(through: through, days: 7, calendar: calendar)
+        }
+
+        // 7. Invalid baselines date rejected
+        let invalidBaselineDateJSON = """
+        {"vault_revision":1,"read_only_health":true,"from":"2026-12-24","through":"2026-12-30","tz_offset_minutes":0,"sleep_goal_hours":8.0,"is_estimate":true,"days":[],"baselines":{"window_days":28,"min_days":7,"from":"2026-02-30","through":"2026-12-29","readiness":{"median":null,"days_count":0,"min_days":7,"days_needed":7},"sleep_minutes":{"median":null,"days_count":0,"min_days":7,"days_needed":7},"strain":{"median":null,"days_count":0,"min_days":7,"days_needed":7},"resting_bpm":{"median":null,"days_count":0,"min_days":7,"days_needed":7},"hrv":[]}}
+        """
+        let badBaselineSealed = try sealVaultResponse(json: invalidBaselineDateJSON, vaultKey: vaultKey, credentials: creds)
+        let badBaselineClient = PairedVaultTrendsClient(credentials: creds) { request in
+            (badBaselineSealed, httpResponse(url: request.url!, statusCode: 200))
+        }
+        await #expect(throws: VaultTrendsError.invalidResponse) {
+            _ = try await badBaselineClient.fetchTrends(through: through, days: 7, calendar: calendar)
         }
     }
 
@@ -368,6 +428,251 @@ struct VaultTrendsRepositoryTests {
         #expect(w90.hrvRMSSD.summaryNote == "Fitbit Air · RMSSD")
         #expect(w90.hrvRMSSD.points.first { $0.day == mid }?.value == 49.5)
         #expect(w90.hrvRMSSD.points.first { $0.day == recent }?.value == 53.0)
+    }
+
+    @Test("Vault 28-day baselines render Vault median when >= 7 prior days, never compute local window median, and show single-line N more days needed when < 7")
+    func vaultBaselinesReadyBuildingAndPerDeviceHRVIsolation() throws {
+        let calendar = utcCalendar()
+        let response = VaultTrendsResponse(
+            vaultRevision: 101,
+            from: "2026-10-02",
+            through: "2026-12-30",
+            days: [
+                // Today has extreme values that MUST NOT alter the Vault's 28-day median (which excludes today).
+                VaultTrendsDayRecord(
+                    date: "2026-12-30",
+                    readiness: 10,
+                    sleepMinutes: 180,
+                    strain: 250.0,
+                    hrv: [
+                        VaultTrendsHRVRecord(deviceId: "watch-new", method: "sdnn", valueMs: 120.0, sourceLabel: "Apple Watch"),
+                        VaultTrendsHRVRecord(deviceId: "ring-air", method: "rmssd", valueMs: 95.0, sourceLabel: "Fitbit Air")
+                    ],
+                    restingBpm: 90.0
+                ),
+                // Older day inside 90D window with another SDNN device
+                VaultTrendsDayRecord(
+                    date: "2026-10-15",
+                    hrv: [
+                        VaultTrendsHRVRecord(deviceId: "watch-old", method: "sdnn", valueMs: 40.0, sourceLabel: "Old Watch")
+                    ]
+                )
+            ],
+            baselines: VaultTrendsBaselines(
+                windowDays: 28,
+                minDays: 7,
+                from: "2026-12-02",
+                through: "2026-12-29",
+                readiness: VaultTrendsScalarBaseline(median: 82.5, daysCount: 14, minDays: 7, daysNeeded: 0),
+                sleepMinutes: VaultTrendsScalarBaseline(median: 456.0, daysCount: 21, minDays: 7, daysNeeded: 0),
+                strain: VaultTrendsScalarBaseline(median: 64.25, daysCount: 18, minDays: 7, daysNeeded: 0),
+                restingBpm: VaultTrendsScalarBaseline(median: 53.0, daysCount: 28, minDays: 7, daysNeeded: 0),
+                hrv: [
+                    // watch-old has a different median that MUST NOT leak into watch-new
+                    VaultTrendsHRVBaseline(
+                        deviceId: "watch-old",
+                        method: "sdnn",
+                        sourceLabel: "Old Watch",
+                        medianMs: 41.0,
+                        daysCount: 20,
+                        minDays: 7,
+                        daysNeeded: 0
+                    ),
+                    // watch-new SDNN is ready (>= 7 prior days)
+                    VaultTrendsHRVBaseline(
+                        deviceId: "watch-new",
+                        method: "sdnn",
+                        sourceLabel: "Apple Watch",
+                        medianMs: 60.0,
+                        daysCount: 28,
+                        minDays: 7,
+                        daysNeeded: 0
+                    ),
+                    // ring-air RMSSD is building (6 of 7 -> 1 more day needed)
+                    VaultTrendsHRVBaseline(
+                        deviceId: "ring-air",
+                        method: "rmssd",
+                        sourceLabel: "Fitbit Air",
+                        medianMs: nil,
+                        daysCount: 6,
+                        minDays: 7,
+                        daysNeeded: 1
+                    )
+                ]
+            )
+        )
+
+        let repo = VaultBackedHealthV5TrendsRepository(response: response, calendar: calendar)
+        for range in HealthV5TrendRange.allCases {
+            let win = repo.window(for: range)
+            #expect(win.hasAnyBaseline)
+            #expect(!win.hasAnyUsualRange)
+
+            // Readiness: Vault 28-day median (82.5), never today's 10, no fake usualRange
+            #expect(win.readiness.usualMedian == 82.5)
+            #expect(win.readiness.usualRange == nil)
+            #expect(win.readiness.baselineNote == "Usual 82.5 (28-day median)")
+
+            // Sleep: 456 min -> 7.6h Vault median, never today's 3.0h
+            #expect(win.sleepHours.usualMedian == 7.6)
+            #expect(win.sleepHours.usualRange == nil)
+            #expect(win.sleepHours.baselineNote == "Usual 7.6h (28-day median)")
+
+            // Activity load: Vault 28-day median (64.25), never today's 250.0
+            #expect(win.activityLoad.usualMedian == 64.25)
+            #expect(win.activityLoad.usualRange == nil)
+            #expect(win.activityLoad.baselineNote == "Usual 64.3 (28-day median)")
+
+            // RHR: Vault 28-day median (53.0), never today's 90.0
+            #expect(win.rhrBpm.usualMedian == 53.0)
+            #expect(win.rhrBpm.usualRange == nil)
+            #expect(win.rhrBpm.baselineNote == "Usual 53 bpm (28-day median)")
+
+            // HRV SDNN: watch-new selected (most recent) -> uses watch-new's 60.0 ms, NOT watch-old's 41.0 ms!
+            #expect(win.hrvSDNN.usualMedian == 60.0)
+            #expect(win.hrvSDNN.usualRange == nil)
+            #expect(win.hrvSDNN.baselineNote == "Usual 60 ms (28-day median)")
+
+            // HRV RMSSD: 6 prior days (< 7) -> nil median/range + single-line "1 more day needed"
+            #expect(win.hrvRMSSD.usualMedian == nil)
+            #expect(win.hrvRMSSD.usualRange == nil)
+            #expect(win.hrvRMSSD.baselineNote == "1 more day needed for usual baseline")
+        }
+    }
+
+    @Test("Less than 7 prior days suppresses usualMedian/usualRange on all metrics and shows N more days needed, including devices only before through - 28")
+    func fewerThanSevenPriorDaysSuppressesBaselineAndShowsDaysNeeded() {
+        let calendar = utcCalendar()
+        let response = VaultTrendsResponse(
+            vaultRevision: 102,
+            from: "2026-10-02",
+            through: "2026-12-30",
+            days: [
+                VaultTrendsDayRecord(
+                    date: "2026-12-29",
+                    readiness: 78,
+                    sleepMinutes: 450,
+                    strain: 55.0,
+                    hrv: [
+                        VaultTrendsHRVRecord(deviceId: "watch-1", method: "sdnn", valueMs: 58.0, sourceLabel: "Apple Watch")
+                    ],
+                    restingBpm: 54.0
+                ),
+                // Device present ONLY before through - 28 (absent from baselines.hrv)
+                VaultTrendsDayRecord(
+                    date: "2026-10-20",
+                    hrv: [
+                        VaultTrendsHRVRecord(deviceId: "ring-old", method: "rmssd", valueMs: 47.0, sourceLabel: "Old Ring")
+                    ]
+                )
+            ],
+            baselines: VaultTrendsBaselines(
+                windowDays: 28,
+                minDays: 7,
+                from: "2026-12-02",
+                through: "2026-12-29",
+                // Even if a rogue/buggy median were populated with daysCount < 7, client refuses to render it!
+                readiness: VaultTrendsScalarBaseline(median: 78.0, daysCount: 3, minDays: 7, daysNeeded: 4),
+                sleepMinutes: VaultTrendsScalarBaseline(median: nil, daysCount: 5, minDays: 7, daysNeeded: 2),
+                strain: VaultTrendsScalarBaseline(median: nil, daysCount: 0, minDays: 7, daysNeeded: 7),
+                restingBpm: VaultTrendsScalarBaseline(median: nil, daysCount: 6, minDays: 7, daysNeeded: 1),
+                hrv: [
+                    VaultTrendsHRVBaseline(
+                        deviceId: "watch-1",
+                        method: "sdnn",
+                        sourceLabel: "Apple Watch",
+                        medianMs: nil,
+                        daysCount: 4,
+                        minDays: 7,
+                        daysNeeded: 3
+                    )
+                ]
+            )
+        )
+
+        let repo = VaultBackedHealthV5TrendsRepository(response: response, calendar: calendar)
+        let w90 = repo.window(for: .d90)
+        #expect(!w90.hasAnyBaseline)
+        #expect(!w90.hasAnyUsualRange)
+
+        #expect(w90.readiness.usualMedian == nil)
+        #expect(w90.readiness.usualRange == nil)
+        #expect(w90.readiness.baselineNote == "4 more days needed for usual baseline")
+
+        #expect(w90.sleepHours.usualMedian == nil)
+        #expect(w90.sleepHours.usualRange == nil)
+        #expect(w90.sleepHours.baselineNote == "2 more days needed for usual baseline")
+
+        #expect(w90.activityLoad.usualMedian == nil)
+        #expect(w90.activityLoad.usualRange == nil)
+        #expect(w90.activityLoad.baselineNote == "7 more days needed for usual baseline")
+
+        #expect(w90.rhrBpm.usualMedian == nil)
+        #expect(w90.rhrBpm.usualRange == nil)
+        #expect(w90.rhrBpm.baselineNote == "1 more day needed for usual baseline")
+
+        #expect(w90.hrvSDNN.usualMedian == nil)
+        #expect(w90.hrvSDNN.usualRange == nil)
+        #expect(w90.hrvSDNN.baselineNote == "3 more days needed for usual baseline")
+
+        // ring-old was absent from baselines.hrv (only appeared before through - 28) -> 7 more days needed
+        #expect(w90.hrvRMSSD.usualMedian == nil)
+        #expect(w90.hrvRMSSD.usualRange == nil)
+        #expect(w90.hrvRMSSD.baselineNote == "7 more days needed for usual baseline")
+    }
+
+    @Test("Trends row and header copy never falsely promises usual ranges when baselines are building, empty, unpaired, or offline")
+    func trendsCopyNeverFalselyPromisesUsualRanges() throws {
+        let emptyWin = HealthV5TrendsWindow.empty(range: .d90)
+        let buildingWin = HealthV5TrendsWindow(
+            range: .d90,
+            readiness: HealthV5TrendSeries(
+                points: [HealthV5TrendPoint(id: "r1", label: "Dec 29", value: 78)],
+                usualRange: nil,
+                usualMedian: nil,
+                baselineNote: "4 more days needed for usual baseline"
+            ),
+            sleepHours: .empty,
+            activityLoad: .empty,
+            hrvSDNN: .empty,
+            hrvRMSSD: .empty,
+            rhrBpm: .empty
+        )
+        let readyWin = HealthV5TrendsWindow(
+            range: .d90,
+            readiness: HealthV5TrendSeries(
+                points: [HealthV5TrendPoint(id: "r1", label: "Dec 29", value: 78)],
+                usualRange: nil,
+                usualMedian: 80.0,
+                baselineNote: "Usual 80 (28-day median)"
+            ),
+            sleepHours: .empty,
+            activityLoad: .empty,
+            hrvSDNN: .empty,
+            hrvRMSSD: .empty,
+            rhrBpm: .empty
+        )
+
+        #expect(HealthTrendsCopy.subtitle(connection: .notLinked, loadState: .unpaired, window: emptyWin) == HealthTrendsCopy.unpairedSubtitle)
+        #expect(HealthTrendsCopy.subtitle(connection: .offline, loadState: .failed("err"), window: emptyWin) == "Can't reach your Mac vault")
+        #expect(HealthTrendsCopy.subtitle(connection: .offline, loadState: .failed("err"), window: buildingWin) == "Can't reach your Mac vault · showing saved history")
+        #expect(HealthTrendsCopy.subtitle(connection: .linked, loadState: .loaded(vaultRevision: 1, throughDate: "2026-12-30"), window: buildingWin) == HealthTrendsCopy.historyOnlySubtitle)
+        #expect(!HealthTrendsCopy.subtitle(connection: .linked, loadState: .loaded(vaultRevision: 1, throughDate: "2026-12-30"), window: buildingWin).localizedCaseInsensitiveContains("usual"))
+        #expect(HealthTrendsCopy.subtitle(connection: .linked, loadState: .loaded(vaultRevision: 1, throughDate: "2026-12-30"), window: readyWin) == HealthTrendsCopy.baselinesReadySubtitle)
+
+        // Source audit: HealthDrilldownView and HealthDrilldownDetails no longer hardcode "Your usual ranges from local history on Mac"
+        let drilldownSource = try String(
+            contentsOf: Self.repoRoot.appendingPathComponent("HearthFit/UI/HealthV5/HealthDrilldownView.swift"),
+            encoding: .utf8
+        )
+        let detailsSource = try String(
+            contentsOf: Self.repoRoot.appendingPathComponent("HearthFit/UI/HealthV5/HealthDrilldownDetails.swift"),
+            encoding: .utf8
+        )
+        #expect(!drilldownSource.contains("Your usual ranges from local history on Mac"))
+        #expect(!detailsSource.contains("Your usual ranges from local history on Mac"))
+        #expect(drilldownSource.contains("HealthTrendsCopy.subtitle("))
+        #expect(detailsSource.contains("HealthTrendsCopy.subtitle("))
     }
 
     // MARK: - 3. §14 Criterion 35 Dated Latest-Reading Fallback via Vault Trends
@@ -524,6 +829,10 @@ struct VaultTrendsRepositoryTests {
         #expect(healthV5.snapshot.connection == .offline)
         #expect(healthV5.trendsRepository is VaultBackedHealthV5TrendsRepository)
         #expect(healthV5.detailReading(\.readiness, current: nil)?.value == 84)
+        #expect(healthV5.snapshot.emptyHRVReason(for: .sdnn) == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptyRHRReason == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptyReadinessReason == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptySleepReason == "Can't reach your Mac vault")
         if case .failed = healthV5.trendsLoadState {
             // expected
         } else {
@@ -586,6 +895,17 @@ struct VaultTrendsRepositoryTests {
         )
         #expect(controller.isConfigured)
         #expect(healthV5.trendsLoadState == .idle)
+
+        // 8. Paired launch with unreachable vault transitions connection -> .offline and Criterion 35 copy
+        await mockTrends.setResult(.failure(VaultTrendsError.httpStatus(503)))
+        #expect(await controller.refreshTrendsNow() == false)
+        #expect(healthV5.snapshot.connection == .offline)
+        #expect(healthV5.snapshot.emptyHRVReason(for: .sdnn) == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptyRHRReason == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptyReadinessReason == "Can't reach your Mac vault")
+        #expect(healthV5.snapshot.emptySleepReason == "Can't reach your Mac vault")
+        #expect(healthV5.trendsEmptyState.title == "Can't reach your Mac vault")
+        #expect(healthV5.trendsEmptyState.canRetry)
 
         controller.stop()
     }

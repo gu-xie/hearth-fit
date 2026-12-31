@@ -181,9 +181,17 @@ struct HealthDrilldownView: View {
             {
                 emptyUnlinkedBanner
             } else if snapshot.connection == .offline {
+                let hasSavedData = healthV5.trendsWindow(for: .d90).hasAnyData
+                    || snapshot.readiness.effectiveScore != nil
+                    || !snapshot.sleepSessions.isEmpty
+                    || !snapshot.hrvSeries.isEmpty
+                    || snapshot.rhr.todayBpm != nil
+                    || snapshot.activityLoad.totalLoad != nil
                 statusBanner(
                     title: snapshot.statusLabel,
-                    detail: "Showing saved readings while your Mac vault is offline.",
+                    detail: hasSavedData
+                        ? "Showing saved readings while your Mac vault is offline."
+                        : HealthDetailEmptyReason.offline,
                     tone: .caution
                 )
             } else if snapshot.connection == .permissionMissing {
@@ -327,7 +335,7 @@ struct HealthDrilldownView: View {
                     buildingNights: band == .building ? snapshot.readiness.clampedBuildingNights : nil,
                     justReachedBaseline: !historical && snapshot.readiness.justReachedBaseline,
                     unavailableCaption: score == nil
-                        ? (snapshot.readiness.missingReasonsText ?? snapshot.readiness.firstWeekSubtitle ?? "No score")
+                        ? snapshot.emptyReadinessReason
                         : nil
                 )
                 .accessibilityIdentifier("healthv5.readiness.gauge")
@@ -362,8 +370,14 @@ struct HealthDrilldownView: View {
             if delta < 0 { return "\(delta) vs usual \(median)" }
             return "Matches usual \(median)"
         }
+        if snapshot.connection == .notLinked {
+            return nil
+        }
         if snapshot.readinessBand == .building {
             return snapshot.readiness.firstWeekSubtitle
+        }
+        if snapshot.connection == .offline && snapshot.readiness.effectiveScore == nil {
+            return snapshot.emptyReadinessReason
         }
         return snapshot.readiness.missingReasonsText ?? snapshot.readiness.reasonSummary
     }
@@ -427,7 +441,7 @@ struct HealthDrilldownView: View {
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text(snapshot.sleepUnavailableReason ?? HealthV5Copy.noSleepRecordedLastNight)
+                        Text(snapshot.emptySleepReason)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -587,7 +601,7 @@ struct HealthDrilldownView: View {
                         .foregroundStyle(HealthV5Colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(HealthV5Copy.noReadingLastNight)
+                    Text(snapshot.emptyHRVReason(for: preferredMethod))
                         .font(.caption)
                         .foregroundStyle(HealthV5Colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -606,6 +620,9 @@ struct HealthDrilldownView: View {
                 return "\(abs(delta)) below usual \(usual) · \(series.deviceName)"
             }
             return "Matches usual \(usual) · \(series.deviceName)"
+        }
+        if series.todayMs == nil && snapshot.connection != .linked {
+            return snapshot.emptyHRVReason(for: series.method)
         }
         return series.unavailableReason ?? series.deviceName
     }
@@ -700,6 +717,9 @@ struct HealthDrilldownView: View {
                 return "\(delta) higher than usual \(usual)\(deviceSuffix)"
             }
             return "Matches usual \(usual)\(deviceSuffix)"
+        }
+        if rhr.todayBpm == nil {
+            return snapshot.emptyRHRReason
         }
         return rhr.unavailableReason ?? HealthV5Copy.noReadingLastNight
     }
@@ -840,13 +860,16 @@ struct HealthDrilldownView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.text)
                         Text(
-                            snapshot.connection == .notLinked
-                                ? "Link your local vault to see 7D, 30D, and 90D trends"
-                                : "Your usual ranges from local history on Mac"
+                            HealthTrendsCopy.subtitle(
+                                connection: snapshot.connection,
+                                loadState: healthV5.trendsLoadState,
+                                window: healthV5.trendsWindow(for: .d90)
+                            )
                         )
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.trends.rowSubtitle")
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")

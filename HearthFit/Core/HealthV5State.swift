@@ -123,7 +123,9 @@ enum HealthV5ReadinessBand: String, CaseIterable, Equatable, Sendable {
             switch connection {
             case .notLinked, .permissionMissing:
                 return .noScore
-            case .linked, .offline:
+            case .offline:
+                return recordedNights > 0 && recordedNights < 7 ? .building : .noScore
+            case .linked:
                 return recordedNights < 7 ? .building : .noScore
             }
         }
