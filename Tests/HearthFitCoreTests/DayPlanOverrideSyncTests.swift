@@ -583,7 +583,7 @@ struct DayPlanOverrideSyncTests {
         }
 
         // Verify persisted queue on disk before relaunch
-        let diskState = queueStore.load()
+        let diskState = try queueStore.load()
         #expect(diskState.inFlightBatch?.mutations.first?.mutationId == mutationIDBeforeKill)
 
         // Relaunch store + coordinator from disk after reconnect

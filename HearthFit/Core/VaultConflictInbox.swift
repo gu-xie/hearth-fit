@@ -140,8 +140,8 @@ enum VaultChoice: String, Encodable, Sendable {
 }
 
 /// Device-scoped conflict triage inbox. Errors leave the last confirmed banner state intact.
-/// When initialized with `SyncCredentials`, enforces mandatory v2 E2EE framing (`x-pulsebridge-e2ee: 1`
-/// and `application/vnd.pulsebridge.e2ee+json`) matching `PairedReplicaVault` and Vault server routes.
+/// Always enforces mandatory v2 E2EE framing (`x-pulsebridge-e2ee: 1` and
+/// `application/vnd.pulsebridge.e2ee+json`) matching `PairedReplicaVault` and Vault server routes.
 actor VaultConflictInbox {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
     private struct Inbox: Decodable { let conflicts: [VaultConflict] }
@@ -151,28 +151,16 @@ actor VaultConflictInbox {
 
     private let baseURL: URL
     private let endpoint: URL
-    private let deviceToken: @Sendable () throws -> String
-    private let credentials: SyncCredentials?
+    private let credentials: SyncCredentials
     private let send: Transport
     private var busy = false
     private(set) var conflicts: [VaultConflict] = []
 
-    /// Legacy initializer retained for unit test compatibility (triage-decision queries).
-    init(base: URL, deviceToken: @escaping @Sendable () throws -> String,
-         send: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
-        self.baseURL = base
-        self.endpoint = base.appending(path: "api/v1/sync/conflicts")
-        self.deviceToken = deviceToken
-        self.credentials = nil
-        self.send = send
-    }
-
-    /// Production v2 E2EE initializer supporting ALL open Vault training & triage conflicts.
+    /// Mandatory v2 E2EE initializer supporting ALL open Vault training & triage conflicts.
     init(credentials: SyncCredentials,
          send: @escaping Transport = { try await URLSession.shared.data(for: $0) }) {
         self.baseURL = credentials.baseURL
         self.endpoint = credentials.baseURL.appending(path: "api/v1/sync/conflicts")
-        self.deviceToken = { credentials.deviceToken }
         self.credentials = credentials
         self.send = send
     }
@@ -184,37 +172,27 @@ actor VaultConflictInbox {
         plaintextBody: Data? = nil
     ) async throws -> T {
         guard !busy else { throw Failure.busy }
-        if credentials != nil {
-            guard VaultEndpointPolicy.isAllowedBaseURL(baseURL) else { throw Failure.invalidRequest }
-        } else {
-            guard endpoint.scheme == "https" else { throw Failure.invalidRequest }
-        }
+        guard VaultEndpointPolicy.isAllowedBaseURL(baseURL) else { throw Failure.invalidRequest }
 
-        let token = try deviceToken()
+        let token = credentials.deviceToken
         guard !token.isEmpty else { throw Failure.invalidRequest }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        if let credentials {
-            request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
-            request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Accept")
-            if let plaintextBody {
-                let envelope = try E2EECrypto.sealAuthenticated(
-                    senderPrivateKey: credentials.devicePrivateKey,
-                    recipientPubkeyHex: credentials.vaultPubkeyHex,
-                    deviceId: credentials.deviceId,
-                    method: method,
-                    path: canonicalPath,
-                    plaintext: plaintextBody
-                )
-                request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONEncoder().encode(envelope)
-            }
-        } else if let plaintextBody {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = plaintextBody
+        request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
+        request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Accept")
+        if let plaintextBody {
+            let envelope = try E2EECrypto.sealAuthenticated(
+                senderPrivateKey: credentials.devicePrivateKey,
+                recipientPubkeyHex: credentials.vaultPubkeyHex,
+                deviceId: credentials.deviceId,
+                method: method,
+                path: canonicalPath,
+                plaintext: plaintextBody
+            )
+            request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(envelope)
         }
 
         busy = true
@@ -224,19 +202,14 @@ actor VaultConflictInbox {
         guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw Failure.rejected(http.statusCode) }
 
-        let responsePlaintext: Data
-        if let credentials {
-            let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: data)
-            responsePlaintext = try E2EECrypto.openAuthenticated(
-                recipientPrivateKey: credentials.devicePrivateKey,
-                expectedSenderPubkeyHex: credentials.vaultPubkeyHex,
-                method: method,
-                path: canonicalPath,
-                envelope: envelope
-            )
-        } else {
-            responsePlaintext = data
-        }
+        let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: data)
+        let responsePlaintext = try E2EECrypto.openAuthenticated(
+            recipientPrivateKey: credentials.devicePrivateKey,
+            expectedSenderPubkeyHex: credentials.vaultPubkeyHex,
+            method: method,
+            path: canonicalPath,
+            envelope: envelope
+        )
 
         let decoder = JSONDecoder()
         return try decoder.decode(T.self, from: responsePlaintext)

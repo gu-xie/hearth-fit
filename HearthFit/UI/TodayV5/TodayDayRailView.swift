@@ -238,10 +238,30 @@ struct TodayDayRailView: View {
         }
     }
 
-    // MARK: - System Status Banners (Offline / Permission / Travel / Empty)
+    // MARK: - System Status Banners (Sync Error / Offline / Permission / Travel / Empty)
 
     @ViewBuilder
     private var systemStatusBanners: some View {
+        if let syncError = snapshot.trainingSyncError, !syncError.isEmpty {
+            HealthV5ChamferCard(
+                cut: 8,
+                borderColor: HealthV5Colors.dangerBorder,
+                background: HealthV5Colors.dangerSubtle,
+                padding: 12
+            ) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Sync paused")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.danger)
+                    Text(syncError)
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityIdentifier("today.banner.syncError")
+        }
+
         if snapshot.connection == .offline {
             HealthV5ChamferCard(
                 cut: 8,

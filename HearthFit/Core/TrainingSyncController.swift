@@ -9,26 +9,40 @@ enum TrainingSyncTrigger: String, Equatable, Sendable {
     case localChange
     case reconnect
     case conflictResolved
+    case paired
     case manual
 }
 
 /// Full bidirectional Hearth Fit training sync coordinator covering day-plan overrides,
-/// workouts, logged sets, gyms, routines, reviews, preferences, tombstones, and conflicts.
+/// workouts, logged sets, gyms, routines, reviews, preferences, triage decisions, tombstones,
+/// and conflicts.
 ///
 /// Guarantees:
 /// - Durable atomic on-disk pending queue (`TrainingSyncQueueStore`): force-killing mid-change loses zero mutations.
+/// - Fail-closed queue integrity: corrupt JSON, wrong schema versions, or failed queue writes quarantine bad files
+///   aside and halt sync instead of silently resetting to empty or dropping pending uploads.
 /// - Stable `mutation_id` + `in_flight_batch.batch_id` retry: re-sending after crash/timeout produces zero duplicates.
-/// - First-start local-before-pull ordering: unsynced local state is enqueued and pushed BEFORE the first pull.
+/// - First-start & post-pairing local-before-pull ordering: unsynced local state is enqueued and pushed BEFORE pulling.
 @MainActor
 final class TrainingSyncCoordinator {
     private unowned let store: WorkoutStore
     private let vault: any TrainingSyncVault
     private let queueStore: TrainingSyncQueueStore
+    private let vaultFingerprint: String?
     private let now: () -> Date
     private var state: TrainingSyncQueueState
 
+    /// Non-nil when the on-disk queue failed to load (corrupt/wrong-schema) or failed to save.
+    /// While failed-closed, destructive overwrites and sync passes are halted so no edits are lost.
+    private(set) var queueFailure: TrainingSyncQueueError?
+    var isFailedClosed: Bool { queueFailure != nil }
+
     /// Invoked whenever open conflicts are observed from push/pull payloads.
     var onOpenConflictsUpdated: (([VaultConflict]) -> Void)?
+    /// Invoked whenever pulled triage decisions are applied to `WorkoutStore`.
+    var onTriageDecisionsUpdated: (([String: TriageDecisionEntry]) -> Void)?
+    /// Invoked immediately whenever a queue persistence failure puts the coordinator into failed-closed state.
+    var onQueueFailure: ((TrainingSyncQueueError) -> Void)?
 
     var lastPulledRevision: Int64 { state.lastPulledRevision }
     var hasCompletedInitialSync: Bool { state.hasCompletedInitialSync }
@@ -36,19 +50,48 @@ final class TrainingSyncCoordinator {
     var pendingMutations: [QueuedTrainingMutation] { state.pendingMutations }
     var inFlightBatch: InFlightTrainingBatch? { state.inFlightBatch }
     var hasQueuedWork: Bool { state.hasQueuedWork }
+    var hasUnpairedLocalEdits: Bool { state.hasUnpairedLocalEdits }
 
     init(
         store: WorkoutStore,
         vault: any TrainingSyncVault,
         queueStore: TrainingSyncQueueStore? = nil,
+        vaultFingerprint: String? = nil,
         now: @escaping () -> Date = { .now },
         attachToStore: Bool = true
     ) {
         self.store = store
         self.vault = vault
         self.queueStore = queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL)
+        self.vaultFingerprint = vaultFingerprint
         self.now = now
-        self.state = self.queueStore.load()
+
+        switch self.queueStore.loadChecked() {
+        case .empty:
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = nil
+        case .loaded(let loaded):
+            self.state = loaded
+            self.queueFailure = nil
+        case .failedClosed(let error):
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = error
+        }
+
+        if queueFailure == nil, let vaultFingerprint {
+            if let priorFingerprint = state.pairedVaultFingerprint, priorFingerprint != vaultFingerprint {
+                // Re-paired to a different vault or device identity: reset cursor and reseed all local data.
+                state.lastPulledRevision = 0
+                state.entityRevisions = [:]
+                state.inFlightBatch = nil
+                state.hasCompletedInitialSync = false
+                state.hasUnpairedLocalEdits = true
+                state.pairedVaultFingerprint = vaultFingerprint
+                _ = persistState()
+            } else if state.pairedVaultFingerprint == nil {
+                state.pairedVaultFingerprint = vaultFingerprint
+            }
+        }
 
         if attachToStore {
             store.onTrainingLogCommitted = { [weak self] before, after in
@@ -57,13 +100,40 @@ final class TrainingSyncCoordinator {
         }
     }
 
-    private func persistState() {
-        try? queueStore.save(state)
+    @discardableResult
+    private func persistState() -> Bool {
+        guard queueFailure == nil else {
+            return false
+        }
+        do {
+            try queueStore.save(state)
+            return true
+        } catch {
+            let failure = TrainingSyncQueueError.writeFailed(reason: error.localizedDescription)
+            queueFailure = failure
+            onQueueFailure?(failure)
+            return false
+        }
+    }
+
+    private func saveStateOrFailClosed() throws {
+        if let failure = queueFailure {
+            throw failure
+        }
+        do {
+            try queueStore.save(state)
+        } catch {
+            let failure = TrainingSyncQueueError.writeFailed(reason: error.localizedDescription)
+            queueFailure = failure
+            onQueueFailure?(failure)
+            throw failure
+        }
     }
 
     /// Synchronously diffs a local `WorkoutStore.save(...)` commit and atomically persists
     /// every resulting mutation to disk with stable `mutation_id`s.
     func recordLocalCommit(before: TrainingLog, after: TrainingLog) {
+        guard queueFailure == nil else { return }
         let ops = TrainingLogSyncMapper.diff(before: before, after: after)
         guard !ops.isEmpty else { return }
         for op in ops {
@@ -73,25 +143,51 @@ final class TrainingSyncCoordinator {
     }
 
     func enqueue(_ op: TrainingMutationOp, baseRevision: Int64? = nil, hasUserEdit: Bool = true) {
+        guard queueFailure == nil else { return }
         state.enqueue(op, baseRevision: baseRevision, hasUserEdit: hasUserEdit)
         persistState()
     }
 
-    /// Item 3 (First-Start Local-Before-Pull):
-    /// Before the first full pull completes (`!hasCompletedInitialSync`), scan local `TrainingLog`
-    /// and enqueue unsynced local state (`dayPlanOverride`, gyms, routines, workouts, sets, reviews,
-    /// preferences) with `base_revision = 0` and persist atomically to disk BEFORE pushing.
-    func seedInitialLocalStateIfNeeded() {
-        guard !state.hasCompletedInitialSync else { return }
+    func enqueueTriageDecision(
+        iosWorkoutId: String,
+        androidWorkoutId: String,
+        decision: TriageDecisionKind
+    ) {
+        let entry = TriageDecisionEntry(
+            iosWorkoutId: iosWorkoutId,
+            androidWorkoutId: androidWorkoutId,
+            decision: decision
+        )
+        guard entry.isValid else { return }
+        enqueue(.triageDecision(TriageDecisionSyncPayload(
+            iosWorkoutId: entry.iosWorkoutId,
+            androidWorkoutId: entry.androidWorkoutId,
+            decision: entry.decision.rawValue
+        )))
+    }
+
+    /// First-Start & Post-Pairing Local-Before-Pull:
+    /// Before initial sync completes (`!hasCompletedInitialSync`) or whenever local edits were made
+    /// while unpaired (`hasUnpairedLocalEdits` / `forceReseed`), scan local `TrainingLog` and enqueue
+    /// unsynced local state (`dayPlanOverride`, gyms, routines, workouts, sets, reviews, preferences,
+    /// and triage decisions) and persist atomically to disk BEFORE pushing.
+    func seedInitialLocalStateIfNeeded(forceReseed: Bool = false) {
+        guard queueFailure == nil else { return }
+        let shouldSeed = forceReseed || !state.hasCompletedInitialSync || state.hasUnpairedLocalEdits
+        guard shouldSeed else { return }
         let ops = TrainingLogSyncMapper.initialSeedMutations(from: store.log)
         guard !ops.isEmpty else { return }
         let protected = state.protectedEntityKeys
         var didEnqueue = false
         for op in ops {
-            if protected.contains(op.entityKey) || state.entityRevisions[op.entityKey] != nil {
+            if protected.contains(op.entityKey) {
                 continue
             }
-            state.enqueue(op, baseRevision: 0, hasUserEdit: true)
+            if !forceReseed && !state.hasUnpairedLocalEdits && state.entityRevisions[op.entityKey] != nil {
+                continue
+            }
+            let baseRev = state.entityRevisions[op.entityKey] ?? 0
+            state.enqueue(op, baseRevision: baseRev, hasUserEdit: true)
             didEnqueue = true
         }
         if didEnqueue {
@@ -99,8 +195,26 @@ final class TrainingSyncCoordinator {
         }
     }
 
+    /// Forces a local reseed after pairing or re-pairing so edits made while unpaired are always
+    /// uploaded strictly before pulling from the Vault.
+    func reseedLocalStateForPairing() {
+        guard queueFailure == nil else { return }
+        state.hasUnpairedLocalEdits = true
+        seedInitialLocalStateIfNeeded(forceReseed: true)
+        if state.hasQueuedWork {
+            state.hasCompletedInitialSync = false
+        }
+        if let vaultFingerprint {
+            state.pairedVaultFingerprint = vaultFingerprint
+        }
+        persistState()
+    }
+
     @discardableResult
     func pushPendingChanges() async throws -> TrainingSyncPushResponse? {
+        if let failure = queueFailure {
+            throw failure
+        }
         var lastResponse: TrainingSyncPushResponse?
         while state.inFlightBatch != nil || !state.pendingMutations.isEmpty {
             let batch: InFlightTrainingBatch
@@ -117,7 +231,7 @@ final class TrainingSyncCoordinator {
                 )
                 state.inFlightBatch = batch
                 state.pendingMutations = []
-                try queueStore.save(state)
+                try saveStateOrFailClosed()
             }
 
             let encoder = JSONEncoder()
@@ -140,6 +254,7 @@ final class TrainingSyncCoordinator {
                 let isCleanlyAccepted = matchingOutcome == nil
                     || matchingOutcome?.status == "applied"
                     || matchingOutcome?.status == "deleted"
+                    || matchingOutcome?.status == "already_deleted"
                     || matchingOutcome?.status == "no_op"
                 if isCleanlyAccepted {
                     let acceptedRev = matchingOutcome?.entityRevision ?? response.vaultRevision
@@ -150,7 +265,7 @@ final class TrainingSyncCoordinator {
 
             state.advancePendingBaseRevisions(cleanlyAcceptedRevisions)
             state.inFlightBatch = nil
-            try queueStore.save(state)
+            try saveStateOrFailClosed()
             if !response.conflicts.isEmpty {
                 onOpenConflictsUpdated?(response.conflicts.filter { $0.status == "open" })
             }
@@ -161,6 +276,9 @@ final class TrainingSyncCoordinator {
 
     @discardableResult
     func pullAndApply() async throws -> TrainingSyncPullPayload {
+        if let failure = queueFailure {
+            throw failure
+        }
         let data = try await vault.trainingPull(sinceRevision: state.lastPulledRevision)
         let payload = try JSONDecoder().decode(TrainingSyncPullPayload.self, from: data)
         guard payload.sinceRevision == state.lastPulledRevision,
@@ -177,16 +295,29 @@ final class TrainingSyncCoordinator {
         }
         state.lastPulledRevision = payload.currentRevision
         state.hasCompletedInitialSync = true
-        try queueStore.save(state)
+        state.hasUnpairedLocalEdits = false
+        if let vaultFingerprint {
+            state.pairedVaultFingerprint = vaultFingerprint
+        }
+        try saveStateOrFailClosed()
         onOpenConflictsUpdated?(payload.openConflicts.filter { $0.status == "open" })
+        if !payload.triageDecisions.isEmpty || payload.tombstones.contains(where: { $0.entityType == "triage_decision" }) {
+            onTriageDecisionsUpdated?(store.log.triageDecisions ?? [:])
+        }
         return payload
     }
 
     @discardableResult
     func sync() async throws -> Int64 {
+        if let failure = queueFailure {
+            throw failure
+        }
         seedInitialLocalStateIfNeeded()
-        // If push fails (offline / server down), abort BEFORE pulling so first-start local state
-        // is never overwritten and `hasCompletedInitialSync` stays false.
+        if let failure = queueFailure {
+            throw failure
+        }
+        // If push fails (offline / server down), abort BEFORE pulling so first-start/unpaired
+        // local state is never overwritten and `hasCompletedInitialSync` stays false.
         _ = try await pushPendingChanges()
         let pull = try await pullAndApply()
         return pull.currentRevision
@@ -194,26 +325,36 @@ final class TrainingSyncCoordinator {
 }
 
 /// App-level lifecycle controller that owns the real training sync coordinator, conflict inbox,
-/// single-flight sync coalescing, local-change debounced push, and offline->online reconnect flush.
+/// single-flight sync coalescing, local-change debounced push, offline->online reconnect flush,
+/// fail-closed queue error reporting, and unpaired->paired reseed handoff.
 ///
 /// Shared by both compact iPhone and wide iPhone Duo layouts via `HearthFitApp` -> `RootView`.
-/// When unpaired (`credentials == nil`), performs zero network calls while still keeping the app
-/// 100% offline-first.
+/// When unpaired (`credentials == nil`), performs zero network calls while recording local edits
+/// into the durable queue so pairing/re-pairing uploads everything without loss.
 @MainActor @Observable
 final class TrainingSyncController {
     private weak var store: WorkoutStore?
     private weak var healthV5: HealthV5Store?
-    private let coordinator: TrainingSyncCoordinator?
-    private let conflictInbox: VaultConflictInbox?
+    private var coordinator: TrainingSyncCoordinator?
+    private var conflictInbox: VaultConflictInbox?
+    private let queueStore: TrainingSyncQueueStore
     private let pathMonitor: any ReplicaPathMonitoring
+    private let credentialsProvider: (() -> SyncCredentials?)?
+    private let now: () -> Date
     private let localChangeDebounceNanoseconds: UInt64
+    private var activeFingerprint: String?
 
-    private(set) var isConfigured: Bool
+    private(set) var isConfigured: Bool = false
     private(set) var isSyncing: Bool = false
     private(set) var lastSyncedRevision: Int64 = 0
     private(set) var lastSyncError: String?
+    private(set) var queueFailure: TrainingSyncQueueError?
     private(set) var syncPassCount: Int = 0
     private(set) var lastTrigger: TrainingSyncTrigger?
+
+    var isFailedClosed: Bool {
+        queueFailure != nil || (coordinator?.isFailedClosed ?? false)
+    }
 
     private var isAppActive = false
     private var isMonitorStarted = false
@@ -231,6 +372,7 @@ final class TrainingSyncController {
         vault: (any TrainingSyncVault)? = nil,
         conflictInbox: VaultConflictInbox? = nil,
         credentials: SyncCredentials? = nil,
+        credentialsProvider: (() -> SyncCredentials?)? = nil,
         queueStore: TrainingSyncQueueStore? = nil,
         pathMonitor: any ReplicaPathMonitoring = SystemReplicaPathMonitor(),
         now: @escaping () -> Date = { .now },
@@ -238,55 +380,305 @@ final class TrainingSyncController {
     ) {
         self.store = store
         self.healthV5 = healthV5
+        self.queueStore = queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL)
         self.pathMonitor = pathMonitor
+        self.credentialsProvider = credentialsProvider
+        self.now = now
         self.localChangeDebounceNanoseconds = localChangeDebounceNanoseconds
 
-        let resolvedVault: (any TrainingSyncVault)? = vault ?? credentials.map { PairedReplicaVault(credentials: $0) }
-        let resolvedInbox: VaultConflictInbox? = conflictInbox ?? credentials.map { VaultConflictInbox(credentials: $0) }
-        self.conflictInbox = resolvedInbox
+        // Always connect local triage UI actions (compact iPhone + Duo) to WorkoutStore persistence
+        // so both paired and unpaired triage decisions are persisted and queued without loss.
+        healthV5.onTriageDecision = { [weak self] iosWorkoutId, androidWorkoutId, decision in
+            self?.enqueueTriageDecision(
+                iosWorkoutId: iosWorkoutId,
+                androidWorkoutId: androidWorkoutId,
+                decision: decision
+            )
+        }
+        if let existingTriage = store.log.triageDecisions, !existingTriage.isEmpty {
+            healthV5.applySyncedTriageDecisions(existingTriage)
+        }
+
+        let resolvedCredentials = credentials ?? credentialsProvider?()
+        let resolvedVault: (any TrainingSyncVault)? = vault ?? resolvedCredentials.map { PairedReplicaVault(credentials: $0) }
+        let resolvedInbox: VaultConflictInbox? = conflictInbox ?? resolvedCredentials.map { VaultConflictInbox(credentials: $0) }
 
         if let resolvedVault {
-            let coord = TrainingSyncCoordinator(
+            let fingerprint = resolvedCredentials.map(Self.fingerprint(for:))
+            attachPairedCoordinator(
                 store: store,
+                healthV5: healthV5,
                 vault: resolvedVault,
-                queueStore: queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL),
-                now: now,
-                attachToStore: false
+                conflictInbox: resolvedInbox,
+                vaultFingerprint: fingerprint,
+                reseedForNewPairing: false
             )
-            self.coordinator = coord
-            self.isConfigured = true
-            self.lastSyncedRevision = coord.lastPulledRevision
-
-            coord.onOpenConflictsUpdated = { [weak healthV5] conflicts in
-                healthV5?.applyVaultSyncConflicts(conflicts)
-            }
-
-            store.onTrainingLogCommitted = { [weak self, weak coord] before, after in
-                coord?.recordLocalCommit(before: before, after: after)
-                self?.scheduleLocalChangeSync()
-            }
-
-            healthV5.onResolveVaultSyncConflict = { [weak self] conflict, choice in
-                guard let self else { return false }
-                return await self.resolveConflict(conflict, choice: choice)
-            }
         } else {
-            self.coordinator = nil
-            self.isConfigured = false
+            attachUnpairedRecorder(store: store, healthV5: healthV5)
+        }
+    }
+
+    private static func fingerprint(for credentials: SyncCredentials) -> String {
+        "\(credentials.baseURL.absoluteString)|\(credentials.deviceId)|\(credentials.vaultPubkeyHex)"
+    }
+
+    private func attachPairedCoordinator(
+        store: WorkoutStore,
+        healthV5: HealthV5Store,
+        vault: any TrainingSyncVault,
+        conflictInbox: VaultConflictInbox?,
+        vaultFingerprint: String?,
+        reseedForNewPairing: Bool
+    ) {
+        let coord = TrainingSyncCoordinator(
+            store: store,
+            vault: vault,
+            queueStore: queueStore,
+            vaultFingerprint: vaultFingerprint,
+            now: now,
+            attachToStore: false
+        )
+        self.coordinator = coord
+        self.conflictInbox = conflictInbox
+        self.activeFingerprint = vaultFingerprint
+        self.isConfigured = true
+        self.lastSyncedRevision = coord.lastPulledRevision
+
+        coord.onOpenConflictsUpdated = { [weak healthV5] conflicts in
+            healthV5?.applyVaultSyncConflicts(conflicts)
+        }
+        coord.onTriageDecisionsUpdated = { [weak healthV5] decisions in
+            healthV5?.applySyncedTriageDecisions(decisions)
+        }
+        coord.onQueueFailure = { [weak self] failure in
+            self?.recordQueueFailure(failure)
+        }
+
+        if let failure = coord.queueFailure {
+            recordQueueFailure(failure)
+        } else if reseedForNewPairing {
+            coord.reseedLocalStateForPairing()
+            if let failure = coord.queueFailure {
+                recordQueueFailure(failure)
+            }
+        }
+
+        store.onTrainingLogCommitted = { [weak self, weak coord] before, after in
+            coord?.recordLocalCommit(before: before, after: after)
+            if let failure = coord?.queueFailure {
+                self?.recordQueueFailure(failure)
+                return
+            }
+            self?.scheduleLocalChangeSync()
+        }
+
+        healthV5.onResolveVaultSyncConflict = { [weak self] conflict, choice in
+            guard let self else { return false }
+            return await self.resolveConflict(conflict, choice: choice)
+        }
+    }
+
+    private func attachUnpairedRecorder(store: WorkoutStore, healthV5: HealthV5Store) {
+        self.coordinator = nil
+        self.conflictInbox = nil
+        self.activeFingerprint = nil
+        self.isConfigured = false
+
+        switch queueStore.loadChecked() {
+        case .empty, .loaded:
+            break
+        case .failedClosed(let failure):
+            recordQueueFailure(failure)
+        }
+
+        store.onTrainingLogCommitted = { [weak self] before, after in
+            self?.recordUnpairedLocalCommit(before: before, after: after)
+        }
+        healthV5.onResolveVaultSyncConflict = nil
+    }
+
+    private func recordUnpairedLocalCommit(before: TrainingLog, after: TrainingLog) {
+        guard queueFailure == nil else { return }
+        let ops = TrainingLogSyncMapper.diff(before: before, after: after)
+        guard !ops.isEmpty else { return }
+
+        var diskState: TrainingSyncQueueState
+        switch queueStore.loadChecked() {
+        case .empty:
+            diskState = TrainingSyncQueueState()
+        case .loaded(let loaded):
+            diskState = loaded
+        case .failedClosed(let failure):
+            recordQueueFailure(failure)
+            return
+        }
+
+        for op in ops {
+            diskState.enqueue(op)
+        }
+        diskState.hasUnpairedLocalEdits = true
+        do {
+            try queueStore.save(diskState)
+        } catch {
+            recordQueueFailure(.writeFailed(reason: error.localizedDescription))
+        }
+    }
+
+    private func recordQueueFailure(_ failure: TrainingSyncQueueError) {
+        queueFailure = failure
+        lastSyncError = failure.localizedDescription
+        healthV5?.applyTrainingSyncError(failure.localizedDescription)
+    }
+
+    /// Transitions an unpaired (or previously paired) controller to paired mode, reseeding any
+    /// local edits made while unpaired so they upload strictly before pulling from the Vault.
+    func configurePairing(
+        credentials: SyncCredentials,
+        vault: (any TrainingSyncVault)? = nil,
+        conflictInbox: VaultConflictInbox? = nil,
+        triggerSync: Bool = true
+    ) {
+        guard let store, let healthV5 else { return }
+        let newFingerprint = Self.fingerprint(for: credentials)
+        if isConfigured && activeFingerprint == newFingerprint && vault == nil {
+            return
+        }
+
+        localDebounceTask?.cancel()
+        localDebounceTask = nil
+        inFlightTask?.cancel()
+        inFlightTask = nil
+
+        let resolvedVault = vault ?? PairedReplicaVault(credentials: credentials)
+        let resolvedInbox = conflictInbox ?? VaultConflictInbox(credentials: credentials)
+        attachPairedCoordinator(
+            store: store,
+            healthV5: healthV5,
+            vault: resolvedVault,
+            conflictInbox: resolvedInbox,
+            vaultFingerprint: newFingerprint,
+            reseedForNewPairing: true
+        )
+
+        if isAppActive {
+            startMonitorIfNeeded()
+        }
+        if triggerSync {
+            self.triggerSync(.paired)
+        }
+    }
+
+    /// Transitions a paired controller back to unpaired mode with zero network calls while
+    /// continuing to capture subsequent local edits for future re-pairing.
+    func unpair() {
+        stop()
+        if let store, let healthV5 {
+            attachUnpairedRecorder(store: store, healthV5: healthV5)
+        } else {
+            coordinator = nil
+            conflictInbox = nil
+            activeFingerprint = nil
+            isConfigured = false
+        }
+    }
+
+    /// Checks `credentialsProvider` for newly saved (or cleared) Keychain credentials on launch
+    /// or foreground, reseeding and uploading any edits made while unpaired.
+    func refreshCredentialsIfNeeded() {
+        guard let credentialsProvider else { return }
+        if let creds = credentialsProvider() {
+            let fingerprint = Self.fingerprint(for: creds)
+            if !isConfigured || activeFingerprint != fingerprint {
+                configurePairing(credentials: creds, triggerSync: false)
+            }
+        } else if isConfigured && activeFingerprint != nil {
+            unpair()
+        }
+    }
+
+    /// Persists a duplicate-workout triage decision (`pair` / `keep_separate` / `undo`) locally,
+    /// queues a `.triageDecision` mutation (both paired and unpaired), and triggers debounced upload.
+    func enqueueTriageDecision(
+        iosWorkoutId: String,
+        androidWorkoutId: String,
+        decision: TriageDecisionKind
+    ) {
+        let entry = TriageDecisionEntry(
+            iosWorkoutId: iosWorkoutId,
+            androidWorkoutId: androidWorkoutId,
+            decision: decision
+        )
+        guard entry.isValid else { return }
+
+        let previousDecision = store?.triageDecision(pairKey: entry.pairKey)
+        if let store, previousDecision != entry {
+            // Persisting into TrainingLog synchronously invokes `onTrainingLogCommitted`,
+            // which enqueues `.triageDecision` into the durable queue (paired or unpaired)
+            // and schedules a debounced sync when paired.
+            _ = store.recordTriageDecision(
+                iosWorkoutId: entry.iosWorkoutId,
+                androidWorkoutId: entry.androidWorkoutId,
+                decision: entry.decision
+            )
+        } else if let coordinator {
+            coordinator.enqueueTriageDecision(
+                iosWorkoutId: entry.iosWorkoutId,
+                androidWorkoutId: entry.androidWorkoutId,
+                decision: entry.decision
+            )
+            if let failure = coordinator.queueFailure {
+                recordQueueFailure(failure)
+                return
+            }
+            scheduleLocalChangeSync()
+        } else if queueFailure == nil {
+            var diskState: TrainingSyncQueueState
+            switch queueStore.loadChecked() {
+            case .empty:
+                diskState = TrainingSyncQueueState()
+            case .loaded(let loaded):
+                diskState = loaded
+            case .failedClosed(let failure):
+                recordQueueFailure(failure)
+                return
+            }
+            diskState.enqueue(.triageDecision(TriageDecisionSyncPayload(
+                iosWorkoutId: entry.iosWorkoutId,
+                androidWorkoutId: entry.androidWorkoutId,
+                decision: entry.decision.rawValue
+            )))
+            diskState.hasUnpairedLocalEdits = true
+            do {
+                try queueStore.save(diskState)
+            } catch {
+                recordQueueFailure(.writeFailed(reason: error.localizedDescription))
+            }
         }
     }
 
     var hasQueuedWork: Bool {
-        coordinator?.hasQueuedWork ?? false
+        if let coordinator {
+            return coordinator.hasQueuedWork
+        }
+        if case .loaded(let diskState) = queueStore.loadChecked() {
+            return diskState.hasQueuedWork
+        }
+        return false
     }
 
     var pendingMutationCount: Int {
-        guard let coordinator else { return 0 }
-        return coordinator.pendingMutations.count + (coordinator.inFlightBatch?.mutations.count ?? 0)
+        if let coordinator {
+            return coordinator.pendingMutations.count + (coordinator.inFlightBatch?.mutations.count ?? 0)
+        }
+        if case .loaded(let diskState) = queueStore.loadChecked() {
+            return diskState.pendingMutations.count + (diskState.inFlightBatch?.mutations.count ?? 0)
+        }
+        return 0
     }
 
     func handleScenePhaseActive() {
         isAppActive = true
+        refreshCredentialsIfNeeded()
         guard isConfigured else { return }
         startMonitorIfNeeded()
         if needsReconnectSync && lastReachability != .unsatisfied {
@@ -337,7 +729,7 @@ final class TrainingSyncController {
 
     /// Fire-and-forget coalesced sync trigger for SwiftUI lifecycle hooks.
     func triggerSync(_ trigger: TrainingSyncTrigger) {
-        guard isConfigured else { return }
+        guard isConfigured, !isFailedClosed else { return }
         if inFlightTask != nil {
             pendingFollowUpTrigger = trigger
             return
@@ -351,7 +743,12 @@ final class TrainingSyncController {
     /// Awaits completion of a coalesced single-flight sync pass.
     @discardableResult
     func syncNow(trigger: TrainingSyncTrigger = .manual) async -> Bool {
+        refreshCredentialsIfNeeded()
         guard isConfigured else { return false }
+        if let failure = queueFailure ?? coordinator?.queueFailure {
+            recordQueueFailure(failure)
+            return false
+        }
         if let existing = inFlightTask {
             pendingFollowUpTrigger = trigger
             await existing.value
@@ -374,7 +771,7 @@ final class TrainingSyncController {
     /// Resolves an open Vault conflict via v2 E2EE and immediately pulls the converged state.
     @discardableResult
     func resolveConflict(_ conflict: VaultConflict, choice: VaultChoice) async -> Bool {
-        guard let conflictInbox else { return false }
+        guard let conflictInbox, !isFailedClosed else { return false }
         do {
             _ = try await conflictInbox.resolve(conflict, choice: choice)
             let remaining = await conflictInbox.conflicts
@@ -383,12 +780,13 @@ final class TrainingSyncController {
             return true
         } catch {
             lastSyncError = error.localizedDescription
+            healthV5?.applyTrainingSyncError(error.localizedDescription)
             return false
         }
     }
 
     private func scheduleLocalChangeSync() {
-        guard isConfigured else { return }
+        guard isConfigured, !isFailedClosed else { return }
         localDebounceTask?.cancel()
         localDebounceTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -410,18 +808,27 @@ final class TrainingSyncController {
         while let trigger = currentTrigger, !Task.isCancelled {
             pendingFollowUpTrigger = nil
             await executeSinglePass(trigger: trigger)
+            if isFailedClosed {
+                pendingFollowUpTrigger = nil
+                break
+            }
             currentTrigger = pendingFollowUpTrigger
         }
     }
 
     private func executeSinglePass(trigger: TrainingSyncTrigger) async {
         guard let coordinator else { return }
+        if let failure = queueFailure ?? coordinator.queueFailure {
+            recordQueueFailure(failure)
+            return
+        }
         isSyncing = true
         lastTrigger = trigger
         do {
             let revision = try await coordinator.sync()
             lastSyncedRevision = revision
             lastSyncError = nil
+            healthV5?.applyTrainingSyncError(nil)
             syncPassCount += 1
 
             if let conflictInbox {
@@ -437,8 +844,11 @@ final class TrainingSyncController {
                 healthV5.snapshot.connection = .linked
                 healthV5.snapshot.statusLabel = "Synced"
             }
+        } catch let queueError as TrainingSyncQueueError {
+            recordQueueFailure(queueError)
         } catch {
             lastSyncError = error.localizedDescription
+            healthV5?.applyTrainingSyncError(error.localizedDescription)
             if let healthV5, healthV5.snapshot.connection == .linked {
                 healthV5.snapshot.connection = .offline
             }

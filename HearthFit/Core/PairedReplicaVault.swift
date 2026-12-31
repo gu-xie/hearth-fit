@@ -173,6 +173,7 @@ struct SyncedTombstoneRecord: Codable, Equatable, Sendable {
     let entityId: String
     let deletedRevision: Int64
     let deletedByDeviceId: String?
+    let preDeleteSnapshot: TrainingJSONValue?
     let deletedAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -180,7 +181,24 @@ struct SyncedTombstoneRecord: Codable, Equatable, Sendable {
         case entityId = "entity_id"
         case deletedRevision = "deleted_revision"
         case deletedByDeviceId = "deleted_by_device_id"
+        case preDeleteSnapshot = "pre_delete_snapshot"
         case deletedAt = "deleted_at"
+    }
+
+    init(
+        entityType: String,
+        entityId: String,
+        deletedRevision: Int64,
+        deletedByDeviceId: String? = nil,
+        preDeleteSnapshot: TrainingJSONValue? = nil,
+        deletedAt: String? = nil
+    ) {
+        self.entityType = entityType
+        self.entityId = entityId
+        self.deletedRevision = deletedRevision
+        self.deletedByDeviceId = deletedByDeviceId
+        self.preDeleteSnapshot = preDeleteSnapshot
+        self.deletedAt = deletedAt
     }
 }
 
@@ -331,6 +349,8 @@ final class DayPlanOverrideSyncCoordinator {
     private let queueStore: TrainingSyncQueueStore
     private let now: () -> Date
     private var state: TrainingSyncQueueState
+    private(set) var queueFailure: TrainingSyncQueueError?
+    var isFailedClosed: Bool { queueFailure != nil }
 
     var lastSyncedRevision: Int64 { state.lastPulledRevision }
     var hasCompletedInitialSync: Bool { state.hasCompletedInitialSync }
@@ -365,7 +385,17 @@ final class DayPlanOverrideSyncCoordinator {
         self.vault = vault
         self.queueStore = queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL)
         self.now = now
-        self.state = self.queueStore.load()
+        switch self.queueStore.loadChecked() {
+        case .empty:
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = nil
+        case .loaded(let loaded):
+            self.state = loaded
+            self.queueFailure = nil
+        case .failedClosed(let error):
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = error
+        }
         store.onDayPlanOverrideChange = { [weak self] change in
             self?.enqueue(change)
         }
@@ -375,11 +405,33 @@ final class DayPlanOverrideSyncCoordinator {
         // Store holds a weak-capturing closure; no retain cycle.
     }
 
-    private func persistState() {
-        try? queueStore.save(state)
+    @discardableResult
+    private func persistState() -> Bool {
+        guard queueFailure == nil else { return false }
+        do {
+            try queueStore.save(state)
+            return true
+        } catch {
+            queueFailure = .writeFailed(reason: error.localizedDescription)
+            return false
+        }
+    }
+
+    private func saveStateOrFailClosed() throws {
+        if let failure = queueFailure {
+            throw failure
+        }
+        do {
+            try queueStore.save(state)
+        } catch {
+            let failure = TrainingSyncQueueError.writeFailed(reason: error.localizedDescription)
+            queueFailure = failure
+            throw failure
+        }
     }
 
     func enqueue(_ change: DayPlanOverrideChange) {
+        guard queueFailure == nil else { return }
         let op: TrainingMutationOp = switch change {
         case .upsert(let override):
             .upsertDayPlanOverride(date: override.date, dayPlanKind: override.kind)
@@ -393,7 +445,7 @@ final class DayPlanOverrideSyncCoordinator {
     /// Seeds any pre-existing local `TrainingLog.dayPlanOverride` into the durable queue BEFORE
     /// the first full pull so Vault cannot overwrite a newer local value on first connect.
     private func seedInitialLocalStateIfNeeded() {
-        guard !state.hasCompletedInitialSync else { return }
+        guard queueFailure == nil, !state.hasCompletedInitialSync else { return }
         guard let localOverride = store.log.dayPlanOverride, localOverride.isValid else { return }
         let key = "day_plan_override:\(localOverride.date)"
         guard !state.protectedEntityKeys.contains(key),
@@ -410,6 +462,9 @@ final class DayPlanOverrideSyncCoordinator {
 
     @discardableResult
     func pushPendingChanges() async throws -> TrainingSyncPushResponse? {
+        if let failure = queueFailure {
+            throw failure
+        }
         var lastResponse: TrainingSyncPushResponse?
         while state.inFlightBatch != nil || !state.pendingMutations.isEmpty {
             let batch: InFlightTrainingBatch
@@ -426,7 +481,7 @@ final class DayPlanOverrideSyncCoordinator {
                 )
                 state.inFlightBatch = batch
                 state.pendingMutations = []
-                try queueStore.save(state)
+                try saveStateOrFailClosed()
             }
 
             let encoder = JSONEncoder()
@@ -462,7 +517,7 @@ final class DayPlanOverrideSyncCoordinator {
 
             state.advancePendingBaseRevisions(cleanlyAcceptedRevisions)
             state.inFlightBatch = nil
-            try queueStore.save(state)
+            try saveStateOrFailClosed()
             lastResponse = response
         }
         return lastResponse
@@ -470,6 +525,9 @@ final class DayPlanOverrideSyncCoordinator {
 
     @discardableResult
     func pullAndApply() async throws -> Int64 {
+        if let failure = queueFailure {
+            throw failure
+        }
         let data = try await vault.trainingPull(sinceRevision: state.lastPulledRevision)
         let payload = try JSONDecoder().decode(TrainingSyncPullPayload.self, from: data)
         guard payload.sinceRevision == state.lastPulledRevision,
@@ -488,13 +546,19 @@ final class DayPlanOverrideSyncCoordinator {
         }
         state.lastPulledRevision = payload.currentRevision
         state.hasCompletedInitialSync = true
-        try queueStore.save(state)
+        try saveStateOrFailClosed()
         return state.lastPulledRevision
     }
 
     @discardableResult
     func sync() async throws -> Int64 {
+        if let failure = queueFailure {
+            throw failure
+        }
         seedInitialLocalStateIfNeeded()
+        if let failure = queueFailure {
+            throw failure
+        }
         _ = try await pushPendingChanges()
         return try await pullAndApply()
     }

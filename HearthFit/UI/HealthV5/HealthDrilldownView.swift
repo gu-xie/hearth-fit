@@ -163,6 +163,15 @@ struct HealthDrilldownView: View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
 
+            if let syncError = snapshot.trainingSyncError, !syncError.isEmpty {
+                statusBanner(
+                    title: "Sync paused",
+                    detail: syncError,
+                    tone: .danger
+                )
+                .accessibilityIdentifier("healthv5.banner.syncError")
+            }
+
             if snapshot.connection == .notLinked
                 && snapshot.readiness.effectiveScore == nil
                 && snapshot.sleepSessions.isEmpty

@@ -5,6 +5,27 @@ enum DayPlanKind: String, Codable, Equatable, Sendable {
     case rest
 }
 
+enum TriageDecisionKind: String, Codable, Equatable, Sendable {
+    case pair
+    case keepSeparate = "keep_separate"
+    case undo
+}
+
+struct TriageDecisionEntry: Codable, Equatable, Sendable {
+    let iosWorkoutId: String
+    let androidWorkoutId: String
+    let decision: TriageDecisionKind
+
+    var pairKey: String {
+        "\(iosWorkoutId)::\(androidWorkoutId)"
+    }
+
+    var isValid: Bool {
+        !iosWorkoutId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !androidWorkoutId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
 enum DayPlanOverrideChange: Equatable, Sendable {
     case upsert(DayPlanOverride)
     case clear(date: String)
@@ -86,6 +107,8 @@ struct TrainingLog: Codable, Equatable {
     var temporaryGymReturnID: UUID?
     // Optional per-date non-strength day plan override (Cardio / Rest) persisted & synced in TrainingLog.
     var dayPlanOverride: DayPlanOverride?
+    // Optional synced duplicate-workout triage decisions keyed by "{ios_workout_id}::{android_workout_id}".
+    var triageDecisions: [String: TriageDecisionEntry]?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -339,6 +362,25 @@ struct TrainingLog: Codable, Equatable {
         }
     }
 
+    mutating func setTriageDecision(_ entry: TriageDecisionEntry) throws {
+        guard entry.isValid else { throw TrainingError.incompatibleFile }
+        var map = triageDecisions ?? [:]
+        map[entry.pairKey] = entry
+        triageDecisions = map
+    }
+
+    mutating func removeTriageDecision(pairKey: String) {
+        guard var map = triageDecisions else { return }
+        map.removeValue(forKey: pairKey)
+        triageDecisions = map.isEmpty ? nil : map
+    }
+
+    mutating func clearSetupGymIDIfMatching(_ id: UUID) {
+        if setupGymID == id {
+            setupGymID = nil
+        }
+    }
+
     mutating func replaceSyncedSessions(active newActive: TrainingSession?, history newHistory: [TrainingSession]) {
         active = newActive
         history = newHistory
@@ -402,6 +444,7 @@ struct TrainingLog: Codable, Equatable {
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
             && (dayPlanOverride?.isValid ?? true)
+            && (triageDecisions?.allSatisfy { $0.key == $0.value.pairKey && $0.value.isValid } ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
             && (setupGymID == nil || (selectedGymID == nil && gyms.contains { $0.id == setupGymID }))
             && weeklyGoal.count == TrainingGroup.splitGroups.count

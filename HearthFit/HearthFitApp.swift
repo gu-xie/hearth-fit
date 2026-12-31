@@ -48,6 +48,7 @@ struct HearthFitApp: App {
             store: store,
             healthV5: healthV5,
             credentials: VaultCredentialsStore.resolveActiveCredentials(),
+            credentialsProvider: { VaultCredentialsStore.resolveActiveCredentials() },
             queueStore: TrainingSyncQueueStore.forLogURL(logFile.url)
         )
         _store = State(initialValue: store)

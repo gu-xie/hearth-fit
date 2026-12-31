@@ -533,6 +533,29 @@ final class WorkoutStore {
         return true
     }
 
+    @discardableResult
+    func recordTriageDecision(
+        iosWorkoutId: String,
+        androidWorkoutId: String,
+        decision: TriageDecisionKind
+    ) -> Bool {
+        let entry = TriageDecisionEntry(
+            iosWorkoutId: iosWorkoutId,
+            androidWorkoutId: androidWorkoutId,
+            decision: decision
+        )
+        guard entry.isValid else { return false }
+        return save { try $0.setTriageDecision(entry) }
+    }
+
+    func triageDecision(iosWorkoutId: String, androidWorkoutId: String) -> TriageDecisionKind? {
+        log.triageDecisions?["\(iosWorkoutId)::\(androidWorkoutId)"]?.decision
+    }
+
+    func triageDecision(pairKey: String) -> TriageDecisionEntry? {
+        log.triageDecisions?[pairKey]
+    }
+
     /// Applies day-plan override records and tombstones from a decrypted Vault training sync pull payload.
     /// Does not emit `onDayPlanOverrideChange` so pulled state never echoes back to the Vault.
     @discardableResult
@@ -666,16 +689,59 @@ final class WorkoutStore {
             updatedRevisions["day_plan_override:\(date)"] = rev
         }
 
-        // Index tombstones by entity_key for non-day-plan entities.
-        var tombstonesByKey: [String: Int64] = [:]
+        // Index tombstones by entity_key for non-day-plan entities (retaining highest deleted_revision & snapshot).
+        var tombstonesByKey: [String: SyncedTombstoneRecord] = [:]
+        var tombstoneRevisionsByKey: [String: Int64] = [:]
         for marker in payload.tombstones {
             guard marker.deletedRevision > 0, marker.deletedRevision <= payload.currentRevision else {
                 throw ReplicaError.invalid
             }
             if marker.entityType == "day_plan_override" { continue }
             let key = "\(marker.entityType):\(marker.entityId)"
-            tombstonesByKey[key] = max(tombstonesByKey[key] ?? 0, marker.deletedRevision)
+            if let existing = tombstonesByKey[key] {
+                if marker.deletedRevision >= existing.deletedRevision {
+                    tombstonesByKey[key] = marker
+                }
+            } else {
+                tombstonesByKey[key] = marker
+            }
+            tombstoneRevisionsByKey[key] = max(tombstoneRevisionsByKey[key] ?? 0, marker.deletedRevision)
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, marker.deletedRevision)
+        }
+
+        // Index live record revisions so a newer re-upsert in the same pull (e.g. preferences)
+        // is not wiped out by an older tombstone from the same full pull.
+        var liveRevisionsByKey: [String: Int64] = [:]
+        for record in payload.gyms {
+            let key = "gym:\(record.id)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.routines {
+            let key = "routine:\(record.id)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.workouts {
+            let key = "workout:\(record.id)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.sets {
+            let key = "set:\(record.id)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.reviews {
+            let key = "review:\(record.reviewId)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.preferences {
+            let key = "preference:\(record.scope):\(record.prefKey)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.revision)
+        }
+        for record in payload.triageDecisions {
+            let pairKey = record.pairKey.isEmpty
+                ? "\(record.iosWorkoutId)::\(record.androidWorkoutId)"
+                : record.pairKey
+            let key = "triage_decision:\(pairKey)"
+            liveRevisionsByKey[key] = max(liveRevisionsByKey[key] ?? 0, record.vaultRevision)
         }
 
         let hasOtherEntities = !payload.gyms.isEmpty
@@ -684,6 +750,7 @@ final class WorkoutStore {
             || !payload.sets.isEmpty
             || !payload.reviews.isEmpty
             || !payload.preferences.isEmpty
+            || !payload.triageDecisions.isEmpty
             || !tombstonesByKey.isEmpty
 
         guard !loadFailed, hasOtherEntities else {
@@ -692,6 +759,7 @@ final class WorkoutStore {
 
         var nextLog = log
         var didMutate = false
+        var tombstonedWorkoutIDs: Set<UUID> = []
 
         // 2. Gyms
         for record in payload.gyms {
@@ -701,7 +769,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
-            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if let gym = Self.decodeSyncedGym(record), gym.isValid {
                 if let idx = nextLog.gyms.firstIndex(where: { $0.id == gym.id }) {
@@ -724,7 +792,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
-            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if let routine = Self.decodeSyncedRoutine(record), routine.isValid {
                 var list = nextLog.routines ?? []
@@ -751,7 +819,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
-            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             pulledSetsByWorkout[record.workoutId.lowercased(), default: []].append(record)
         }
@@ -769,7 +837,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
-            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
 
             guard let workoutUUID = UUID(uuidString: record.id) else { continue }
@@ -784,7 +852,7 @@ final class WorkoutStore {
                 workoutUUID: workoutUUID,
                 existing: existingSession,
                 incomingSets: incomingSets,
-                tombstonedSetKeys: tombstonesByKey,
+                tombstonedSetKeys: tombstoneRevisionsByKey,
                 skipEntityKeys: skipEntityKeys,
                 availableGyms: nextLog.gyms
             ), mergedSession.isValid else {
@@ -830,7 +898,7 @@ final class WorkoutStore {
                 if let updated = Self.mergeSetsIntoSession(
                     currentActive,
                     incomingSets: incomingSets,
-                    tombstonedSetKeys: tombstonesByKey,
+                    tombstonedSetKeys: tombstoneRevisionsByKey,
                     skipEntityKeys: skipEntityKeys
                 ), updated != currentActive, updated.isValid {
                     activeSession = updated
@@ -840,7 +908,7 @@ final class WorkoutStore {
                 if let updated = Self.mergeSetsIntoSession(
                     historySessions[idx],
                     incomingSets: incomingSets,
-                    tombstonedSetKeys: tombstonesByKey,
+                    tombstonedSetKeys: tombstoneRevisionsByKey,
                     skipEntityKeys: skipEntityKeys
                 ), updated != historySessions[idx], updated.isValid {
                     historySessions[idx] = updated
@@ -849,17 +917,24 @@ final class WorkoutStore {
             }
         }
 
-        // 7. Apply tombstones for sets, workouts, routines, reviews
-        for (key, tombRev) in tombstonesByKey {
+        // 7. Apply tombstones for ALL entity types (workout, set, review, routine, gym, preference, triage_decision).
+        // Process workouts before gyms so deleting both an active workout and its gym stays valid.
+        let orderedTombstones = tombstonesByKey.values.sorted { lhs, rhs in
+            Self.tombstoneApplyRank(lhs.entityType) < Self.tombstoneApplyRank(rhs.entityType)
+        }
+        for marker in orderedTombstones {
+            let key = "\(marker.entityType):\(marker.entityId)"
+            let tombRev = marker.deletedRevision
             if skipEntityKeys.contains(key) { continue }
             if tombRev < (knownEntityRevisions[key] ?? 0) { continue }
-            let parts = key.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let entityType = String(parts[0])
-            let entityId = String(parts[1])
+            if let liveRev = liveRevisionsByKey[key], liveRev > tombRev { continue }
+
+            let entityType = marker.entityType
+            let entityId = marker.entityId
             switch entityType {
             case "workout":
                 if let uuid = UUID(uuidString: entityId) {
+                    tombstonedWorkoutIDs.insert(uuid)
                     if activeSession?.id == uuid {
                         activeSession = nil
                         sessionsChanged = true
@@ -873,26 +948,29 @@ final class WorkoutStore {
             case "set":
                 if let setUUID = UUID(uuidString: entityId) {
                     if let currentActive = activeSession,
-                       currentActive.completed.contains(where: { $0.id == setUUID }) {
-                        let filtered = currentActive.completed.filter { $0.id != setUUID }
+                       Self.sessionContainsSet(currentActive, setID: setUUID) {
+                        let filtered = Self.removingSet(setUUID, from: currentActive)
                         let updated = Self.sessionWithAlignedPlan(currentActive, completed: filtered)
                         if updated.isValid {
                             activeSession = updated
                             sessionsChanged = true
                         }
                     }
-                    for idx in historySessions.indices where historySessions[idx].completed.contains(where: { $0.id == setUUID }) {
-                        let filtered = historySessions[idx].completed.filter { $0.id != setUUID }
-                        if filtered.isEmpty {
-                            // A finished session must keep valid sets if still present; skip empty strip unless workout deleted.
-                            continue
-                        }
+                    for idx in historySessions.indices where Self.sessionContainsSet(historySessions[idx], setID: setUUID) {
+                        let filtered = Self.removingSet(setUUID, from: historySessions[idx])
                         let updated = Self.sessionWithAlignedPlan(historySessions[idx], completed: filtered)
                         if updated.isValid {
                             historySessions[idx] = updated
                             sessionsChanged = true
                         }
                     }
+                }
+            case "review":
+                if let workoutUUID = Self.resolveReviewWorkoutUUID(entityId: entityId, snapshot: marker.preDeleteSnapshot),
+                   let idx = historySessions.firstIndex(where: { $0.id == workoutUUID }),
+                   historySessions[idx].review != nil {
+                    historySessions[idx].review = nil
+                    sessionsChanged = true
                 }
             case "routine":
                 if let uuid = UUID(uuidString: entityId), var list = nextLog.routines {
@@ -902,6 +980,59 @@ final class WorkoutStore {
                         nextLog.routines = list.isEmpty ? nil : list
                         didMutate = true
                     }
+                }
+            case "gym":
+                if let uuid = UUID(uuidString: entityId),
+                   nextLog.gyms.contains(where: { $0.id == uuid }),
+                   activeSession?.plan.gym.id != uuid {
+                    nextLog.gyms.removeAll { $0.id == uuid }
+                    if nextLog.gyms.isEmpty {
+                        nextLog.gyms = Gym.starters.filter { $0.id != uuid }
+                        nextLog.selectedGymID = nil
+                    } else if nextLog.selectedGymID == uuid {
+                        nextLog.selectedGymID = nextLog.gyms.first?.id
+                    }
+                    nextLog.clearSetupGymIDIfMatching(uuid)
+                    if nextLog.temporaryGymReturnID == uuid {
+                        nextLog.temporaryGymReturnID = nil
+                    }
+                    didMutate = true
+                }
+            case "preference":
+                let parts = entityId.split(separator: ":", maxSplits: 1)
+                if parts.count == 2 {
+                    let scope = String(parts[0])
+                    let prefKey = String(parts[1])
+                    if scope == "setting" {
+                        switch prefKey {
+                        case "goal":
+                            if nextLog.goal != nil {
+                                nextLog.goal = nil
+                                didMutate = true
+                            }
+                        case "default_split":
+                            if nextLog.defaultSplit != .full {
+                                nextLog.defaultSplit = .full
+                                didMutate = true
+                            }
+                        case "minutes":
+                            if nextLog.minutes != 30 {
+                                nextLog.minutes = 30
+                                didMutate = true
+                            }
+                        default:
+                            break
+                        }
+                    } else if scope == "exercise", let exercise = Exercise(rawValue: prefKey) {
+                        if nextLog.preferences.removeValue(forKey: exercise) != nil {
+                            didMutate = true
+                        }
+                    }
+                }
+            case "triage_decision":
+                if nextLog.triageDecisions?[entityId] != nil {
+                    nextLog.removeTriageDecision(pairKey: entityId)
+                    didMutate = true
                 }
             default:
                 break
@@ -916,7 +1047,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
-            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             guard let widString = record.trainingWorkoutId,
                   let wid = UUID(uuidString: widString),
@@ -944,6 +1075,7 @@ final class WorkoutStore {
             }
             updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
             if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if record.scope == "setting" {
                 switch record.prefKey {
@@ -974,23 +1106,115 @@ final class WorkoutStore {
             } else if record.scope == "exercise" {
                 if let exercise = Exercise(rawValue: record.prefKey),
                    let rawPref = record.value.stringValue,
-                   let parsed = Preference(rawValue: rawPref),
-                   nextLog.preferences[exercise] != parsed {
-                    nextLog.preferences[exercise] = parsed
-                    didMutate = true
+                   let parsed = Preference(rawValue: rawPref) {
+                    if parsed == .neutral {
+                        if nextLog.preferences.removeValue(forKey: exercise) != nil {
+                            didMutate = true
+                        }
+                    } else if nextLog.preferences[exercise] != parsed {
+                        nextLog.preferences[exercise] = parsed
+                        didMutate = true
+                    }
                 }
+            }
+        }
+
+        // 10. Triage decisions (Merge / Keep separate / Undo)
+        for record in payload.triageDecisions {
+            guard record.vaultRevision > 0, record.vaultRevision <= payload.currentRevision,
+                  let parsedDecision = TriageDecisionKind(rawValue: record.decision) else {
+                throw ReplicaError.invalid
+            }
+            let entry = TriageDecisionEntry(
+                iosWorkoutId: record.iosWorkoutId,
+                androidWorkoutId: record.androidWorkoutId,
+                decision: parsedDecision
+            )
+            guard entry.isValid else {
+                throw ReplicaError.invalid
+            }
+            let pairKey = record.pairKey.isEmpty ? entry.pairKey : record.pairKey
+            guard pairKey == entry.pairKey else {
+                throw ReplicaError.invalid
+            }
+            let key = "triage_decision:\(pairKey)"
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.vaultRevision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.vaultRevision { continue }
+            if record.vaultRevision < (knownEntityRevisions[key] ?? 0) { continue }
+
+            if nextLog.triageDecisions?[pairKey] != entry {
+                try nextLog.setTriageDecision(entry)
+                didMutate = true
             }
         }
 
         if didMutate && nextLog.isValid {
             let committed = nextLog
             _ = save { $0 = committed }
+            if let summaryID = completedSummarySessionID, tombstonedWorkoutIDs.contains(summaryID) {
+                completedSummarySessionID = nil
+            }
             if log.active == nil {
                 resetDraft()
             }
         }
 
         return updatedRevisions
+    }
+
+    private static func tombstoneApplyRank(_ entityType: String) -> Int {
+        switch entityType {
+        case "workout": 0
+        case "set": 1
+        case "review": 2
+        case "routine": 3
+        case "gym": 4
+        case "preference": 5
+        case "triage_decision": 6
+        default: 7
+        }
+    }
+
+    private static func sessionContainsSet(_ session: TrainingSession, setID: UUID) -> Bool {
+        for (idx, set) in session.completed.enumerated() {
+            let resolvedID = set.id ?? TrainingLogSyncMapper.deterministicFallbackSetID(
+                workoutID: session.id,
+                index: idx,
+                set: set
+            )
+            if resolvedID == setID {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func removingSet(_ setID: UUID, from session: TrainingSession) -> [LoggedSet] {
+        session.completed.enumerated().compactMap { idx, set in
+            let resolvedID = set.id ?? TrainingLogSyncMapper.deterministicFallbackSetID(
+                workoutID: session.id,
+                index: idx,
+                set: set
+            )
+            return resolvedID == setID ? nil : set
+        }
+    }
+
+    private static func resolveReviewWorkoutUUID(
+        entityId: String,
+        snapshot: TrainingJSONValue?
+    ) -> UUID? {
+        if case .object(let dict) = snapshot,
+           let workoutIdStr = dict["training_workout_id"]?.stringValue,
+           let uuid = UUID(uuidString: workoutIdStr) {
+            return uuid
+        }
+        if entityId.hasPrefix("review-"),
+           let uuid = UUID(uuidString: String(entityId.dropFirst("review-".count))) {
+            return uuid
+        }
+        return UUID(uuidString: entityId)
     }
 
     private static func decodeSyncedGym(_ record: SyncedGymRecord) -> Gym? {

@@ -676,6 +676,8 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
     var entityRevisions: [String: Int64] = [:]
     var inFlightBatch: InFlightTrainingBatch? = nil
     var pendingMutations: [QueuedTrainingMutation] = []
+    var pairedVaultFingerprint: String? = nil
+    var hasUnpairedLocalEdits: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -684,6 +686,40 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         case entityRevisions = "entity_revisions"
         case inFlightBatch = "in_flight_batch"
         case pendingMutations = "pending_mutations"
+        case pairedVaultFingerprint = "paired_vault_fingerprint"
+        case hasUnpairedLocalEdits = "has_unpaired_local_edits"
+    }
+
+    init(
+        schemaVersion: Int = Self.currentSchemaVersion,
+        hasCompletedInitialSync: Bool = false,
+        lastPulledRevision: Int64 = 0,
+        entityRevisions: [String: Int64] = [:],
+        inFlightBatch: InFlightTrainingBatch? = nil,
+        pendingMutations: [QueuedTrainingMutation] = [],
+        pairedVaultFingerprint: String? = nil,
+        hasUnpairedLocalEdits: Bool = false
+    ) {
+        self.schemaVersion = schemaVersion
+        self.hasCompletedInitialSync = hasCompletedInitialSync
+        self.lastPulledRevision = lastPulledRevision
+        self.entityRevisions = entityRevisions
+        self.inFlightBatch = inFlightBatch
+        self.pendingMutations = pendingMutations
+        self.pairedVaultFingerprint = pairedVaultFingerprint
+        self.hasUnpairedLocalEdits = hasUnpairedLocalEdits
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        hasCompletedInitialSync = try container.decode(Bool.self, forKey: .hasCompletedInitialSync)
+        lastPulledRevision = try container.decode(Int64.self, forKey: .lastPulledRevision)
+        entityRevisions = try container.decode([String: Int64].self, forKey: .entityRevisions)
+        inFlightBatch = try container.decodeIfPresent(InFlightTrainingBatch.self, forKey: .inFlightBatch)
+        pendingMutations = try container.decode([QueuedTrainingMutation].self, forKey: .pendingMutations)
+        pairedVaultFingerprint = try container.decodeIfPresent(String.self, forKey: .pairedVaultFingerprint)
+        hasUnpairedLocalEdits = try container.decodeIfPresent(Bool.self, forKey: .hasUnpairedLocalEdits) ?? false
     }
 
     /// All entity keys currently queued or in flight, protected from overwrite during pulls.
@@ -759,8 +795,50 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
     }
 }
 
+enum TrainingSyncQueueError: LocalizedError, Equatable, Sendable {
+    case corruptFile(quarantinedURL: URL?, reason: String)
+    case unsupportedSchemaVersion(found: Int, expected: Int, quarantinedURL: URL?)
+    case writeFailed(reason: String)
+
+    var quarantinedURL: URL? {
+        switch self {
+        case .corruptFile(let url, _), .unsupportedSchemaVersion(_, _, let url):
+            return url
+        case .writeFailed:
+            return nil
+        }
+    }
+
+    var errorDescription: String? {
+        switch self {
+        case .corruptFile:
+            return "Local sync queue couldn't be read. The file was preserved aside so no pending changes are lost."
+        case .unsupportedSchemaVersion(let found, let expected, _):
+            return "Local sync queue uses schema v\(found) (expected v\(expected)). The file was preserved aside."
+        case .writeFailed:
+            return "Couldn't save pending sync changes to disk. Local workout data is safe."
+        }
+    }
+}
+
+enum TrainingSyncQueueLoadOutcome: Equatable, Sendable {
+    case empty
+    case loaded(TrainingSyncQueueState)
+    case failedClosed(TrainingSyncQueueError)
+}
+
 /// Crash-safe atomic on-disk store for the pending training sync queue and cursor.
+/// Fails closed on corrupt JSON or unsupported schema versions by quarantining the bad file
+/// aside rather than silently resetting to empty and dropping pending uploads.
 struct TrainingSyncQueueStore: Sendable {
+    private struct SchemaHeader: Decodable {
+        let schemaVersion: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion = "schema_version"
+        }
+    }
+
     let url: URL
 
     static var application: TrainingSyncQueueStore {
@@ -776,17 +854,84 @@ struct TrainingSyncQueueStore: Sendable {
         return TrainingSyncQueueStore(url: logURL.appendingPathExtension("sync-queue.json"))
     }
 
-    func load() -> TrainingSyncQueueState {
+    /// Loads the on-disk queue state, distinguishing a missing file (`.empty`) from a corrupt or
+    /// wrong-schema file (`.failedClosed`). Bad files are moved aside to a `.corrupt-...` sibling
+    /// and never silently overwritten or reset to empty.
+    func loadChecked() -> TrainingSyncQueueLoadOutcome {
+        let fm = FileManager.default
+        let data: Data
         do {
-            let data = try Data(contentsOf: url)
-            let decoded = try JSONDecoder().decode(TrainingSyncQueueState.self, from: data)
-            guard decoded.schemaVersion == TrainingSyncQueueState.currentSchemaVersion,
-                  decoded.lastPulledRevision >= 0 else {
-                return TrainingSyncQueueState()
-            }
-            return decoded
+            data = try Data(contentsOf: url)
+        } catch let cocoaError as CocoaError where cocoaError.code == .fileReadNoSuchFile {
+            return .empty
         } catch {
+            if !fm.fileExists(atPath: url.path) {
+                return .empty
+            }
+            return .failedClosed(.corruptFile(quarantinedURL: nil, reason: error.localizedDescription))
+        }
+
+        if let header = try? JSONDecoder().decode(SchemaHeader.self, from: data),
+           let foundVersion = header.schemaVersion,
+           foundVersion != TrainingSyncQueueState.currentSchemaVersion {
+            let quarantined = quarantineBadFile()
+            return .failedClosed(.unsupportedSchemaVersion(
+                found: foundVersion,
+                expected: TrainingSyncQueueState.currentSchemaVersion,
+                quarantinedURL: quarantined
+            ))
+        }
+
+        do {
+            let decoded = try JSONDecoder().decode(TrainingSyncQueueState.self, from: data)
+            guard decoded.schemaVersion == TrainingSyncQueueState.currentSchemaVersion else {
+                let quarantined = quarantineBadFile()
+                return .failedClosed(.unsupportedSchemaVersion(
+                    found: decoded.schemaVersion,
+                    expected: TrainingSyncQueueState.currentSchemaVersion,
+                    quarantinedURL: quarantined
+                ))
+            }
+            guard decoded.lastPulledRevision >= 0 else {
+                let quarantined = quarantineBadFile()
+                return .failedClosed(.corruptFile(
+                    quarantinedURL: quarantined,
+                    reason: "Negative last_pulled_revision (\(decoded.lastPulledRevision))"
+                ))
+            }
+            return .loaded(decoded)
+        } catch {
+            let quarantined = quarantineBadFile()
+            return .failedClosed(.corruptFile(quarantinedURL: quarantined, reason: error.localizedDescription))
+        }
+    }
+
+    func load() throws -> TrainingSyncQueueState {
+        switch loadChecked() {
+        case .empty:
             return TrainingSyncQueueState()
+        case .loaded(let state):
+            return state
+        case .failedClosed(let error):
+            throw error
+        }
+    }
+
+    private func quarantineBadFile() -> URL? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        let directory = url.deletingLastPathComponent()
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension.isEmpty ? "json" : url.pathExtension
+        let stamp = Int(Date().timeIntervalSince1970)
+        let suffix = UUID().uuidString.prefix(8).lowercased()
+        let destination = directory.appendingPathComponent("\(baseName).corrupt-\(stamp)-\(suffix).\(ext)")
+        do {
+            try fm.moveItem(at: url, to: destination)
+            return destination
+        } catch {
+            // Preserve the original file in place if quarantine rename fails.
+            return nil
         }
     }
 
@@ -1186,7 +1331,7 @@ enum TrainingLogSyncMapper {
                 value: .string(goal.rawValue)
             )))
         }
-        for (exercise, pref) in log.preferences.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+        for (exercise, pref) in log.preferences.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where pref != .neutral {
             ops.append(.upsertPreference(PreferenceSyncPayload(
                 scope: "exercise",
                 prefKey: exercise.rawValue,
@@ -1197,6 +1342,17 @@ enum TrainingLogSyncMapper {
         // 5. Day-plan override (Cardio / Rest)
         if let override = log.dayPlanOverride, override.isValid {
             ops.append(.upsertDayPlanOverride(date: override.date, dayPlanKind: override.kind))
+        }
+
+        // 6. Triage decisions (Merge / Keep separate / Undo)
+        if let decisions = log.triageDecisions {
+            for entry in decisions.values.sorted(by: { $0.pairKey < $1.pairKey }) where entry.isValid {
+                ops.append(.triageDecision(TriageDecisionSyncPayload(
+                    iosWorkoutId: entry.iosWorkoutId,
+                    androidWorkoutId: entry.androidWorkoutId,
+                    decision: entry.decision.rawValue
+                )))
+            }
         }
 
         return ops
@@ -1294,12 +1450,7 @@ enum TrainingLogSyncMapper {
         }
 
         for id in beforeSessions.keys where afterSessions[id] == nil {
-            // Only emit delete_workout if the session actually had sets or was previously finished;
-            // discarding an empty unlogged draft active session shouldn't tombstone a never-synced draft
-            // unless it was already synced. Emitting deleteWorkout is idempotent on Vault anyway.
-            if let removed = beforeSessions[id], !removed.completed.isEmpty || removed.finishedAt != nil {
-                ops.append(.deleteWorkout(id: id.uuidString.lowercased()))
-            }
+            ops.append(.deleteWorkout(id: id.uuidString.lowercased()))
         }
 
         // 4. Preferences diff
@@ -1330,15 +1481,17 @@ enum TrainingLogSyncMapper {
         }
         let allExercises = Set(before.preferences.keys).union(after.preferences.keys)
         for exercise in allExercises.sorted(by: { $0.rawValue < $1.rawValue }) {
-            if before.preferences[exercise] != after.preferences[exercise] {
-                if let pref = after.preferences[exercise] {
+            let beforePref = before.preferences[exercise] ?? .neutral
+            let afterPref = after.preferences[exercise] ?? .neutral
+            if beforePref != afterPref {
+                if afterPref == .neutral {
+                    ops.append(.deletePreference(scope: "exercise", prefKey: exercise.rawValue))
+                } else {
                     ops.append(.upsertPreference(PreferenceSyncPayload(
                         scope: "exercise",
                         prefKey: exercise.rawValue,
-                        value: .string(pref.rawValue)
+                        value: .string(afterPref.rawValue)
                     )))
-                } else {
-                    ops.append(.deletePreference(scope: "exercise", prefKey: exercise.rawValue))
                 }
             }
         }
@@ -1353,6 +1506,24 @@ enum TrainingLogSyncMapper {
             } else if let oldOverride = before.dayPlanOverride, oldOverride.isValid {
                 ops.append(.deleteDayPlanOverride(date: oldOverride.date))
             }
+        }
+
+        // 6. Triage decisions diff
+        let beforeTriage = before.triageDecisions ?? [:]
+        let afterTriage = after.triageDecisions ?? [:]
+        for (pairKey, entry) in afterTriage.sorted(by: { $0.key < $1.key }) where beforeTriage[pairKey] != entry && entry.isValid {
+            ops.append(.triageDecision(TriageDecisionSyncPayload(
+                iosWorkoutId: entry.iosWorkoutId,
+                androidWorkoutId: entry.androidWorkoutId,
+                decision: entry.decision.rawValue
+            )))
+        }
+        for (pairKey, removed) in beforeTriage.sorted(by: { $0.key < $1.key }) where afterTriage[pairKey] == nil && removed.isValid {
+            ops.append(.triageDecision(TriageDecisionSyncPayload(
+                iosWorkoutId: removed.iosWorkoutId,
+                androidWorkoutId: removed.androidWorkoutId,
+                decision: TriageDecisionKind.undo.rawValue
+            )))
         }
 
         return ops

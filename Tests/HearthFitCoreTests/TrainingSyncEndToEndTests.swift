@@ -26,11 +26,17 @@ private actor FullInMemoryTrainingVault {
         var entityId: String
         var deletedRevision: Int64
         var deletedByDeviceId: String
+        var preDeleteSnapshot: [String: Any] = [:]
     }
 
     private var currentRevision: Int64 = 0
+    private var gyms: [String: SyncedGymRecord] = [:]
+    private var routines: [String: SyncedRoutineRecord] = [:]
     private var workouts: [String: StoredWorkout] = [:]
     private var sets: [String: StoredSet] = [:]
+    private var reviews: [String: SyncedReviewRecord] = [:]
+    private var preferences: [String: SyncedPreferenceRecord] = [:]
+    private var triageDecisions: [String: SyncedTriageDecisionRecord] = [:]
     private var overrides: [String: StoredOverride] = [:]
     private var tombstones: [String: StoredTombstone] = [:]
     private var conflicts: [String: VaultConflict] = [:]
@@ -53,6 +59,8 @@ private actor FullInMemoryTrainingVault {
     func setCount() -> Int { sets.count }
     func workoutCount() -> Int { workouts.count }
     func workoutRecord(id: String) -> SyncedWorkoutRecord? { workouts[id]?.record }
+    func triageDecisionRecord(pairKey: String) -> SyncedTriageDecisionRecord? { triageDecisions[pairKey] }
+    func tombstoneCount() -> Int { tombstones.count }
     func openConflictList() -> [VaultConflict] { conflicts.values.filter { $0.status == "open" } }
 
     func push(_ payload: Data, deviceId: String) throws -> Data {
@@ -245,13 +253,292 @@ private actor FullInMemoryTrainingVault {
                     entityRevision: currentRevision
                 ))
 
-            default:
-                // Gyms, routines, preferences, reviews accepted cleanly
+            case .upsertGym(let p):
                 currentRevision += 1
+                gyms[p.id] = SyncedGymRecord(
+                    id: p.id,
+                    name: p.name,
+                    unit: p.unit,
+                    equipment: p.equipment,
+                    barRange: p.barRange,
+                    dumbbellRange: p.dumbbellRange,
+                    singleDumbbell: p.singleDumbbell,
+                    barPlates: p.barPlates,
+                    barPlatePairs: p.barPlatePairs,
+                    usePlateIncrements: p.usePlateIncrements,
+                    customRanges: p.customRanges,
+                    sourcePlatform: "ios",
+                    sourceDeviceId: deviceId,
+                    revision: currentRevision,
+                    updatedAt: req.clientSentAt
+                )
                 outcomes.append(TrainingSyncMutationOutcome(
                     mutationId: mutation.mutationId,
-                    entityType: mutation.op.entityType,
-                    entityId: mutation.op.entityId,
+                    entityType: "gym",
+                    entityId: p.id,
+                    status: "applied",
+                    entityRevision: currentRevision
+                ))
+
+            case .deleteGym(let id):
+                let tombKey = "gym:\(id)"
+                gyms.removeValue(forKey: id)
+                currentRevision += 1
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "gym",
+                    entityId: id,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "gym",
+                    entityId: id,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .upsertRoutine(let p):
+                currentRevision += 1
+                routines[p.id] = SyncedRoutineRecord(
+                    id: p.id,
+                    name: p.name,
+                    split: p.split,
+                    minutes: p.minutes,
+                    unit: p.unit,
+                    sourceGymName: p.sourceGymName,
+                    defaultMode: p.defaultMode,
+                    lifts: p.lifts,
+                    sourcePlatform: "ios",
+                    sourceDeviceId: deviceId,
+                    revision: currentRevision,
+                    updatedAt: req.clientSentAt
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "routine",
+                    entityId: p.id,
+                    status: "applied",
+                    entityRevision: currentRevision
+                ))
+
+            case .deleteRoutine(let id):
+                let tombKey = "routine:\(id)"
+                routines.removeValue(forKey: id)
+                currentRevision += 1
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "routine",
+                    entityId: id,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "routine",
+                    entityId: id,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .deleteWorkout(let id):
+                let tombKey = "workout:\(id)"
+                workouts.removeValue(forKey: id)
+                currentRevision += 1
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "workout",
+                    entityId: id,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId
+                )
+                for (setID, stored) in sets where stored.record.workoutId == id {
+                    sets.removeValue(forKey: setID)
+                    tombstones["set:\(setID)"] = StoredTombstone(
+                        entityType: "set",
+                        entityId: setID,
+                        deletedRevision: currentRevision,
+                        deletedByDeviceId: deviceId
+                    )
+                }
+                for (revID, stored) in reviews where stored.trainingWorkoutId == id {
+                    reviews.removeValue(forKey: revID)
+                    tombstones["review:\(revID)"] = StoredTombstone(
+                        entityType: "review",
+                        entityId: revID,
+                        deletedRevision: currentRevision,
+                        deletedByDeviceId: deviceId,
+                        preDeleteSnapshot: ["training_workout_id": id]
+                    )
+                }
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "workout",
+                    entityId: id,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .deleteSet(let id):
+                let tombKey = "set:\(id)"
+                sets.removeValue(forKey: id)
+                currentRevision += 1
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "set",
+                    entityId: id,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "set",
+                    entityId: id,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .upsertReview(let p):
+                currentRevision += 1
+                reviews[p.reviewId] = SyncedReviewRecord(
+                    reviewId: p.reviewId,
+                    targetKind: p.targetKind,
+                    trainingWorkoutId: p.trainingWorkoutId,
+                    split: p.split,
+                    customMuscles: p.customMuscles,
+                    effort: p.effort,
+                    feelings: p.feelings,
+                    notes: p.notes,
+                    sourcePlatform: "ios",
+                    sourceDeviceId: deviceId,
+                    revision: currentRevision,
+                    updatedAt: req.clientSentAt
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "review",
+                    entityId: p.reviewId,
+                    status: "applied",
+                    entityRevision: currentRevision
+                ))
+
+            case .deleteReview(let reviewId):
+                let tombKey = "review:\(reviewId)"
+                let priorWorkoutId = reviews.removeValue(forKey: reviewId)?.trainingWorkoutId
+                currentRevision += 1
+                var snap: [String: Any] = [:]
+                if let priorWorkoutId {
+                    snap["training_workout_id"] = priorWorkoutId
+                }
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "review",
+                    entityId: reviewId,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId,
+                    preDeleteSnapshot: snap
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "review",
+                    entityId: reviewId,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .upsertPreference(let p):
+                let eid = "\(p.scope):\(p.prefKey)"
+                let tombKey = "preference:\(eid)"
+                if let tomb = tombstones[tombKey], mutation.baseRevision < tomb.deletedRevision {
+                    outcomes.append(TrainingSyncMutationOutcome(
+                        mutationId: mutation.mutationId,
+                        entityType: "preference",
+                        entityId: eid,
+                        status: "rejected_tombstone_no_op",
+                        entityRevision: tomb.deletedRevision
+                    ))
+                    continue
+                }
+                tombstones.removeValue(forKey: tombKey)
+                currentRevision += 1
+                preferences[eid] = SyncedPreferenceRecord(
+                    scope: p.scope,
+                    prefKey: p.prefKey,
+                    value: p.value,
+                    sourcePlatform: "ios",
+                    sourceDeviceId: deviceId,
+                    revision: currentRevision,
+                    updatedAt: req.clientSentAt
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "preference",
+                    entityId: eid,
+                    status: "applied",
+                    entityRevision: currentRevision
+                ))
+
+            case .deletePreference(let scope, let prefKey):
+                let eid = "\(scope):\(prefKey)"
+                let tombKey = "preference:\(eid)"
+                preferences.removeValue(forKey: eid)
+                currentRevision += 1
+                tombstones[tombKey] = StoredTombstone(
+                    entityType: "preference",
+                    entityId: eid,
+                    deletedRevision: currentRevision,
+                    deletedByDeviceId: deviceId
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "preference",
+                    entityId: eid,
+                    status: "deleted",
+                    entityRevision: currentRevision
+                ))
+
+            case .triageDecision(let p):
+                let pairKey = "\(p.iosWorkoutId)::\(p.androidWorkoutId)"
+                if let existing = triageDecisions[pairKey],
+                   mutation.baseRevision < existing.vaultRevision,
+                   existing.decision != p.decision {
+                    currentRevision += 1
+                    let cid = "conf-triage-\(currentRevision)"
+                    let conflict = VaultConflict(
+                        conflictId: cid,
+                        entityType: "triage_decision",
+                        entityId: pairKey,
+                        fieldName: "decision",
+                        conflictKind: "concurrent_field_edit",
+                        baseRevision: mutation.baseRevision,
+                        acceptedRevision: existing.vaultRevision,
+                        acceptedValue: existing.decision,
+                        incomingValue: p.decision,
+                        acceptedByDeviceId: existing.decidedByDeviceId ?? "unknown",
+                        incomingByDeviceId: deviceId,
+                        status: "open"
+                    )
+                    conflicts[cid] = conflict
+                    createdConflicts.append(conflict)
+                    outcomes.append(TrainingSyncMutationOutcome(
+                        mutationId: mutation.mutationId,
+                        entityType: "triage_decision",
+                        entityId: pairKey,
+                        status: "conflicted",
+                        entityRevision: existing.vaultRevision
+                    ))
+                    continue
+                }
+                currentRevision += 1
+                triageDecisions[pairKey] = SyncedTriageDecisionRecord(
+                    pairKey: pairKey,
+                    iosWorkoutId: p.iosWorkoutId,
+                    androidWorkoutId: p.androidWorkoutId,
+                    decision: p.decision,
+                    vaultRevision: currentRevision,
+                    decidedByDeviceId: deviceId,
+                    updatedAt: req.clientSentAt ?? "2026-06-15T12:00:00Z"
+                )
+                outcomes.append(TrainingSyncMutationOutcome(
+                    mutationId: mutation.mutationId,
+                    entityType: "triage_decision",
+                    entityId: pairKey,
                     status: "applied",
                     entityRevision: currentRevision
                 ))
@@ -306,6 +593,31 @@ private actor FullInMemoryTrainingVault {
                 ]
             }
 
+        let gymsJSON: [[String: Any]] = try gyms.values
+            .filter { $0.revision > sinceRevision }
+            .sorted { $0.revision < $1.revision }
+            .map { try toJSONObject($0) }
+
+        let routinesJSON: [[String: Any]] = try routines.values
+            .filter { $0.revision > sinceRevision }
+            .sorted { $0.revision < $1.revision }
+            .map { try toJSONObject($0) }
+
+        let reviewsJSON: [[String: Any]] = try reviews.values
+            .filter { $0.revision > sinceRevision }
+            .sorted { $0.revision < $1.revision }
+            .map { try toJSONObject($0) }
+
+        let preferencesJSON: [[String: Any]] = try preferences.values
+            .filter { $0.revision > sinceRevision }
+            .sorted { $0.revision < $1.revision }
+            .map { try toJSONObject($0) }
+
+        let triageJSON: [[String: Any]] = try triageDecisions.values
+            .filter { $0.vaultRevision > sinceRevision }
+            .sorted { $0.vaultRevision < $1.vaultRevision }
+            .map { try toJSONObject($0) }
+
         let tombstonesJSON: [[String: Any]] = tombstones.values
             .filter { $0.deletedRevision > sinceRevision }
             .sorted { $0.deletedRevision < $1.deletedRevision }
@@ -315,6 +627,7 @@ private actor FullInMemoryTrainingVault {
                     "entity_id": $0.entityId,
                     "deleted_revision": $0.deletedRevision,
                     "deleted_by_device_id": $0.deletedByDeviceId,
+                    "pre_delete_snapshot": $0.preDeleteSnapshot,
                     "deleted_at": "2026-06-15T12:05:00Z"
                 ]
             }
@@ -328,11 +641,11 @@ private actor FullInMemoryTrainingVault {
             "since_revision": sinceRevision,
             "workouts": workoutsJSON,
             "sets": setsJSON,
-            "routines": [],
-            "gyms": [],
-            "preferences": [],
-            "reviews": [],
-            "triage_decisions": [],
+            "routines": routinesJSON,
+            "gyms": gymsJSON,
+            "preferences": preferencesJSON,
+            "reviews": reviewsJSON,
+            "triage_decisions": triageJSON,
             "day_plan_overrides": overridesJSON,
             "tombstones": tombstonesJSON,
             "open_conflicts": openConflictsJSON,
@@ -610,7 +923,7 @@ struct TrainingSyncEndToEndTests {
             #expect(storeA.selectDayPlan(.cardio))
 
             // Verify queue file is ALREADY persisted on disk BEFORE kill!
-            let diskState = pathsA.queueStore.load()
+            let diskState = try pathsA.queueStore.load()
             #expect(!diskState.pendingMutations.isEmpty)
             #expect(diskState.pendingMutations.contains { $0.entityKey == "workout:\(loggedWorkoutID.uuidString.lowercased())" })
             for sid in loggedSetIDs {
@@ -643,7 +956,7 @@ struct TrainingSyncEndToEndTests {
             #expect(await relaunchedControllerA.syncNow(trigger: .launch) == false)
 
             // Queue file on disk now holds `in_flight_batch` with stable batch_id + exact same mutation_ids!
-            let diskAfterMidPushCrash = pathsA.queueStore.load()
+            let diskAfterMidPushCrash = try pathsA.queueStore.load()
             let inFlight = try #require(diskAfterMidPushCrash.inFlightBatch)
             inFlightBatchID = inFlight.batchId
             for mid in persistedMutationIDsBeforeKill {
@@ -719,7 +1032,7 @@ struct TrainingSyncEndToEndTests {
         )
         #expect(await controller.syncNow(trigger: .launch) == false)
         #expect(store.activeDayPlanOverride == .cardio)
-        #expect(paths.queueStore.load().hasCompletedInitialSync == false)
+        #expect(try paths.queueStore.load().hasCompletedInitialSync == false)
 
         // Now connect -> push MUST execute strictly BEFORE pull -> conflict surfaces in HealthV5Store!
         await vault.setOffline(false)
@@ -936,7 +1249,7 @@ struct TrainingSyncEndToEndTests {
         let workoutIDStr = workoutID.uuidString.lowercased()
         #expect(await controller.syncNow(trigger: .localChange) == false)
 
-        let midOfflineDisk = paths.queueStore.load()
+        let midOfflineDisk = try paths.queueStore.load()
         #expect(midOfflineDisk.inFlightBatch?.mutations.contains { $0.entityKey == "workout:\(workoutIDStr)" } == true)
 
         // While STILL offline, log 2 sets & finish workout -> queues completed workout in pending_mutations!
@@ -949,7 +1262,7 @@ struct TrainingSyncEndToEndTests {
         }
         store.end()
 
-        let preKillDisk = paths.queueStore.load()
+        let preKillDisk = try paths.queueStore.load()
         #expect(preKillDisk.inFlightBatch != nil)
         #expect(preKillDisk.pendingMutations.contains { $0.entityKey == "workout:\(workoutIDStr)" })
         #expect(preKillDisk.pendingMutations.filter { $0.op.entityType == "set" }.count == 2)
@@ -977,5 +1290,683 @@ struct TrainingSyncEndToEndTests {
         #expect(syncedWorkout.status == "completed")
         #expect(syncedWorkout.finishedAt != nil)
         #expect(await vault.setCount() == 2)
+    }
+
+    // MARK: - Item 1: Triage Decisions Sync (Enqueue, Push, Pull, Apply)
+
+    @Test("Triage UI actions enqueue .triageDecision mutations, push to Vault, and converge on receiving phone")
+    func triageDecisionsEnqueuePushPullAndConvergeAcrossPhones() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let pathsA = makeIsolatedPaths()
+        let pathsB = makeIsolatedPaths()
+
+        func makeDuplicateWorkout() -> HealthV5CanonicalWorkout {
+            let iosRec = HealthV5SourceRecording(
+                id: "ios-wk-101",
+                sourceName: "Apple Watch Ultra 3",
+                windowSummary: "7:30 – 7:58 AM",
+                durationSummary: "28 min",
+                metricsNote: "HR series · 298 kcal",
+                richness: HealthV5RichnessBreakdown(hrSeriesPts: 3, activeEnergyPts: 1),
+                isWatch: true,
+                isActiveWatch: true,
+                startTimestamp: 1_767_079_800
+            )
+            let androidRec = HealthV5SourceRecording(
+                id: "android-wk-202",
+                sourceName: "Pixel Watch",
+                windowSummary: "7:31 – 7:59 AM",
+                durationSummary: "28 min",
+                metricsNote: "Distance · 310 kcal",
+                richness: HealthV5RichnessBreakdown(distancePts: 2, activeEnergyPts: 1),
+                isWatch: false,
+                isActiveWatch: false,
+                startTimestamp: 1_767_079_860
+            )
+            return HealthV5CanonicalWorkout(
+                id: "wk-dup-cycle",
+                title: "Indoor Cycling",
+                recordings: [iosRec, androidRec],
+                decision: .pending,
+                conflict: nil,
+                previousDecision: nil,
+                iosWorkoutId: "ios-wk-101",
+                androidWorkoutId: "android-wk-202"
+            )
+        }
+
+        func makeHealthWithDuplicate() -> HealthV5Store {
+            var snap = HealthV5Snapshot.empty
+            let dup = makeDuplicateWorkout()
+            snap.canonicalWorkouts = [dup]
+            snap.alerts = [
+                .duplicateWorkout(
+                    id: "dup-\(dup.id)",
+                    workoutID: dup.id,
+                    title: dup.title,
+                    summary: "Possible duplicate"
+                )
+            ]
+            return HealthV5Store(snapshot: snap)
+        }
+
+        let storeA = makeConfiguredStore(file: pathsA.logFile, clock: { today })
+        let storeB = makeConfiguredStore(file: pathsB.logFile, clock: { today })
+        let healthA = makeHealthWithDuplicate()
+        let healthB = makeHealthWithDuplicate()
+
+        let ctrlA = TrainingSyncController(
+            store: storeA,
+            healthV5: healthA,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-a"),
+            queueStore: pathsA.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+        let ctrlB = TrainingSyncController(
+            store: storeB,
+            healthV5: healthB,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-b"),
+            queueStore: pathsB.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+
+        #expect(await ctrlA.syncNow(trigger: .launch))
+        #expect(await ctrlB.syncNow(trigger: .launch))
+
+        // 1. User taps "Merge duplicate" on Phone A (shared by compact iPhone & Duo UI).
+        healthA.mergeCanonicalWorkout(id: "wk-dup-cycle")
+        #expect(storeA.triageDecision(iosWorkoutId: "ios-wk-101", androidWorkoutId: "android-wk-202") == .pair)
+        let queuedAfterMerge = try pathsA.queueStore.load().pendingMutations
+        #expect(queuedAfterMerge.contains {
+            $0.op == .triageDecision(TriageDecisionSyncPayload(
+                iosWorkoutId: "ios-wk-101",
+                androidWorkoutId: "android-wk-202",
+                decision: "pair"
+            ))
+        })
+
+        // Push from Phone A and pull on Phone B -> Phone B converges to merged with alert cleared and ZERO echo!
+        #expect(await ctrlA.syncNow(trigger: .localChange))
+        let storedInVault = try #require(await vault.triageDecisionRecord(pairKey: "ios-wk-101::android-wk-202"))
+        #expect(storedInVault.decision == "pair")
+
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+        #expect(storeB.triageDecision(iosWorkoutId: "ios-wk-101", androidWorkoutId: "android-wk-202") == .pair)
+        #expect(healthB.snapshot.canonicalWorkouts.first?.isMerged == true)
+        #expect(healthB.snapshot.alerts.isEmpty)
+        #expect(!ctrlB.hasQueuedWork)
+
+        // 2. User taps "Keep separate" (split) on Phone B -> pushes "keep_separate" -> Phone A converges!
+        healthB.splitCanonicalWorkout(id: "wk-dup-cycle")
+        #expect(await ctrlB.syncNow(trigger: .localChange))
+        #expect(await ctrlA.syncNow(trigger: .foreground))
+        #expect(storeA.triageDecision(iosWorkoutId: "ios-wk-101", androidWorkoutId: "android-wk-202") == .keepSeparate)
+        #expect(healthA.snapshot.canonicalWorkouts.first?.decision == .separate)
+
+        // 3. Direct enqueueTriageDecision with "undo" -> reverts Phone B back to pending and restores alert!
+        ctrlA.enqueueTriageDecision(
+            iosWorkoutId: "ios-wk-101",
+            androidWorkoutId: "android-wk-202",
+            decision: .undo
+        )
+        #expect(await ctrlA.syncNow(trigger: .localChange))
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+        #expect(storeB.triageDecision(iosWorkoutId: "ios-wk-101", androidWorkoutId: "android-wk-202") == .undo)
+        #expect(healthB.snapshot.canonicalWorkouts.first?.decision == .pending)
+        #expect(healthB.snapshot.alerts.count == 1)
+
+        ctrlA.stop()
+        ctrlB.stop()
+    }
+
+    // MARK: - Item 2: All Tombstone Types (Emit, Apply, and Stay Deleted)
+
+    @Test("Every tombstone type (gym, routine, workout, last set of finished session, review, preference, day_plan_override, triage_decision) deletes locally and never resurrects")
+    func everyTombstoneTypeDeletesLocallyAndStaysDeleted() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let pathsA = makeIsolatedPaths()
+        let pathsB = makeIsolatedPaths()
+
+        let storeA = makeConfiguredStore(file: pathsA.logFile, clock: { today })
+        let storeB = makeConfiguredStore(file: pathsB.logFile, clock: { today })
+        let healthA = HealthV5Store()
+        let healthB = HealthV5Store()
+
+        let ctrlA = TrainingSyncController(
+            store: storeA,
+            healthV5: healthA,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-a"),
+            queueStore: pathsA.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+        let ctrlB = TrainingSyncController(
+            store: storeB,
+            healthV5: healthB,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-b"),
+            queueStore: pathsB.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+
+        #expect(await ctrlA.syncNow(trigger: .launch))
+        #expect(await ctrlB.syncNow(trigger: .launch))
+
+        // Seed EVERY entity type on Phone A:
+        // 1. Custom gym
+        let travelGym = Gym(name: "Travel Gym", equipment: Set(Equipment.allCases), unit: .lb)
+        #expect(storeA.save { try $0.saveGym(travelGym) })
+
+        // 2. Saved routine
+        let routine = SavedRoutine(
+            name: "Upper Express",
+            split: .upper,
+            minutes: 30,
+            unit: .lb,
+            lifts: [SavedRoutineLift(exercise: .benchPress, sets: [SetTarget(load: 135, reps: 8)])]
+        )
+        #expect(storeA.save { try $0.saveRoutine(routine) })
+
+        // 3. Finished workout #1 with a SINGLE logged set + a WorkoutReview (to test last-set tombstone & review tombstone!)
+        storeA.start()
+        let finishedSessionID = try #require(storeA.log.active?.id)
+        let pos1 = try #require(storeA.log.active?.next)
+        #expect(storeA.save {
+            try $0.record(pos1, load: max(pos1.target.load, 20), reps: pos1.target.reps, effort: 2, at: today.addingTimeInterval(60))
+        })
+        let singleSetID = try #require(storeA.log.active?.completed.first?.id)
+        storeA.end()
+        var review = WorkoutReview()
+        review.effort = 4
+        review.notes = "Felt strong"
+        #expect(storeA.reviewSession(finishedSessionID, review: review))
+
+        // 4. Finished workout #2 (to test full workout tombstone)
+        storeA.start()
+        let deletedWorkoutID = try #require(storeA.log.active?.id)
+        let pos2 = try #require(storeA.log.active?.next)
+        #expect(storeA.save {
+            try $0.record(pos2, load: max(pos2.target.load, 20), reps: pos2.target.reps, effort: 1, at: today.addingTimeInterval(180))
+        })
+        storeA.end()
+
+        // 5. Preferences (goal + exercise preference)
+        #expect(storeA.save {
+            $0.setGoal(.strength)
+            try $0.setPreference(.preferred, for: .benchPress, note: nil)
+        })
+
+        // 6. Day-plan override
+        #expect(storeA.selectDayPlan(.cardio))
+
+        // Sync Phone A -> Phone B and verify all entities arrived on Phone B!
+        #expect(await ctrlA.syncNow(trigger: .localChange))
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+
+        #expect(storeB.log.gyms.contains { $0.id == travelGym.id })
+        #expect(storeB.log.savedRoutines.contains { $0.id == routine.id })
+        #expect(storeB.log.history.first(where: { $0.id == finishedSessionID })?.completed.count == 1)
+        #expect(storeB.log.history.first(where: { $0.id == finishedSessionID })?.review?.notes == "Felt strong")
+        #expect(storeB.log.history.contains { $0.id == deletedWorkoutID })
+        #expect(storeB.log.goal == .strength)
+        #expect(storeB.log.preferences[.benchPress] == .preferred)
+        #expect(storeB.activeDayPlanOverride == .cardio)
+
+        // Now delete EVERY entity type on Phone A:
+        // a) Clear review
+        #expect(storeA.reviewSession(finishedSessionID, review: nil))
+        // b) Remove the LAST set of finished workout #1
+        #expect(storeA.save { log in
+            var history = log.history
+            if let idx = history.firstIndex(where: { $0.id == finishedSessionID }) {
+                let s = history[idx]
+                history[idx] = TrainingSession(
+                    syncedID: s.id,
+                    plan: s.plan,
+                    startedAt: s.startedAt,
+                    completed: [],
+                    preparedSet: nil,
+                    restStartedAt: nil,
+                    restUntil: nil,
+                    finishedAt: s.finishedAt,
+                    review: s.review
+                )
+                log.replaceSyncedSessions(active: log.active, history: history)
+            }
+        })
+        // c) Delete finished workout #2
+        #expect(storeA.save { log in
+            let remaining = log.history.filter { $0.id != deletedWorkoutID }
+            log.replaceSyncedSessions(active: log.active, history: remaining)
+        })
+        // d) Delete routine
+        #expect(storeA.deleteRoutine(id: routine.id))
+        // e) Delete gym (switch selected gym away first on A, while B still has it!)
+        let fallbackGymID = try #require(storeA.log.gyms.first { $0.id != travelGym.id }?.id)
+        #expect(storeA.save { log in
+            log.selectedGymID = fallbackGymID
+            log.gyms.removeAll { $0.id == travelGym.id }
+        })
+        // f) Delete preferences (reset goal to .balanced and exercise preference to .neutral)
+        #expect(storeA.save { log in
+            log.setGoal(.balanced)
+            try log.setPreference(.neutral, for: .benchPress, note: nil)
+        })
+        // g) Clear day-plan override
+        #expect(storeA.clearDayPlanOverride())
+
+        // Verify local deletions emitted tombstones for EVERY type in the pending queue!
+        let queuedOps = try pathsA.queueStore.load().pendingMutations.map(\.op)
+        #expect(queuedOps.contains(.deleteReview(reviewId: "review-\(finishedSessionID.uuidString.lowercased())")))
+        #expect(queuedOps.contains(.deleteSet(id: singleSetID.uuidString.lowercased())))
+        #expect(queuedOps.contains(.deleteWorkout(id: deletedWorkoutID.uuidString.lowercased())))
+        #expect(queuedOps.contains(.deleteRoutine(id: routine.id.uuidString.lowercased())))
+        #expect(queuedOps.contains(.deleteGym(id: travelGym.id.uuidString.lowercased())))
+        #expect(queuedOps.contains(.deletePreference(scope: "setting", prefKey: "goal")))
+        #expect(queuedOps.contains(.deletePreference(scope: "exercise", prefKey: Exercise.benchPress.rawValue)))
+        #expect(queuedOps.contains(.deleteDayPlanOverride(date: "2026-06-15")))
+
+        // Push deletions from A -> pull on B -> EVERY deleted entity must be gone on Phone B!
+        #expect(await ctrlA.syncNow(trigger: .localChange))
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+
+        #expect(!storeB.log.gyms.contains { $0.id == travelGym.id })
+        #expect(storeB.log.isValid)
+        #expect(!storeB.log.savedRoutines.contains { $0.id == routine.id })
+        let finishedOnB = try #require(storeB.log.history.first { $0.id == finishedSessionID })
+        #expect(finishedOnB.completed.isEmpty)
+        #expect(finishedOnB.review == nil)
+        #expect(!storeB.log.history.contains { $0.id == deletedWorkoutID })
+        #expect(storeB.log.goal == nil)
+        #expect((storeB.log.preferences[.benchPress] ?? .neutral) == .neutral)
+        #expect(storeB.activeDayPlanOverride == nil)
+
+        // Subsequent pull must NOT resurrect any deleted data!
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+        #expect(!storeB.log.gyms.contains { $0.id == travelGym.id })
+        #expect(storeB.log.history.first(where: { $0.id == finishedSessionID })?.completed.isEmpty == true)
+        #expect(storeB.log.history.first(where: { $0.id == finishedSessionID })?.review == nil)
+        #expect(storeB.log.goal == nil)
+        #expect(storeB.log.preferences[.benchPress] == nil)
+
+        // Also test direct tombstones for:
+        // - review with non-standard review_id resolved via pre_delete_snapshot.training_workout_id
+        // - setting preferences default_split & minutes tombstones + older live preference ignored
+        // - defensive triage_decision tombstone
+        // - deleting the currently selected gym on Phone B
+        #expect(storeB.save { log in
+            log.defaultSplit = .push
+            log.minutes = 60
+            try log.setTriageDecision(TriageDecisionEntry(
+                iosWorkoutId: "ios-x",
+                androidWorkoutId: "and-y",
+                decision: .pair
+            ))
+            var rev = WorkoutReview()
+            rev.notes = "Custom review id"
+            try log.setReview(rev, for: finishedSessionID)
+        })
+        let selectedGymOnB = try #require(storeB.log.selectedGymID)
+        let directPayload = TrainingSyncPullPayload(
+            currentRevision: 500,
+            sinceRevision: 400,
+            preferences: [
+                // Older live preference at rev 450 must be ignored when tombstone is at rev 490!
+                SyncedPreferenceRecord(
+                    scope: "setting",
+                    prefKey: "minutes",
+                    value: .int(60),
+                    sourcePlatform: "android",
+                    sourceDeviceId: "pixel",
+                    revision: 450,
+                    updatedAt: nil
+                )
+            ],
+            tombstones: [
+                SyncedTombstoneRecord(
+                    entityType: "review",
+                    entityId: "custom-review-id-99",
+                    deletedRevision: 490,
+                    deletedByDeviceId: "pixel",
+                    preDeleteSnapshot: .object(["training_workout_id": .string(finishedSessionID.uuidString.lowercased())])
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "setting:default_split",
+                    deletedRevision: 490,
+                    deletedByDeviceId: "pixel"
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "setting:minutes",
+                    deletedRevision: 490,
+                    deletedByDeviceId: "pixel"
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "triage_decision",
+                    entityId: "ios-x::and-y",
+                    deletedRevision: 490,
+                    deletedByDeviceId: "pixel"
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "gym",
+                    entityId: selectedGymOnB.uuidString.lowercased(),
+                    deletedRevision: 490,
+                    deletedByDeviceId: "pixel"
+                )
+            ]
+        )
+        _ = try storeB.applySyncedTrainingPull(directPayload)
+        #expect(storeB.log.isValid)
+        #expect(!storeB.log.gyms.contains { $0.id == selectedGymOnB })
+        #expect(storeB.log.history.first(where: { $0.id == finishedSessionID })?.review == nil)
+        #expect(storeB.log.defaultSplit == .full)
+        #expect(storeB.log.minutes == 30)
+        #expect(storeB.triageDecision(pairKey: "ios-x::and-y") == nil)
+
+        ctrlA.stop()
+        ctrlB.stop()
+    }
+
+    // MARK: - Item 3: Fail Closed on Corrupt Queue, Wrong Schema Version, and Failed Queue Write
+
+    @Test("Corrupt JSON queue file quarantines aside, never resets to empty, and surfaces inline sync error (no modal)")
+    func corruptQueueFileQuarantinesAsideAndFailsClosedWithInlineError() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let paths = makeIsolatedPaths()
+        let badBytes = Data("{corrupt-json-pending-uploads".utf8)
+        try FileManager.default.createDirectory(
+            at: paths.queueStore.url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try badBytes.write(to: paths.queueStore.url)
+
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let healthV5 = HealthV5Store()
+        let controller = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-corrupt"),
+            queueStore: paths.queueStore,
+            now: { today }
+        )
+
+        #expect(controller.isFailedClosed)
+        #expect(controller.lastSyncError != nil)
+        #expect(healthV5.snapshot.trainingSyncError != nil)
+        #expect(store.message == nil) // Criterion 36: inline error ONLY, never a modal alert!
+
+        // Original corrupt file MUST be preserved aside in a `.corrupt-...` sibling!
+        let quarantinedURL = try #require(controller.queueFailure?.quarantinedURL)
+        #expect(quarantinedURL.lastPathComponent.contains(".corrupt-"))
+        #expect(try Data(contentsOf: quarantinedURL) == badBytes)
+        #expect(!FileManager.default.fileExists(atPath: paths.queueStore.url.path))
+
+        // Sync must halt (zero network calls, returns false) and local edits must NOT overwrite queue!
+        #expect(await controller.syncNow(trigger: .launch) == false)
+        #expect(await vault.callLog.isEmpty)
+        #expect(store.selectDayPlan(.cardio))
+        #expect(!FileManager.default.fileExists(atPath: paths.queueStore.url.path))
+        #expect(store.message == nil)
+
+        controller.stop()
+    }
+
+    @Test("Wrong schema version queue file quarantines aside and fails closed with inline error")
+    func wrongSchemaVersionQueueQuarantinesAsideAndFailsClosed() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let paths = makeIsolatedPaths()
+        let futureSchemaBytes = Data(#"{"schema_version":99,"has_completed_initial_sync":true,"last_pulled_revision":42,"entity_revisions":{},"pending_mutations":[]}"#.utf8)
+        try FileManager.default.createDirectory(
+            at: paths.queueStore.url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try futureSchemaBytes.write(to: paths.queueStore.url)
+
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let healthV5 = HealthV5Store()
+        let controller = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-schema"),
+            queueStore: paths.queueStore,
+            now: { today }
+        )
+
+        #expect(controller.isFailedClosed)
+        guard case .unsupportedSchemaVersion(let found, let expected, let quarantinedURL) = controller.queueFailure else {
+            Issue.record("Expected unsupportedSchemaVersion failure, got \(String(describing: controller.queueFailure))")
+            return
+        }
+        #expect(found == 99)
+        #expect(expected == TrainingSyncQueueState.currentSchemaVersion)
+        let savedBadFile = try #require(quarantinedURL)
+        #expect(try Data(contentsOf: savedBadFile) == futureSchemaBytes)
+        #expect(healthV5.snapshot.trainingSyncError != nil)
+        #expect(store.message == nil)
+        #expect(await controller.syncNow(trigger: .launch) == false)
+        #expect(await vault.callLog.isEmpty)
+
+        controller.stop()
+    }
+
+    @Test("Failed queue write is never ignored: fails closed and surfaces inline sync error")
+    func failedQueueWriteFailsClosedAndSurfacesInlineError() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let paths = makeIsolatedPaths()
+
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let healthV5 = HealthV5Store()
+        let controller = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-write-fail"),
+            queueStore: paths.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+        #expect(!controller.isFailedClosed)
+
+        // Force a deterministic real filesystem write failure by creating a directory at the queue file path.
+        try FileManager.default.createDirectory(at: paths.queueStore.url, withIntermediateDirectories: true)
+
+        // Local commit succeeds in WorkoutStore, while queue write fails -> must fail closed immediately!
+        #expect(store.selectDayPlan(.rest))
+        #expect(controller.isFailedClosed)
+        guard case .writeFailed = controller.queueFailure else {
+            Issue.record("Expected writeFailed, got \(String(describing: controller.queueFailure))")
+            return
+        }
+        #expect(controller.lastSyncError != nil)
+        #expect(healthV5.snapshot.trainingSyncError != nil)
+        #expect(store.message == nil) // Inline error only, never modal!
+
+        // Subsequent sync must halt cleanly without dropping state or making network calls.
+        #expect(await controller.syncNow(trigger: .manual) == false)
+        #expect(await vault.callLog.isEmpty)
+
+        controller.stop()
+    }
+
+    // MARK: - Item 4: Unpaired Edits -> Pairing / Re-Pairing Reseed & Upload
+
+    @Test("Edits made while unpaired are reseeded and uploaded on pairing without losing any data")
+    func unpairedEditsReseedAndUploadWhenPairingCompletes() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let pathsA = makeIsolatedPaths()
+        let pathsB = makeIsolatedPaths()
+        let monitor = TestReachabilityMonitor()
+
+        let storeA = makeConfiguredStore(file: pathsA.logFile, clock: { today })
+        let healthA = HealthV5Store()
+
+        // Start completely unpaired (zero network calls, zero monitors)
+        let ctrlA = TrainingSyncController(
+            store: storeA,
+            healthV5: healthA,
+            credentials: nil,
+            queueStore: pathsA.queueStore,
+            pathMonitor: monitor,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+        #expect(!ctrlA.isConfigured)
+
+        // Make rich local edits while unpaired: routine, finished workout + set + review, preference, Cardio override, triage decision!
+        let unpairedRoutine = SavedRoutine(
+            name: "Unpaired Routine",
+            split: .push,
+            minutes: 45,
+            unit: .lb,
+            lifts: [SavedRoutineLift(exercise: .benchPress, sets: [SetTarget(load: 155, reps: 5)])]
+        )
+        #expect(storeA.save { try $0.saveRoutine(unpairedRoutine) })
+        #expect(storeA.save {
+            $0.setGoal(.hypertrophy)
+            try $0.setPreference(.preferred, for: .backSquat, note: nil)
+        })
+        storeA.start()
+        let unpairedWorkoutID = try #require(storeA.log.active?.id)
+        let pos = try #require(storeA.log.active?.next)
+        #expect(storeA.save {
+            try $0.record(pos, load: max(pos.target.load, 45), reps: pos.target.reps, effort: 2, at: today.addingTimeInterval(60))
+        })
+        storeA.end()
+        var review = WorkoutReview()
+        review.notes = "Logged while unpaired"
+        #expect(storeA.reviewSession(unpairedWorkoutID, review: review))
+        #expect(storeA.selectDayPlan(.cardio))
+        ctrlA.enqueueTriageDecision(
+            iosWorkoutId: "ios-unpaired-1",
+            androidWorkoutId: "and-unpaired-2",
+            decision: .pair
+        )
+
+        // Still unpaired: zero Vault traffic and zero reachability monitors started!
+        #expect(await vault.callLog.isEmpty)
+        #expect(monitor.startCount == 0)
+
+        // Now pairing completes -> controller reseeds and uploads all unpaired edits BEFORE pulling!
+        let vaultKey = E2EECrypto.generateKeypair()
+        let deviceKey = E2EECrypto.generateKeypair()
+        let creds = SyncCredentials(
+            baseURL: URL(string: "https://vault.example")!,
+            deviceId: "iphone-paired-a",
+            deviceToken: "tok-a",
+            vaultPubkeyHex: E2EECrypto.hexEncode(vaultKey.publicKey.rawRepresentation),
+            devicePrivateKey: deviceKey
+        )
+        ctrlA.configurePairing(
+            credentials: creds,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-paired-a"),
+            triggerSync: false
+        )
+        #expect(ctrlA.isConfigured)
+        #expect(await ctrlA.syncNow(trigger: .paired))
+
+        let calls = await vault.callLog
+        let firstPush = try #require(calls.firstIndex(where: { $0.hasPrefix("push:iphone-paired-a") }))
+        let firstPull = try #require(calls.firstIndex(where: { $0.hasPrefix("pull:iphone-paired-a") }))
+        #expect(firstPush < firstPull)
+
+        // Phone B syncs and receives EVERY edit made while Phone A was unpaired!
+        let storeB = makeConfiguredStore(file: pathsB.logFile, clock: { today })
+        let healthB = HealthV5Store()
+        let ctrlB = TrainingSyncController(
+            store: storeB,
+            healthV5: healthB,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-b"),
+            queueStore: pathsB.queueStore,
+            now: { today }
+        )
+        #expect(await ctrlB.syncNow(trigger: .launch))
+
+        #expect(storeB.log.savedRoutines.contains { $0.id == unpairedRoutine.id })
+        #expect(storeB.log.goal == .hypertrophy)
+        #expect(storeB.log.preferences[.backSquat] == .preferred)
+        let pulledWorkoutB = try #require(storeB.log.history.first { $0.id == unpairedWorkoutID })
+        #expect(pulledWorkoutB.completed.count == 1)
+        #expect(pulledWorkoutB.review?.notes == "Logged while unpaired")
+        #expect(storeB.activeDayPlanOverride == .cardio)
+        #expect(storeB.triageDecision(iosWorkoutId: "ios-unpaired-1", androidWorkoutId: "and-unpaired-2") == .pair)
+
+        // Part 2: Unpair a previously-synced phone -> edit & delete while unpaired -> re-pair -> zero data loss!
+        ctrlA.unpair()
+        #expect(!ctrlA.isConfigured)
+        #expect(storeA.deleteRoutine(id: unpairedRoutine.id))
+        #expect(storeA.selectDayPlan(.rest))
+        ctrlA.enqueueTriageDecision(
+            iosWorkoutId: "ios-unpaired-1",
+            androidWorkoutId: "and-unpaired-2",
+            decision: .keepSeparate
+        )
+
+        // Re-pair and sync -> Phone B sees the deleted routine, Rest override, and updated triage decision!
+        ctrlA.configurePairing(
+            credentials: creds,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "iphone-paired-a"),
+            triggerSync: false
+        )
+        #expect(await ctrlA.syncNow(trigger: .paired))
+        #expect(await ctrlB.syncNow(trigger: .foreground))
+
+        #expect(!storeB.log.savedRoutines.contains { $0.id == unpairedRoutine.id })
+        #expect(storeB.activeDayPlanOverride == .rest)
+        #expect(storeB.triageDecision(iosWorkoutId: "ios-unpaired-1", androidWorkoutId: "and-unpaired-2") == .keepSeparate)
+
+        ctrlA.stop()
+        ctrlB.stop()
+    }
+
+    @Test("Foreground activation discovers newly saved credentials via credentialsProvider and reseeds unpaired edits")
+    func foregroundDiscoversNewCredentialsAndReseedsUnpairedEdits() async throws {
+        let today = Self.fixedDate()
+        let paths = makeIsolatedPaths()
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let healthV5 = HealthV5Store()
+        let monitor = TestReachabilityMonitor()
+
+        var dynamicCreds: SyncCredentials? = nil
+        let controller = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            credentials: nil,
+            credentialsProvider: { dynamicCreds },
+            queueStore: paths.queueStore,
+            pathMonitor: monitor,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+
+        #expect(!controller.isConfigured)
+        #expect(store.selectDayPlan(.cardio))
+        #expect(controller.hasQueuedWork)
+
+        // Pairing finishes and saves credentials -> foreground check detects them and re-seeds queue!
+        let vaultKey = E2EECrypto.generateKeypair()
+        let deviceKey = E2EECrypto.generateKeypair()
+        dynamicCreds = SyncCredentials(
+            baseURL: URL(string: "https://vault.invalid")!,
+            deviceId: "iphone-late-pair",
+            deviceToken: "tok-late",
+            vaultPubkeyHex: E2EECrypto.hexEncode(vaultKey.publicKey.rawRepresentation),
+            devicePrivateKey: deviceKey
+        )
+
+        controller.refreshCredentialsIfNeeded()
+        #expect(controller.isConfigured)
+        let queuedAfterPairing = try paths.queueStore.load()
+        #expect(queuedAfterPairing.hasCompletedInitialSync == false)
+        #expect(queuedAfterPairing.pendingMutations.contains { $0.entityKey == "day_plan_override:2026-06-15" })
+
+        controller.stop()
     }
 }
