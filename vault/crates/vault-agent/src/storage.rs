@@ -3,6 +3,9 @@
 //! encrypted-only backups, and LaunchAgent plist helpers.
 
 use anyhow::{Context, Result};
+use pulsebridge_core::backup::{
+    create_encrypted_vault_backup, restore_encrypted_vault_backup, BackupManifest, RollbackReport,
+};
 use pulsebridge_core::db::MasterKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -96,6 +99,28 @@ fn write_secret_file(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn load_recovery_key_file(path: &Path) -> Result<(MasterKey, Zeroizing<String>)> {
+    let raw = fs::read_to_string(path)
+        .with_context(|| format!("reading recovery key file {}", path.display()))?;
+    let trimmed = Zeroizing::new(raw.trim().to_string());
+    let key = MasterKey::from_hex(&trimmed)
+        .with_context(|| format!("parsing recovery key from {}", path.display()))?;
+    Ok((key, trimmed))
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultBackupOutcome {
+    pub backup_dir: PathBuf,
+    pub manifest: BackupManifest,
+    pub config_copied: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultRestoreOutcome {
+    pub report: RollbackReport,
+    pub config_restored: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct VaultPaths {
     pub root: PathBuf,
@@ -140,6 +165,64 @@ impl VaultPaths {
         std::env::var("PULSEBRIDGE_NO_KEYCHAIN").ok().as_deref() != Some("1")
     }
 
+    /// Loads an existing master key from macOS Keychain (when enabled) or `master.key`.
+    /// Never generates a replacement key.
+    pub fn load_existing_master_key(&self) -> Result<(MasterKey, Zeroizing<String>, bool)> {
+        #[cfg(feature = "keychain")]
+        if Self::use_keychain() {
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER)
+                .context("initializing macOS Keychain entry for master key")?;
+            match entry.get_password() {
+                Ok(existing_hex) => {
+                    let key = MasterKey::from_hex(&existing_hex)
+                        .context("invalid master key in macOS Keychain")?;
+                    return Ok((key, Zeroizing::new(existing_hex.trim().to_string()), true));
+                }
+                Err(keyring::Error::NoEntry) => {}
+                Err(other) => {
+                    anyhow::bail!("macOS Keychain lookup failed ({other}); cannot read master key");
+                }
+            }
+        }
+
+        if self.master_key_path.exists() {
+            let hex_key = Zeroizing::new(
+                fs::read_to_string(&self.master_key_path)?
+                    .trim()
+                    .to_string(),
+            );
+            let key = MasterKey::from_hex(&hex_key).with_context(|| {
+                format!("invalid master key in {}", self.master_key_path.display())
+            })?;
+            return Ok((key, hex_key, false));
+        }
+
+        anyhow::bail!(
+            "No master key found for vault at {}; provide --recovery-key-file PATH or restore your recovery key first",
+            self.root.display()
+        );
+    }
+
+    /// Persists a verified 64-character hex master key to macOS Keychain (when enabled) or
+    /// mode-0600 `master.key`.
+    pub fn save_master_key(&self, hex_key: &str) -> Result<bool> {
+        let trimmed = Zeroizing::new(hex_key.trim().to_string());
+        let _ = MasterKey::from_hex(&trimmed).context("invalid master recovery key")?;
+
+        #[cfg(feature = "keychain")]
+        if Self::use_keychain() {
+            if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER) {
+                if entry.set_password(&trimmed).is_ok() {
+                    return Ok(true);
+                }
+            }
+        }
+
+        self.ensure_dir()?;
+        write_secret_file(&self.master_key_path, &trimmed)?;
+        Ok(false)
+    }
+
     pub fn load_or_create_master_key(&self) -> Result<(MasterKey, Zeroizing<String>, bool)> {
         #[cfg(feature = "keychain")]
         if Self::use_keychain() {
@@ -164,8 +247,11 @@ impl VaultPaths {
         }
 
         if self.master_key_path.exists() {
-            let hex_key =
-                Zeroizing::new(fs::read_to_string(&self.master_key_path)?.trim().to_string());
+            let hex_key = Zeroizing::new(
+                fs::read_to_string(&self.master_key_path)?
+                    .trim()
+                    .to_string(),
+            );
             let key = MasterKey::from_hex(&hex_key)?;
             return Ok((key, hex_key, false));
         }
@@ -211,7 +297,9 @@ impl VaultPaths {
             }
         }
         if self.relay_token_path.exists() {
-            let trimmed = fs::read_to_string(&self.relay_token_path)?.trim().to_string();
+            let trimmed = fs::read_to_string(&self.relay_token_path)?
+                .trim()
+                .to_string();
             if !trimmed.is_empty() {
                 return Ok(Some(Zeroizing::new(trimmed)));
             }
@@ -232,11 +320,11 @@ impl VaultPaths {
         write_secret_file(&self.relay_token_path, token)
     }
 
-    /// Creates a transactionally consistent encrypted SQLCipher snapshot via `VACUUM INTO`
-    /// (safe even while WAL transactions are active, H10), refuses backing up into the live vault directory,
-    /// writes to a staging file, verifies `PRAGMA integrity_check` with `master_key`, and atomically renames into place.
-    /// Never copies plaintext `master.key` or `relay.token`.
-    pub fn backup_encrypted_data(&self, dest_dir: &Path) -> Result<PathBuf> {
+    /// Creates a verified encrypted vault backup (`pulsebridge.db` + `backup_manifest.json`, plus
+    /// optional `vault.json` if present) using `pulsebridge_core::backup::create_encrypted_vault_backup`.
+    /// Refuses backing up into the live vault directory and strictly excludes plaintext `master.key`
+    /// and `relay.token`.
+    pub fn backup_encrypted_vault(&self, dest_dir: &Path) -> Result<VaultBackupOutcome> {
         fs::create_dir_all(dest_dir)?;
         let canon_src = fs::canonicalize(&self.root)
             .with_context(|| format!("canonicalizing source vault dir {}", self.root.display()))?;
@@ -249,47 +337,95 @@ impl VaultPaths {
             );
         }
 
-        let (master_key, _, _) = self.load_or_create_master_key()?;
-        let backup_db = canon_dst.join("pulsebridge.db");
-        if self.db_path.exists() {
-            let db = pulsebridge_core::db::Database::open_file(&self.db_path, &master_key)
-                .context("opening source SQLCipher database for consistent backup")?;
-            let staged_db = canon_dst.join(format!("pulsebridge.db.staging-{}", std::process::id()));
-            if staged_db.exists() {
-                fs::remove_file(&staged_db)?;
-            }
-            let escaped = staged_db.to_string_lossy().replace('\'', "''");
-            if let Err(e) = db
-                .conn()
-                .execute_batch(&format!("VACUUM INTO '{escaped}';"))
-                .context("creating transactionally consistent SQLCipher snapshot via VACUUM INTO")
-            {
-                let _ = fs::remove_file(&staged_db);
-                return Err(e);
-            }
-            // Verify restoration immediately using the master key before replacing any existing backup
-            let verify_res = (|| -> Result<()> {
-                let verify = pulsebridge_core::db::Database::open_file(&staged_db, &master_key)
-                    .context("verifying encrypted backup integrity")?;
-                let check: String = verify
-                    .conn()
-                    .query_row("PRAGMA integrity_check;", [], |r| r.get(0))?;
-                if check != "ok" {
-                    anyhow::bail!("backup SQLCipher integrity_check failed: {check}");
-                }
-                Ok(())
-            })();
-            if let Err(e) = verify_res {
-                let _ = fs::remove_file(&staged_db);
-                return Err(e);
-            }
-            fs::rename(&staged_db, &backup_db)
-                .context("atomically replacing destination backup after verification")?;
+        let (master_key, _, _) = self.load_existing_master_key()?;
+        let manifest = create_encrypted_vault_backup(&self.db_path, &master_key, &canon_dst)?;
+        let config_copied = if self.config_path.exists() {
+            fs::copy(&self.config_path, canon_dst.join("vault.json"))
+                .with_context(|| format!("copying vault.json into {}", canon_dst.display()))?;
+            true
+        } else {
+            false
+        };
+        Ok(VaultBackupOutcome {
+            backup_dir: dest_dir.to_path_buf(),
+            manifest,
+            config_copied,
+        })
+    }
+
+    /// Creates a transactionally consistent encrypted SQLCipher backup (`pulsebridge.db` +
+    /// `backup_manifest.json` + optional `vault.json`), refusing to write into the live vault
+    /// directory and strictly excluding plaintext `master.key` and `relay.token`.
+    pub fn backup_encrypted_data(&self, dest_dir: &Path) -> Result<PathBuf> {
+        let outcome = self.backup_encrypted_vault(dest_dir)?;
+        Ok(outcome.backup_dir)
+    }
+
+    /// Restores a verified encrypted vault backup onto `self.root` (creating `--data-dir` if
+    /// needed). Fail-closed: validates the backup manifest, SHA-256 digests, master key, and
+    /// table digests before creating or overwriting `pulsebridge.db`, `master.key`, or
+    /// `vault.json`. Refuses to overwrite an existing database unless `force` is `true`.
+    pub fn restore_encrypted_vault(
+        &self,
+        backup_dir: &Path,
+        recovery_key_file: Option<&Path>,
+        force: bool,
+    ) -> Result<VaultRestoreOutcome> {
+        if !backup_dir.exists() {
+            anyhow::bail!("Backup directory does not exist: {}", backup_dir.display());
         }
-        if self.config_path.exists() {
-            fs::copy(&self.config_path, canon_dst.join("vault.json"))?;
+        if self.root.exists() {
+            let canon_dst = fs::canonicalize(&self.root).with_context(|| {
+                format!("canonicalizing target vault dir {}", self.root.display())
+            })?;
+            let canon_bak = fs::canonicalize(backup_dir)
+                .with_context(|| format!("canonicalizing backup dir {}", backup_dir.display()))?;
+            if canon_dst == canon_bak {
+                anyhow::bail!(
+                    "Restore destination {} resolves to the backup directory; refusing in-place restore",
+                    self.root.display()
+                );
+            }
         }
-        Ok(dest_dir.to_path_buf())
+
+        let (master_key, hex_key, from_recovery_file) = match recovery_key_file {
+            Some(key_file) => {
+                let (key, hex) = load_recovery_key_file(key_file)?;
+                (key, hex, true)
+            }
+            None => {
+                let (key, hex, _) = self.load_existing_master_key()?;
+                (key, hex, false)
+            }
+        };
+
+        let report = restore_encrypted_vault_backup(backup_dir, &self.db_path, &master_key, force)?;
+
+        // Persist the verified recovery key only after the encrypted database has been restored
+        // and verified against the manifest.
+        if from_recovery_file {
+            self.save_master_key(&hex_key)?;
+        }
+
+        let backup_config = backup_dir.join("vault.json");
+        let config_restored = if backup_config.exists() && (!self.config_path.exists() || force) {
+            self.ensure_dir()?;
+            fs::copy(&backup_config, &self.config_path).with_context(|| {
+                format!(
+                    "restoring vault.json from {} to {}",
+                    backup_config.display(),
+                    self.config_path.display()
+                )
+            })?;
+            true
+        } else {
+            false
+        };
+
+        Ok(VaultRestoreOutcome {
+            report,
+            config_restored,
+        })
     }
 }
 
@@ -341,6 +477,7 @@ mod tests {
         let bak = tempfile::tempdir().unwrap();
         paths.backup_encrypted_data(bak.path()).unwrap();
         assert!(bak.path().join("pulsebridge.db").exists());
+        assert!(bak.path().join("backup_manifest.json").exists());
         assert!(bak.path().join("vault.json").exists());
         assert!(!bak.path().join("master.key").exists());
         assert!(!bak.path().join("relay.token").exists());
@@ -352,7 +489,11 @@ mod tests {
             let reopened = pulsebridge_core::db::Database::open_file(&paths.db_path, &key).unwrap();
             let msg: String = reopened
                 .conn()
-                .query_row("SELECT message FROM audit_log ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+                .query_row(
+                    "SELECT message FROM audit_log ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap();
             assert_eq!(msg, "hello backup");
         }
@@ -361,7 +502,9 @@ mod tests {
         fs::remove_file(&paths.master_key_path).unwrap();
         assert!(paths.load_or_create_master_key().is_err());
 
-        let plist = render_launch_agent_plist(Path::new("/Applications/PulseBridge Vault.app/Contents/MacOS/pulsebridge-vault"));
+        let plist = render_launch_agent_plist(Path::new(
+            "/Applications/PulseBridge Vault.app/Contents/MacOS/pulsebridge-vault",
+        ));
         assert!(plist.contains("app.pulsebridge.vault"));
         assert!(plist.contains("--gui"));
     }
