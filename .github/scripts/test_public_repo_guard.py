@@ -289,6 +289,36 @@ class PublicRepoGuardWorkflowInvariantsTests(unittest.TestCase):
             self.workflow_text,
         )
 
+    def test_origin_main_copy_checks_without_secrets_or_shallowing(self) -> None:
+        self.assertNotIn("secrets.", self.workflow_text)
+        self.assertNotIn("--depth=1", self.workflow_text)
+        self.assertIn(
+            "git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main",
+            self.workflow_text,
+        )
+        self.assertIn(
+            "git show origin/main:.github/scripts/public-repo-guard.py",
+            self.workflow_text,
+        )
+        self.assertIn(
+            'python3 -I "${MAIN_GUARD_SCRIPT}" --repo-root .',
+            self.workflow_text,
+        )
+        self.assertIn(
+            "git show origin/main:.gitleaks.toml",
+            self.workflow_text,
+        )
+        self.assertIn(
+            'gitleaks dir . --config "${MAIN_GITLEAKS_TOML}" --redact --verbose',
+            self.workflow_text,
+        )
+        self.assertIn(
+            'gitleaks git . --config "${MAIN_GITLEAKS_TOML}" --redact --verbose --log-opts="HEAD"',
+            self.workflow_text,
+        )
+        self.assertGreaterEqual(self.workflow_text.count("mktemp -d"), 2)
+        self.assertGreaterEqual(self.workflow_text.count("trap 'rm -rf \"${tmp_dir}\"' EXIT"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
