@@ -1,0 +1,936 @@
+import SwiftUI
+
+/// Hearth Fit Health v5 — Strictly Body & Recovery Drill-Down.
+/// Matches screenshot `04-v5-iphone-health-drilldown.png` with ZERO duplicated Today
+/// workout card or standalone morning call card.
+///
+/// Supports `wide: Bool = false` so Duo's 45% leading pane embeds the exact same
+/// body without outer `NavigationStack` or nested `ScrollView`.
+struct HealthDrilldownView: View {
+    @Environment(HealthV5Store.self) private var healthV5
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var wide: Bool = false
+    var selectedRoute: HealthV5DetailRoute? = nil
+    var onSelectRoute: ((HealthV5DetailRoute) -> Void)? = nil
+    var onOpenWhy: ((HealthV5Metric) -> Void)? = nil
+
+    @State private var navigationPath: [HealthV5DetailRoute] = []
+    @State private var effortWorkoutID: String?
+
+    private var snapshot: HealthV5Snapshot { healthV5.snapshot }
+
+    var body: some View {
+        Group {
+            if wide {
+                drilldownContent
+            } else {
+                NavigationStack(path: $navigationPath) {
+                    Group {
+                        if healthV5.showingPostWorkoutSummary {
+                            PostWorkoutSummaryView(
+                                wide: false,
+                                backLabel: "Today",
+                                onSelectRoute: { route in
+                                    healthV5.showingPostWorkoutSummary = false
+                                    openRoute(route)
+                                },
+                                onDone: {
+                                    healthV5.showingPostWorkoutSummary = false
+                                }
+                            )
+                        } else {
+                            ScrollView {
+                                drilldownContent
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 8)
+                                    .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
+                                    .frame(maxWidth: 640)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .background(HealthV5Colors.canvas.ignoresSafeArea())
+                        }
+                    }
+                    .toolbar(.hidden, for: .navigationBar)
+                    .navigationDestination(for: HealthV5DetailRoute.self) { route in
+                        HealthV5DetailView(
+                            route: route,
+                            wide: false,
+                            onSelectRoute: { nextRoute in
+                                openRoute(nextRoute)
+                            },
+                            onOpenWhy: { metric in
+                                triggerWhy(metric)
+                            },
+                            onDismiss: {
+                                if !navigationPath.isEmpty {
+                                    navigationPath.removeLast()
+                                }
+                            }
+                        )
+                    }
+                }
+                .onAppear {
+                    syncActiveDetailIfNeeded()
+                }
+                .onChange(of: healthV5.activeHealthDetail) {
+                    syncActiveDetailIfNeeded()
+                }
+                .onChange(of: navigationPath) {
+                    if navigationPath.isEmpty {
+                        healthV5.activeHealthDetail = nil
+                    } else {
+                        healthV5.activeHealthDetail = navigationPath.last
+                    }
+                }
+                .sheet(
+                    isPresented: Binding(
+                        get: { healthV5.activeWhyMetric != nil },
+                        set: { if !$0 { healthV5.activeWhyMetric = nil } }
+                    )
+                ) {
+                    if let metric = healthV5.activeWhyMetric {
+                        HealthWhySheet(metric: metric) { detailRoute in
+                            openRoute(detailRoute)
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { effortWorkoutID != nil },
+                set: { if !$0 { effortWorkoutID = nil } }
+            )
+        ) {
+            if let workoutID = effortWorkoutID {
+                HealthV5EffortRatingSheet(workoutID: workoutID)
+            }
+        }
+    }
+
+    private func syncActiveDetailIfNeeded() {
+        guard !wide else { return }
+        if let target = healthV5.activeHealthDetail {
+            if target == .postWorkout {
+                healthV5.activeHealthDetail = nil
+                healthV5.showingPostWorkoutSummary = true
+                return
+            }
+            if navigationPath.last != target {
+                navigationPath = [target]
+            }
+        }
+    }
+
+    private func openRoute(_ route: HealthV5DetailRoute) {
+        if route == .postWorkout {
+            healthV5.showingPostWorkoutSummary = true
+            return
+        }
+        if let onSelectRoute {
+            onSelectRoute(route)
+            return
+        }
+        if wide {
+            healthV5.activeHealthDetail = route
+        } else {
+            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                if navigationPath.last != route {
+                    navigationPath.append(route)
+                }
+            }
+        }
+    }
+
+    private func triggerWhy(_ metric: HealthV5Metric) {
+        guard snapshot.canExplain(metric) else { return }
+        if let onOpenWhy {
+            onOpenWhy(metric)
+        } else {
+            healthV5.openWhy(metric)
+        }
+    }
+
+    private func isSelected(_ route: HealthV5DetailRoute) -> Bool {
+        wide && selectedRoute == route
+    }
+
+    // MARK: - Main Body & Recovery Drill-Down Content
+
+    private var drilldownContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            headerSection
+
+            if snapshot.connection == .notLinked
+                && snapshot.readiness.effectiveScore == nil
+                && snapshot.sleepSessions.isEmpty
+                && snapshot.hrvSeries.isEmpty
+                && snapshot.rhr.todayBpm == nil
+                && snapshot.activityLoad.totalLoad == nil
+            {
+                emptyUnlinkedBanner
+            } else if snapshot.connection == .offline {
+                statusBanner(
+                    title: snapshot.statusLabel,
+                    detail: "Showing saved readings while your Mac vault is offline.",
+                    tone: .caution
+                )
+            } else if snapshot.connection == .permissionMissing {
+                statusBanner(
+                    title: snapshot.statusLabel,
+                    detail: snapshot.readiness.missingReasonsText ?? "Turn on Apple Health read access to show overnight readings.",
+                    tone: .caution
+                )
+            }
+
+            readinessCard
+            sleepCard
+            vitalsRow
+            activityLoadCard
+            trendsRow
+            reviewQueueRow
+            recordedSourcesSection
+        }
+    }
+
+    private var headerSection: some View {
+        HealthV5AdaptiveRow(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Body & recovery")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(HealthV5Colors.secondary)
+                Text("Health")
+                    .font(.title.weight(.bold))
+                    .tracking(-0.5)
+                    .foregroundStyle(HealthV5Colors.text)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        } trailing: {
+            if snapshot.connection == .notLinked {
+                HealthV5StatusTag(text: snapshot.statusLabel, tone: .neutral)
+                    .accessibilityIdentifier("healthv5.status.notLinked")
+            } else if snapshot.connection == .offline || snapshot.connection == .permissionMissing {
+                HealthV5StatusTag(text: snapshot.statusLabel, tone: .caution)
+            }
+        }
+    }
+
+    private var emptyUnlinkedBanner: some View {
+        HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("No health data yet")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(HealthV5Colors.text)
+                Text("Readiness, sleep, overnight heart readings, and daily activity load appear here once you link your local vault. Nothing is fabricated before data arrives.")
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func statusBanner(title: String, detail: String, tone: HealthV5StatusTone) -> some View {
+        HealthV5ChamferCard(borderColor: tone.border, background: tone.background, padding: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tone.foreground)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - 1. Readiness Card
+
+    private var readinessCard: some View {
+        let score = snapshot.readiness.effectiveScore
+        let band = snapshot.readinessBand
+        let whyLabel = snapshot.readinessWhyButtonLabel
+
+        return HealthV5ChamferCard(
+            borderColor: isSelected(.readiness) ? HealthV5Colors.accent : HealthV5Colors.separator,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("Readiness · Training estimate")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } trailing: {
+                    WrapLayout(spacing: 6, lineSpacing: 6) {
+                        HealthV5ReadinessBadge(band: band)
+                        if let whyLabel {
+                            Button {
+                                triggerWhy(.readiness)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(whyLabel)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("healthv5.why.readiness")
+                        }
+                    }
+                }
+
+                HealthV5AdaptiveRow(spacing: 6) {
+                    Text(score.map(String.init) ?? "—")
+                        .font(.system(.title, design: .default).weight(.semibold).monospacedDigit())
+                        .foregroundStyle(score != nil ? HealthV5Colors.foreground(for: band) : HealthV5Colors.control)
+                        .accessibilityIdentifier("healthv5.readiness.score")
+                } trailing: {
+                    if let deltaText = readinessDeltaText {
+                        Text(deltaText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                HealthV5ReadinessGauge(
+                    score: score,
+                    band: band,
+                    usualRange: snapshot.readiness.usualRange,
+                    usualMedian: snapshot.readiness.usualMedian,
+                    buildingNights: band == .building ? snapshot.readiness.clampedBuildingNights : nil,
+                    justReachedBaseline: snapshot.readiness.justReachedBaseline,
+                    unavailableCaption: score == nil
+                        ? (snapshot.readiness.missingReasonsText ?? snapshot.readiness.firstWeekSubtitle ?? "No score")
+                        : nil
+                )
+                .accessibilityIdentifier("healthv5.readiness.gauge")
+
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("40% HRV · 30% RHR · 30% sleep")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } trailing: {
+                    Button {
+                        openRoute(.readiness)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Readiness details")
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthv5.open.readiness")
+                }
+            }
+        }
+    }
+
+    private var readinessDeltaText: String? {
+        if let score = snapshot.readiness.effectiveScore, let median = snapshot.readiness.usualMedian {
+            let delta = score - median
+            if delta > 0 { return "+\(delta) vs usual \(median)" }
+            if delta < 0 { return "\(delta) vs usual \(median)" }
+            return "Matches usual \(median)"
+        }
+        if snapshot.readinessBand == .building {
+            return snapshot.readiness.firstWeekSubtitle
+        }
+        return snapshot.readiness.missingReasonsText ?? snapshot.readiness.reasonSummary
+    }
+
+    // MARK: - 2. Sleep Card
+
+    private var sleepCard: some View {
+        let selection = snapshot.primarySleepSelection
+        let primary = selection?.primary
+        let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
+            bedtime: snapshot.bedtime,
+            primarySleep: primary
+        )
+
+        return HealthV5ChamferCard(
+            borderColor: isSelected(.sleep) ? HealthV5Colors.accent : HealthV5Colors.separator,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("Sleep · Last night")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } trailing: {
+                    if snapshot.canExplain(.sleep) {
+                        Button {
+                            triggerWhy(.sleep)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Why?")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("healthv5.why.sleep")
+                    }
+                }
+
+                HealthV5AdaptiveRow(spacing: 6) {
+                    Text(primary?.formattedAsleep ?? "—")
+                        .font(.system(.title, design: .default).weight(.semibold).monospacedDigit())
+                        .foregroundStyle(primary != nil ? HealthV5Colors.text : HealthV5Colors.control)
+                        .accessibilityIdentifier("healthv5.sleep.value")
+                } trailing: {
+                    if let primary {
+                        let effText = primary.efficiencyPercent.map { "\($0)% asleep · " } ?? ""
+                        Text("\(effText)\(snapshot.bedtime.sleepGoal.formattedHours) goal")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } else {
+                        Text(snapshot.sleepUnavailableReason ?? HealthV5Copy.noSleepRecordedLastNight)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if let primary {
+                    if primary.hasDetailedStages {
+                        HealthV5SleepStageBar(session: primary, height: 10)
+                    }
+                    let windowPart = primary.windowText.map { " (\($0))" } ?? ""
+                    Text("Using \(primary.deviceName)\(windowPart) · Bedtime target: \(bedtimeText).")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HealthV5AdaptiveRow(spacing: 8) {
+                    if let nap = selection?.naps.first {
+                        Text("Afternoon nap (\(nap.asleepMinutes) min) kept separate")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.sleep.napSeparate")
+                    } else if primary != nil {
+                        Text("Goal \(snapshot.bedtime.sleepGoal.formattedHours)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } else {
+                        Text("Global goal \(snapshot.bedtime.sleepGoal.formattedHours)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    }
+                } trailing: {
+                    Button {
+                        openRoute(.sleep)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Sleep details")
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthv5.open.sleep")
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Heartbeat Spacing (HRV) & Resting Heart Rate
+
+    private var vitalsRow: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+
+        return layout {
+            hrvCard
+            rhrCard
+        }
+    }
+
+    private var hrvCard: some View {
+        let separated = snapshot.separatedHRV
+        let primarySeries = separated.sdnn.first ?? separated.rmssd.first
+        let hasBothMethods = !separated.sdnn.isEmpty && !separated.rmssd.isEmpty
+
+        return HealthV5ChamferCard(
+            borderColor: isSelected(.vitals) ? HealthV5Colors.accent : HealthV5Colors.separator,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("Heartbeat spacing (HRV)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if snapshot.canExplain(.hrv) {
+                        Button {
+                            triggerWhy(.hrv)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .frame(minWidth: 24, minHeight: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Why heartbeat spacing?")
+                        .accessibilityIdentifier("healthv5.why.hrv")
+                    }
+                }
+
+                Text(primarySeries?.todayMs.map { "\($0) ms" } ?? "—")
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(primarySeries?.todayMs != nil ? HealthV5Colors.hrvSDNN : HealthV5Colors.control)
+                    .accessibilityIdentifier("healthv5.hrv.value")
+
+                if let primarySeries {
+                    Text(hrvDeltaCaption(for: primarySeries))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    HealthV5MiniVernierBar(
+                        value: primarySeries.todayMs,
+                        usualRange: primarySeries.usualRangeMs,
+                        usualMedian: primarySeries.usualMedianMs,
+                        tint: primarySeries.method == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
+                    )
+
+                    if hasBothMethods,
+                       let sdnn = separated.sdnn.first,
+                       let rmssd = separated.rmssd.first {
+                        Text("\(sdnn.deviceName) SDNN · \(rmssd.deviceName) RMSSD separate")
+                            .font(.caption2)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.hrv.separatedNote")
+                    } else {
+                        Text("\(primarySeries.deviceName) · \(primarySeries.method.rawValue)")
+                            .font(.caption2)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(HealthV5Copy.noReadingLastNight)
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func hrvDeltaCaption(for series: HealthV5HRVSeries) -> String {
+        if let today = series.todayMs, let usual = series.usualMedianMs {
+            let delta = today - usual
+            if delta > 0 {
+                return "+\(delta) above usual \(usual) · \(series.deviceName)"
+            } else if delta < 0 {
+                return "\(abs(delta)) below usual \(usual) · \(series.deviceName)"
+            }
+            return "Matches usual \(usual) · \(series.deviceName)"
+        }
+        return series.unavailableReason ?? series.deviceName
+    }
+
+    private var rhrCard: some View {
+        let rhr = snapshot.rhr
+
+        return HealthV5ChamferCard(
+            borderColor: isSelected(.vitals) ? HealthV5Colors.accent : HealthV5Colors.separator,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text("Resting heart rate")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if snapshot.canExplain(.rhr) {
+                        Button {
+                            triggerWhy(.rhr)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .frame(minWidth: 24, minHeight: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Why resting heart rate?")
+                        .accessibilityIdentifier("healthv5.why.rhr")
+                    }
+                }
+
+                Text(rhr.todayBpm.map { "\($0) bpm" } ?? "—")
+                    .font(.title3.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(rhr.todayBpm != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
+                    .accessibilityIdentifier("healthv5.rhr.value")
+
+                Text(rhrDeltaCaption(for: rhr))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HealthV5MiniVernierBar(
+                    value: rhr.todayBpm,
+                    usualRange: rhr.usualRangeBpm,
+                    usualMedian: rhr.usualMedianBpm,
+                    tint: HealthV5Colors.rhrPulse
+                )
+
+                Button {
+                    openRoute(.vitals)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Heart history")
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(HealthV5Colors.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("healthv5.open.vitals")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func rhrDeltaCaption(for rhr: HealthV5RHRReading) -> String {
+        let deviceSuffix = rhr.deviceName.map { " · \($0)" } ?? ""
+        if let today = rhr.todayBpm, let usual = rhr.usualMedianBpm {
+            let delta = today - usual
+            if delta < 0 {
+                return "\(abs(delta)) lower than usual \(usual)\(deviceSuffix)"
+            } else if delta > 0 {
+                return "\(delta) higher than usual \(usual)\(deviceSuffix)"
+            }
+            return "Matches usual \(usual)\(deviceSuffix)"
+        }
+        return rhr.unavailableReason ?? HealthV5Copy.noReadingLastNight
+    }
+
+    // MARK: - 4. Daily Activity Load Card
+
+    private var activityLoadCard: some View {
+        let load = snapshot.activityLoad
+
+        return HealthV5ChamferCard(
+            borderColor: isSelected(.activityLoad) ? HealthV5Colors.accent : HealthV5Colors.separator,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("Daily activity load")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } trailing: {
+                    if snapshot.canExplain(.activityLoad) {
+                        Button {
+                            triggerWhy(.activityLoad)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Why?")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.accent)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("healthv5.why.activityLoad")
+                    }
+                }
+
+                HealthV5AdaptiveRow(spacing: 6) {
+                    Text(load.formattedTotalLoad)
+                        .font(.system(.title, design: .default).weight(.semibold).monospacedDigit())
+                        .foregroundStyle(load.totalLoad != nil ? HealthV5Colors.text : HealthV5Colors.control)
+                        .accessibilityIdentifier("healthv5.load.value")
+                } trailing: {
+                    if let avg = load.sevenDayAverage, load.totalLoad != nil {
+                        Text(String(format: "7-day avg %.1f", avg))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } else if load.totalLoad == nil {
+                        Text(load.unavailableReason ?? "No activity yet")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    }
+                }
+
+                if load.totalLoad != nil {
+                    HealthV5ActivityLoadBar(load: load)
+
+                    WrapLayout(spacing: 12, lineSpacing: 6) {
+                        loadLegendItem(color: HealthV5Colors.loadLifting, text: String(format: "Lifting %.1f", load.liftingLoad))
+                        if load.cardioLoad > 0 {
+                            loadLegendItem(color: HealthV5Colors.loadCardio, text: String(format: "Cardio %.1f", load.cardioLoad))
+                        }
+                        if let stepsLoad = load.stepsLoad {
+                            loadLegendItem(color: HealthV5Colors.loadSteps, text: String(format: "Steps %.1f", stepsLoad))
+                        }
+                    }
+
+                    if let primaryWorkout = load.workouts.first {
+                        Rule()
+                        HealthV5AdaptiveRow(spacing: 8) {
+                            Button {
+                                effortWorkoutID = primaryWorkout.id
+                            } label: {
+                                Text(
+                                    primaryWorkout.isDefaultEffort
+                                        ? "Effort \(primaryWorkout.effortBadgeText) (default) · Add review"
+                                        : "Effort \(primaryWorkout.effortBadgeText) (rated) · Edit"
+                                )
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .multilineTextAlignment(.leading)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("healthv5.load.effortCue")
+                        } trailing: {
+                            Button {
+                                openRoute(.activityLoad)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("Load details")
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("healthv5.open.activityLoad")
+                        }
+                    }
+                } else {
+                    Text("(Active min × workout effort ÷ 5) + (Steps ÷ 1,000).")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                }
+            }
+        }
+    }
+
+    private func loadLegendItem(color: Color, text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(color)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(HealthV5Colors.secondary)
+        }
+    }
+
+    // MARK: - 5. Trends Row (7D / 30D / 90D)
+
+    private var trendsRow: some View {
+        Button {
+            openRoute(.trends)
+        } label: {
+            HealthV5ChamferCard(
+                borderColor: isSelected(.trends) ? HealthV5Colors.accent : HealthV5Colors.separator,
+                background: HealthV5Colors.surface
+            ) {
+                HStack(spacing: 12) {
+                    Image(systemName: "chart.xyaxis.line")
+                        .font(.headline)
+                        .foregroundStyle(HealthV5Colors.accent)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Trends · 7D, 30D, and 90D")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.text)
+                        Text("Your usual ranges from local history on Mac")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.control)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("healthv5.open.trends")
+    }
+
+    // MARK: - 6. Review Queue Row (Duplicates & Offline Conflicts)
+
+    private var reviewQueueRow: some View {
+        let openCount = snapshot.openAlertCount
+        let hasConflict = snapshot.hasConflictAlert
+        let borderColor: Color = {
+            if isSelected(.triage) { return HealthV5Colors.accent }
+            if hasConflict { return HealthV5Colors.dangerBorder }
+            if openCount > 0 { return HealthV5Colors.cautionBorder }
+            return HealthV5Colors.separator
+        }()
+
+        return Button {
+            openRoute(.triage)
+        } label: {
+            HealthV5ChamferCard(borderColor: borderColor, background: HealthV5Colors.surface) {
+                HStack(spacing: 12) {
+                    Image(systemName: hasConflict ? "exclamationmark.triangle.fill" : "square.stack.3d.up")
+                        .font(.headline)
+                        .foregroundStyle(
+                            hasConflict
+                                ? HealthV5Colors.danger
+                                : (openCount > 0 ? HealthV5Colors.caution : HealthV5Colors.secondary)
+                        )
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Review queue · Duplicates & conflicts")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.text)
+                        Text(reviewQueueSubtitle)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if openCount > 0 {
+                        HealthV5StatusTag(
+                            text: hasConflict ? "!" : "\(openCount)",
+                            tone: hasConflict ? .danger : .caution
+                        )
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.control)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("healthv5.open.triage")
+    }
+
+    private var reviewQueueSubtitle: String {
+        if snapshot.hasConflictAlert {
+            return "Offline device conflict waiting for your choice"
+        }
+        if snapshot.openAlertCount == 1 {
+            return "1 overlapping workout waiting for review"
+        }
+        if snapshot.openAlertCount > 1 {
+            return "\(snapshot.openAlertCount) items waiting for review"
+        }
+        return "All recordings settled · Originals are never deleted"
+    }
+
+    // MARK: - 7. Recorded Sources (Canonical-Only)
+
+    private var recordedSourcesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recorded sources")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(HealthV5Colors.secondary)
+                .padding(.top, 2)
+
+            if snapshot.canonicalWorkouts.isEmpty && snapshot.recordedSources.isEmpty {
+                HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
+                    Text("No recorded sources linked yet.")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .accessibilityIdentifier("healthv5.sources.empty")
+                }
+            } else {
+                ForEach(snapshot.canonicalWorkouts) { workout in
+                    Button {
+                        openRoute(.workout(workout.id))
+                    } label: {
+                        HealthV5ChamferCard(
+                            borderColor: isSelected(.workout(workout.id)) ? HealthV5Colors.accent : HealthV5Colors.separator,
+                            background: HealthV5Colors.surface
+                        ) {
+                            HStack(spacing: 12) {
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                    .fill(HealthV5Colors.push)
+                                    .frame(width: 4)
+                                    .frame(minHeight: 36)
+                                    .accessibilityHidden(true)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(workout.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(HealthV5Colors.text)
+                                    if let primary = workout.primaryRecording {
+                                        Text(
+                                            workout.decision == .separate
+                                                ? "Kept separate · \(workout.recordings.count) recordings"
+                                                : "Main source: \(primary.sourceName)"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(HealthV5Colors.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HealthV5Colors.control)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthv5.source.workout.\(workout.id)")
+                }
+
+                if !snapshot.recordedSources.isEmpty {
+                    HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(snapshot.recordedSources.enumerated()), id: \.element.id) { index, source in
+                                if index > 0 { Rule() }
+                                HealthV5AdaptiveRow(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(source.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(HealthV5Colors.text)
+                                        Text(source.category)
+                                            .font(.caption)
+                                            .foregroundStyle(HealthV5Colors.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } trailing: {
+                                    HealthV5StatusTag(
+                                        text: source.lastSyncedText,
+                                        tone: source.isStale ? .caution : .neutral
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("healthv5.sources.canonicalList")
+                }
+            }
+        }
+    }
+}
