@@ -2,6 +2,7 @@ package app.hearthfit.core
 
 import kotlinx.serialization.Serializable
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.WeekFields
 import java.util.Locale
@@ -18,11 +19,34 @@ enum class DayPlanKind {
     rest,
 }
 
+sealed interface DayPlanOverrideChange {
+    val date: String
+
+    data class Upsert(val override: DayPlanOverride) : DayPlanOverrideChange {
+        override val date: String get() = override.date
+    }
+
+    data class Clear(override val date: String) : DayPlanOverrideChange
+}
+
 @Serializable
 data class DayPlanOverride(
     val date: String,
     val kind: DayPlanKind,
-)
+) {
+    val isValid: Boolean
+        get() = isValidDateKey(date)
+
+    companion object {
+        private val DATE_KEY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+
+        fun isValidDateKey(value: String): Boolean {
+            if (!DATE_KEY_REGEX.matches(value)) return false
+            val parsed = runCatching { LocalDate.parse(value) }.getOrNull() ?: return false
+            return parsed.year in 1970..9999 && parsed.toString() == value
+        }
+    }
+}
 
 @Serializable
 data class TrainingLog(
@@ -521,6 +545,7 @@ data class TrainingLog(
             if (routineList.map { it.id }.toSet().size != routineList.size) return false
             if (pausedDays?.all { (m, split) -> split in m.days } == false) return false
             if (preferenceNotes?.values?.all { it.graphemeCount() <= noteLimit } == false) return false
+            if (dayPlanOverride?.isValid == false) return false
             if (gyms.map { it.id }.toSet().size != gyms.size) return false
             if (selectedGymID != null && gym == null) return false
             if (setupGymID != null && (selectedGymID != null || gyms.none { it.id == setupGymID })) {

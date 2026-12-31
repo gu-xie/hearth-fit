@@ -33,6 +33,9 @@ final class WorkoutStore {
     private var draftSheetCount = 0
     private var pendingHealthReplan = false
     var message: String?
+    /// Callback invoked whenever a local user action updates or clears today's `dayPlanOverride`.
+    /// Not invoked when applying remote synced snapshots to avoid echo loops.
+    var onDayPlanOverrideChange: ((DayPlanOverrideChange) -> Void)?
 
     init(
         file: LocalLog = .application,
@@ -505,13 +508,111 @@ final class WorkoutStore {
         let override = DayPlanOverride(date: DayPlanOverride.dateKey(for: now()), kind: kind)
         guard save({ $0.dayPlanOverride = override }) else { return false }
         lighterSwap = nil
+        onDayPlanOverrideChange?(.upsert(override))
         return true
     }
 
     @discardableResult
     func clearDayPlanOverride() -> Bool {
-        guard log.dayPlanOverride != nil else { return true }
-        return save { $0.dayPlanOverride = nil }
+        guard let previous = log.dayPlanOverride else { return true }
+        guard save({ $0.dayPlanOverride = nil }) else { return false }
+        if previous.date == DayPlanOverride.dateKey(for: now()) {
+            onDayPlanOverrideChange?(.clear(date: previous.date))
+        }
+        return true
+    }
+
+    /// Applies day-plan override records and tombstones from a decrypted Vault training sync pull payload.
+    /// Does not emit `onDayPlanOverrideChange` so pulled state never echoes back to the Vault.
+    @discardableResult
+    func applySyncedDayPlanPull(
+        _ payload: TrainingSyncPullPayload,
+        knownDateRevisions: [String: Int64] = [:],
+        skipDates: Set<String> = []
+    ) throws -> [String: Int64] {
+        guard payload.currentRevision >= payload.sinceRevision else {
+            throw ReplicaError.invalid
+        }
+
+        enum ResolvedState {
+            case live(kind: DayPlanKind, revision: Int64)
+            case tombstoned(revision: Int64)
+
+            var revision: Int64 {
+                switch self {
+                case .live(_, let rev), .tombstoned(let rev): rev
+                }
+            }
+        }
+
+        var resolvedByDate: [String: ResolvedState] = [:]
+
+        for record in payload.dayPlanOverrides {
+            guard DayPlanOverride.isValidDateKey(record.date),
+                  record.revision > 0,
+                  record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            if let existing = resolvedByDate[record.date] {
+                if record.revision > existing.revision {
+                    resolvedByDate[record.date] = .live(kind: record.kind, revision: record.revision)
+                }
+            } else {
+                resolvedByDate[record.date] = .live(kind: record.kind, revision: record.revision)
+            }
+        }
+
+        for marker in payload.tombstones where marker.entityType == "day_plan_override" {
+            guard DayPlanOverride.isValidDateKey(marker.entityId),
+                  marker.deletedRevision > 0,
+                  marker.deletedRevision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            if let existing = resolvedByDate[marker.entityId] {
+                // Tombstone wins same-revision or newer ties.
+                if marker.deletedRevision >= existing.revision {
+                    resolvedByDate[marker.entityId] = .tombstoned(revision: marker.deletedRevision)
+                }
+            } else {
+                resolvedByDate[marker.entityId] = .tombstoned(revision: marker.deletedRevision)
+            }
+        }
+
+        let todayKey = DayPlanOverride.dateKey(for: now())
+        if !loadFailed {
+            if let todayState = resolvedByDate[todayKey], !skipDates.contains(todayKey) {
+                let knownRev = knownDateRevisions[todayKey] ?? 0
+                if todayState.revision >= knownRev {
+                    switch todayState {
+                    case .live(let kind, _):
+                        let incoming = DayPlanOverride(date: todayKey, kind: kind)
+                        if log.dayPlanOverride != incoming {
+                            _ = save { $0.dayPlanOverride = incoming }
+                        }
+                        lighterSwap = nil
+                    case .tombstoned:
+                        if log.dayPlanOverride?.date == todayKey {
+                            _ = save { $0.dayPlanOverride = nil }
+                        }
+                    }
+                }
+            } else if let existingDate = log.dayPlanOverride?.date,
+                      existingDate != todayKey,
+                      !skipDates.contains(existingDate),
+                      case .tombstoned(let deletedRev) = resolvedByDate[existingDate],
+                      deletedRev >= (knownDateRevisions[existingDate] ?? 0) {
+                _ = save { $0.dayPlanOverride = nil }
+            }
+        }
+
+        return resolvedByDate.mapValues(\.revision)
+    }
+
+    @discardableResult
+    func applySyncedDayPlanPull(data: Data) throws -> Int64 {
+        let payload = try JSONDecoder().decode(TrainingSyncPullPayload.self, from: data)
+        _ = try applySyncedDayPlanPull(payload)
+        return payload.currentRevision
     }
 
     /// Real planned working set count computed from the actual draft lifts (never an estimate).
@@ -669,7 +770,7 @@ final class WorkoutStore {
 
     func switchTo(_ value: Split) {
         if log.dayPlanOverride != nil && log.active == nil && !loadFailed {
-            _ = save { $0.dayPlanOverride = nil }
+            _ = clearDayPlanOverride()
         }
         lighterSwap = nil
         completedSummarySessionID = nil

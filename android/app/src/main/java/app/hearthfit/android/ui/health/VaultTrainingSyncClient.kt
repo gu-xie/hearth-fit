@@ -1,0 +1,126 @@
+package app.hearthfit.android.ui.health
+
+import app.hearthfit.core.TrainingSyncTransport
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+private const val VAULT_TRAINING_PUSH_PATH = "/api/v1/sync/training/push"
+private const val VAULT_TRAINING_PULL_PATH = "/api/v1/sync/training/pull"
+
+/**
+ * Device-authenticated, mandatory v2 E2EE transport for Hearth Fit training sync
+ * (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`).
+ * Enforces HTTPS, disables redirects, and fails closed on plaintext responses.
+ */
+internal class VaultTrainingSyncClient(
+    base: HttpUrl,
+    private val deviceToken: () -> String,
+    private val e2eeCodec: CanonicalE2eeCodec,
+    client: OkHttpClient = OkHttpClient(),
+) : TrainingSyncTransport {
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        localKeypair: E2eeKeypair,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            localKeypair = localKeypair,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        keyStore: PhoneE2eeKeyStore,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            keyStore = keyStore,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
+    init {
+        require(base.isHttps) { "Vault training sync endpoint must use HTTPS" }
+    }
+
+    private val http = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val pushEndpoint = base.newBuilder()
+        .addPathSegments("api/v1/sync/training/push")
+        .build()
+
+    private val pullEndpoint = base.newBuilder()
+        .addPathSegments("api/v1/sync/training/pull")
+        .build()
+
+    private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
+
+    override suspend fun pushTraining(payloadJson: String): String = withContext(Dispatchers.IO) {
+        val sealed = e2eeCodec.seal("POST", VAULT_TRAINING_PUSH_PATH, payloadJson.encodeToByteArray())
+        val request = Request.Builder()
+            .url(pushEndpoint)
+            .post(sealed.toRequestBody(e2eeMediaType))
+        execute("POST", VAULT_TRAINING_PUSH_PATH, request)
+    }
+
+    override suspend fun pullTraining(sinceRevision: Long): String = withContext(Dispatchers.IO) {
+        require(sinceRevision >= 0L) { "sinceRevision must be non-negative" }
+        val url = pullEndpoint.newBuilder()
+            .addQueryParameter("since_revision", sinceRevision.toString())
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .get()
+        execute("GET", VAULT_TRAINING_PULL_PATH, request)
+    }
+
+    private fun execute(
+        method: String,
+        canonicalPath: String,
+        request: Request.Builder,
+    ): String {
+        val token = deviceToken().also { require(it.isNotBlank()) { "Device token must not be blank" } }
+        val built = request
+            .header("Authorization", "Bearer $token")
+            .header("x-pulsebridge-e2ee", "1")
+            .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+            .build()
+        http.newCall(built).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("Vault training sync request failed (${response.code})")
+            }
+            val contentType = response.header("Content-Type").orEmpty()
+            if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
+                throw IOException(
+                    "Expected v2 E2EE response ($PULSEBRIDGE_E2EE_MEDIA_TYPE), got '$contentType'",
+                )
+            }
+            val rawBody = response.body?.bytes() ?: throw IOException("Missing training sync response body")
+            return e2eeCodec.open(method, canonicalPath, rawBody).decodeToString()
+        }
+    }
+}

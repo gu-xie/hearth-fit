@@ -105,7 +105,7 @@ struct TodayDayRailView: View {
         if !wide && healthV5.workoutExpandedOnRail {
             return true
         }
-        return isEvening(at: liveDate) && !healthV5.wakeCardExpandedInEvening
+        return isEvening(at: liveDate) && !healthV5.isWakeCardExpandedInEvening(at: liveDate)
     }
 
     private var displayBedtimeText: String {
@@ -405,7 +405,7 @@ struct TodayDayRailView: View {
                 }
 
                 if folded {
-                    foldedWakeCard(reason: wakeReason, isEvening: evening)
+                    foldedWakeCard(reason: wakeReason, isEvening: evening, liveDate: liveDate)
                 } else {
                     expandedWakeCard(reason: wakeReason, isMorning: morning)
                 }
@@ -422,13 +422,13 @@ struct TodayDayRailView: View {
         }
     }
 
-    private func foldedWakeCard(reason: String?, isEvening: Bool) -> some View {
+    private func foldedWakeCard(reason: String?, isEvening: Bool, liveDate: Date) -> some View {
         Button {
             withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                 if !wide && healthV5.workoutExpandedOnRail {
                     healthV5.workoutExpandedOnRail = false
                 } else if isEvening {
-                    healthV5.expandWakeCardInEvening()
+                    healthV5.toggleEveningWakeCardExpanded(at: liveDate)
                 }
             }
         } label: {
