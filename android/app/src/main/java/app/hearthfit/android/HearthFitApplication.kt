@@ -7,6 +7,7 @@ import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
+import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.RestActivityAndroidClient
 import app.hearthfit.android.platform.RestAlertAndroidClient
 import app.hearthfit.android.platform.RestTimerBridge
@@ -61,6 +62,7 @@ class HearthFitApplication : Application() {
             restAlertClient = restAlertClient,
         )
         wireRestTimerBridge()
+        runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
     }
 
     /**
@@ -135,6 +137,7 @@ class HearthFitApplication : Application() {
             restAlertClient = resolvedRestAlertClient,
         )
         wireRestTimerBridge()
+        runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
     }
 
     /**
@@ -151,6 +154,7 @@ class HearthFitApplication : Application() {
         liveAccess = testLiveAccess
         store = testStore
         wireRestTimerBridge()
+        runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
     }
 
     private fun defaultLogFile(): File = File(filesDir, "HearthFit/training.json")
