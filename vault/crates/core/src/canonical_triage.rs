@@ -1780,6 +1780,7 @@ pub fn build_canonical_feed(
         &HealthSummaryInput {
             config: HealthSummaryConfig { sleep_goal_hours },
             policy,
+            tz_offset_minutes,
             sleep_entries,
             hrv_samples,
             resting_hr_samples,
