@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct HealthSettingsView: View {
+    @Environment(AppleHealthImport.self) private var importer
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     private var connection: HealthSync { store.health }
@@ -27,6 +28,45 @@ struct HealthSettingsView: View {
                         .accessibilityIdentifier("healthReminder")
                     }
 
+                    Section("Mac vault · Read only") {
+                        Text("Choose which workouts, sleep, heart rate, HRV, breathing, oxygen, temperature, fitness, activity, blood pressure and body measurements to sync to your paired Mac vault for recovery and trends. Hearth Fit never writes to Apple Health.")
+                        Button(importer.enabled ? "Review Apple Health access" : "Connect Apple Health to vault") {
+                            Task { await importer.connect() }
+                        }
+                        if importer.enabled {
+                            Button("Refresh vault data") { Task { await importer.refresh() } }
+                            Button("Read and send GPS routes once") { Task { await importer.importRoutes() } }
+                            Text("Keep Hearth Fit open while sending routes. They never sync in the background.")
+                            NavigationLink("Data by type") {
+                                List {
+                                    Text("Apple Health may return no data when access is off. Check access in Health. Switch off any stream here to stop syncing it.")
+                                    ForEach(AppleReadType.allCases, id: \.self) { kind in
+                                        let off = importer.access.disabled.contains(kind) || importer.denied.contains(kind)
+                                        VStack(alignment: .leading) {
+                                            if kind == .route || kind.sampleType == nil {
+                                                Text(kind.rawValue)
+                                            } else {
+                                                Toggle(kind.rawValue, isOn: Binding(
+                                                    get: { !importer.access.disabled.contains(kind) },
+                                                    set: { importer.setAllowed(kind, allowed: $0) }))
+                                            }
+                                            Text(kind.sampleType == nil ? "Unavailable on this version" :
+                                                 off ? "Permission off" : importer.inventory[kind]?.summary ?? "No data")
+                                                .font(.footnote)
+                                            if importer.failed.contains(kind) { Text("Sync pending").font(.footnote) }
+                                        }
+                                    }
+                                }
+                                .navigationTitle("Data by type")
+                            }
+                            Button("Stop Apple Health sync") { importer.disconnect() }
+                        }
+                        if let message = importer.message { Text(message) }
+                        ForEach(AppleReadType.allCases.filter { importer.denied.contains($0) || importer.failed.contains($0) }, id: \.self) { kind in
+                            Text(kind.rawValue + (importer.denied.contains(kind) ? " · Permission off" : " · Sync pending"))
+                        }
+                    }
+
                     importSettings
 
                     if settings.importWorkouts, let date = connection.lastRead {
@@ -34,7 +74,7 @@ struct HealthSettingsView: View {
                     }
 
                     Section("Privacy & access") {
-                        Text("Health workouts stay in memory. Your reviews of imported workouts stay on this iPhone. Both are excluded from exports.")
+                        Text("Journal import alone keeps workouts in memory. Vault sync stores permitted records on your paired Mac. Stopping sync leaves previously sent records there.")
                         Text("To change access, open Health, tap your profile, then Apps and Services → Hearth Fit.")
                     }
                     .font(.footnote).foregroundStyle(Brand.secondary)
@@ -249,7 +289,7 @@ struct SetupHealthCheck: View {
                 ? "Review workouts in Journal. Using them for planning is off in Options."
                 : "Use your training days to guide the plan. You can edit reviews in Journal."
         }
-        return "Record in Fitness or on Apple Watch. Hearth Fit only reads workouts. You can connect later."
+        return "Record in Fitness or on Apple Watch. Journal import reads workouts. You can connect later."
     }
 }
 
