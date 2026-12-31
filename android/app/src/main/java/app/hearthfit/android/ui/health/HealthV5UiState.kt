@@ -119,6 +119,7 @@ internal data class HealthV5HrvBaselineMeta(
     val latestValueMs: Int?,
     val baselineMedianMs: Double?,
     val baselineDays: Int,
+    val unavailableReason: String? = null,
 )
 
 internal data class HealthV5RhrMeta(
@@ -126,6 +127,7 @@ internal data class HealthV5RhrMeta(
     val baselineMedianBpm: Double?,
     val baselineDays: Int,
     val sourceLabel: String?,
+    val unavailableReason: String? = null,
 )
 
 internal data class HealthV5WorkoutMeta(
@@ -146,7 +148,9 @@ internal data class HealthV5FeedMeta(
     val sleepStages: HealthV5SleepStagesMeta? = null,
     val sleepSources: List<String> = emptyList(),
     val hrvBaselines: Map<HrvKey, HealthV5HrvBaselineMeta> = emptyMap(),
+    val hrvUnavailableReason: String? = null,
     val rhrMeta: HealthV5RhrMeta? = null,
+    val rhrUnavailableReason: String? = null,
     val usualReadinessLow: Int? = null,
     val usualReadinessHigh: Int? = null,
     val usualReadinessMidpoint: Int? = null,
@@ -169,6 +173,12 @@ internal data class HealthV5TrendSeries(
 ) {
     val hasData: Boolean get() = points.any { it.value != null }
 }
+
+internal data class ResolvedReading<T>(
+    val value: T,
+    val date: LocalDate,
+    val isFallback: Boolean,
+)
 
 internal data class HealthV5WhyRow(
     val label: String,
@@ -283,7 +293,7 @@ internal data class HealthV5UiState(
                 val parts = buildList {
                     if (!core.missingPermission) {
                         day.mainSleep?.asleepMinutes?.let { add("${formatDurationMinutes(it)} sleep") }
-                        activeHrvKey?.let { key ->
+                        effectiveHrvKey()?.let { key ->
                             day.hrvMs[key]?.let { add("HRV $it ms") }
                         }
                     }
@@ -319,7 +329,8 @@ internal data class HealthV5UiState(
             val fromDay = if (core.missingPermission) emptySet() else core.day?.hrvMs?.keys.orEmpty()
             val fromMeta = if (core.missingPermission) emptySet() else feedMeta?.hrvBaselines?.keys.orEmpty()
             val fromTrends = trendPoints.flatMap { it.day?.hrv?.keys.orEmpty() }.toSet()
-            return (fromDay + fromMeta + fromTrends).sortedWith(
+            val fromHistory = if (core.missingPermission) emptySet() else core.day?.history.orEmpty().flatMap { it.hrvMs.keys }.toSet()
+            return (fromDay + fromMeta + fromTrends + fromHistory).sortedWith(
                 compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId },
             )
         }
@@ -328,6 +339,169 @@ internal data class HealthV5UiState(
         get() = selectedHrvKey?.takeIf { it in hrvKeys }
             ?: core.day?.readinessKey?.takeIf { it in hrvKeys }
             ?: hrvKeys.firstOrNull()
+
+    fun availableHrvKeys(): List<HrvKey> {
+        val fromDay = core.day?.hrvMs?.keys.orEmpty()
+        val fromTrends = trendPoints.flatMap { it.day?.hrv?.keys.orEmpty() }
+        val fromHistory = core.day?.history.orEmpty().flatMap { it.hrvMs.keys }
+        return (fromDay + fromTrends + fromHistory)
+            .distinct()
+            .sortedWith(compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId })
+    }
+
+    fun effectiveHrvKey(): HrvKey? {
+        if (selectedHrvKey != null) return selectedHrvKey
+        val keys = availableHrvKeys()
+        val withReadings = keys.mapNotNull { key ->
+            latestHrvReading(key)?.let { reading -> key to reading.date }
+        }
+        val newestDate = withReadings.maxOfOrNull { it.second }
+        if (newestDate != null) {
+            val newestKeys = withReadings.filter { it.second == newestDate }.map { it.first }
+            val preferred = core.day?.readinessKey?.takeIf { it in newestKeys }
+            return preferred ?: newestKeys.first()
+        }
+        return activeHrvKey ?: keys.firstOrNull()
+    }
+
+    fun emptyHrvReason(key: HrvKey? = effectiveHrvKey()): String {
+        if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
+        val storedReason = key?.let {
+            feedMeta?.hrvBaselines?.get(it)?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
+        } ?: feedMeta?.hrvUnavailableReason?.trim()?.takeIf(String::isNotEmpty)
+        if (storedReason != null) return storedReason
+        if (core.offline) return HealthV5Copy.VITALS_NO_CACHED_DATA
+        if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
+        if (firstWeek != null && effectiveBaselineNights < 7) return HealthV5Copy.VITALS_COLLECTING_BASELINE
+        return HealthV5Copy.VITALS_NO_READINGS_YET
+    }
+
+    fun emptyRhrReason(): String {
+        if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
+        val storedReason = feedMeta?.rhrMeta?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
+            ?: feedMeta?.rhrUnavailableReason?.trim()?.takeIf(String::isNotEmpty)
+        if (storedReason != null) return storedReason
+        if (core.offline) return HealthV5Copy.VITALS_NO_CACHED_DATA
+        if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
+        if (firstWeek != null && effectiveBaselineNights < 7) return HealthV5Copy.VITALS_COLLECTING_BASELINE
+        return HealthV5Copy.VITALS_NO_READINGS_YET
+    }
+
+    fun trendDayFor(date: LocalDate): VaultTrendDay? =
+        trendPoints.firstOrNull { it.date == date }?.day
+
+    fun latestReadinessReading(): ResolvedReading<Int>? {
+        if (core.missingPermission) return null
+        readinessScore?.let { score ->
+            return ResolvedReading(value = score, date = scoreDate, isFallback = false)
+        }
+        val fallback = trendPoints
+            .filter { !it.date.isAfter(scoreDate) && it.day?.readiness in 0..100 }
+            .maxByOrNull { it.date }
+        return fallback?.let { point ->
+            ResolvedReading(
+                value = requireNotNull(point.day?.readiness),
+                date = point.date,
+                isFallback = point.date.isBefore(scoreDate),
+            )
+        }
+    }
+
+    fun latestSleepReading(): ResolvedReading<Int>? {
+        if (core.missingPermission) return null
+        core.day?.mainSleep?.asleepMinutes?.takeIf { it > 0 }?.let { minutes ->
+            return ResolvedReading(value = minutes, date = scoreDate, isFallback = false)
+        }
+        val fromTrends = trendPoints
+            .filter { !it.date.isAfter(scoreDate) && (it.day?.sleepMinutes ?: 0) > 0 }
+            .maxByOrNull { it.date }
+            ?.let { point ->
+                ResolvedReading(
+                    value = requireNotNull(point.day?.sleepMinutes),
+                    date = point.date,
+                    isFallback = point.date.isBefore(scoreDate),
+                )
+            }
+        val history = core.day?.history.orEmpty()
+        var fromHistory: ResolvedReading<Int>? = null
+        for (idx in history.lastIndex downTo 0) {
+            val minutes = history[idx].sleepMinutes?.takeIf { it > 0 } ?: continue
+            fromHistory = ResolvedReading(
+                value = minutes,
+                date = scoreDate.minusDays((history.size - idx).toLong()),
+                isFallback = true,
+            )
+            break
+        }
+        return pickNewerReading(fromTrends, fromHistory)
+    }
+
+    fun latestHrvReading(key: HrvKey? = effectiveHrvKey()): ResolvedReading<Int>? {
+        if (core.missingPermission || key == null) return null
+        core.day?.hrvMs?.get(key)?.takeIf { it > 0 }?.let { ms ->
+            return ResolvedReading(value = ms, date = scoreDate, isFallback = false)
+        }
+        val fromTrends = trendPoints
+            .filter { !it.date.isAfter(scoreDate) && (it.day?.hrv?.get(key) ?: 0) > 0 }
+            .maxByOrNull { it.date }
+            ?.let { point ->
+                ResolvedReading(
+                    value = requireNotNull(point.day?.hrv?.get(key)),
+                    date = point.date,
+                    isFallback = point.date.isBefore(scoreDate),
+                )
+            }
+        val history = core.day?.history.orEmpty()
+        var fromHistory: ResolvedReading<Int>? = null
+        for (idx in history.lastIndex downTo 0) {
+            val ms = history[idx].hrvMs[key]?.takeIf { it > 0 } ?: continue
+            fromHistory = ResolvedReading(
+                value = ms,
+                date = scoreDate.minusDays((history.size - idx).toLong()),
+                isFallback = true,
+            )
+            break
+        }
+        return pickNewerReading(fromTrends, fromHistory)
+    }
+
+    fun latestRhrReading(): ResolvedReading<Int>? {
+        core.day?.restingBpm?.takeIf { it > 0 }?.let { bpm ->
+            return ResolvedReading(value = bpm, date = scoreDate, isFallback = false)
+        }
+        val fromTrends = trendPoints
+            .filter { !it.date.isAfter(scoreDate) && (it.day?.restingBpm ?: 0) > 0 }
+            .maxByOrNull { it.date }
+            ?.let { point ->
+                ResolvedReading(
+                    value = requireNotNull(point.day?.restingBpm),
+                    date = point.date,
+                    isFallback = point.date.isBefore(scoreDate),
+                )
+            }
+        val history = core.day?.history.orEmpty()
+        var fromHistory: ResolvedReading<Int>? = null
+        for (idx in history.lastIndex downTo 0) {
+            val bpm = history[idx].restingBpm?.takeIf { it > 0 } ?: continue
+            fromHistory = ResolvedReading(
+                value = bpm,
+                date = scoreDate.minusDays((history.size - idx).toLong()),
+                isFallback = true,
+            )
+            break
+        }
+        return pickNewerReading(fromTrends, fromHistory)
+    }
+
+    private fun pickNewerReading(
+        fromTrends: ResolvedReading<Int>?,
+        fromHistory: ResolvedReading<Int>?,
+    ): ResolvedReading<Int>? = when {
+        fromTrends == null -> fromHistory
+        fromHistory == null -> fromTrends
+        fromHistory.date.isAfter(fromTrends.date) -> fromHistory
+        else -> fromTrends
+    }
 
     val canonicalWorkouts: List<UnifiedWorkout>
         get() = core.route.workouts.filter { !it.needsReview }
@@ -370,7 +544,7 @@ internal data class HealthV5UiState(
     fun sourceLabelFor(key: HrvKey): String =
         feedMeta?.hrvBaselines?.get(key)?.sourceLabel?.takeIf { it.isNotBlank() } ?: key.deviceId
 
-    fun hrvSourceLabel(key: HrvKey? = activeHrvKey): String? =
+    fun hrvSourceLabel(key: HrvKey? = effectiveHrvKey()): String? =
         if (core.missingPermission || key == null) null
         else sourceLabelFor(key).takeIf { it.isNotBlank() }
 
@@ -385,15 +559,12 @@ internal data class HealthV5UiState(
     /**
      * Returns `true` only when real data exists for [topic] so screens hide `"Why?"` on empty states.
      */
-    fun canExplain(topic: WhyTopic): Boolean {
-        val day = core.day ?: return false
-        return when (topic) {
-            WhyTopic.Readiness -> readinessScore != null
-            WhyTopic.Sleep -> !core.missingPermission && day.mainSleep != null
-            WhyTopic.Strain -> core.metrics?.strain != null
-            WhyTopic.Hrv -> !core.missingPermission && day.hrvMs.isNotEmpty()
-            WhyTopic.Rhr -> day.restingBpm != null
-        }
+    fun canExplain(topic: WhyTopic): Boolean = when (topic) {
+        WhyTopic.Readiness -> latestReadinessReading() != null
+        WhyTopic.Sleep -> latestSleepReading() != null
+        WhyTopic.Strain -> core.metrics?.strain != null
+        WhyTopic.Hrv -> latestHrvReading() != null
+        WhyTopic.Rhr -> latestRhrReading() != null
     }
 
     /**
@@ -464,15 +635,27 @@ internal data class HealthV5UiState(
      */
     fun whyBreakdown(topic: WhyTopic): HealthV5WhyBreakdown = when (topic) {
         WhyTopic.Readiness -> {
+            val resolved = latestReadinessReading()
+            val dateLabel = resolved?.let { HealthV5Copy.readinessDateLabel(it.date, scoreDate) }
+            val fallbackDay = if (resolved != null && readinessScore == null) trendDayFor(resolved.date) else null
             val day = core.day
             val key = day?.readinessKey
-            val hrvMs = if (core.missingPermission) null else key?.let { day?.hrvMs?.get(it) }
+                ?: fallbackDay?.hrv?.keys?.minWithOrNull(compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId })
+            val hrvMs = when {
+                core.missingPermission -> null
+                fallbackDay != null -> key?.let { fallbackDay.hrv[it] }
+                else -> key?.let { day?.hrvMs?.get(it) }
+            }
             val hrvMed = if (core.missingPermission) null else key?.let {
                 feedMeta?.hrvBaselines?.get(it)?.baselineMedianMs ?: day?.hrvMedian(it)
             }
-            val rhr = day?.restingBpm
+            val rhr = if (fallbackDay != null) fallbackDay.restingBpm else day?.restingBpm
             val rhrMed = feedMeta?.rhrMeta?.baselineMedianBpm
-            val sleepLabel = if (core.missingPermission) null else day?.mainSleep?.asleepMinutes?.let(::formatDurationMinutes)
+            val sleepLabel = when {
+                core.missingPermission -> null
+                fallbackDay != null -> fallbackDay.sleepMinutes?.takeIf { it > 0 }?.let(::formatDurationMinutes)
+                else -> day?.mainSleep?.asleepMinutes?.let(::formatDurationMinutes)
+            }
             val hrvSource = hrvSourceLabel(key)
             val rows = listOf(
                 HealthV5WhyRow(
@@ -507,41 +690,55 @@ internal data class HealthV5UiState(
                 ),
                 HealthV5WhyRow(
                     label = "Baseline status",
-                    value = if (readinessScore != null) "All 3 readings" else "No score yet",
-                    detail = readinessMissingReason ?: "Requires all 3 overnight readings with at least 7 recorded nights",
+                    value = if (resolved != null) "All 3 readings" else "No score yet",
+                    detail = when {
+                        resolved != null && resolved.isFallback && dateLabel != null ->
+                            HealthV5Copy.latestCompletedReadingNote(dateLabel)
+                        resolved != null -> "Requires all 3 overnight readings with at least 7 recorded nights"
+                        else -> readinessMissingReason ?: "Requires all 3 overnight readings with at least 7 recorded nights"
+                    },
                 ),
             )
-            val title = if (readinessScore != null) {
-                "Why Readiness is $readinessScore"
+            val title = if (resolved != null) {
+                "Why Readiness is ${resolved.value}"
             } else {
                 "Why there is no score yet"
+            }
+            val subtitle = if (dateLabel != null) {
+                "$dateLabel · Local baseline calculation"
+            } else {
+                "Local baseline calculation"
             }
             HealthV5WhyBreakdown(
                 topic = topic,
                 title = title,
-                subtitle = "Local baseline calculation",
+                subtitle = subtitle,
                 rows = rows,
             )
         }
 
         WhyTopic.Sleep -> {
-            val main = if (core.missingPermission) null else core.day?.mainSleep
-            val mainText = main?.asleepMinutes?.let(::formatDurationMinutes) ?: "—"
-            val timeline = if (core.missingPermission) emptyList() else core.day?.sleepTimeline.orEmpty()
+            val resolved = latestSleepReading()
+            val dateLabel = resolved?.let { HealthV5Copy.readingDateLabel(it.date, scoreDate) }
+            val isFallback = resolved?.isFallback == true
+            val main = if (core.missingPermission || isFallback) null else core.day?.mainSleep
+            val mainText = resolved?.value?.let(::formatDurationMinutes) ?: "—"
+            val timeline = if (core.missingPermission || isFallback) emptyList() else core.day?.sleepTimeline.orEmpty()
             val naps = timeline.filter { it != mainSleepEntry }
-            val efficiency = feedMeta?.sleepStages?.efficiencyPercent
-            val inBed = feedMeta?.sleepStages?.inBedMinutes?.let(::formatDurationMinutes)
+            val efficiency = if (isFallback) null else feedMeta?.sleepStages?.efficiencyPercent
+            val inBed = if (isFallback) null else feedMeta?.sleepStages?.inBedMinutes?.let(::formatDurationMinutes)
             val rows = listOf(
                 HealthV5WhyRow(
-                    label = "Main sleep",
+                    label = if (dateLabel != null) "Main sleep ($dateLabel)" else "Main sleep",
                     value = mainText,
                     detail = when {
                         core.missingPermission -> "Health Connect permission required"
-                        main == null -> core.missingReason(Metric.Sleep)
+                        resolved == null -> core.missingReason(Metric.Sleep)
+                        isFallback && dateLabel != null -> HealthV5Copy.latestCompletedReadingNote(dateLabel)
                         else -> listOfNotNull(
                             efficiency?.let { "$it% efficiency" },
                             inBed?.let { "$it in bed" },
-                            main.source.takeIf { it.isNotBlank() },
+                            main?.source?.takeIf { it.isNotBlank() },
                         ).joinToString(" · ").ifBlank { "Overnight sleep" }
                     },
                 ),
@@ -552,8 +749,16 @@ internal data class HealthV5UiState(
                 ),
                 HealthV5WhyRow(
                     label = "Primary session",
-                    value = if (main != null) main.source else "—",
-                    detail = sleepPrimarySelectionNote ?: "No overnight sleep synced",
+                    value = when {
+                        main != null -> main.source
+                        resolved != null -> sleepSourceLabel() ?: "—"
+                        else -> "—"
+                    },
+                    detail = when {
+                        main != null -> sleepPrimarySelectionNote ?: "No overnight sleep synced"
+                        isFallback && dateLabel != null -> HealthV5Copy.latestCompletedReadingNote(dateLabel)
+                        else -> "No overnight sleep synced"
+                    },
                 ),
                 HealthV5WhyRow(
                     label = "Daytime naps",
@@ -564,7 +769,7 @@ internal data class HealthV5UiState(
             HealthV5WhyBreakdown(
                 topic = topic,
                 title = "Why Sleep is $mainText",
-                subtitle = "Overnight sleep & goal",
+                subtitle = if (dateLabel != null) "$dateLabel · Overnight sleep & goal" else "Overnight sleep & goal",
                 rows = rows,
             )
         }
@@ -623,20 +828,26 @@ internal data class HealthV5UiState(
 
         WhyTopic.Hrv -> {
             val day = core.day
-            val key = activeHrvKey
-            val valueMs = if (core.missingPermission || key == null) null else day?.hrvMs?.get(key)
+            val key = effectiveHrvKey()
+            val resolved = latestHrvReading(key)
+            val dateLabel = resolved?.let { HealthV5Copy.readingDateLabel(it.date, scoreDate) }
+            val valueMs = resolved?.value
             val valueText = valueMs?.let { "$it ms" } ?: "—"
             val meta = key?.let { feedMeta?.hrvBaselines?.get(it) }
             val median = meta?.baselineMedianMs ?: key?.let { day?.hrvMedian(it) }
-            val otherKeys = hrvKeys.filter { it != key }
+            val otherKeys = availableHrvKeys().filter { it != key }
+            val readingLabel = dateLabel ?: "Last night"
             val rows = buildList {
                 add(
                     HealthV5WhyRow(
-                        label = key?.let { "Last night (${it.method.name})" } ?: "Last night",
+                        label = key?.let { "$readingLabel (${it.method.name})" } ?: readingLabel,
                         value = valueText,
                         detail = when {
-                            core.missingPermission -> "Health Connect permission required"
-                            key == null || valueMs == null -> "No reading recorded"
+                            core.missingPermission -> HealthV5Copy.VITALS_PERMISSION_REQUIRED
+                            key == null || valueMs == null -> emptyHrvReason(key)
+                            resolved.isFallback && dateLabel != null ->
+                                listOfNotNull(sourceLabelFor(key).takeIf { it.isNotBlank() }, HealthV5Copy.latestCompletedReadingNote(dateLabel))
+                                    .joinToString(" · ")
                             else -> sourceLabelFor(key)
                         },
                     ),
@@ -650,7 +861,7 @@ internal data class HealthV5UiState(
                     ),
                 )
                 for (other in otherKeys) {
-                    val otherVal = if (core.missingPermission) null else day?.hrvMs?.get(other)
+                    val otherVal = latestHrvReading(other)?.value
                     add(
                         HealthV5WhyRow(
                             label = "${sourceLabelFor(other)} (${other.method.name})",
@@ -663,13 +874,15 @@ internal data class HealthV5UiState(
             HealthV5WhyBreakdown(
                 topic = topic,
                 title = "Why Heartbeat spacing is $valueText",
-                subtitle = "SDNN and RMSSD tracked separately",
+                subtitle = if (dateLabel != null) "$dateLabel · SDNN and RMSSD tracked separately" else "SDNN and RMSSD tracked separately",
                 rows = rows,
             )
         }
 
         WhyTopic.Rhr -> {
-            val rhr = core.day?.restingBpm
+            val resolved = latestRhrReading()
+            val dateLabel = resolved?.let { HealthV5Copy.readingDateLabel(it.date, scoreDate) }
+            val rhr = resolved?.value
             val rhrText = rhr?.let { "$it bpm" } ?: "—"
             val meta = feedMeta?.rhrMeta
             val median = meta?.baselineMedianBpm
@@ -679,11 +892,18 @@ internal data class HealthV5UiState(
             } else {
                 "—"
             }
+            val readingLabel = dateLabel ?: "Last night"
             val rows = listOf(
                 HealthV5WhyRow(
-                    label = "Last night",
+                    label = readingLabel,
                     value = rhrText,
-                    detail = rhrSourceLabel() ?: if (rhr != null) "Overnight resting measurement" else "No reading recorded",
+                    detail = when {
+                        rhr == null -> emptyRhrReason()
+                        resolved.isFallback && dateLabel != null ->
+                            listOfNotNull(meta?.sourceLabel?.takeIf { it.isNotBlank() }, HealthV5Copy.latestCompletedReadingNote(dateLabel))
+                                .joinToString(" · ")
+                        else -> rhrSourceLabel() ?: "Overnight resting measurement"
+                    },
                 ),
                 HealthV5WhyRow(
                     label = "Usual (28-day median)",
@@ -699,7 +919,7 @@ internal data class HealthV5UiState(
             HealthV5WhyBreakdown(
                 topic = topic,
                 title = "Why Resting heart rate is $rhrText",
-                subtitle = "Overnight resting baseline",
+                subtitle = if (dateLabel != null) "$dateLabel · Overnight resting baseline" else "Overnight resting baseline",
                 rows = rows,
             )
         }

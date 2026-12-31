@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -113,10 +115,116 @@ import app.hearthfit.core.MovementGuide
 import app.hearthfit.core.MovementPlaybackState
 import app.hearthfit.core.MovementRoutine
 import app.hearthfit.core.WorkoutStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZonedDateTime
+
+internal const val EVENING_START_HOUR: Int = 18
+
+internal fun defaultDayPhase(clock: Clock = Clock.systemDefaultZone()): DayPhase =
+    if (LocalTime.now(clock).hour >= EVENING_START_HOUR) DayPhase.Evening else DayPhase.Morning
+
+internal fun millisUntilNextDayPhaseBoundary(clock: Clock = Clock.systemDefaultZone()): Long {
+    val now = ZonedDateTime.now(clock)
+    val nextBoundary = if (now.hour < EVENING_START_HOUR) {
+        now.toLocalDate().atTime(EVENING_START_HOUR, 0).atZone(now.zone)
+    } else {
+        now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+    }
+    return Duration.between(now.toInstant(), nextBoundary.toInstant()).toMillis().coerceAtLeast(1L)
+}
+
+internal fun syncLiveClockState(
+    current: HealthV5UiState,
+    clock: Clock = Clock.systemDefaultZone(),
+): HealthV5UiState {
+    val liveDate = LocalDate.now(clock)
+    val livePhase = if (current.showPostWorkoutSummary) {
+        DayPhase.PostWorkout
+    } else {
+        defaultDayPhase(clock)
+    }
+    return if (current.dayPhase == livePhase && current.scoreDate == liveDate) {
+        current
+    } else {
+        current.copy(
+            dayPhase = livePhase,
+            scoreDate = liveDate,
+        )
+    }
+}
+
+internal fun applyOpenTodayMorning(
+    current: HealthV5UiState,
+    clock: Clock = Clock.systemDefaultZone(),
+    pinnedFixturePhase: DayPhase? = null,
+): HealthV5UiState {
+    val resolvedPhase = pinnedFixturePhase?.takeIf { it != DayPhase.PostWorkout }
+        ?: defaultDayPhase(clock)
+    return current.copy(
+        dayPhase = resolvedPhase,
+        showPostWorkoutSummary = false,
+        showBedtimeSheet = false,
+        activeWhyTopic = null,
+        workoutExpanded = false,
+    )
+}
+
+internal suspend fun runLiveClockSyncLoop(
+    clock: Clock,
+    updateState: ((HealthV5UiState) -> HealthV5UiState) -> Unit,
+) {
+    while (true) {
+        updateState { syncLiveClockState(it, clock) }
+        delay(millisUntilNextDayPhaseBoundary(clock))
+    }
+}
+
+internal suspend fun reloadTrends(
+    repository: VaultHealthRepository?,
+    scoreDate: LocalDate,
+    updateState: ((HealthV5UiState) -> HealthV5UiState) -> Unit,
+): Boolean {
+    val repo = repository ?: return false
+    updateState { it.copy(trendLoading = true, trendError = null) }
+    return runCatching { repo.trends90(scoreDate) }
+        .fold(
+            onSuccess = { points ->
+                updateState { current ->
+                    if (current.scoreDate != scoreDate) {
+                        current
+                    } else {
+                        current.copy(
+                            trendPoints = points,
+                            trendLoading = false,
+                            trendError = null,
+                        )
+                    }
+                }
+                true
+            },
+            onFailure = { error ->
+                if (error is CancellationException) throw error
+                updateState { current ->
+                    if (current.scoreDate != scoreDate) {
+                        current
+                    } else {
+                        current.copy(
+                            trendLoading = false,
+                            trendError = error.message ?: "Couldn't load vault trends.",
+                        )
+                    }
+                }
+                false
+            },
+        )
+}
 
 @Composable
 internal fun RootView(
@@ -140,6 +248,7 @@ internal fun RootView(
     initialHealthUi: HealthV5UiState? = null,
     healthLaunchSignal: Int = 0,
     onSecureWindowChange: (Boolean) -> Unit = {},
+    clock: Clock = Clock.systemDefaultZone(),
 ) {
     rememberStoreRevision(store)
 
@@ -165,10 +274,15 @@ internal fun RootView(
     var healthUi by remember {
         mutableStateOf(
             initialHealthUi ?: HealthV5UiState(
+                scoreDate = LocalDate.now(clock),
+                dayPhase = defaultDayPhase(clock),
                 reminderPrompt = morningScheduler.initialPromptState(),
             ),
         )
     }
+    var trendRefreshSignal by remember { mutableIntStateOf(0) }
+    var pausedSinceLastResume by remember { mutableStateOf(false) }
+    var previousSelectedTab by remember { mutableStateOf(selectedTab) }
     var guideRequest by remember { mutableStateOf<GuideRequest?>(null) }
     var liveCoachRequest by remember { mutableStateOf<LiveCoachRequest?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -191,14 +305,20 @@ internal fun RootView(
         scope.launch { store.health.refresh(store) }
     }
 
-    fun handleForegroundSync() {
+    fun handleForegroundSync(refreshTrends: Boolean = true) {
         liveAccess.refresh()
+        if (initialHealthUi == null) {
+            healthUi = syncLiveClockState(healthUi, clock)
+        }
         if (!store.expireRestIfNeeded()) {
             store.syncRestActivity()
         }
         store.expireLighterPlan()
         store.replanForHealth()
         refreshHealthIfEnabled()
+        if (refreshTrends && trendRepository != null) {
+            trendRefreshSignal += 1
+        }
         conflictInbox?.let { inbox ->
             scope.launch {
                 runCatching { inbox.refresh() }
@@ -218,6 +338,14 @@ internal fun RootView(
         onSecureWindowChange(hasSensitiveData)
     }
 
+    // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
+    LaunchedEffect(clock, initialHealthUi, isForeground) {
+        if (initialHealthUi != null || !isForeground) return@LaunchedEffect
+        runLiveClockSyncLoop(clock) { transform ->
+            healthUi = transform(healthUi)
+        }
+    }
+
     LaunchedEffect(openTodaySignal) {
         if (openTodaySignal > 0) {
             selectedTab = AppTab.Today
@@ -227,9 +355,10 @@ internal fun RootView(
     LaunchedEffect(openTodayMorningSignal) {
         if (openTodayMorningSignal > 0) {
             selectedTab = AppTab.Today
-            healthUi = healthUi.copy(
-                dayPhase = DayPhase.Morning,
-                showPostWorkoutSummary = false,
+            healthUi = applyOpenTodayMorning(
+                current = healthUi,
+                clock = clock,
+                pinnedFixturePhase = initialHealthUi?.dayPhase,
             )
         }
     }
@@ -278,24 +407,13 @@ internal fun RootView(
     }
 
     // Load 90-day trends strictly from a bound VaultHealthRepository (never fabricated in release).
-    LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal) {
-        val repo = trendRepository ?: return@LaunchedEffect
-        if (healthUi.trendPoints.isNotEmpty()) return@LaunchedEffect
-        healthUi = healthUi.copy(trendLoading = true, trendError = null)
-        runCatching { repo.trends90(healthUi.scoreDate) }
-            .onSuccess { points ->
-                healthUi = healthUi.copy(
-                    trendPoints = points,
-                    trendLoading = false,
-                    trendError = null,
-                )
-            }
-            .onFailure { error ->
-                healthUi = healthUi.copy(
-                    trendLoading = false,
-                    trendError = error.message ?: "Couldn't load vault trends.",
-                )
-            }
+    LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal, trendRefreshSignal) {
+        reloadTrends(
+            repository = trendRepository,
+            scoreDate = healthUi.scoreDate,
+        ) { transform ->
+            healthUi = transform(healthUi)
+        }
     }
 
     // Observe #24 VaultConflictInbox open conflicts and refresh on bind.
@@ -315,7 +433,13 @@ internal fun RootView(
     }
 
     val onUiChange: (HealthV5UiState) -> Unit = { nextUi ->
+        val effectiveDayPhase = when {
+            initialHealthUi != null -> nextUi.dayPhase
+            nextUi.showPostWorkoutSummary -> DayPhase.PostWorkout
+            else -> defaultDayPhase(clock)
+        }
         healthUi = nextUi.copy(
+            dayPhase = effectiveDayPhase,
             core = healthUi.core,
             vaultConflicts = healthUi.vaultConflicts,
             sessionLoadError = healthUi.sessionLoadError,
@@ -400,6 +524,9 @@ internal fun RootView(
     }
 
     val onRefreshConflicts: () -> Unit = {
+        if (trendRepository != null) {
+            trendRefreshSignal += 1
+        }
         val inbox = conflictInbox
         if (inbox != null) {
             scope.launch {
@@ -440,21 +567,26 @@ internal fun RootView(
     // Initial foreground sync + ongoing ON_RESUME synchronization.
     LaunchedEffect(store, liveAccess) {
         if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            handleForegroundSync()
+            handleForegroundSync(refreshTrends = false)
         }
     }
 
     DisposableEffect(lifecycleOwner, store, liveAccess) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                handleForegroundSync()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedSinceLastResume = true
+                Lifecycle.Event.ON_RESUME -> {
+                    handleForegroundSync(refreshTrends = pausedSinceLastResume)
+                    pausedSinceLastResume = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Refresh Health workouts when a session finishes or when opening Journal.
+    // Refresh Health workouts when a session finishes or when opening Journal/Health.
     LaunchedEffect(store.log.history.firstOrNull()?.id) {
         refreshHealthIfEnabled()
     }
@@ -463,6 +595,10 @@ internal fun RootView(
         if (selectedTab == AppTab.Journal) {
             refreshHealthIfEnabled()
         }
+        if (selectedTab == AppTab.Health && previousSelectedTab != AppTab.Health && trendRepository != null) {
+            trendRefreshSignal += 1
+        }
+        previousSelectedTab = selectedTab
     }
 
     val actions = remember(
@@ -584,7 +720,20 @@ internal fun RootView(
                                     val activeSession = store.log.active
                                     val summarySession = store.completedSummarySession
                                     when {
-                                        activeSession != null -> ActiveWorkoutView(session = activeSession)
+                                        activeSession != null -> {
+                                            Column(modifier = Modifier.fillMaxSize()) {
+                                                val restExpiryIssue = store.restExpiryIssue
+                                                if (restExpiryIssue != null) {
+                                                    RestExpiryIssueBanner(
+                                                        message = restExpiryIssue,
+                                                        onRetry = { store.expireRestIfNeeded() },
+                                                    )
+                                                }
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    ActiveWorkoutView(session = activeSession)
+                                                }
+                                            }
+                                        }
                                         summarySession != null -> WorkoutSummarySheet(session = summarySession)
                                         else -> WorkoutView(
                                             gym = gym,
@@ -763,6 +912,48 @@ internal fun RootView(
                 containerColor = Brand.surface,
             )
         }
+    }
+}
+
+@Composable
+private fun RestExpiryIssueBanner(
+    message: String,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brand.surface)
+            .testTag("rest.expiryIssue"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.ErrorOutline,
+                contentDescription = null,
+                tint = Brand.caution,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Brand.text,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry) {
+                Text(
+                    text = "Retry",
+                    color = Brand.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+        Rule()
     }
 }
 
