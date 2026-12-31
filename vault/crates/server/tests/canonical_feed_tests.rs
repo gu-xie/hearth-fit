@@ -7,16 +7,23 @@ use hearth_dedupe::{
 };
 use http_body_util::BodyExt;
 use pulsebridge_core::canonical_triage::{
-    CanonicalFeedResponse, CanonicalHealthIngestRequest, CanonicalHealthIngestResponse,
+    CanonicalActivityIngestItem, CanonicalBodyIngestItem, CanonicalFeedResponse,
+    CanonicalHealthIngestRequest, CanonicalHealthIngestResponse, CanonicalHeartRateIngestItem,
     CanonicalHrvIngestItem, CanonicalRhrIngestItem, CanonicalSleepIngestItem,
     CanonicalTrendsResponse, CanonicalTriageConflictStatus, CanonicalTriageResolutionChoice,
     CanonicalTriageSubmitOutcome, CanonicalTriageSubmitRequest, CanonicalTriageSubmitResponse,
-    ResolveCanonicalTriageConflictRequest, ResolveCanonicalTriageConflictResponse,
+    CanonicalVitalIngestItem, ResolveCanonicalTriageConflictRequest,
+    ResolveCanonicalTriageConflictResponse,
 };
 use pulsebridge_core::db::{Database, MasterKey};
 use pulsebridge_core::e2ee::{
     open_authenticated_envelope, seal_authenticated_envelope, seal_envelope, sha256_hex,
     E2eeEnvelope, E2eeKeypair,
+};
+use pulsebridge_core::health_read_set::HealthReadType;
+use pulsebridge_core::health_read_set_store::{
+    CanonicalDebugHealthInventoryResponse, CanonicalHealthHrvResponse, CanonicalHealthRhrResponse,
+    CanonicalHealthSleepResponse,
 };
 use pulsebridge_core::health_summary::{
     ReadinessStatus, HRV_METHOD_RMSSD, HRV_METHOD_SDNN, REASON_HRV_BASELINE_INSUFFICIENT,
@@ -531,6 +538,7 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             ],
             source_revision: Some(1),
             is_deleted: false,
+            ..Default::default()
         });
     }
     let ios_health_req = CanonicalHealthIngestRequest {
@@ -538,6 +546,7 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
         sleep_sessions: ios_sleep,
         hrv_samples: ios_hrv,
         rhr_samples: ios_rhr,
+        ..Default::default()
     };
     let (sh1, h_resp_1): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
         &app,
@@ -560,6 +569,7 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
         sleep_sessions: vec![],
         hrv_samples: and_hrv,
         rhr_samples: vec![],
+        ..Default::default()
     };
     let (sh2, h_resp_2): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
         &app,
@@ -1346,6 +1356,7 @@ async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_w
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             });
         }
     }
@@ -1369,6 +1380,7 @@ async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_w
         stages: vec![],
         source_revision: Some(1),
         is_deleted: false,
+        ..Default::default()
     });
     sleep_sessions.push(CanonicalSleepIngestItem {
         origin_record_id: "nap-today-long".to_string(),
@@ -1382,6 +1394,7 @@ async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_w
         stages: vec![],
         source_revision: Some(1),
         is_deleted: false,
+        ..Default::default()
     });
 
     let (st_ing, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
@@ -1394,6 +1407,7 @@ async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_w
             sleep_sessions,
             hrv_samples,
             rhr_samples,
+            ..Default::default()
         },
     )
     .await;
@@ -1453,9 +1467,11 @@ async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_w
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             }],
             hrv_samples: vec![],
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -1578,6 +1594,7 @@ async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independe
             sleep_sessions: vec![],
             hrv_samples: ios_hrv,
             rhr_samples: ios_rhr,
+            ..Default::default()
         },
     )
     .await;
@@ -1610,6 +1627,7 @@ async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independe
             sleep_sessions: vec![],
             hrv_samples: and_hrv,
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -1735,6 +1753,7 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             });
         }
         hrv_samples.push(CanonicalHrvIngestItem {
@@ -1776,6 +1795,7 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
         stages: vec![],
         source_revision: Some(1),
         is_deleted: false,
+        ..Default::default()
     });
     hrv_samples.push(CanonicalHrvIngestItem {
         origin_record_id: "c28-hrv-d29".to_string(),
@@ -1837,6 +1857,7 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
         stages: vec![],
         source_revision: Some(1),
         is_deleted: false,
+        ..Default::default()
     });
 
     let (st_inbed, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
@@ -1849,6 +1870,7 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
             sleep_sessions,
             hrv_samples,
             rhr_samples,
+            ..Default::default()
         },
     )
     .await;
@@ -1925,9 +1947,11 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             }],
             hrv_samples: vec![],
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -1978,9 +2002,11 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             }],
             hrv_samples: vec![],
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -2091,6 +2117,7 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
                 source_revision: Some(1),
                 is_deleted: false,
             }],
+            ..Default::default()
         },
     )
     .await;
@@ -2539,6 +2566,7 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
             stages: vec![],
             source_revision: Some(1),
             is_deleted: false,
+            ..Default::default()
         });
         // Add a 45-minute afternoon nap on ready_day; it MUST NOT be added to sleep_minutes!
         if d == ready_day {
@@ -2555,6 +2583,7 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             });
         }
         ios_hrv.push(CanonicalHrvIngestItem {
@@ -2604,6 +2633,7 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
             sleep_sessions: ios_sleep,
             hrv_samples: ios_hrv,
             rhr_samples: ios_rhr,
+            ..Default::default()
         },
     )
     .await;
@@ -2622,6 +2652,7 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
             sleep_sessions: vec![],
             hrv_samples: and_hrv,
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -2864,6 +2895,7 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
                 source_revision: Some(2),
                 is_deleted: true,
             }],
+            ..Default::default()
         },
     )
     .await;
@@ -2937,6 +2969,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             stages: vec![],
             source_revision: Some(1),
             is_deleted: false,
+            ..Default::default()
         });
         phase1_ios_hrv.push(CanonicalHrvIngestItem {
             origin_record_id: format!("e2e-bl-hrv-ultra-{ds}"),
@@ -3015,6 +3048,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             sleep_sessions: phase1_ios_sleep,
             hrv_samples: phase1_ios_hrv,
             rhr_samples: phase1_ios_rhr,
+            ..Default::default()
         },
     )
     .await;
@@ -3029,6 +3063,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             sleep_sessions: vec![],
             hrv_samples: phase1_and_hrv,
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -3097,6 +3132,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             stages: vec![],
             source_revision: Some(1),
             is_deleted: false,
+            ..Default::default()
         });
         phase2_ios_hrv.push(CanonicalHrvIngestItem {
             origin_record_id: format!("e2e-bl-hrv-ultra-{ds}"),
@@ -3160,6 +3196,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             sleep_sessions: phase2_ios_sleep,
             hrv_samples: phase2_ios_hrv,
             rhr_samples: phase2_ios_rhr,
+            ..Default::default()
         },
     )
     .await;
@@ -3174,6 +3211,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
             sleep_sessions: vec![],
             hrv_samples: phase2_and_hrv,
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -3288,6 +3326,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
                 stages: vec![],
                 source_revision: Some(2),
                 is_deleted: false,
+                ..Default::default()
             }],
             hrv_samples: vec![
                 CanonicalHrvIngestItem {
@@ -3326,6 +3365,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
                 source_revision: Some(2),
                 is_deleted: false,
             }],
+            ..Default::default()
         },
     )
     .await;
@@ -3351,6 +3391,7 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
                 is_deleted: false,
             }],
             rhr_samples: vec![],
+            ..Default::default()
         },
     )
     .await;
@@ -3396,4 +3437,1181 @@ async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separ
     assert_eq!(today_slot.sleep_minutes, Some(200));
     assert_eq!(today_slot.resting_bpm, Some(92.0));
     assert!((today_slot.strain.unwrap() - 45.0).abs() < 1e-9);
+}
+
+async fn e2ee_get_typed<T: DeserializeOwned>(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    path: &str,
+    query: &str,
+) -> (E2eeEnvelope, T) {
+    let uri = if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header("x-pulsebridge-e2ee", "1")
+                .header(header::ACCEPT, E2EE_CT)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "GET {uri} failed");
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ct.starts_with(E2EE_CT), "expected E2EE content-type on {uri}");
+    let env: E2eeEnvelope = serde_json::from_value(read_json_value(resp).await).unwrap();
+    assert_eq!(env.version, 2);
+    let plain = open_authenticated_envelope(&phone.keypair, vault_pub, "GET", path, &env).unwrap();
+    let parsed: T = serde_json::from_slice(&plain).unwrap();
+    (env, parsed)
+}
+
+async fn e2ee_post_expect_error(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    path: &str,
+    payload: &impl Serialize,
+) -> (StatusCode, serde_json::Value) {
+    let env = seal_authenticated_envelope(
+        &phone.keypair,
+        vault_pub,
+        &phone.device_id,
+        "POST",
+        path,
+        &serde_json::to_vec(payload).unwrap(),
+    )
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header(header::CONTENT_TYPE, E2EE_CT)
+                .header("x-pulsebridge-relayed", "1")
+                .body(Body::from(serde_json::to_string(&env).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let val = read_json_value(resp).await;
+    (status, val)
+}
+
+#[tokio::test]
+async fn health_read_set_extended_ingest_idempotency_tombstones_deferred_rejection_and_zero_log_leaks(
+) {
+    let key = MasterKey::from_bytes([0x81; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false)
+        .unwrap()
+        .with_debug_health_inventory(true);
+    let owner_token = state.owner_token.clone();
+    let app = build_router(state.clone());
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_token,
+        "iphone_readset_1",
+        "ios",
+        "Synthetic iPhone",
+        "Synthetic Watch Ultra",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_token,
+        "pixel_readset_1",
+        "android",
+        "Synthetic Pixel",
+        "Synthetic Watch Air",
+    )
+    .await;
+
+    // 1. Ingest every extended family (vitals incl. skin_temp nightly + negative delta, body incl.
+    //    paired + split blood pressure, extended activity incl. measured 0, HR, sleep with tz offsets, HRV SDNN/RMSSD).
+    let ios_req = CanonicalHealthIngestRequest {
+        batch_id: Some("rs-ios-1".to_string()),
+        sleep_sessions: vec![CanonicalSleepIngestItem {
+            origin_record_id: "hk-rs-sleep-1".to_string(),
+            device_id: Some("watch_ultra".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            start_ms: 1_798_588_800_000,
+            end_ms: 1_798_617_600_000,
+            start_zone_offset_sec: Some(-21600),
+            end_zone_offset_sec: Some(-21600),
+            tz_name: Some("America/Chicago".to_string()),
+            asleep_duration_ms: 27_000_000,
+            in_bed_duration_ms: Some(28_800_000),
+            stages: vec![SleepStageSegment {
+                start_ms: 1_798_588_800_000,
+                end_ms: 1_798_600_000_000,
+                stage: SleepStageKind::Deep,
+            }],
+            source_revision: Some(2),
+            is_deleted: false,
+        }],
+        hrv_samples: vec![CanonicalHrvIngestItem {
+            origin_record_id: "hk-rs-hrv-sdnn-1".to_string(),
+            device_id: Some("watch_ultra".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_617_700_000,
+            value_ms: 68.75,
+            source_revision: Some(2),
+            is_deleted: false,
+        }],
+        rhr_samples: vec![CanonicalRhrIngestItem {
+            origin_record_id: "hk-rs-rhr-1".to_string(),
+            device_id: Some("watch_ultra".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_617_800_000,
+            bpm: 49.5,
+            source_revision: Some(2),
+            is_deleted: false,
+        }],
+        heart_rate_samples: vec![CanonicalHeartRateIngestItem {
+            origin_record_id: "hk-rs-hr-1".to_string(),
+            device_id: Some("watch_ultra".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            sample_time: "2026-12-30T08:15:00Z".to_string(),
+            bpm: 64.25,
+            zone_offset_sec: Some(-21600),
+            tz_name: Some("America/Chicago".to_string()),
+            source_revision: Some(2),
+            ..Default::default()
+        }],
+        vital_samples: vec![
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-skin-1".to_string(),
+                metric_type: "skin_temperature".to_string(),
+                value_kind: Some("nightly_value".to_string()),
+                value: 36.15,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_900_000,
+                device_id: Some("watch_ultra".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Health".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-skin-1".to_string(),
+                metric_type: "skin_temperature".to_string(),
+                value_kind: Some("delta".to_string()),
+                value: -0.35,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_900_000,
+                device_id: Some("watch_ultra".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Health".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-spo2-1".to_string(),
+                metric_type: "oxygen_saturation".to_string(),
+                value: 98.5,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_000_000,
+                device_id: Some("watch_ultra".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-rr-1".to_string(),
+                metric_type: "respiratory_rate".to_string(),
+                value: 14.2,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_100_000,
+                device_id: Some("watch_ultra".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-btemp-1".to_string(),
+                metric_type: "body_temperature".to_string(),
+                value: 36.8,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_200_000,
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-vo2-1".to_string(),
+                metric_type: "vo2_max".to_string(),
+                value: 53.4,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_300_000,
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-hrr-1".to_string(),
+                metric_type: "heart_rate_recovery_one_minute".to_string(),
+                value: 32.0,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_400_000,
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-eff-1".to_string(),
+                metric_type: "workout_effort_score".to_string(),
+                value: 7.0,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_500_000,
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-est-eff-1".to_string(),
+                metric_type: "estimated_workout_effort_score".to_string(),
+                value: 6.5,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_600_000,
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-bp-sys-1".to_string(),
+                metric_type: "blood_pressure_systolic".to_string(),
+                value: 119.0,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_700_000,
+                device_id: Some("iphone_readset_1".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalVitalIngestItem {
+                origin_record_id: "hk-rs-bp-dia-1".to_string(),
+                metric_type: "blood_pressure_diastolic".to_string(),
+                value: 77.0,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_700_000,
+                device_id: Some("iphone_readset_1".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+        ],
+        body_samples: vec![
+            CanonicalBodyIngestItem {
+                origin_record_id: "hk-rs-wt-1".to_string(),
+                metric_type: "body_mass".to_string(),
+                value: 74.2,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_800_000,
+                device_id: Some("iphone_readset_1".to_string()),
+                originating_app: Some("Synthetic Scale".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalBodyIngestItem {
+                origin_record_id: "hk-rs-bf-1".to_string(),
+                metric_type: "body_fat_percentage".to_string(),
+                value: 16.4,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_850_000,
+                device_id: Some("iphone_readset_1".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalBodyIngestItem {
+                origin_record_id: "hk-rs-lbm-1".to_string(),
+                metric_type: "lean_body_mass".to_string(),
+                value: 62.0,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_618_900_000,
+                device_id: Some("iphone_readset_1".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+        ],
+        activity_samples: vec![
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-steps-0".to_string(),
+                metric_type: "steps".to_string(),
+                start_time: "2026-12-30T09:00:00Z".to_string(),
+                end_time: "2026-12-30T09:15:00Z".to_string(),
+                int_value: Some(0),
+                device_id: Some("watch_ultra".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-active-1".to_string(),
+                metric_type: "active_energy_burned".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(122.5),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-basal-1".to_string(),
+                metric_type: "basal_energy_burned".to_string(),
+                start_time: "2026-12-30T09:00:00Z".to_string(),
+                end_time: "2026-12-30T10:00:00Z".to_string(),
+                real_value: Some(71.5),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-dist-1".to_string(),
+                metric_type: "distance".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(1450.0),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-flights-1".to_string(),
+                metric_type: "flights_climbed".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                int_value: Some(6),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-exmin-1".to_string(),
+                metric_type: "activity_intensity".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(15.0),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-spd-1".to_string(),
+                metric_type: "speed".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(3.4),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-pwr-1".to_string(),
+                metric_type: "power".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(245.0),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hk-rs-cad-1".to_string(),
+                metric_type: "cycling_cadence".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(88.0),
+                device_id: Some("watch_ultra".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let (st, resp): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &ios_req,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(resp.accepted_sleep, 1);
+    assert_eq!(resp.accepted_hrv, 1);
+    assert_eq!(resp.accepted_rhr, 1);
+    assert_eq!(resp.accepted_heart_rate, 1);
+    assert_eq!(resp.accepted_vitals, 11);
+    assert_eq!(resp.accepted_body, 3);
+    assert_eq!(resp.accepted_activity, 9);
+    assert_eq!(resp.ignored_stale, 0);
+    assert_eq!(resp.blocked_tombstoned, 0);
+
+    // Android ingest with paired BloodPressureRecord in body_samples, total_calories_burned,
+    // elevation_gained, multi-sample HeartRateRecord (same origin_record_id, 2 timestamps), and RMSSD HRV.
+    let and_req = CanonicalHealthIngestRequest {
+        batch_id: Some("rs-and-1".to_string()),
+        hrv_samples: vec![CanonicalHrvIngestItem {
+            origin_record_id: "hc-rs-hrv-rmssd-1".to_string(),
+            device_id: Some("watch_air".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Synthetic Tracker".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_617_750_000,
+            value_ms: 54.5,
+            source_revision: Some(2),
+            is_deleted: false,
+        }],
+        heart_rate_samples: vec![
+            CanonicalHeartRateIngestItem {
+                origin_record_id: "hc-rs-hr-series-1".to_string(),
+                device_id: Some("watch_air".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Synthetic Tracker".to_string()),
+                sample_time: "2026-12-30T08:15:00Z".to_string(),
+                bpm: 66.0,
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalHeartRateIngestItem {
+                origin_record_id: "hc-rs-hr-series-1".to_string(),
+                device_id: Some("watch_air".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Synthetic Tracker".to_string()),
+                sample_time: "2026-12-30T08:16:00Z".to_string(),
+                bpm: 67.0,
+                source_revision: Some(2),
+                ..Default::default()
+            },
+        ],
+        body_samples: vec![CanonicalBodyIngestItem {
+            origin_record_id: "hc-rs-bp-paired-1".to_string(),
+            metric_type: "blood_pressure".to_string(),
+            value_kind: Some("paired".to_string()),
+            value: 118.0,
+            secondary_value: Some(76.0),
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_619_000_000,
+            device_id: Some("pixel_readset_1".to_string()),
+            originating_app: Some("Synthetic Cuff".to_string()),
+            source_revision: Some(2),
+            ..Default::default()
+        }],
+        activity_samples: vec![
+            CanonicalActivityIngestItem {
+                origin_record_id: "hc-rs-total-cal-1".to_string(),
+                metric_type: "total_calories_burned".to_string(),
+                start_time: "2026-12-30T09:00:00Z".to_string(),
+                end_time: "2026-12-30T10:00:00Z".to_string(),
+                real_value: Some(195.0),
+                device_id: Some("watch_air".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+            CanonicalActivityIngestItem {
+                origin_record_id: "hc-rs-elev-1".to_string(),
+                metric_type: "elevation_gained".to_string(),
+                start_time: "2026-12-30T09:15:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(42.5),
+                device_id: Some("watch_air".to_string()),
+                source_revision: Some(2),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let (st_and, resp_and): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &and_req,
+    )
+    .await;
+    assert_eq!(st_and, StatusCode::OK);
+    assert_eq!(resp_and.accepted_heart_rate, 2);
+    assert_eq!(resp_and.accepted_body, 1);
+    assert_eq!(resp_and.accepted_activity, 2);
+
+    // 2. Idempotent replay produces ZERO duplicate rows!
+    let (st_rep, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &ios_req,
+    )
+    .await;
+    assert_eq!(st_rep, StatusCode::OK);
+    {
+        let db = state.db.lock().unwrap();
+        let vitals_cnt: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM raw_vital_samples WHERE is_deleted = 0", [], |r| r.get(0))
+            .unwrap();
+        let body_cnt: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM raw_body_samples WHERE is_deleted = 0", [], |r| r.get(0))
+            .unwrap();
+        let hr_cnt: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM raw_hr_samples WHERE is_deleted = 0", [], |r| r.get(0))
+            .unwrap();
+        let act_cnt: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM raw_activity_samples WHERE is_deleted = 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(vitals_cnt, 11);
+        assert_eq!(body_cnt, 4);
+        assert_eq!(hr_cnt, 3);
+        assert_eq!(act_cnt, 11);
+    }
+
+    // 3. Stale source_revision (rev=1 < existing rev=2) is ignored across all new families!
+    let stale_req = CanonicalHealthIngestRequest {
+        heart_rate_samples: vec![CanonicalHeartRateIngestItem {
+            origin_record_id: "hk-rs-hr-1".to_string(),
+            sample_time: "2026-12-30T08:15:00Z".to_string(),
+            bpm: 99.0,
+            source_revision: Some(1),
+            ..Default::default()
+        }],
+        vital_samples: vec![CanonicalVitalIngestItem {
+            origin_record_id: "hk-rs-spo2-1".to_string(),
+            metric_type: "oxygen_saturation".to_string(),
+            value: 91.0,
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_618_000_000,
+            source_revision: Some(1),
+            ..Default::default()
+        }],
+        body_samples: vec![CanonicalBodyIngestItem {
+            origin_record_id: "hk-rs-wt-1".to_string(),
+            metric_type: "body_mass".to_string(),
+            value: 80.0,
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_618_800_000,
+            source_revision: Some(1),
+            ..Default::default()
+        }],
+        activity_samples: vec![CanonicalActivityIngestItem {
+            origin_record_id: "hk-rs-active-1".to_string(),
+            metric_type: "active_energy_burned".to_string(),
+            start_time: "2026-12-30T09:15:00Z".to_string(),
+            end_time: "2026-12-30T09:30:00Z".to_string(),
+            real_value: Some(999.0),
+            source_revision: Some(1),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (st_stale, resp_stale): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &stale_req,
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::OK);
+    assert_eq!(resp_stale.ignored_stale, 4);
+    assert_eq!(resp_stale.accepted_heart_rate, 0);
+    assert_eq!(resp_stale.accepted_vitals, 0);
+    assert_eq!(resp_stale.accepted_body, 0);
+    assert_eq!(resp_stale.accepted_activity, 0);
+
+    // 4. Tombstone deletion across heart_rate, vital, body, activity blocks later resurrection!
+    let del_req = CanonicalHealthIngestRequest {
+        heart_rate_samples: vec![CanonicalHeartRateIngestItem {
+            origin_record_id: "hk-rs-hr-1".to_string(),
+            sample_time: "2026-12-30T08:15:00Z".to_string(),
+            source_revision: Some(3),
+            is_deleted: true,
+            ..Default::default()
+        }],
+        vital_samples: vec![CanonicalVitalIngestItem {
+            origin_record_id: "hk-rs-spo2-1".to_string(),
+            metric_type: "oxygen_saturation".to_string(),
+            source_revision: Some(3),
+            is_deleted: true,
+            ..Default::default()
+        }],
+        body_samples: vec![CanonicalBodyIngestItem {
+            origin_record_id: "hk-rs-wt-1".to_string(),
+            metric_type: "body_mass".to_string(),
+            source_revision: Some(3),
+            is_deleted: true,
+            ..Default::default()
+        }],
+        activity_samples: vec![CanonicalActivityIngestItem {
+            origin_record_id: "hk-rs-active-1".to_string(),
+            metric_type: "active_energy_burned".to_string(),
+            source_revision: Some(3),
+            is_deleted: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (st_del, resp_del): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &del_req,
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::OK);
+    assert_eq!(resp_del.accepted_heart_rate, 1);
+    assert_eq!(resp_del.accepted_vitals, 1);
+    assert_eq!(resp_del.accepted_body, 1);
+    assert_eq!(resp_del.accepted_activity, 1);
+
+    let resurrect_req = CanonicalHealthIngestRequest {
+        heart_rate_samples: vec![CanonicalHeartRateIngestItem {
+            origin_record_id: "hk-rs-hr-1".to_string(),
+            sample_time: "2026-12-30T08:15:00Z".to_string(),
+            bpm: 70.0,
+            source_revision: Some(9),
+            ..Default::default()
+        }],
+        vital_samples: vec![CanonicalVitalIngestItem {
+            origin_record_id: "hk-rs-spo2-1".to_string(),
+            metric_type: "oxygen_saturation".to_string(),
+            value: 99.0,
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_618_000_000,
+            source_revision: Some(9),
+            ..Default::default()
+        }],
+        body_samples: vec![CanonicalBodyIngestItem {
+            origin_record_id: "hk-rs-wt-1".to_string(),
+            metric_type: "body_mass".to_string(),
+            value: 74.0,
+            recorded_date: "2026-12-30".to_string(),
+            recorded_at_ms: 1_798_618_800_000,
+            source_revision: Some(9),
+            ..Default::default()
+        }],
+        activity_samples: vec![CanonicalActivityIngestItem {
+            origin_record_id: "hk-rs-active-1".to_string(),
+            metric_type: "active_energy_burned".to_string(),
+            start_time: "2026-12-30T09:15:00Z".to_string(),
+            end_time: "2026-12-30T09:30:00Z".to_string(),
+            real_value: Some(130.0),
+            source_revision: Some(9),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let (st_res, resp_res): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &resurrect_req,
+    )
+    .await;
+    assert_eq!(st_res, StatusCode::OK);
+    assert_eq!(resp_res.blocked_tombstoned, 4);
+
+    // 5. Deferred/excluded v1.1 metrics MUST be rejected with 400 deferred_metric_excluded & 0 rows mutated!
+    for forbidden in [
+        "nutrition",
+        "hydration",
+        "water",
+        "caffeine",
+        "blood_glucose",
+        "dietaryWater",
+        "height",
+        "basal_metabolic_rate",
+        "mindfulness",
+        "clinical_records",
+    ] {
+        let bad_req = CanonicalHealthIngestRequest {
+            vital_samples: vec![CanonicalVitalIngestItem {
+                origin_record_id: format!("bad-{forbidden}"),
+                metric_type: forbidden.to_string(),
+                value: 123.45,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_619_999_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (st_bad, err_json) = e2ee_post_expect_error(
+            &app,
+            &phone_ios,
+            &vault_pub,
+            "/api/v1/sync/canonical/health",
+            &bad_req,
+        )
+        .await;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST, "expected 400 for {forbidden}");
+        assert_eq!(err_json["code"], "deferred_metric_excluded");
+        let err_text = err_json.to_string();
+        assert!(
+            !err_text.contains("123.45"),
+            "error response must never leak health values"
+        );
+    }
+
+    // 6. Log-leak audit: verify audit_log contains ZERO raw health measurements!
+    let audit_msgs: Vec<String> = {
+        let db = state.db.lock().unwrap();
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT message FROM audit_log WHERE category = 'canonical_health'")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    };
+    assert!(!audit_msgs.is_empty());
+    let joined = audit_msgs.join("\n");
+    for secret_val in [
+        "68.75", "49.5", "64.25", "36.15", "-0.35", "98.5", "14.2", "53.4", "74.2", "16.4",
+        "118", "119", "122.5", "1450", "245", "54.5",
+    ] {
+        assert!(
+            !joined.contains(secret_val),
+            "audit_log leaked health value '{secret_val}': {joined}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn debug_health_inventory_gating_and_full_29_type_parity() {
+    let key = MasterKey::from_bytes([0x82; 32]);
+
+    // A. Disabled state MUST return 404 debug_endpoint_disabled (fail-closed in release).
+    {
+        let db = Database::open_in_memory(&key).unwrap();
+        let state = AppState::new(db, &key, None, None, false)
+            .unwrap()
+            .with_debug_health_inventory(false);
+        let owner_token = state.owner_token.clone();
+        let app = build_router(state);
+        let (phone_ios, _) =
+            enroll_phone(&app, &owner_token, "iphone_dbg_off", "ios", "iPhone", "Watch").await;
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/sync/canonical/debug/health-inventory")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", phone_ios.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let err = read_json_value(resp).await;
+        assert_eq!(err["code"], "debug_endpoint_disabled");
+
+        // Owner token must ALWAYS be rejected with 403 on canonical routes.
+        let owner_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/v1/sync/canonical/debug/health-inventory")
+                    .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    // B. Enabled state lists all 29 contract types with exact counts, per-device provenance,
+    //    null date bounds for 0-count types (never 0), and ZERO raw health values!
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false)
+        .unwrap()
+        .with_debug_health_inventory(true);
+    let owner_token = state.owner_token.clone();
+    let app = build_router(state);
+    let (phone_ios, vault_pub) =
+        enroll_phone(&app, &owner_token, "iphone_dbg_on", "ios", "iPhone", "Ultra").await;
+    let (phone_and, _) =
+        enroll_phone(&app, &owner_token, "pixel_dbg_on", "android", "Pixel", "Air").await;
+
+    let (st1, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            hrv_samples: vec![CanonicalHrvIngestItem {
+                origin_record_id: "dbg-hrv-sdnn".to_string(),
+                device_id: Some("ultra_watch".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Health".to_string()),
+                method: HRV_METHOD_SDNN.to_string(),
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_600_000,
+                value_ms: 71.25,
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            vital_samples: vec![CanonicalVitalIngestItem {
+                origin_record_id: "dbg-skin-1".to_string(),
+                metric_type: "skin_temperature".to_string(),
+                value_kind: Some("delta".to_string()),
+                value: -0.42,
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_700_000,
+                device_id: Some("ultra_watch".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Health".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+
+    let (st2, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            hrv_samples: vec![CanonicalHrvIngestItem {
+                origin_record_id: "dbg-hrv-rmssd".to_string(),
+                device_id: Some("air_watch".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Synthetic Tracker".to_string()),
+                method: HRV_METHOD_RMSSD.to_string(),
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_800_000,
+                value_ms: 53.75,
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+
+    let (_, inv): (E2eeEnvelope, CanonicalDebugHealthInventoryResponse) = e2ee_get_typed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/debug/health-inventory",
+        "",
+    )
+    .await;
+
+    assert_eq!(inv.types.len(), HealthReadType::ALL.len());
+    assert_eq!(inv.types.len(), 29);
+    assert_eq!(inv.schema_version, 8);
+    assert_eq!(inv.contract_schema_version, 1);
+
+    let hrv_entry = inv.types.iter().find(|t| t.id == HealthReadType::Hrv).unwrap();
+    assert_eq!(hrv_entry.total_count, 2);
+    assert_eq!(hrv_entry.per_device.len(), 2);
+    assert!(hrv_entry
+        .per_device
+        .iter()
+        .any(|d| d.device_id == "ultra_watch" && d.method.as_deref() == Some("sdnn")));
+    assert!(hrv_entry
+        .per_device
+        .iter()
+        .any(|d| d.device_id == "air_watch" && d.method.as_deref() == Some("rmssd")));
+
+    let skin_entry = inv
+        .types
+        .iter()
+        .find(|t| t.id == HealthReadType::SkinTemperature)
+        .unwrap();
+    assert_eq!(skin_entry.total_count, 1);
+    assert!(skin_entry.first_recorded_at.is_some());
+
+    // 0-count types MUST have total_count == 0 and None (null) for first/last recorded timestamps.
+    let vo2_entry = inv
+        .types
+        .iter()
+        .find(|t| t.id == HealthReadType::Vo2Max)
+        .unwrap();
+    assert_eq!(vo2_entry.total_count, 0);
+    assert!(vo2_entry.first_recorded_at.is_none());
+    assert!(vo2_entry.last_recorded_at.is_none());
+    assert!(vo2_entry.per_device.is_empty());
+
+    // Inventory payload MUST NOT contain raw health measurements!
+    let raw_inv_json = serde_json::to_string(&inv).unwrap();
+    for forbidden_val in ["71.25", "53.75", "-0.42"] {
+        assert!(!raw_inv_json.contains(forbidden_val));
+    }
+}
+
+#[tokio::test]
+async fn phase_b_health_sleep_hrv_rhr_endpoints_preserve_s11_baselines_and_separate_hrv_methods() {
+    let key = MasterKey::from_bytes([0x83; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_token = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) =
+        enroll_phone(&app, &owner_token, "iphone_pb", "ios", "iPhone", "Ultra 3").await;
+    let (phone_and, _) =
+        enroll_phone(&app, &owner_token, "pixel_pb", "android", "Pixel", "Watch Air").await;
+
+    // Seed 8 prior days (2026-12-22..=2026-12-29) + target day (2026-12-30) so §11 7-day baselines are active!
+    let base_day = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+    let mut ios_sleep = Vec::new();
+    let mut ios_hrv = Vec::new();
+    let mut ios_rhr = Vec::new();
+    let mut and_hrv = Vec::new();
+
+    for i in 0..9i64 {
+        let d = base_day + Duration::days(i);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let wake_ms = d.and_hms_opt(7, 0, 0).unwrap().and_utc().timestamp_millis();
+        let start_ms = wake_ms - 8 * 3_600_000;
+        let asleep_ms = (7 * 60 + 30 + (i % 3) * 10) * 60_000;
+
+        ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: format!("pb-sleep-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            start_ms,
+            end_ms: wake_ms,
+            start_zone_offset_sec: Some(-21600),
+            end_zone_offset_sec: Some(-21600),
+            tz_name: Some("America/Chicago".to_string()),
+            asleep_duration_ms: asleep_ms,
+            in_bed_duration_ms: Some(8 * 3_600_000),
+            stages: vec![
+                SleepStageSegment {
+                    start_ms,
+                    end_ms: start_ms + 2 * 3_600_000,
+                    stage: SleepStageKind::Deep,
+                },
+                SleepStageSegment {
+                    start_ms: start_ms + 2 * 3_600_000,
+                    end_ms: start_ms + 5 * 3_600_000,
+                    stage: SleepStageKind::Core,
+                },
+                SleepStageSegment {
+                    start_ms: start_ms + 5 * 3_600_000,
+                    end_ms: wake_ms,
+                    stage: SleepStageKind::Rem,
+                },
+            ],
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+
+        // Add an afternoon nap on 2026-12-30 (must stay separate from main_sleep!).
+        if i == 8 {
+            let nap_start = d.and_hms_opt(14, 0, 0).unwrap().and_utc().timestamp_millis();
+            let nap_end = d.and_hms_opt(14, 45, 0).unwrap().and_utc().timestamp_millis();
+            ios_sleep.push(CanonicalSleepIngestItem {
+                origin_record_id: format!("pb-nap-{ds}"),
+                device_id: Some("apple_watch_ultra_3".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Health".to_string()),
+                start_ms: nap_start,
+                end_ms: nap_end,
+                start_zone_offset_sec: Some(-21600),
+                end_zone_offset_sec: Some(-21600),
+                tz_name: Some("America/Chicago".to_string()),
+                asleep_duration_ms: 45 * 60_000,
+                in_bed_duration_ms: Some(45 * 60_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+
+        // SDNN from Ultra 3 (8 prior days -> active baseline)
+        ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("pb-hrv-sdnn-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            value_ms: 60.0 + i as f64,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+
+        // RMSSD from Android watch (only 5 prior days + today -> < 7 days, baseline MUST be None!)
+        if i >= 3 {
+            and_hrv.push(CanonicalHrvIngestItem {
+                origin_record_id: format!("pb-hrv-rmssd-{ds}"),
+                device_id: Some("fitbit_air".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Synthetic Tracker".to_string()),
+                method: HRV_METHOD_RMSSD.to_string(),
+                recorded_date: ds.clone(),
+                recorded_at_ms: wake_ms + 60_000,
+                value_ms: 42.0 + i as f64,
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+
+        ios_rhr.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("pb-rhr-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Health".to_string()),
+            recorded_date: ds,
+            recorded_at_ms: wake_ms + 120_000,
+            bpm: 50.0 + (i % 3) as f64,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+
+    let (st_i, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            sleep_sessions: ios_sleep,
+            hrv_samples: ios_hrv,
+            rhr_samples: ios_rhr,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_i, StatusCode::OK);
+
+    let (st_a, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            hrv_samples: and_hrv,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::OK);
+
+    // Fetch existing §11 trends endpoint for exact baseline cross-check!
+    let (_, trends) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30&days=7").await;
+
+    // 1. /api/v1/sync/canonical/health/sleep
+    let (_, sleep_resp): (E2eeEnvelope, CanonicalHealthSleepResponse) = e2ee_get_typed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health/sleep",
+        "through=2026-12-30&days=7&tz_offset_minutes=0",
+    )
+    .await;
+    assert_eq!(sleep_resp.days.len(), 7);
+    assert_eq!(sleep_resp.baseline.days_count, 8);
+    assert_eq!(sleep_resp.baseline.days_needed, 0);
+    assert_eq!(
+        sleep_resp.baseline.median_asleep_minutes,
+        trends.baselines.sleep_minutes.median
+    );
+    let last_sleep_day = sleep_resp.days.last().unwrap();
+    let main_sleep = last_sleep_day.main_sleep.as_ref().unwrap();
+    assert_eq!(main_sleep.start_zone_offset_sec, -21600);
+    assert_eq!(main_sleep.tz_name.as_deref(), Some("America/Chicago"));
+    assert!(main_sleep.stage_totals_ms.is_some());
+    assert!(main_sleep.efficiency.is_some());
+    assert_eq!(last_sleep_day.naps.len(), 1);
+
+    // 2. /api/v1/sync/canonical/health/hrv (SDNN vs RMSSD strictly separate!)
+    let (_, hrv_resp): (E2eeEnvelope, CanonicalHealthHrvResponse) = e2ee_get_typed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health/hrv",
+        "through=2026-12-30&days=7",
+    )
+    .await;
+    assert_eq!(hrv_resp.series.len(), 2);
+    let sdnn = hrv_resp
+        .series
+        .iter()
+        .find(|s| s.method == "sdnn" && s.device_id == "apple_watch_ultra_3")
+        .unwrap();
+    let rmssd = hrv_resp
+        .series
+        .iter()
+        .find(|s| s.method == "rmssd" && s.device_id == "fitbit_air")
+        .unwrap();
+    assert_eq!(sdnn.baseline_days, 8);
+    assert!(sdnn.baseline_median_ms.is_some());
+    assert_eq!(rmssd.baseline_days, 5);
+    assert!(
+        rmssd.baseline_median_ms.is_none(),
+        "RMSSD has <7 baseline days and MUST NOT merge with SDNN"
+    );
+    assert_eq!(rmssd.days_needed, 2);
+
+    // Cross-check SDNN median matches §11 trends baseline byte-for-byte.
+    let trends_sdnn = trends
+        .baselines
+        .hrv
+        .iter()
+        .find(|h| h.method == "sdnn" && h.device_id == "apple_watch_ultra_3")
+        .unwrap();
+    assert_eq!(sdnn.baseline_median_ms, trends_sdnn.median_ms);
+
+    // 3. /api/v1/sync/canonical/health/rhr
+    let (_, rhr_resp): (E2eeEnvelope, CanonicalHealthRhrResponse) = e2ee_get_typed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health/rhr",
+        "through=2026-12-30&days=7",
+    )
+    .await;
+    assert_eq!(rhr_resp.days.len(), 7);
+    assert_eq!(rhr_resp.baseline.days_count, 8);
+    assert_eq!(
+        rhr_resp.baseline.median_bpm,
+        trends.baselines.resting_bpm.median
+    );
+    let last_rhr = rhr_resp.days.last().unwrap();
+    assert!(last_rhr.selected_bpm.is_some());
+    assert_eq!(last_rhr.samples.len(), 1);
 }

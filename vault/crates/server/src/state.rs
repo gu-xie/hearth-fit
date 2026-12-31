@@ -45,6 +45,7 @@ pub struct AppState {
     pub sync_paused: Arc<AtomicBool>,
     pub relay_status: Arc<RwLock<RelayRuntimeStatus>>,
     pub keychain_active: bool,
+    pub debug_health_inventory_enabled: bool,
     pub version: String,
 }
 
@@ -94,6 +95,14 @@ impl AppState {
         };
         let owner_token_hash = sha256_hex(owner_token.as_bytes());
 
+        let debug_health_inventory_enabled = match std::env::var("PULSEBRIDGE_DEBUG_HEALTH_VIEW") {
+            Ok(raw) => matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ),
+            Err(_) => cfg!(debug_assertions),
+        };
+
         let (events_tx, _) = broadcast::channel(128);
         Ok(Self {
             db: db_arc,
@@ -107,8 +116,14 @@ impl AppState {
             sync_paused: Arc::new(AtomicBool::new(false)),
             relay_status: Arc::new(RwLock::new(RelayRuntimeStatus::default())),
             keychain_active,
+            debug_health_inventory_enabled,
             version: env!("CARGO_PKG_VERSION").to_string(),
         })
+    }
+
+    pub fn with_debug_health_inventory(mut self, enabled: bool) -> Self {
+        self.debug_health_inventory_enabled = enabled;
+        self
     }
 
     fn load_or_create_owner_token(vault: &EncryptedSqlVault) -> Result<String> {

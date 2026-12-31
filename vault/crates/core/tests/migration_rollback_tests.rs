@@ -1259,7 +1259,7 @@ fn v6_to_v7_day_plan_override_migration_and_rollback_preserves_exact_state() {
     let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
     assert_eq!(report1.from_schema_version, 6);
     assert_eq!(report1.to_schema_version, LATEST_SCHEMA_VERSION);
-    assert_eq!(db.schema_version().unwrap(), 7);
+    assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
     assert_eq!(report1.day_plan_overrides.inserted, 1);
 
     let (kind, platform, device_id, rev, is_deleted): (String, String, String, i64, i64) = db
@@ -1735,4 +1735,147 @@ fn legacy_import_after_sync_assigns_monotonic_global_revisions_and_detects_confl
         MutationOutcomeStatus::Applied
     );
     assert!(fresh_push.conflicts.is_empty());
+}
+
+#[test]
+fn v7_to_v8_health_read_set_migration_rebuilds_tombstones_and_rollback_preserves_exact_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live_dir = tmp.path().join("live_v7");
+    let backup_dir = tmp.path().join("backup_v7");
+    fs::create_dir_all(&live_dir).unwrap();
+
+    let db_path = live_dir.join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x78; 32]);
+    let now = "2026-12-30T10:00:00Z";
+
+    // 1. Seed a genuine Schema v7 database with pre-existing sleep/HRV/RHR tombstones and raw rows.
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 7).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 7);
+        db.conn()
+            .execute(
+                "INSERT INTO health_sample_tombstones (ecosystem, entity_type, origin_record_id, revision, deleted_at)
+                 VALUES
+                    ('ios', 'sleep', 'hk-v7-sleep-del', 3, ?1),
+                    ('android', 'hrv', 'hc-v7-hrv-del', 2, ?1),
+                    ('ios', 'rhr', 'hk-v7-rhr-del', 4, ?1)",
+                [now],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO raw_sleep_sessions (
+                    id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                    start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json,
+                    source_revision, is_deleted, updated_at
+                 ) VALUES (
+                    'sl_v7_1', 'ios', 'hk-v7-sl-1', 'watch_ios', 'watch_or_wearable', 'Health',
+                    1798588800000, 1798614000000, 24000000, 25200000, '[]', 2, 0, ?1
+                 )",
+                [now],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO raw_hr_samples (
+                    id, ecosystem, origin_record_id, workout_origin_id, device_id,
+                    sample_time, bpm, is_deleted, ingested_at
+                 ) VALUES ('hr_v7_1', 'ios', 'hk-v7-hr-1', NULL, 'watch_ios', '2026-12-30T08:00:00Z', 65.0, 0, ?1)",
+                [now],
+            )
+            .unwrap();
+        // Schema v7 must reject v8 tombstone entity types before migration.
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO health_sample_tombstones (ecosystem, entity_type, origin_record_id, revision, deleted_at)
+                 VALUES ('ios', 'vital', 'oxygen_saturation:hk-v7-spo2', 1, ?1)",
+                [now],
+            )
+            .is_err());
+    }
+
+    let pre_v7_state = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 7);
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+    assert!(!pre_v7_state.tables.contains_key("raw_vital_samples"));
+    assert!(!pre_v7_state.tables.contains_key("raw_body_samples"));
+
+    // 2. Capture encrypted pre-migration backup of schema v7.
+    let manifest = create_encrypted_migration_backup(&db_path, &key, &backup_dir, &[]).unwrap();
+    assert_eq!(manifest.pre_migration_state, pre_v7_state);
+
+    // 3. Upgrade v7 -> v8 and verify preservation + expanded schema capabilities.
+    {
+        let db = Database::open_file(&db_path, &key).unwrap();
+        assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+        assert_eq!(LATEST_SCHEMA_VERSION, 8);
+
+        let preserved_tombstones: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM health_sample_tombstones", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(preserved_tombstones, 3);
+
+        // Expanded tombstone CHECK accepts all new families and still rejects unknown/deferred ones.
+        for family in ["heart_rate", "vital", "body", "activity"] {
+            db.conn()
+                .execute(
+                    "INSERT INTO health_sample_tombstones (ecosystem, entity_type, origin_record_id, revision, deleted_at)
+                     VALUES ('android', ?1, ?2, 1, ?3)",
+                    rusqlite::params![family, format!("hc-v8-{family}-del"), now],
+                )
+                .unwrap();
+        }
+        assert!(db
+            .conn()
+            .execute(
+                "INSERT INTO health_sample_tombstones (ecosystem, entity_type, origin_record_id, revision, deleted_at)
+                 VALUES ('android', 'nutrition', 'hc-v8-nutr-del', 1, ?1)",
+                [now],
+            )
+            .is_err());
+
+        // New raw_vital_samples & raw_body_samples tables and extended columns work cleanly.
+        db.conn()
+            .execute(
+                "INSERT INTO raw_vital_samples (
+                    id, ecosystem, origin_record_id, device_id, metric_type, value_kind,
+                    value, unit, recorded_date, recorded_at_ms, updated_at
+                 ) VALUES (
+                    'vit_v8_1', 'ios', 'hk-v8-skin-1', 'watch_ios', 'skin_temperature', 'delta',
+                    -0.3, 'degC', '2026-12-30', 1798614000000, ?1
+                 )",
+                [now],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO raw_body_samples (
+                    id, ecosystem, origin_record_id, device_id, metric_type, value_kind,
+                    value, secondary_value, unit, recorded_date, recorded_at_ms, updated_at
+                 ) VALUES (
+                    'body_v8_1', 'android', 'hc-v8-bp-1', 'phone_and', 'blood_pressure', 'paired',
+                    118.0, 76.0, 'mmHg', '2026-12-30', 1798614100000, ?1
+                 )",
+                [now],
+            )
+            .unwrap();
+        let sleep_zone: i32 = db
+            .conn()
+            .query_row(
+                "SELECT start_zone_offset_sec FROM raw_sleep_sessions WHERE id = 'sl_v7_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sleep_zone, 0);
+    }
+
+    // 4. Verified rollback restores exact pre-migration schema v7 database.
+    let rollback = restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).unwrap();
+    assert_eq!(rollback.restored_schema_version, 7);
+    assert_eq!(rollback.restored_state, pre_v7_state);
 }

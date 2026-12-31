@@ -226,6 +226,23 @@ Mandatory v2 E2EE response (sealed with `method = "GET"`, `path = "/api/v1/sync/
     - When `days_count < 7`, `median` / `median_ms` is always `null` and `days_needed == 7 - days_count`. When `days_count >= 7`, `days_needed == 0` and `median` / `median_ms` is the exact §11 28-day median over `[through - 28, through - 1]`.
     - `readiness` summarizes prior `Ready` readiness scores (`0..=100`); `sleep_minutes` summarizes prior qualifying main overnight sleep durations in minutes (never summing naps; `days_count` matches `health_summary.sleep.sleep_baseline_days`); `strain` summarizes prior valid §11 `daily_load` days (steps present); `resting_bpm` matches `health_summary.resting_hr.baseline_median_bpm` and `baseline_days`; and `hrv` matches `health_summary.hrv.baselines` strictly separated and deterministically sorted by `(device_id, method)`.
 
+### 3.5 Extended Health Read-Set Ingest, Phase A Debug Inventory & Phase B Health Detail Endpoints (Schema v8)
+All routes below are mounted under `/api/v1/sync/canonical/*` with device Bearer auth, dashboard/owner token rejection (`403 dashboard_path_forbidden`), and mandatory v2 authenticated E2EE:
+
+- `POST /api/v1/sync/canonical/health` (extended backward-compatible request):
+  - Keeps `batch_id`, `sleep_sessions` (adding optional `start_zone_offset_sec`, `end_zone_offset_sec`, `tz_name`), `hrv_samples`, `rhr_samples`, and adds `#[serde(default)]` arrays `heart_rate_samples`, `vital_samples`, `body_samples`, `activity_samples`.
+  - Pre-validates every item before mutating SQLCipher: deferred v1.1 metrics (nutrition, hydration/water, caffeine, blood glucose, height, body water/bone mass, basal metabolic rate, mindfulness, cycle, clinical records) fail with `400 deferred_metric_excluded`, and unknown/mismatched metrics fail with `400 invalid_metric_type`.
+  - Supports idempotent upserts, monotonic `source_revision` guards (`ignored_stale`), and durable deletion tombstones (`is_deleted: true` -> `health_sample_tombstones`, blocking resurrection via `blocked_tombstoned`) across all 7 families.
+  - Response adds `accepted_heart_rate`, `accepted_vitals`, `accepted_body`, `accepted_activity`. Audit logs and SSE events record counts, `device_id`, and `vault_revision` only—zero raw health values.
+- `GET /api/v1/sync/canonical/debug/health-inventory` (Phase A debug-only):
+  - Fail-closed in release (`404 debug_endpoint_disabled` unless `debug_health_inventory_enabled` is true via debug builds or `PULSEBRIDGE_DEBUG_HEALTH_VIEW=1`).
+  - Returns E2EE-sealed counts, tombstone counts, `first_recorded_at`/`last_recorded_at` (`null` when 0, never `0`), and `per_device` (`device_id`, `ecosystem`, `device_kind`, `originating_app`, `method`) for all 29 canonical types in `vault/contracts/health-read-set.json`. Zero raw measurements returned or logged.
+- `GET /api/v1/sync/canonical/health/sleep`, `GET /api/v1/sync/canonical/health/hrv`, `GET /api/v1/sync/canonical/health/rhr` (Phase B):
+  - Accept `from`, `through`, `days` (`1..=90`), `tz_offset_minutes` (`-840..=840`), and `sleep_goal_hours` (on `/sleep`).
+  - `/health/sleep` returns reconciled nightly sleep sessions, separate naps, stages, stage totals, efficiency, zone offsets, provenance, and the unchanged §11 28-day sleep baseline.
+  - `/health/hrv` returns daily/raw HRV strictly partitioned by `(device_id, method)` (`sdnn` vs. `rmssd`, never merged) with independent §11 28-day median baselines (`min_days = 7`).
+  - `/health/rhr` returns daily selected RHR with watch-priority provenance, raw samples, and the unchanged §11 28-day median baseline (`min_days = 7`).
+
 ---
 
 ## 4. Unified Web Dashboard & Vault Control Endpoints
@@ -248,7 +265,7 @@ Owner-authenticated (`DASHBOARD_ACCESS_TOKEN` on the Cloudflare edge when remote
 ### 4.1 Full Vault Export Scope & Credential Exclusion
 Both `POST /api/v1/export/full` and the local CLI `pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` (atomic JSON created with `0600` permissions before writing plaintext; refuses to overwrite an existing export unless `--force` is passed) emit all vault data types:
 - Canonical workouts, reconciled passive intervals, and reconciled sleep sessions.
-- Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, and RHR (including Schema v6 `source_revision` fields).
+- Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, RHR, vitals (`raw_vital_samples`), and body measurements (`raw_body_samples`) including Schema v6/v8 `source_revision` and provenance/timezone columns.
 - Hearth Fit gyms, routines, workouts, sets, exercise preferences, reviews, and workout links.
 - Dedupe engine state, triage items/decisions/conflicts, sync conflicts, mirror maps, policy history, tombstones, `training_tombstones`, and `health_sample_tombstones`.
 

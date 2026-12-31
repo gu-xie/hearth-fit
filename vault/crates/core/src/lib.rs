@@ -5,6 +5,7 @@ pub mod dedupe_bridge;
 pub mod e2ee;
 pub mod export;
 pub mod health_read_set;
+pub mod health_read_set_store;
 pub mod health_summary;
 pub mod migration;
 pub mod sync_conflicts;
