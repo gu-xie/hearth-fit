@@ -654,6 +654,11 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
     for item in vital_samples {
         let (metric, default_unit) = normalize_vital_metric(&item.metric_type)?;
         let origin = item.origin_record_id.trim();
+        let explicit_value_kind = item
+            .value_kind
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         let value_kind =
             normalize_value_kind(metric, item.value_kind.as_deref(), item.secondary_value.is_some())?;
         let incoming_rev = item.source_revision.unwrap_or(1).max(1);
@@ -664,6 +669,78 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let tomb_metric =
             query_health_sample_tombstone_rev(tx, ecosystem, "vital", &metric_origin_key)?;
         let tomb_origin = query_health_sample_tombstone_rev(tx, ecosystem, "vital", origin)?;
+
+        if item.is_deleted {
+            if !explicit_value_kind {
+                let max_existing_rev: Option<i64> = tx
+                    .query_row(
+                        "SELECT MAX(source_revision) FROM raw_vital_samples
+                         WHERE ecosystem = ?1 AND metric_type = ?2 AND origin_record_id = ?3",
+                        params![ecosystem, metric, origin],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let effective_rev = incoming_rev
+                    .max(tomb_exact.unwrap_or(0))
+                    .max(tomb_metric.unwrap_or(0))
+                    .max(tomb_origin.unwrap_or(0))
+                    .max(max_existing_rev.unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(
+                    tx,
+                    ecosystem,
+                    "vital",
+                    &metric_origin_key,
+                    effective_rev,
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE raw_vital_samples
+                     SET is_deleted = 1,
+                         source_revision = MAX(source_revision, ?1),
+                         updated_at = ?2
+                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5",
+                    params![effective_rev, now, ecosystem, metric, origin],
+                )?;
+            } else {
+                let existing_rev: Option<i64> = tx
+                    .query_row(
+                        "SELECT source_revision FROM raw_vital_samples
+                         WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4",
+                        params![ecosystem, metric, value_kind, origin],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let effective_rev = incoming_rev
+                    .max(tomb_exact.unwrap_or(0))
+                    .max(tomb_metric.unwrap_or(0))
+                    .max(tomb_origin.unwrap_or(0))
+                    .max(existing_rev.unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(
+                    tx,
+                    ecosystem,
+                    "vital",
+                    &tomb_key,
+                    effective_rev,
+                    now,
+                )?;
+                if existing_rev.is_some() {
+                    tx.execute(
+                        "UPDATE raw_vital_samples
+                         SET is_deleted = 1,
+                             source_revision = MAX(source_revision, ?1),
+                             updated_at = ?2
+                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
+                        params![effective_rev, now, ecosystem, metric, value_kind, origin],
+                    )?;
+                }
+            }
+            counts.accepted_vitals += 1;
+            continue;
+        }
+
         let existing: Option<(i64, bool)> = tx
             .query_row(
                 "SELECT source_revision, is_deleted FROM raw_vital_samples
@@ -672,28 +749,6 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()?;
-
-        if item.is_deleted {
-            let effective_rev = incoming_rev
-                .max(tomb_exact.unwrap_or(0))
-                .max(tomb_metric.unwrap_or(0))
-                .max(tomb_origin.unwrap_or(0))
-                .max(existing.map(|(r, _)| r).unwrap_or(0))
-                .max(1);
-            record_health_sample_tombstone(tx, ecosystem, "vital", &tomb_key, effective_rev, now)?;
-            if existing.is_some() {
-                tx.execute(
-                    "UPDATE raw_vital_samples
-                     SET is_deleted = 1,
-                         source_revision = MAX(source_revision, ?1),
-                         updated_at = ?2
-                     WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
-                    params![effective_rev, now, ecosystem, metric, value_kind, origin],
-                )?;
-            }
-            counts.accepted_vitals += 1;
-            continue;
-        }
 
         if tomb_exact.is_some()
             || tomb_metric.is_some()
@@ -793,6 +848,11 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
     for item in body_samples {
         let (metric, default_unit) = normalize_body_metric(&item.metric_type)?;
         let origin = item.origin_record_id.trim();
+        let explicit_value_kind = item
+            .value_kind
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         let value_kind =
             normalize_value_kind(metric, item.value_kind.as_deref(), item.secondary_value.is_some())?;
         let incoming_rev = item.source_revision.unwrap_or(1).max(1);
@@ -803,6 +863,78 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let tomb_metric =
             query_health_sample_tombstone_rev(tx, ecosystem, "body", &metric_origin_key)?;
         let tomb_origin = query_health_sample_tombstone_rev(tx, ecosystem, "body", origin)?;
+
+        if item.is_deleted {
+            if !explicit_value_kind {
+                let max_existing_rev: Option<i64> = tx
+                    .query_row(
+                        "SELECT MAX(source_revision) FROM raw_body_samples
+                         WHERE ecosystem = ?1 AND metric_type = ?2 AND origin_record_id = ?3",
+                        params![ecosystem, metric, origin],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let effective_rev = incoming_rev
+                    .max(tomb_exact.unwrap_or(0))
+                    .max(tomb_metric.unwrap_or(0))
+                    .max(tomb_origin.unwrap_or(0))
+                    .max(max_existing_rev.unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(
+                    tx,
+                    ecosystem,
+                    "body",
+                    &metric_origin_key,
+                    effective_rev,
+                    now,
+                )?;
+                tx.execute(
+                    "UPDATE raw_body_samples
+                     SET is_deleted = 1,
+                         source_revision = MAX(source_revision, ?1),
+                         updated_at = ?2
+                     WHERE ecosystem = ?3 AND metric_type = ?4 AND origin_record_id = ?5",
+                    params![effective_rev, now, ecosystem, metric, origin],
+                )?;
+            } else {
+                let existing_rev: Option<i64> = tx
+                    .query_row(
+                        "SELECT source_revision FROM raw_body_samples
+                         WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4",
+                        params![ecosystem, metric, value_kind, origin],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let effective_rev = incoming_rev
+                    .max(tomb_exact.unwrap_or(0))
+                    .max(tomb_metric.unwrap_or(0))
+                    .max(tomb_origin.unwrap_or(0))
+                    .max(existing_rev.unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(
+                    tx,
+                    ecosystem,
+                    "body",
+                    &tomb_key,
+                    effective_rev,
+                    now,
+                )?;
+                if existing_rev.is_some() {
+                    tx.execute(
+                        "UPDATE raw_body_samples
+                         SET is_deleted = 1,
+                             source_revision = MAX(source_revision, ?1),
+                             updated_at = ?2
+                         WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
+                        params![effective_rev, now, ecosystem, metric, value_kind, origin],
+                    )?;
+                }
+            }
+            counts.accepted_body += 1;
+            continue;
+        }
+
         let existing: Option<(i64, bool)> = tx
             .query_row(
                 "SELECT source_revision, is_deleted FROM raw_body_samples
@@ -811,28 +943,6 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()?;
-
-        if item.is_deleted {
-            let effective_rev = incoming_rev
-                .max(tomb_exact.unwrap_or(0))
-                .max(tomb_metric.unwrap_or(0))
-                .max(tomb_origin.unwrap_or(0))
-                .max(existing.map(|(r, _)| r).unwrap_or(0))
-                .max(1);
-            record_health_sample_tombstone(tx, ecosystem, "body", &tomb_key, effective_rev, now)?;
-            if existing.is_some() {
-                tx.execute(
-                    "UPDATE raw_body_samples
-                     SET is_deleted = 1,
-                         source_revision = MAX(source_revision, ?1),
-                         updated_at = ?2
-                     WHERE ecosystem = ?3 AND metric_type = ?4 AND value_kind = ?5 AND origin_record_id = ?6",
-                    params![effective_rev, now, ecosystem, metric, value_kind, origin],
-                )?;
-            }
-            counts.accepted_body += 1;
-            continue;
-        }
 
         if tomb_exact.is_some()
             || tomb_metric.is_some()
@@ -931,6 +1041,9 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let (metric, default_unit) = normalize_activity_metric(&item.metric_type)?;
         let origin = item.origin_record_id.trim();
         let incoming_rev = item.source_revision.unwrap_or(1).max(1);
+        let metric_origin_key = format!("{metric}:{origin}");
+        let tomb_metric =
+            query_health_sample_tombstone_rev(tx, ecosystem, "activity", &metric_origin_key)?;
         let tomb_rev = query_health_sample_tombstone_rev(tx, ecosystem, "activity", origin)?;
         let existing: Option<(i64, bool)> = tx
             .query_row(
@@ -943,10 +1056,18 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
 
         if item.is_deleted {
             let effective_rev = incoming_rev
+                .max(tomb_metric.unwrap_or(0))
                 .max(tomb_rev.unwrap_or(0))
                 .max(existing.map(|(r, _)| r).unwrap_or(0))
                 .max(1);
-            record_health_sample_tombstone(tx, ecosystem, "activity", origin, effective_rev, now)?;
+            record_health_sample_tombstone(
+                tx,
+                ecosystem,
+                "activity",
+                &metric_origin_key,
+                effective_rev,
+                now,
+            )?;
             if existing.is_some() {
                 tx.execute(
                     "UPDATE raw_activity_samples
@@ -961,7 +1082,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             continue;
         }
 
-        if tomb_rev.is_some() || existing.is_some_and(|(_, d)| d) {
+        if tomb_metric.is_some() || tomb_rev.is_some() || existing.is_some_and(|(_, d)| d) {
             counts.blocked_tombstoned += 1;
             continue;
         }
@@ -1472,11 +1593,17 @@ pub fn build_debug_health_inventory(
     }
     if table_exists(conn, "health_sample_tombstones")? {
         let mut stmt = conn.prepare(
-            "SELECT entity_type, origin_record_id FROM health_sample_tombstones",
+            "SELECT ecosystem, entity_type, origin_record_id FROM health_sample_tombstones",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
         for row in rows {
-            let (entity_type, origin_id) = row?;
+            let (eco, entity_type, origin_id) = row?;
             match entity_type.as_str() {
                 "sleep" => {
                     if let Some(a) = acc.get_mut(&HealthReadType::Sleep) {
@@ -1508,16 +1635,25 @@ pub fn build_debug_health_inventory(
                     }
                 }
                 "activity" => {
-                    // Best-effort lookup of soft-deleted activity metric_type if row exists.
-                    let metric_opt: Option<String> = conn
-                        .query_row(
-                            "SELECT metric_type FROM raw_activity_samples
-                             WHERE origin_record_id = ?1 LIMIT 1",
-                            [&origin_id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if let Some(rt) = metric_opt.as_deref().and_then(map_raw_metric_to_read_type) {
+                    // Prefer `{metric}:{origin}` encoded tombstones (works for delete-before-insert),
+                    // falling back to ecosystem-scoped lookup in `raw_activity_samples` for bare legacy keys.
+                    let resolved = origin_id
+                        .split_once(':')
+                        .and_then(|(metric_prefix, _)| map_raw_metric_to_read_type(metric_prefix));
+                    let read_type = if let Some(rt) = resolved {
+                        Some(rt)
+                    } else {
+                        let metric_opt: Option<String> = conn
+                            .query_row(
+                                "SELECT metric_type FROM raw_activity_samples
+                                 WHERE ecosystem = ?1 AND origin_record_id = ?2 LIMIT 1",
+                                params![&eco, &origin_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        metric_opt.as_deref().and_then(map_raw_metric_to_read_type)
+                    };
+                    if let Some(rt) = read_type {
                         if let Some(a) = acc.get_mut(&rt) {
                             a.tombstone_count += 1;
                         }

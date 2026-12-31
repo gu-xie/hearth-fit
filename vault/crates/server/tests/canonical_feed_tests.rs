@@ -4615,3 +4615,278 @@ async fn phase_b_health_sleep_hrv_rhr_endpoints_preserve_s11_baselines_and_separ
     assert!(last_rhr.selected_bpm.is_some());
     assert_eq!(last_rhr.samples.len(), 1);
 }
+
+#[tokio::test]
+async fn record_level_deletion_soft_deletes_paired_bp_and_skin_temp_delta_and_activity_tombstones_isolate_ecosystems(
+) {
+    let key = MasterKey::from_bytes([0x84; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false)
+        .unwrap()
+        .with_debug_health_inventory(true);
+    let owner_token = state.owner_token.clone();
+    let app = build_router(state.clone());
+
+    let (phone_ios, vault_pub) =
+        enroll_phone(&app, &owner_token, "iphone_del_1", "ios", "iPhone", "Ultra").await;
+    let (phone_and, _) =
+        enroll_phone(&app, &owner_token, "pixel_del_1", "android", "Pixel", "Air").await;
+
+    // 1. Ingest skin_temperature (both nightly_value & delta sharing one origin_record_id) and
+    //    paired blood_pressure (in both raw_vital_samples and raw_body_samples), plus an iOS
+    //    steps record sharing an origin_record_id with a bare Android tombstone to test ecosystem isolation.
+    let (st_seed_and, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            vital_samples: vec![
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-skin-rec-1".to_string(),
+                    metric_type: "skin_temperature".to_string(),
+                    value_kind: Some("nightly_value".to_string()),
+                    value: 36.2,
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_617_600_000,
+                    source_revision: Some(2),
+                    ..Default::default()
+                },
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-skin-rec-1".to_string(),
+                    metric_type: "skin_temperature".to_string(),
+                    value_kind: Some("delta".to_string()),
+                    value: -0.3,
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_617_600_000,
+                    source_revision: Some(3),
+                    ..Default::default()
+                },
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-bp-vital-1".to_string(),
+                    metric_type: "blood_pressure".to_string(),
+                    value_kind: Some("paired".to_string()),
+                    value: 120.0,
+                    secondary_value: Some(80.0),
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_617_700_000,
+                    source_revision: Some(2),
+                    ..Default::default()
+                },
+            ],
+            body_samples: vec![CanonicalBodyIngestItem {
+                origin_record_id: "hc-bp-body-1".to_string(),
+                metric_type: "blood_pressure".to_string(),
+                value_kind: Some("paired".to_string()),
+                value: 118.0,
+                secondary_value: Some(76.0),
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_800_000,
+                source_revision: Some(2),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_seed_and, StatusCode::OK);
+
+    // 2. Send Health Connect DeletionChange-style deletions (`value_kind: None, secondary_value: None`),
+    //    PLUS a delete-before-insert activity tombstone for `elevation_gained`!
+    let (st_del, resp_del): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            vital_samples: vec![
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-skin-rec-1".to_string(),
+                    metric_type: "skin_temperature".to_string(),
+                    value_kind: None,
+                    secondary_value: None,
+                    source_revision: Some(1),
+                    is_deleted: true,
+                    ..Default::default()
+                },
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-bp-vital-1".to_string(),
+                    metric_type: "blood_pressure".to_string(),
+                    value_kind: None,
+                    secondary_value: None,
+                    source_revision: Some(1),
+                    is_deleted: true,
+                    ..Default::default()
+                },
+            ],
+            body_samples: vec![CanonicalBodyIngestItem {
+                origin_record_id: "hc-bp-body-1".to_string(),
+                metric_type: "blood_pressure".to_string(),
+                value_kind: None,
+                secondary_value: None,
+                source_revision: Some(1),
+                is_deleted: true,
+                ..Default::default()
+            }],
+            activity_samples: vec![CanonicalActivityIngestItem {
+                origin_record_id: "hc-elev-deleted-before-insert".to_string(),
+                metric_type: "elevation_gained".to_string(),
+                source_revision: Some(2),
+                is_deleted: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::OK);
+    assert_eq!(resp_del.accepted_vitals, 2);
+    assert_eq!(resp_del.accepted_body, 1);
+    assert_eq!(resp_del.accepted_activity, 1);
+
+    // Verify ZERO live rows remain for skin_temperature (nightly + delta) and paired blood_pressure.
+    {
+        let db = state.db.lock().unwrap();
+        let live_vitals: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM raw_vital_samples WHERE is_deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let live_body: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM raw_body_samples WHERE is_deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(live_vitals, 0, "record-level delete must soft-delete nightly + delta + paired vital BP");
+        assert_eq!(live_body, 0, "record-level delete must soft-delete paired body BP");
+    }
+
+    // 3. Replaying skin_temperature delta, paired BP (vital & body), and deleted-before-insert
+    //    elevation_gained MUST all be blocked by tombstones (even at higher revisions)!
+    let (st_res, resp_res): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            vital_samples: vec![
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-skin-rec-1".to_string(),
+                    metric_type: "skin_temperature".to_string(),
+                    value_kind: Some("delta".to_string()),
+                    value: -0.25,
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_617_600_000,
+                    source_revision: Some(10),
+                    ..Default::default()
+                },
+                CanonicalVitalIngestItem {
+                    origin_record_id: "hc-bp-vital-1".to_string(),
+                    metric_type: "blood_pressure".to_string(),
+                    value_kind: Some("paired".to_string()),
+                    value: 121.0,
+                    secondary_value: Some(81.0),
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_617_700_000,
+                    source_revision: Some(10),
+                    ..Default::default()
+                },
+            ],
+            body_samples: vec![CanonicalBodyIngestItem {
+                origin_record_id: "hc-bp-body-1".to_string(),
+                metric_type: "blood_pressure".to_string(),
+                value_kind: Some("paired".to_string()),
+                value: 119.0,
+                secondary_value: Some(77.0),
+                recorded_date: "2026-12-30".to_string(),
+                recorded_at_ms: 1_798_617_800_000,
+                source_revision: Some(10),
+                ..Default::default()
+            }],
+            activity_samples: vec![CanonicalActivityIngestItem {
+                origin_record_id: "hc-elev-deleted-before-insert".to_string(),
+                metric_type: "elevation_gained".to_string(),
+                start_time: "2026-12-30T09:00:00Z".to_string(),
+                end_time: "2026-12-30T09:30:00Z".to_string(),
+                real_value: Some(50.0),
+                source_revision: Some(10),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_res, StatusCode::OK);
+    assert_eq!(resp_res.blocked_tombstoned, 4);
+    assert_eq!(resp_res.accepted_vitals, 0);
+    assert_eq!(resp_res.accepted_body, 0);
+    assert_eq!(resp_res.accepted_activity, 0);
+
+    // 4. Ecosystem isolation for bare legacy activity tombstones in debug health inventory:
+    //    Seed an iOS `steps` row with origin_record_id `shared-legacy-id`, and a bare legacy
+    //    Android activity tombstone with the same `shared-legacy-id` (and NO Android row).
+    //    The Android tombstone MUST NOT misattribute to iOS `steps`!
+    let (st_ios_steps, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            activity_samples: vec![CanonicalActivityIngestItem {
+                origin_record_id: "shared-legacy-id".to_string(),
+                metric_type: "steps".to_string(),
+                start_time: "2026-12-30T10:00:00Z".to_string(),
+                end_time: "2026-12-30T10:15:00Z".to_string(),
+                int_value: Some(500),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(st_ios_steps, StatusCode::OK);
+    {
+        let db = state.db.lock().unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO health_sample_tombstones (ecosystem, entity_type, origin_record_id, revision, deleted_at)
+                 VALUES ('android', 'activity', 'shared-legacy-id', 1, '2026-12-30T11:00:00Z')",
+                [],
+            )
+            .unwrap();
+    }
+
+    let (_, inv): (E2eeEnvelope, CanonicalDebugHealthInventoryResponse) = e2ee_get_typed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/debug/health-inventory",
+        "",
+    )
+    .await;
+    let elev = inv
+        .types
+        .iter()
+        .find(|t| t.id == HealthReadType::ElevationGained)
+        .unwrap();
+    assert_eq!(
+        elev.tombstone_count, 1,
+        "delete-before-insert activity tombstone must increment exact metric tombstone_count"
+    );
+    let steps = inv
+        .types
+        .iter()
+        .find(|t| t.id == HealthReadType::Steps)
+        .unwrap();
+    assert_eq!(steps.total_count, 1);
+    assert_eq!(
+        steps.tombstone_count, 0,
+        "Android bare activity tombstone must never match an iOS row on origin_record_id collision"
+    );
+}
