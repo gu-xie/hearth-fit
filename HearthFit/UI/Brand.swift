@@ -14,6 +14,7 @@ enum Brand {
     static let success = Color("HearthSuccess")
     static let danger = Color("HearthDanger")
     static let caution = Color("HearthCaution")
+    static let onCaution = ThemePalette.adaptive(\.onCaution)
 
     static func color(for group: TrainingGroup) -> Color {
         switch group {

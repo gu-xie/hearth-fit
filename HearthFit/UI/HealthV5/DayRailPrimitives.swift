@@ -257,7 +257,7 @@ struct HealthV5CompactActionButton: View {
         switch emphasis {
         case .primary: HealthV5Colors.onAccent
         case .secondary: HealthV5Colors.text
-        case .caution: Color(red: 0.08, green: 0.06, blue: 0.03)
+        case .caution: HealthV5Colors.onCaution
         }
     }
 

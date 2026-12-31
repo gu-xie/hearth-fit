@@ -1,0 +1,125 @@
+/*
+ * PROVISIONAL light palette tokens for the Hearth Fit Vault web dashboard / control panel.
+ *
+ * Isolated in this single file so final light palette tokens can drop in without
+ * changing component or stylesheet code.
+ *
+ * Applies automatically when:
+ *   1. User explicitly chose Light (`[data-theme="light"]`), OR
+ *   2. User is on System (no explicit `data-theme="dark"`) and OS prefers light.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces (PROVISIONAL) */
+  --bg-canvas: #f5f6f8;
+  --bg-sidebar: #fbfcfd;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-input: #ffffff;
+  --bg-hover: #e8ecf2;
+  --bg-selected: rgba(45, 51, 61, 0.09);
+  --bg-glass: rgba(248, 249, 251, 0.84);
+  --glass-backdrop: blur(16px) saturate(130%);
+
+  /* Edges and depth (PROVISIONAL) */
+  --border-hairline: rgba(22, 26, 34, 0.085);
+  --border-strong: rgba(22, 26, 34, 0.16);
+  --border-specular: rgba(255, 255, 255, 0.92);
+  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --shadow-overlay: 0 16px 48px rgba(22, 26, 34, 0.12);
+  --backdrop-scrim: rgba(22, 26, 34, 0.36);
+  --focus: #374151;
+
+  /* Ink (PROVISIONAL) */
+  --text-primary: #16191e;
+  --text-secondary: #404652;
+  --text-muted: #515864;
+  --text-faint: #7e8694;
+  --action-bg: #2d333d;
+  --action-fg: #ffffff;
+  --action-hover: #1f242c;
+
+  /* Device identity (PROVISIONAL) */
+  --apple: #125c8c;
+  --apple-soft: rgba(18, 92, 140, 0.10);
+  --fitbit: #9e411e;
+  --fitbit-soft: rgba(158, 65, 30, 0.10);
+
+  /* Operational semantics (PROVISIONAL) */
+  --success: #0d6949;
+  --success-soft: rgba(13, 105, 73, 0.10);
+  --attention: #854803;
+  --attention-soft: rgba(133, 72, 3, 0.11);
+  --error: #b01c37;
+  --error-soft: rgba(176, 28, 55, 0.10);
+  --neutral-soft: rgba(45, 51, 61, 0.07);
+
+  /* Charts & vector maps (PROVISIONAL) */
+  --chart-grid: rgba(22, 26, 34, 0.08);
+  --chart-axis: #515864;
+  --chart-band: rgba(45, 51, 61, 0.08);
+  --chart-gap: #687384;
+  --chart-crosshair: #374151;
+  --chart-stripe-overlay: rgba(255, 255, 255, 0.25);
+  --map-land: #eef0f2;
+  --map-park: #e4ebe7;
+  --map-road: #ced4dc;
+  --map-water: #dce6ee;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+
+    --bg-canvas: #f5f6f8;
+    --bg-sidebar: #fbfcfd;
+    --bg-surface: #ffffff;
+    --bg-elevated: #ffffff;
+    --bg-input: #ffffff;
+    --bg-hover: #e8ecf2;
+    --bg-selected: rgba(45, 51, 61, 0.09);
+    --bg-glass: rgba(248, 249, 251, 0.84);
+    --glass-backdrop: blur(16px) saturate(130%);
+
+    --border-hairline: rgba(22, 26, 34, 0.085);
+    --border-strong: rgba(22, 26, 34, 0.16);
+    --border-specular: rgba(255, 255, 255, 0.92);
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    --shadow-overlay: 0 16px 48px rgba(22, 26, 34, 0.12);
+    --backdrop-scrim: rgba(22, 26, 34, 0.36);
+    --focus: #374151;
+
+    --text-primary: #16191e;
+    --text-secondary: #404652;
+    --text-muted: #515864;
+    --text-faint: #7e8694;
+    --action-bg: #2d333d;
+    --action-fg: #ffffff;
+    --action-hover: #1f242c;
+
+    --apple: #125c8c;
+    --apple-soft: rgba(18, 92, 140, 0.10);
+    --fitbit: #9e411e;
+    --fitbit-soft: rgba(158, 65, 30, 0.10);
+
+    --success: #0d6949;
+    --success-soft: rgba(13, 105, 73, 0.10);
+    --attention: #854803;
+    --attention-soft: rgba(133, 72, 3, 0.11);
+    --error: #b01c37;
+    --error-soft: rgba(176, 28, 55, 0.10);
+    --neutral-soft: rgba(45, 51, 61, 0.07);
+
+    --chart-grid: rgba(22, 26, 34, 0.08);
+    --chart-axis: #515864;
+    --chart-band: rgba(45, 51, 61, 0.08);
+    --chart-gap: #687384;
+    --chart-crosshair: #374151;
+    --chart-stripe-overlay: rgba(255, 255, 255, 0.25);
+    --map-land: #eef0f2;
+    --map-park: #e4ebe7;
+    --map-road: #ced4dc;
+    --map-water: #dce6ee;
+  }
+}

@@ -10,6 +10,7 @@ import app.hearthfit.android.account.AccountConnectionManager
 import app.hearthfit.android.account.AccountControlPlaneClient
 import app.hearthfit.android.account.AccountSessionStore
 import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.ui.theme.AppAppearanceStore
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
@@ -55,6 +56,10 @@ class HearthFitApplication : Application() {
 
     internal val localHealthStore by lazy {
         LocalHealthConnectStore(this)
+    }
+
+    internal val appearanceStore by lazy {
+        AppAppearanceStore(this)
     }
 
     internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

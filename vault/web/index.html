@@ -1,9 +1,29 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>PulseBridge — Personal Health Sync & Comparison</title>
+    <script>
+      (function () {
+        var key = "hearthfit.vault.appearance";
+        var stored = "system";
+        try {
+          var v = window.localStorage.getItem(key);
+          if (v === "light" || v === "dark" || v === "system") stored = v;
+        } catch (e) {}
+        var prefersLight =
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-color-scheme: light)").matches;
+        var resolved =
+          stored === "light" ? "light" : stored === "dark" ? "dark" : prefersLight ? "light" : "dark";
+        var root = document.documentElement;
+        root.setAttribute("data-appearance", stored);
+        root.setAttribute("data-theme", resolved);
+        root.style.colorScheme = resolved;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

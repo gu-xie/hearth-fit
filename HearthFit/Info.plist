@@ -4,6 +4,11 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>When you start Live Coach, Hearth Fit sends microphone audio to Google Gemini to understand workout requests and play spoken replies. Stop Live to turn the microphone off.</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>HearthCanvas</string>
+	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -23,7 +23,7 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS};
-use tao::window::{Theme, Window, WindowBuilder};
+use tao::window::{Window, WindowBuilder};
 use tokio::sync::watch;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -491,7 +491,7 @@ pub fn run_gui(
             .with_title("Hearth Fit Vault")
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(760.0, 540.0))
-            .with_theme(Some(Theme::Dark))
+            .with_theme(None)
             .build(target)
         {
             if let Ok(webview) = WebViewBuilder::new().with_url(&dashboard_url_win).build(&window) {

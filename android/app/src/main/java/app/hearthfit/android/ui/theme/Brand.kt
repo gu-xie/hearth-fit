@@ -117,24 +117,7 @@ data class HearthColors(
     }
 }
 
-val LightHearthColors = HearthColors(
-    canvas = Color(0xFFF0F4F8),
-    surface = Color(0xFFFFFFFF),
-    raised = Color(0xFFE4EDF7),
-    text = Color(0xFF101925),
-    secondary = Color(0xFF4E6073),
-    separator = Color(0xFFD1DCE7),
-    control = Color(0xFF63768B),
-    accent = Color(0xFF0964BB),
-    onAccent = Color(0xFFFFFFFF),
-    success = Color(0xFF0A7156),
-    caution = Color(0xFF87520B),
-    danger = Color(0xFFAF2E42),
-    push = Color(0xFF0964BB),
-    pull = Color(0xFF6851B7),
-    legs = Color(0xFF9E511C),
-    isDark = false,
-)
+val LightHearthColors: HearthColors = LightPaletteProvisional.brandColors
 
 val DarkHearthColors = HearthColors(
     canvas = Color(0xFF0B111B),
