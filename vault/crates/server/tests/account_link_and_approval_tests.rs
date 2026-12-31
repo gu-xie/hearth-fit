@@ -54,9 +54,10 @@ struct MockControlPlaneState {
 
 fn check_vault_bearer(st: &MockControlPlaneState, headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
     if st.vault_revoked {
+        // Match PR #75 `requireVaultBearer` exact error envelope on revoked/replaced vault token.
         return Err((
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "code": "vault_revoked", "error": "Vault was replaced or revoked" })),
+            Json(json!({ "code": "vault_auth_required", "error": "invalid or revoked vault bearer token" })),
         ));
     }
     let auth = headers
@@ -146,8 +147,13 @@ async fn spawn_mock_control_plane(
                     Json(json!({
                         "ok": true,
                         "vault_id": g.vault_id,
-                        "pending_approval_requests": g.pending_requests_to_serve.len(),
-                        "pending_revocations": g.pending_revocations_to_serve.len(),
+                        "account": {
+                            "user_id": "usr-test-001",
+                            "google_sub": g.google_sub,
+                            "email": g.email,
+                        },
+                        "pending_approval_count": g.pending_requests_to_serve.len(),
+                        "pending_revocation_count": g.pending_revocations_to_serve.len(),
                     })),
                 )
             }),

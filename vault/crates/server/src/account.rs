@@ -232,6 +232,8 @@ pub struct SealedEnrollmentPayload {
     pub device_id: String,
     pub device_token: String,
     pub vault_pubkey_x25519: String,
+    #[serde(default)]
+    pub relay_url: Option<String>,
     pub vault_id: String,
     pub matching_code: String,
     pub approved_at: String,
@@ -734,7 +736,7 @@ impl AccountLinkService {
         self.vault_name
             .read()
             .map(|s| s.clone())
-            .unwrap_or_else(|_| "Mac mini · PulseBridge Vault".to_string())
+            .unwrap_or_else(|_| "Hearth Fit Vault".to_string())
     }
 
     pub fn verify_link_token(&self, candidate: &str) -> bool {
@@ -1619,6 +1621,7 @@ impl AccountLinkService {
             device_id: target.device_id.clone(),
             device_token: raw_token.to_string(),
             vault_pubkey_x25519: vault_pubkey,
+            relay_url: linked.relay_ws_url.clone(),
             vault_id: linked.vault_id.clone(),
             matching_code: target.matching_code.clone(),
             approved_at: now_iso.clone(),

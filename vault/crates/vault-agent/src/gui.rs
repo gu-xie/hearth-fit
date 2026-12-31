@@ -1,4 +1,4 @@
-//! Native macOS Menu Bar app (`PulseBridge Vault`) using `tao` + `tray-icon` + `wry`.
+//! Native macOS Menu Bar app (`Hearth Fit Vault`) using `tao` + `tray-icon` + `wry`.
 //!
 //! Includes the Google account link flow (8-char code, opening `app.hearthfit.app` in the default
 //! browser, background polling, Keychain storage, local confirmation on Mac) and one-tap approval
@@ -110,7 +110,7 @@ fn resolve_bundled_static_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
         return Some(dir);
     }
     let exe = std::env::current_exe().ok()?;
-    // Inside `PulseBridge Vault.app/Contents/MacOS/pulsebridge-vault` -> `../Resources/web`
+    // Inside `Hearth Fit Vault.app/Contents/MacOS/pulsebridge-vault` -> `../Resources/web`
     let candidate = exe.parent()?.parent()?.join("Resources").join("web");
     if candidate.join("index.html").exists() {
         return Some(candidate);
@@ -124,7 +124,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
     let status_label = if paused {
         "Ⅱ Sync Paused".to_string()
     } else {
-        format!("✓ Vault running · 127.0.0.1:{port}")
+        format!("✓ Hearth Fit Vault running · 127.0.0.1:{port}")
     };
     let _ = menu.append(&MenuItem::new(status_label, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -132,7 +132,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
     let mut pending_code = None;
     let mut pending_verify_url = None;
     let mut enrollment_codes = HashMap::new();
-    let mut tooltip = "PulseBridge Vault".to_string();
+    let mut tooltip = "Hearth Fit Vault".to_string();
 
     if let Ok(acct) = state.account.status() {
         match acct.phase {
@@ -161,7 +161,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
             }
             AccountLinkPhase::PendingLink => {
                 if let Some(pending) = acct.pending_link {
-                    tooltip = format!("PulseBridge Vault · Link code {}", pending.code);
+                    tooltip = format!("Hearth Fit Vault · Link code {}", pending.code);
                     pending_code = Some(pending.code.clone());
                     pending_verify_url = Some(pending.verify_url);
                     let _ = menu.append(&MenuItem::with_id(
@@ -186,7 +186,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
             }
             AccountLinkPhase::AwaitingLocalConfirmation => {
                 if let Some(linked) = acct.linked_account {
-                    tooltip = "PulseBridge Vault · Confirm linked Google account".to_string();
+                    tooltip = "Hearth Fit Vault · Confirm linked Google account".to_string();
                     let _ = menu.append(&MenuItem::new(
                         format!("Linked: {} (Confirm on Mac)", linked.email),
                         false,
@@ -219,7 +219,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
                 }
                 if !acct.pending_enrollments.is_empty() {
                     tooltip = format!(
-                        "PulseBridge Vault · {} phone approval(s) pending",
+                        "Hearth Fit Vault · {} phone approval(s) pending",
                         acct.pending_enrollments.len()
                     );
                     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -262,7 +262,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
 
     let _ = menu.append(&MenuItem::with_id(
         MenuId::new(ID_OPEN_DASH),
-        "Open PulseBridge Dashboard",
+        "Open Hearth Fit Vault Dashboard",
         true,
         None,
     ));
@@ -301,7 +301,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&MenuItem::with_id(
         MenuId::new(ID_QUIT),
-        "Quit PulseBridge Vault",
+        "Quit Hearth Fit Vault",
         true,
         None,
     ));
@@ -402,13 +402,13 @@ pub fn run_gui(
     // so a port conflict fails cleanly and never sends `#token=...` to another local process.
     let addr = format!("127.0.0.1:{port}");
     let std_listener = std::net::TcpListener::bind(&addr)
-        .with_context(|| format!("failed to bind local PulseBridge Vault port {addr}"))?;
+        .with_context(|| format!("failed to bind local Hearth Fit Vault port {addr}"))?;
     std_listener.set_nonblocking(true)?;
     let local_router = router.clone();
     rt.spawn(async move {
         match tokio::net::TcpListener::from_std(std_listener) {
             Ok(listener) => {
-                tracing::info!(%addr, "PulseBridge Vault local HTTP server listening");
+                tracing::info!(%addr, "Hearth Fit Vault local HTTP server listening");
                 let _ = axum::serve(listener, local_router).await;
             }
             Err(err) => tracing::error!(%addr, %err, "failed to convert local vault listener"),
@@ -488,7 +488,7 @@ pub fn run_gui(
             return;
         }
         if let Ok(window) = WindowBuilder::new()
-            .with_title("PulseBridge Vault — Mac mini")
+            .with_title("Hearth Fit Vault")
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(760.0, 540.0))
             .with_theme(Some(Theme::Dark))

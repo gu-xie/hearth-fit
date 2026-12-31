@@ -172,9 +172,11 @@ pub struct VaultHeartbeatResponse {
     #[serde(default)]
     pub vault_id: Option<String>,
     #[serde(default)]
-    pub pending_approval_requests: Option<usize>,
-    #[serde(default)]
-    pub pending_revocations: Option<usize>,
+    pub account: Option<ControlPlaneAccountInfo>,
+    #[serde(default, alias = "pending_approval_requests")]
+    pub pending_approval_count: Option<usize>,
+    #[serde(default, alias = "pending_revocations")]
+    pub pending_revocation_count: Option<usize>,
 }
 
 /// `GET /api/v1/vaults/self/approval-requests` item (`docs/ACCOUNT_API.md` §6.4).
@@ -484,7 +486,7 @@ impl ControlPlaneClient {
                     .collect()
             });
 
-        if is_vault_replaced_error(status, code.as_deref()) {
+        if is_vault_replaced_error(status, code.as_deref(), bearer_token.is_some()) {
             return Err(ControlPlaneError::VaultReplaced(message));
         }
         if status == StatusCode::GONE || code.as_deref() == Some("code_expired") {
@@ -499,14 +501,22 @@ impl ControlPlaneClient {
     }
 }
 
-fn is_vault_replaced_error(status: StatusCode, code: Option<&str>) -> bool {
+fn is_vault_replaced_error(
+    status: StatusCode,
+    code: Option<&str>,
+    authenticated_vault_call: bool,
+) -> bool {
     if matches!(
         code,
         Some("vault_replaced" | "vault_revoked" | "link_revoked" | "vault_unlinked")
     ) {
         return true;
     }
-    status == StatusCode::UNAUTHORIZED && code.is_none()
+    // `requireVaultBearer` in the control plane returns HTTP 401 with `code: "vault_auth_required"`
+    // when a vault bearer token has been revoked or replaced by a new primary vault.
+    status == StatusCode::UNAUTHORIZED
+        && authenticated_vault_call
+        && matches!(code, None | Some("vault_auth_required"))
 }
 
 async fn send_http1_request(

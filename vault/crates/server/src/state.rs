@@ -72,7 +72,7 @@ impl AppState {
             keychain_active,
             Arc::new(InMemoryCredentialStore::new()),
             control_plane_url,
-            "Mac mini · PulseBridge Vault".to_string(),
+            "Hearth Fit Vault".to_string(),
             false,
         )
     }
