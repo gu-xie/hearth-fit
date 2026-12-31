@@ -1,0 +1,667 @@
+{
+  "schema_version": 1,
+  "android_permissions": [
+    "android.permission.health.READ_EXERCISE",
+    "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
+    "android.permission.health.READ_HEART_RATE",
+    "android.permission.health.READ_DISTANCE",
+    "android.permission.health.READ_STEPS",
+    "android.permission.health.READ_TOTAL_CALORIES_BURNED",
+    "android.permission.health.READ_ELEVATION_GAINED",
+    "android.permission.health.READ_FLOORS_CLIMBED",
+    "android.permission.health.READ_SPEED",
+    "android.permission.health.READ_POWER",
+    "android.permission.health.READ_ACTIVITY_INTENSITY",
+    "android.permission.health.READ_SLEEP",
+    "android.permission.health.READ_HEART_RATE_VARIABILITY",
+    "android.permission.health.READ_RESTING_HEART_RATE",
+    "android.permission.health.READ_RESPIRATORY_RATE",
+    "android.permission.health.READ_OXYGEN_SATURATION",
+    "android.permission.health.READ_SKIN_TEMPERATURE",
+    "android.permission.health.READ_BODY_TEMPERATURE",
+    "android.permission.health.READ_VO2_MAX",
+    "android.permission.health.READ_WEIGHT",
+    "android.permission.health.READ_BODY_FAT",
+    "android.permission.health.READ_LEAN_BODY_MASS",
+    "android.permission.health.READ_BLOOD_PRESSURE",
+    "android.permission.health.READ_EXERCISE_ROUTES",
+    "android.permission.health.READ_HEALTH_DATA_HISTORY",
+    "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+  ],
+  "android_platform_capabilities": [
+    "android.permission.health.READ_HEALTH_DATA_HISTORY",
+    "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+  ],
+  "android_feature_gated_permissions": [
+    "android.permission.health.READ_ACTIVITY_INTENSITY",
+    "android.permission.health.READ_SKIN_TEMPERATURE",
+    "android.permission.health.READ_HEALTH_DATA_HISTORY",
+    "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND"
+  ],
+  "android_foreground_consent_only_permissions": [
+    "android.permission.health.READ_EXERCISE_ROUTES"
+  ],
+  "ios_read_types": [
+    "HKWorkoutType",
+    "heartRate",
+    "activeEnergyBurned",
+    "workoutEffortScore",
+    "estimatedWorkoutEffortScore",
+    "sleepAnalysis",
+    "heartRateVariabilitySDNN",
+    "heartRateVariabilityRMSSD",
+    "restingHeartRate",
+    "respiratoryRate",
+    "oxygenSaturation",
+    "appleSleepingWristTemperature",
+    "bodyTemperature",
+    "vo2Max",
+    "stepCount",
+    "basalEnergyBurned",
+    "distanceWalkingRunning",
+    "distanceCycling",
+    "distanceSwimming",
+    "flightsClimbed",
+    "appleExerciseTime",
+    "heartRateRecoveryOneMinute",
+    "runningSpeed",
+    "cyclingSpeed",
+    "runningPower",
+    "cyclingPower",
+    "cyclingCadence",
+    "bodyMass",
+    "bodyFatPercentage",
+    "leanBodyMass",
+    "bloodPressureSystolic",
+    "bloodPressureDiastolic",
+    "HKSeriesType.workoutRoute()"
+  ],
+  "ios_share_types": [],
+  "ios_availability_guards": [
+    {
+      "identifier": "workoutEffortScore",
+      "min_ios_version": "18.0"
+    },
+    {
+      "identifier": "estimatedWorkoutEffortScore",
+      "min_ios_version": "18.0"
+    },
+    {
+      "identifier": "heartRateVariabilityRMSSD",
+      "min_ios_version": "27.0"
+    }
+  ],
+  "ios_foreground_consent_only_types": [
+    "HKSeriesType.workoutRoute()"
+  ],
+  "types": [
+    {
+      "id": "workout",
+      "display_name": "Workouts",
+      "family": "workouts",
+      "vault_table": "raw_workouts",
+      "canonical_unit": "session",
+      "android_permissions": [
+        "android.permission.health.READ_EXERCISE"
+      ],
+      "ios_types": [
+        "HKWorkoutType"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "workout_effort_score",
+      "display_name": "Workout Effort Score",
+      "family": "workouts",
+      "vault_table": "raw_workouts",
+      "canonical_unit": "score",
+      "android_permissions": [],
+      "android_note": "No separate Health Connect permission; workout effort score is HealthKit iOS 18+ only.",
+      "ios_types": [
+        "workoutEffortScore"
+      ],
+      "ios_note": "Requires iOS 18.0+ availability guard.",
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "estimated_workout_effort_score",
+      "display_name": "Estimated Workout Effort Score",
+      "family": "workouts",
+      "vault_table": "raw_workouts",
+      "canonical_unit": "score",
+      "android_permissions": [],
+      "android_note": "No separate Health Connect permission; estimated workout effort score is HealthKit iOS 18+ only.",
+      "ios_types": [
+        "estimatedWorkoutEffortScore"
+      ],
+      "ios_note": "Requires iOS 18.0+ availability guard.",
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "workout_route",
+      "display_name": "Workout Routes",
+      "family": "routes",
+      "vault_table": "workout_streams",
+      "canonical_unit": "route",
+      "android_permissions": [
+        "android.permission.health.READ_EXERCISE_ROUTES"
+      ],
+      "android_note": "Request and read only after explicit foreground consent.",
+      "ios_types": [
+        "HKSeriesType.workoutRoute()"
+      ],
+      "ios_note": "Request and read only after explicit foreground consent.",
+      "foreground_consent_only": true,
+      "phase": "phase_a"
+    },
+    {
+      "id": "sleep",
+      "display_name": "Sleep",
+      "family": "sleep",
+      "vault_table": "raw_sleep_sessions",
+      "canonical_unit": "session",
+      "android_permissions": [
+        "android.permission.health.READ_SLEEP"
+      ],
+      "ios_types": [
+        "sleepAnalysis"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "hrv",
+      "display_name": "Heart Rate Variability",
+      "family": "hrv",
+      "vault_table": "raw_hrv_samples",
+      "canonical_unit": "ms",
+      "value_kinds": [
+        "sdnn",
+        "rmssd"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_HEART_RATE_VARIABILITY"
+      ],
+      "android_note": "Health Connect reports RMSSD samples; stored with method = rmssd and never merged with SDNN baselines.",
+      "ios_types": [
+        "heartRateVariabilitySDNN",
+        "heartRateVariabilityRMSSD"
+      ],
+      "ios_note": "SDNN and RMSSD (iOS 27+ guarded) are stored with distinct method values and separate baselines.",
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "resting_heart_rate",
+      "display_name": "Resting Heart Rate",
+      "family": "rhr",
+      "vault_table": "raw_rhr_samples",
+      "canonical_unit": "bpm",
+      "android_permissions": [
+        "android.permission.health.READ_RESTING_HEART_RATE"
+      ],
+      "ios_types": [
+        "restingHeartRate"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "heart_rate",
+      "display_name": "Heart Rate",
+      "family": "heart_rate",
+      "vault_table": "raw_hr_samples",
+      "canonical_unit": "bpm",
+      "android_permissions": [
+        "android.permission.health.READ_HEART_RATE"
+      ],
+      "ios_types": [
+        "heartRate"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "heart_rate_recovery_one_minute",
+      "display_name": "Heart Rate Recovery (1 min)",
+      "family": "heart_rate",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "bpm",
+      "android_permissions": [],
+      "android_note": "No separate Health Connect permission; 1-minute post-workout heart rate recovery is HealthKit only.",
+      "ios_types": [
+        "heartRateRecoveryOneMinute"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "respiratory_rate",
+      "display_name": "Respiratory Rate",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "breaths/min",
+      "android_permissions": [
+        "android.permission.health.READ_RESPIRATORY_RATE"
+      ],
+      "ios_types": [
+        "respiratoryRate"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "oxygen_saturation",
+      "display_name": "Blood Oxygen (SpO2)",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "percent",
+      "android_permissions": [
+        "android.permission.health.READ_OXYGEN_SATURATION"
+      ],
+      "ios_types": [
+        "oxygenSaturation"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "skin_temperature",
+      "display_name": "Skin / Wrist Temperature",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "degC",
+      "value_kinds": [
+        "nightly_value",
+        "delta"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_SKIN_TEMPERATURE"
+      ],
+      "android_note": "Feature-gated on Health Connect; check feature availability before requesting.",
+      "ios_types": [
+        "appleSleepingWristTemperature"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "body_temperature",
+      "display_name": "Body Temperature",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "degC",
+      "android_permissions": [
+        "android.permission.health.READ_BODY_TEMPERATURE"
+      ],
+      "ios_types": [
+        "bodyTemperature"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "vo2_max",
+      "display_name": "VO2 Max",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "ml/kg/min",
+      "android_permissions": [
+        "android.permission.health.READ_VO2_MAX"
+      ],
+      "ios_types": [
+        "vo2Max"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "blood_pressure",
+      "display_name": "Blood Pressure",
+      "family": "vitals",
+      "vault_table": "raw_vital_samples",
+      "canonical_unit": "mmHg",
+      "value_kinds": [
+        "systolic",
+        "diastolic"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_BLOOD_PRESSURE"
+      ],
+      "ios_types": [
+        "bloodPressureSystolic",
+        "bloodPressureDiastolic"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "body_mass",
+      "display_name": "Weight",
+      "family": "body",
+      "vault_table": "raw_body_samples",
+      "canonical_unit": "kg",
+      "android_permissions": [
+        "android.permission.health.READ_WEIGHT"
+      ],
+      "ios_types": [
+        "bodyMass"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "body_fat_percentage",
+      "display_name": "Body Fat Percentage",
+      "family": "body",
+      "vault_table": "raw_body_samples",
+      "canonical_unit": "percent",
+      "android_permissions": [
+        "android.permission.health.READ_BODY_FAT"
+      ],
+      "ios_types": [
+        "bodyFatPercentage"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "lean_body_mass",
+      "display_name": "Lean Body Mass",
+      "family": "body",
+      "vault_table": "raw_body_samples",
+      "canonical_unit": "kg",
+      "android_permissions": [
+        "android.permission.health.READ_LEAN_BODY_MASS"
+      ],
+      "ios_types": [
+        "leanBodyMass"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "active_energy_burned",
+      "display_name": "Active Energy",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "kcal",
+      "android_permissions": [
+        "android.permission.health.READ_ACTIVE_CALORIES_BURNED"
+      ],
+      "ios_types": [
+        "activeEnergyBurned"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "basal_energy_burned",
+      "display_name": "Basal Energy",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "kcal",
+      "android_permissions": [],
+      "android_note": "Health Connect exposes total_calories_burned rather than a separate basal energy sample type (basal metabolic rate is deferred).",
+      "ios_types": [
+        "basalEnergyBurned"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "total_calories_burned",
+      "display_name": "Total Calories Burned",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "kcal",
+      "android_permissions": [
+        "android.permission.health.READ_TOTAL_CALORIES_BURNED"
+      ],
+      "ios_types": [],
+      "ios_note": "HealthKit exposes activeEnergyBurned and basalEnergyBurned separately rather than a single total-calories sample type.",
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "steps",
+      "display_name": "Steps",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "count",
+      "android_permissions": [
+        "android.permission.health.READ_STEPS"
+      ],
+      "ios_types": [
+        "stepCount"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "distance",
+      "display_name": "Distance",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "m",
+      "value_kinds": [
+        "walking_running",
+        "cycling",
+        "swimming"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_DISTANCE"
+      ],
+      "ios_types": [
+        "distanceWalkingRunning",
+        "distanceCycling",
+        "distanceSwimming"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_b"
+    },
+    {
+      "id": "flights_climbed",
+      "display_name": "Flights Climbed",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "floors",
+      "android_permissions": [
+        "android.permission.health.READ_FLOORS_CLIMBED"
+      ],
+      "ios_types": [
+        "flightsClimbed"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "elevation_gained",
+      "display_name": "Elevation Gained",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "m",
+      "android_permissions": [
+        "android.permission.health.READ_ELEVATION_GAINED"
+      ],
+      "ios_types": [],
+      "ios_note": "HealthKit records workout elevation gain in workout metadata rather than a standalone quantity type.",
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "activity_intensity",
+      "display_name": "Activity Intensity / Exercise Minutes",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "min",
+      "android_permissions": [
+        "android.permission.health.READ_ACTIVITY_INTENSITY"
+      ],
+      "android_note": "Feature-gated on Health Connect; check feature availability before requesting.",
+      "ios_types": [
+        "appleExerciseTime"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "speed",
+      "display_name": "Speed",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "m/s",
+      "value_kinds": [
+        "running",
+        "cycling",
+        "generic"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_SPEED"
+      ],
+      "ios_types": [
+        "runningSpeed",
+        "cyclingSpeed"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "power",
+      "display_name": "Power",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "W",
+      "value_kinds": [
+        "running",
+        "cycling",
+        "generic"
+      ],
+      "android_permissions": [
+        "android.permission.health.READ_POWER"
+      ],
+      "ios_types": [
+        "runningPower",
+        "cyclingPower"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    },
+    {
+      "id": "cycling_cadence",
+      "display_name": "Cycling Cadence",
+      "family": "activity",
+      "vault_table": "raw_activity_samples",
+      "canonical_unit": "rpm",
+      "android_permissions": [],
+      "android_note": "No separate Health Connect permission in this read set; cycling cadence is read from HealthKit on iOS.",
+      "ios_types": [
+        "cyclingCadence"
+      ],
+      "foreground_consent_only": false,
+      "phase": "phase_a"
+    }
+  ],
+  "deferred_excluded": {
+    "categories": [
+      "nutrition",
+      "hydration",
+      "water",
+      "caffeine",
+      "blood_glucose",
+      "height",
+      "body_water_mass",
+      "bone_mass",
+      "basal_metabolic_rate",
+      "mindfulness",
+      "cycle",
+      "clinical_records"
+    ],
+    "android_permissions": [
+      "android.permission.health.READ_NUTRITION",
+      "android.permission.health.READ_HYDRATION",
+      "android.permission.health.READ_BLOOD_GLUCOSE",
+      "android.permission.health.READ_HEIGHT",
+      "android.permission.health.READ_BODY_WATER_MASS",
+      "android.permission.health.READ_BONE_MASS",
+      "android.permission.health.READ_BASAL_METABOLIC_RATE",
+      "android.permission.health.READ_MINDFULNESS",
+      "android.permission.health.READ_MENSTRUATION",
+      "android.permission.health.READ_OVULATION_TEST",
+      "android.permission.health.READ_CERVICAL_MUCUS",
+      "android.permission.health.READ_BASAL_BODY_TEMPERATURE",
+      "android.permission.health.READ_INTERMENSTRUAL_BLEEDING",
+      "android.permission.health.READ_SEXUAL_ACTIVITY",
+      "android.permission.health.READ_MEDICAL_DATA_ALLERGIES_INTOLERANCES",
+      "android.permission.health.READ_MEDICAL_DATA_CONDITIONS",
+      "android.permission.health.READ_MEDICAL_DATA_LABORATORY_RESULTS",
+      "android.permission.health.READ_MEDICAL_DATA_MEDICATIONS",
+      "android.permission.health.READ_MEDICAL_DATA_PERSONAL_DETAILS",
+      "android.permission.health.READ_MEDICAL_DATA_PRACTITIONER_DETAILS",
+      "android.permission.health.READ_MEDICAL_DATA_PREGNANCY",
+      "android.permission.health.READ_MEDICAL_DATA_PROCEDURES",
+      "android.permission.health.READ_MEDICAL_DATA_SOCIAL_HISTORY",
+      "android.permission.health.READ_MEDICAL_DATA_VACCINES",
+      "android.permission.health.READ_MEDICAL_DATA_VISITS",
+      "android.permission.health.READ_MEDICAL_DATA_VITAL_SIGNS"
+    ],
+    "ios_types": [
+      "dietaryWater",
+      "dietaryCaffeine",
+      "dietaryEnergyConsumed",
+      "dietaryProtein",
+      "dietaryCarbohydrates",
+      "dietaryFatTotal",
+      "dietaryFiber",
+      "dietarySugar",
+      "dietarySodium",
+      "bloodGlucose",
+      "height",
+      "mindfulSession",
+      "menstrualFlow",
+      "ovulationTestResult",
+      "cervicalMucusQuality",
+      "basalBodyTemperature",
+      "intermenstrualBleeding",
+      "sexualActivity",
+      "HKClinicalType"
+    ],
+    "ios_prefixes": [
+      "dietary",
+      "HKClinicalType"
+    ],
+    "metric_aliases": [
+      "nutrition",
+      "hydration",
+      "water",
+      "dietary_water",
+      "caffeine",
+      "dietary_caffeine",
+      "blood_glucose",
+      "glucose",
+      "height",
+      "body_water_mass",
+      "body_water",
+      "bone_mass",
+      "basal_metabolic_rate",
+      "bmr",
+      "mindfulness",
+      "mindful_session",
+      "cycle",
+      "menstruation",
+      "menstrual_flow",
+      "ovulation_test",
+      "cervical_mucus",
+      "basal_body_temperature",
+      "intermenstrual_bleeding",
+      "sexual_activity",
+      "clinical_records",
+      "clinical_record",
+      "medical_records",
+      "medical_data"
+    ]
+  }
+}

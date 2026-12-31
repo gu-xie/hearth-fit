@@ -292,12 +292,50 @@ fn seed_comprehensive_v5_vault(db_path: &Path, master_key: &MasterKey) {
 
     db.conn()
         .execute(
+            "INSERT INTO raw_vital_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, end_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES
+                ('vit_skin_ios', 'ios', 'hk-skin-1', 'watch_alpha', 'watch_or_wearable', 'Synthetic Health',
+                 'skin_temperature', 'delta', -0.25, NULL, 'degC', '2026-12-30',
+                 1798614000000, NULL, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1),
+                ('vit_spo2_and', 'android', 'hc-spo2-1', 'watch_beta', 'watch_or_wearable', 'Synthetic Tracker',
+                 'oxygen_saturation', 'point', 98.0, NULL, 'percent', '2026-12-30',
+                 1798614200000, NULL, -28800, 'America/Los_Angeles', 'auto', '{}', 1, 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO raw_body_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES
+                ('body_wt_ios', 'ios', 'hk-wt-1', 'phone_ios_1', 'phone', 'Synthetic Scale',
+                 'body_mass', 'point', 72.4, NULL, 'kg', '2026-12-30',
+                 1798616000000, -28800, 'America/Los_Angeles', 'auto', '{}', 3, 0, ?1),
+                ('body_bp_and', 'android', 'hc-bp-1', 'phone_and_1', 'phone', 'Synthetic Cuff',
+                 'blood_pressure', 'paired', 118.0, 76.0, 'mmHg', '2026-12-30',
+                 1798616100000, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
             "INSERT INTO health_sample_tombstones (
                 ecosystem, entity_type, origin_record_id, revision, deleted_at
              ) VALUES
                 ('ios', 'sleep', 'hk-sleep-deleted-1', 4, ?1),
                 ('ios', 'hrv', 'hk-hrv-deleted-1', 3, ?1),
-                ('android', 'rhr', 'hc-rhr-deleted-1', 2, ?1)",
+                ('android', 'rhr', 'hc-rhr-deleted-1', 2, ?1),
+                ('android', 'vital', 'oxygen_saturation:hc-spo2-deleted-1', 2, ?1),
+                ('ios', 'body', 'body_mass:hk-wt-deleted-1', 2, ?1)",
             [now],
         )
         .unwrap();
@@ -783,6 +821,16 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
         .raw_rhr_samples
         .iter()
         .any(|s| s.origin_record_id == "hc-rhr-1" && s.source_revision == 2));
+    assert_eq!(exported.raw_vital_samples.len(), 2);
+    assert!(exported
+        .raw_vital_samples
+        .iter()
+        .any(|s| s.metric_type == "skin_temperature" && s.value_kind == "delta"));
+    assert_eq!(exported.raw_body_samples.len(), 2);
+    assert!(exported
+        .raw_body_samples
+        .iter()
+        .any(|s| s.metric_type == "blood_pressure" && s.secondary_value == Some(76.0)));
 
     assert_eq!(exported.training_gyms.len(), 1);
     assert_eq!(exported.training_routines.len(), 1);
@@ -827,8 +875,8 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
         "Synthetic Retired Split"
     );
     assert_eq!(exported.counts.get("training_tombstones"), Some(&1));
-    assert_eq!(exported.health_sample_tombstones.len(), 3);
-    assert_eq!(exported.counts.get("health_sample_tombstones"), Some(&3));
+    assert_eq!(exported.health_sample_tombstones.len(), 5);
+    assert_eq!(exported.counts.get("health_sample_tombstones"), Some(&5));
     assert!(exported.health_sample_tombstones.iter().any(|t| {
         t.ecosystem == "ios"
             && t.entity_type == "sleep"
@@ -916,7 +964,23 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
             .tables
             .get("health_sample_tombstones")
             .map(|d| d.row_count),
-        Some(3)
+        Some(5)
+    );
+    assert_eq!(
+        manifest
+            .pre_migration_state
+            .tables
+            .get("raw_vital_samples")
+            .map(|d| d.row_count),
+        Some(2)
+    );
+    assert_eq!(
+        manifest
+            .pre_migration_state
+            .tables
+            .get("raw_body_samples")
+            .map(|d| d.row_count),
+        Some(2)
     );
     assert!(manifest.phone_snapshots.is_empty());
 
@@ -1009,7 +1073,9 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
             normalized_for_comparison(src_full_export)
         );
         assert_eq!(restored_export.schema_version, LATEST_SCHEMA_VERSION);
-        assert_eq!(restored_export.health_sample_tombstones.len(), 3);
+        assert_eq!(restored_export.health_sample_tombstones.len(), 5);
+        assert_eq!(restored_export.raw_vital_samples.len(), 2);
+        assert_eq!(restored_export.raw_body_samples.len(), 2);
         assert!(restored_export
             .raw_hrv_samples
             .iter()
@@ -1043,6 +1109,7 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
                         stages: Vec::new(),
                         source_revision: Some(2), // stale vs restored rev 3
                         is_deleted: false,
+                        ..Default::default()
                     },
                     CanonicalSleepIngestItem {
                         origin_record_id: "hk-sleep-deleted-1".to_string(),
@@ -1056,6 +1123,7 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
                         stages: Vec::new(),
                         source_revision: Some(99), // tombstoned at rev 4
                         is_deleted: false,
+                        ..Default::default()
                     },
                 ],
                 hrv_samples: vec![
@@ -1095,6 +1163,7 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
                     source_revision: Some(4), // stale vs restored rev 5
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1123,6 +1192,7 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
                     source_revision: Some(99), // tombstoned at rev 2
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();

@@ -18,6 +18,8 @@ Hearth Fit is a native, local-first iPhone strength log. Pick how you train acro
 
 ## In the app
 
+You can take screenshots of workouts and Health details on Android, iPhone and iPhone Duo. App-switcher privacy covers remain separate. Check screenshots for private details before sharing them.
+
 - **[Live Coach](docs/LIVE_COACH.md)** adds optional voice controls to Today, the active workout and the recap. Use your own paid Gemini project in **Training settings → Live Coach**. The mic stays off until you start Live. Review each proposed change on your phone. [Try the eight offline examples](design/hearth-fit-coach-concept.html) by opening the HTML file locally.
 - **Setup** shows the first lift and workout size for Full gym, Home gym and Bodyweight. Pick one to review a 30-minute Full body workout on Today. **Personalize my plan** lets you set your profile, goal, days per week, duration, equipment and starting weights first. One day a week gives Full body, two give Upper / Lower and three to seven give Push / Pull / Legs.
 - **Training split** remembers where you left off, even across weeks. Switch from Today, Week or Training settings. Save a work set for a split group to advance from the day you trained. Core-only sessions, Light day, Fresh muscles, saved routines and journal replays leave the cycle alone.

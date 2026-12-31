@@ -1,0 +1,5 @@
+# Local development variables for `wrangler dev` (copy to `.dev.vars`; never commit `.dev.vars`)
+PUBLIC_URL=http://127.0.0.1:8787
+GOOGLE_OAUTH_CLIENT_ID=replace-with-google-web-client-id
+GOOGLE_OAUTH_CLIENT_SECRET=replace-with-google-web-client-secret
+ALLOWED_ACCOUNT_EMAIL=owner@example.com

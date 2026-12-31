@@ -20,6 +20,8 @@ __pycache__/
 # Website / Cloudflare tooling
 .wrangler/
 site/node_modules/
+cloud/node_modules/
+cloud/.dev.vars
 
 # Local databases & app data
 *.db
