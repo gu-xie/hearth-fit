@@ -153,6 +153,53 @@ Mandatory v2 E2EE request + response for read-only ingest of opt-in phone health
 - Returns `{ vault_revision, read_only_health, accepted_sleep, accepted_hrv, accepted_rhr, ignored_stale, blocked_tombstoned }`.
 - Missing optional fields remain `null` and are never coerced to zero.
 
+### 3.6 `GET /api/v1/sync/canonical/trends`
+Mandatory v2 E2EE response (sealed with `method = "GET"`, `path = "/api/v1/sync/canonical/trends"`, canonical path without query string) returning up to 90 inclusive calendar days (oldest-first) of Vault-stored daily health aggregates for paired iOS and Android clients:
+- **Authentication & E2EE enforcement:** Requires paired device `Authorization: Bearer <device_token>` (rejects owner/dashboard tokens with `403 dashboard_path_forbidden`, revoked devices with `403 device_revoked`, devices without an enrolled X25519 pubkey with `403 missing_device_pubkey`, and explicit plaintext opt-outs via `x-pulsebridge-e2ee` or `Accept` with `415 e2ee_required`).
+- **Query parameters (all optional):**
+  - `through=YYYY-MM-DD` — inclusive end calendar date in `tz_offset_minutes` (defaults to current calendar date in `tz_offset_minutes`).
+  - `from=YYYY-MM-DD` — inclusive start calendar date (`from <= through`, inclusive span `1..=90`; invalid dates return `400 invalid_date`, invalid spans return `400 invalid_date_range`).
+  - `days=1..90` — inclusive day count (defaults to `90` when `from` is omitted, setting `from = through - (days - 1)`; if supplied alongside `from`, must equal `(through - from) + 1` or returns `400 invalid_date_range`).
+  - `tz_offset_minutes=-840..840` — minutes east of UTC (default `0`; out-of-range returns `400 invalid_tz_offset`).
+  - `sleep_goal_hours` — finite positive sleep goal in hours (default `8.0`; non-finite or `<= 0` returns `400 invalid_sleep_goal`).
+- **Decrypted response payload:**
+  ```json
+  {
+    "vault_revision": 42,
+    "read_only_health": true,
+    "from": "2026-10-02",
+    "through": "2026-12-30",
+    "tz_offset_minutes": -360,
+    "sleep_goal_hours": 8.0,
+    "is_estimate": true,
+    "days": [
+      {
+        "date": "2026-10-02",
+        "readiness": 81,
+        "sleep_minutes": 452,
+        "strain": 74.25,
+        "hrv": [
+          {
+            "device_id": "apple_watch_ultra_3",
+            "method": "sdnn",
+            "value_ms": 62.5,
+            "source_label": "Apple Watch Ultra 3"
+          }
+        ],
+        "resting_bpm": 52.0,
+        "steps": 8420,
+        "distance_km": 6.31,
+        "active_kcal": 540.0
+      }
+    ]
+  }
+  ```
+- **Semantics:**
+  - `days` always contains `(through - from) + 1` inclusive calendar slots strictly oldest-first (`from..=through`).
+  - Empty vaults return `200 OK` (E2EE-sealed) with all requested calendar slots having scalar fields `null` and `hrv: []`.
+  - Sparse/gap days preserve `null` and `hrv: []`; measured `0` remains `0` / `0.0`.
+  - Each day is computed via the exact §11 `compute_health_summary` pipeline (loading 28 preceding baseline days prior to `from` so even the earliest requested day has its full 28-day baseline): `readiness` is `null` unless `status == "ready"` (`>= 7` prior baseline days for sleep, HRV, and RHR), `sleep_minutes` reflects only the main overnight sleep session (never summing naps), `strain` is full-precision `daily_load` (`null` if steps are missing), and `hrv` is strictly separated and sorted by `(device_id, method)`.
+
 ---
 
 ## 4. Unified Web Dashboard & Vault Control Endpoints

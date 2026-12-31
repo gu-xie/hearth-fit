@@ -9,8 +9,8 @@ use http_body_util::BodyExt;
 use pulsebridge_core::canonical_triage::{
     CanonicalFeedResponse, CanonicalHealthIngestRequest, CanonicalHealthIngestResponse,
     CanonicalHrvIngestItem, CanonicalRhrIngestItem, CanonicalSleepIngestItem,
-    CanonicalTriageConflictStatus, CanonicalTriageResolutionChoice, CanonicalTriageSubmitOutcome,
-    CanonicalTriageSubmitRequest, CanonicalTriageSubmitResponse,
+    CanonicalTrendsResponse, CanonicalTriageConflictStatus, CanonicalTriageResolutionChoice,
+    CanonicalTriageSubmitOutcome, CanonicalTriageSubmitRequest, CanonicalTriageSubmitResponse,
     ResolveCanonicalTriageConflictRequest, ResolveCanonicalTriageConflictResponse,
 };
 use pulsebridge_core::db::{Database, MasterKey};
@@ -218,6 +218,72 @@ async fn e2ee_get_canonical_feed(
     let (env, val) = e2ee_get_canonical_feed_raw(app, phone, vault_pub, query).await;
     let feed: CanonicalFeedResponse = serde_json::from_value(val).unwrap();
     (env, feed)
+}
+
+async fn e2ee_get_canonical_trends_raw(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    query: &str,
+) -> (E2eeEnvelope, serde_json::Value) {
+    let uri = if query.is_empty() {
+        "/api/v1/sync/canonical/trends".to_string()
+    } else {
+        format!("/api/v1/sync/canonical/trends?{query}")
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header("x-pulsebridge-e2ee", "1")
+                .header(header::ACCEPT, E2EE_CT)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ct.starts_with(E2EE_CT),
+        "GET /api/v1/sync/canonical/trends MUST always return E2EE v2, got '{ct}'"
+    );
+    let env: E2eeEnvelope = serde_json::from_value(read_json_value(resp).await).unwrap();
+    assert_eq!(env.version, 2);
+    let plain = open_authenticated_envelope(
+        &phone.keypair,
+        vault_pub,
+        "GET",
+        "/api/v1/sync/canonical/trends",
+        &env,
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    (env, val)
+}
+
+async fn e2ee_get_canonical_trends(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    query: &str,
+) -> (E2eeEnvelope, CanonicalTrendsResponse) {
+    let (env, val) = e2ee_get_canonical_trends_raw(app, phone, vault_pub, query).await;
+    let trends: CanonicalTrendsResponse = serde_json::from_value(val).unwrap();
+    (env, trends)
 }
 
 fn day_ts_ms(date: NaiveDate, hour: u32) -> i64 {
@@ -2059,4 +2125,737 @@ async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
         raw_next_outlier["health_summary"]["readiness"]["components"]["rhr_score"],
         0.0
     );
+}
+
+#[tokio::test]
+async fn canonical_trends_enforces_auth_e2ee_and_query_validation() {
+    let key = MasterKey::from_bytes([0x91; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state.clone());
+
+    let (phone, _vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "iphone_trends_sec",
+        "ios",
+        "iPhone Trends Sec",
+        "Watch",
+    )
+    .await;
+
+    // 1. Missing bearer -> 401 missing_token.
+    let no_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json_value(no_auth).await["code"], "missing_token");
+
+    // 2. Invalid bearer -> 401 invalid_token.
+    let bad_auth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, "Bearer invalid-device-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_auth.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(read_json_value(bad_auth).await["code"], "invalid_token");
+
+    // 3. Owner token via header or Bearer -> 403 dashboard_path_forbidden.
+    let owner_hdr = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header("x-pulsebridge-owner-token", &owner_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_hdr.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(owner_hdr).await["code"],
+        "dashboard_path_forbidden"
+    );
+
+    let owner_bearer = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_bearer.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(owner_bearer).await["code"],
+        "dashboard_path_forbidden"
+    );
+
+    // 4. Explicit plaintext opt-outs -> 415 e2ee_required.
+    for (hdr_name, hdr_val) in [
+        ("x-pulsebridge-e2ee", "0"),
+        ("x-pulsebridge-e2ee", "false"),
+        ("accept", "application/json"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                    .header(hdr_name, hdr_val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(read_json_value(resp).await["code"], "e2ee_required");
+    }
+
+    // 5. Device lacking enrolled X25519 pubkey -> 403 missing_device_pubkey.
+    let no_pub_token = "trends-no-pubkey-tok";
+    {
+        let db = state.db.lock().unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO devices (id, ecosystem, device_tier, display_name, api_token_hash, e2ee_public_key_hex, created_at)
+                 VALUES ('legacy_no_pub', 'ios', 'phone', 'Legacy', ?1, NULL, '2026-12-30T00:00:00Z')",
+                [sha256_hex(no_pub_token.as_bytes())],
+            )
+            .unwrap();
+    }
+    let no_pub_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, format!("Bearer {no_pub_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_pub_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(no_pub_resp).await["code"],
+        "missing_device_pubkey"
+    );
+
+    // 6. Query parameter validation errors.
+    for (bad_query, expected_code) in [
+        ("through=not-a-date", "invalid_date"),
+        ("from=2026-13-40&through=2026-12-30", "invalid_date"),
+        ("from=2026-12-31&through=2026-12-30", "invalid_date_range"),
+        ("from=2026-10-01&through=2026-12-30", "invalid_date_range"),
+        ("through=2026-12-30&days=0", "invalid_date_range"),
+        ("through=2026-12-30&days=91", "invalid_date_range"),
+        (
+            "from=2026-12-24&through=2026-12-30&days=30",
+            "invalid_date_range",
+        ),
+        (
+            "through=2026-12-30&tz_offset_minutes=-841",
+            "invalid_tz_offset",
+        ),
+        (
+            "through=2026-12-30&tz_offset_minutes=841",
+            "invalid_tz_offset",
+        ),
+        (
+            "through=2026-12-30&sleep_goal_hours=0",
+            "invalid_sleep_goal",
+        ),
+        (
+            "through=2026-12-30&sleep_goal_hours=-2",
+            "invalid_sleep_goal",
+        ),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/sync/canonical/trends?{bad_query}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                    .header("x-pulsebridge-e2ee", "1")
+                    .header(header::ACCEPT, E2EE_CT)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "query '{bad_query}' should fail with 400"
+        );
+        assert_eq!(
+            read_json_value(resp).await["code"],
+            expected_code,
+            "query '{bad_query}' should return code '{expected_code}'"
+        );
+    }
+
+    // 7. Vault paused -> 503 vault_paused.
+    state.set_paused(true);
+    let paused_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(paused_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(read_json_value(paused_resp).await["code"], "vault_paused");
+    state.set_paused(false);
+
+    // 8. Revoked device -> 403 device_revoked.
+    let revoke = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/devices/{}/revoke", phone.device_id))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoke.status(), StatusCode::OK);
+
+    let revoked_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/sync/canonical/trends?through=2026-12-30")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(revoked_resp).await["code"],
+        "device_revoked"
+    );
+
+    // 9. Dashboard-like /api/v1/canonical/trends route MUST NOT exist.
+    let dash_path = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/canonical/trends")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dash_path.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn canonical_trends_empty_vault_and_window_filtering_and_ordering() {
+    let key = MasterKey::from_bytes([0x92; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "android_trends_empty",
+        "android",
+        "Pixel Trends",
+        "Fitbit",
+    )
+    .await;
+
+    // Default 90-day window ending 2026-12-30 -> 2026-10-02..=2026-12-30.
+    let (_, empty_90) =
+        e2ee_get_canonical_trends(&app, &phone, &vault_pub, "through=2026-12-30").await;
+    assert!(empty_90.read_only_health);
+    assert!(empty_90.is_estimate);
+    assert_eq!(empty_90.from, NaiveDate::from_ymd_opt(2026, 10, 2).unwrap());
+    assert_eq!(
+        empty_90.through,
+        NaiveDate::from_ymd_opt(2026, 12, 30).unwrap()
+    );
+    assert_eq!(empty_90.days.len(), 90);
+    for (idx, day) in empty_90.days.iter().enumerate() {
+        let expected_date = empty_90.from + Duration::days(idx as i64);
+        assert_eq!(day.date, expected_date);
+        assert_eq!(day.readiness, None);
+        assert_eq!(day.sleep_minutes, None);
+        assert_eq!(day.strain, None);
+        assert!(day.hrv.is_empty());
+        assert_eq!(day.resting_bpm, None);
+        assert_eq!(day.steps, None);
+        assert_eq!(day.distance_km, None);
+        assert_eq!(day.active_kcal, None);
+    }
+
+    // Explicit `days=7` window.
+    let (_, d7) =
+        e2ee_get_canonical_trends(&app, &phone, &vault_pub, "through=2026-12-30&days=7").await;
+    assert_eq!(d7.days.len(), 7);
+    assert_eq!(d7.from, NaiveDate::from_ymd_opt(2026, 12, 24).unwrap());
+    assert_eq!(d7.through, NaiveDate::from_ymd_opt(2026, 12, 30).unwrap());
+
+    // Explicit `from` + `through` + matching `days`.
+    let (_, d30) = e2ee_get_canonical_trends(
+        &app,
+        &phone,
+        &vault_pub,
+        "from=2026-12-01&through=2026-12-30&days=30",
+    )
+    .await;
+    assert_eq!(d30.days.len(), 30);
+    assert_eq!(d30.days.first().unwrap().date, d30.from);
+    assert_eq!(d30.days.last().unwrap().date, d30.through);
+
+    // Single-day range (`from == through`).
+    let (_, d1) = e2ee_get_canonical_trends(
+        &app,
+        &phone,
+        &vault_pub,
+        "from=2026-12-30&through=2026-12-30",
+    )
+    .await;
+    assert_eq!(d1.days.len(), 1);
+    assert_eq!(
+        d1.days[0].date,
+        NaiveDate::from_ymd_opt(2026, 12, 30).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonical_feed() {
+    let key = MasterKey::from_bytes([0x93; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "iphone_trends_rt",
+        "ios",
+        "iPhone Trends",
+        "Apple Watch Ultra 3",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "pixel_trends_rt",
+        "android",
+        "Pixel Trends",
+        "Fitbit Air",
+    )
+    .await;
+
+    // Seed 8 consecutive days (2026-12-20..=2026-12-27):
+    // - Days 20..=26 establish a 7-day baseline (readiness must remain null on days 20..=26).
+    // - Day 27 has 7 prior baseline days + today's readings -> real §11 readiness score matching feed!
+    // - Day 28 has measured 0 steps/distance/kcal (no sleep/HRV/RHR) -> 0 stays 0/0.0, strain=0.0.
+    // - Day 29 & Day 30 (through) are sparse/empty gap days -> all null & hrv=[].
+    let first_day = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    let ready_day = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+    let zero_day = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+    let through_day = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+    let mut ios_sleep = Vec::new();
+    let mut ios_hrv = Vec::new();
+    let mut ios_rhr = Vec::new();
+    let mut and_hrv = Vec::new();
+
+    for offset in 0..8 {
+        let d = first_day + Duration::days(offset);
+        let wake_ms = day_ts_ms(d, 7);
+        let asleep_ms = if d == ready_day {
+            (7 * 60 + 30) * 60_000 // 450 min
+        } else {
+            8 * 3_600_000 // 480 min
+        };
+        ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: format!("rt-sleep-{d}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch".to_string()),
+            start_ms: wake_ms - asleep_ms,
+            end_ms: wake_ms,
+            asleep_duration_ms: asleep_ms,
+            in_bed_duration_ms: Some(asleep_ms + 30 * 60_000),
+            stages: vec![],
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        // Add a 45-minute afternoon nap on ready_day; it MUST NOT be added to sleep_minutes!
+        if d == ready_day {
+            let nap_start = day_ts_ms(d, 14);
+            ios_sleep.push(CanonicalSleepIngestItem {
+                origin_record_id: "rt-nap-ready".to_string(),
+                device_id: Some("apple_watch_ultra_3".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Watch".to_string()),
+                start_ms: nap_start,
+                end_ms: nap_start + 45 * 60_000,
+                asleep_duration_ms: 45 * 60_000,
+                in_bed_duration_ms: Some(50 * 60_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+        ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rt-hrv-sdnn-{d}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: d.format("%Y-%m-%d").to_string(),
+            recorded_at_ms: wake_ms,
+            value_ms: if d == ready_day { 66.0 } else { 60.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        ios_rhr.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("rt-rhr-{d}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch".to_string()),
+            recorded_date: d.format("%Y-%m-%d").to_string(),
+            recorded_at_ms: wake_ms,
+            bpm: if d == ready_day { 51.0 } else { 54.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rt-hrv-rmssd-{d}"),
+            device_id: Some("fitbit_air".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Fitbit".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: d.format("%Y-%m-%d").to_string(),
+            recorded_at_ms: wake_ms,
+            value_ms: if d == ready_day { 74.0 } else { 70.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+
+    let (st_ios, resp_ios): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rt-ios-health".to_string()),
+            sleep_sessions: ios_sleep,
+            hrv_samples: ios_hrv,
+            rhr_samples: ios_rhr,
+        },
+    )
+    .await;
+    assert_eq!(st_ios, StatusCode::OK);
+    assert_eq!(resp_ios.accepted_sleep, 9);
+    assert_eq!(resp_ios.accepted_hrv, 8);
+    assert_eq!(resp_ios.accepted_rhr, 8);
+
+    let (st_and, resp_and): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rt-and-health".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: and_hrv,
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st_and, StatusCode::OK);
+    assert_eq!(resp_and.accepted_hrv, 8);
+
+    // Push passive activity (ready_day with steps/distance/kcal + workout, zero_day with measured 0s).
+    let push_batch = PushBatchRequest {
+        batch_id: "rt-push-activity".to_string(),
+        pushed_at: "2026-12-28T22:00:00Z".to_string(),
+        activity_samples: vec![
+            PushActivitySample {
+                origin_record_id: "rt-steps-ready".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::Steps,
+                start_time: "2026-12-27T10:00:00Z".to_string(),
+                end_time: "2026-12-27T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: Some(9420),
+                real_value: None,
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "rt-dist-ready".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::DistanceWalkRunM,
+                start_time: "2026-12-27T10:00:00Z".to_string(),
+                end_time: "2026-12-27T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: None,
+                real_value: Some(7250.0),
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "rt-kcal-ready".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::ActiveCaloriesKcal,
+                start_time: "2026-12-27T10:00:00Z".to_string(),
+                end_time: "2026-12-27T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: None,
+                real_value: Some(540.0),
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "rt-steps-zero".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::Steps,
+                start_time: "2026-12-28T10:00:00Z".to_string(),
+                end_time: "2026-12-28T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: Some(0),
+                real_value: None,
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "rt-dist-zero".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::DistanceWalkRunM,
+                start_time: "2026-12-28T10:00:00Z".to_string(),
+                end_time: "2026-12-28T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: None,
+                real_value: Some(0.0),
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "rt-kcal-zero".to_string(),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::ActiveCaloriesKcal,
+                start_time: "2026-12-28T10:00:00Z".to_string(),
+                end_time: "2026-12-28T11:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: None,
+                real_value: Some(0.0),
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+        ],
+        workouts: vec![PushWorkout {
+            origin_record_id: "rt-workout-ready".to_string(),
+            device_id: "apple_watch_ultra_3".to_string(),
+            raw_activity_type: "running".to_string(),
+            is_indoor: false,
+            title: "Tempo Run".to_string(),
+            start_time: "2026-12-27T12:00:00Z".to_string(),
+            end_time: "2026-12-27T12:30:00Z".to_string(),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            elapsed_duration_sec: 1800,
+            active_duration_sec: 1800,
+            reported_distance_m: Some(5000.0),
+            gps_distance_m: None,
+            active_calories_kcal: Some(320.0),
+            total_calories_kcal: Some(360.0),
+            avg_hr_bpm: Some(150.0),
+            max_hr_bpm: Some(168.0),
+            elevation_gain_m: None,
+            route_status: RouteStatus::None,
+            route_revision: 0,
+            source_revision: 1,
+            hr_samples: vec![],
+            gps_points: vec![],
+            pause_intervals: vec![],
+            originating_app: Some("Workout".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+        }],
+        deletions: vec![],
+    };
+    let (st_push, _): (StatusCode, serde_json::Value) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/push",
+        &push_batch,
+    )
+    .await;
+    assert_eq!(st_push, StatusCode::OK);
+
+    // Both enrolled devices fetch the 90-day trends window and receive identical canonical payloads.
+    let (_, trends_ios) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30").await;
+    let (_, trends_and) =
+        e2ee_get_canonical_trends(&app, &phone_and, &vault_pub, "through=2026-12-30").await;
+    assert_eq!(trends_ios, trends_and);
+    assert_eq!(trends_ios.days.len(), 90);
+    assert_eq!(
+        trends_ios.from,
+        NaiveDate::from_ymd_opt(2026, 10, 2).unwrap()
+    );
+    assert_eq!(trends_ios.through, through_day);
+
+    // Compare ready_day against GET /api/v1/sync/canonical/feed?date=2026-12-27.
+    let (_, feed_ready) =
+        e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, "date=2026-12-27").await;
+    assert_eq!(
+        feed_ready.health_summary.readiness.status,
+        ReadinessStatus::Ready
+    );
+    let expected_ready_score = feed_ready.health_summary.readiness.score.unwrap().round() as i32;
+
+    // Days 20..=26 lack 7 prior baseline days -> readiness MUST be null, raw metrics present.
+    for offset in 0..7 {
+        let d = first_day + Duration::days(offset);
+        let entry = trends_ios.days.iter().find(|x| x.date == d).unwrap();
+        assert_eq!(entry.readiness, None, "day {d} has < 7 prior baseline days");
+        assert_eq!(entry.sleep_minutes, Some(480));
+        assert_eq!(entry.resting_bpm, Some(54.0));
+        assert_eq!(entry.hrv.len(), 2);
+    }
+
+    // ready_day (2026-12-27): readiness matches feed, nap NOT summed (450m, not 495m),
+    // strain = 30m * 5/5 + 9420/1000 = 39.42, HRV strictly separated.
+    let ready_entry = trends_ios
+        .days
+        .iter()
+        .find(|x| x.date == ready_day)
+        .unwrap();
+    assert_eq!(ready_entry.readiness, Some(expected_ready_score));
+    assert_eq!(ready_entry.sleep_minutes, Some(450));
+    assert!((ready_entry.strain.unwrap() - 39.42).abs() < 1e-9);
+    assert_eq!(ready_entry.resting_bpm, Some(51.0));
+    assert_eq!(ready_entry.steps, Some(9420));
+    assert!((ready_entry.distance_km.unwrap() - 7.25).abs() < 1e-9);
+    assert!((ready_entry.active_kcal.unwrap() - 540.0).abs() < 1e-9);
+    assert_eq!(ready_entry.hrv.len(), 2);
+    assert_eq!(ready_entry.hrv[0].device_id, "apple_watch_ultra_3");
+    assert_eq!(ready_entry.hrv[0].method, "sdnn");
+    assert_eq!(ready_entry.hrv[0].value_ms, 66.0);
+    assert_eq!(ready_entry.hrv[1].device_id, "fitbit_air");
+    assert_eq!(ready_entry.hrv[1].method, "rmssd");
+    assert_eq!(ready_entry.hrv[1].value_ms, 74.0);
+
+    // zero_day (2026-12-28): measured 0 stays 0 / 0.0; missing vitals stay null.
+    let zero_entry = trends_ios.days.iter().find(|x| x.date == zero_day).unwrap();
+    assert_eq!(zero_entry.steps, Some(0));
+    assert_eq!(zero_entry.distance_km, Some(0.0));
+    assert_eq!(zero_entry.active_kcal, Some(0.0));
+    assert_eq!(zero_entry.strain, Some(0.0));
+    assert_eq!(zero_entry.readiness, None);
+    assert_eq!(zero_entry.sleep_minutes, None);
+    assert!(zero_entry.hrv.is_empty());
+    assert_eq!(zero_entry.resting_bpm, None);
+
+    // Sparse gap days (2026-12-29, 2026-12-30): all null & empty HRV.
+    for gap_day in [NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(), through_day] {
+        let gap = trends_ios.days.iter().find(|x| x.date == gap_day).unwrap();
+        assert_eq!(gap.readiness, None);
+        assert_eq!(gap.sleep_minutes, None);
+        assert_eq!(gap.strain, None);
+        assert!(gap.hrv.is_empty());
+        assert_eq!(gap.resting_bpm, None);
+        assert_eq!(gap.steps, None);
+        assert_eq!(gap.distance_km, None);
+        assert_eq!(gap.active_kcal, None);
+    }
+
+    // Deleting ready_day's RHR sample via canonical health ingest removes RHR and invalidates
+    // readiness on ready_day in subsequent trends reads.
+    let (st_del, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rt-del-rhr".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: vec![],
+            rhr_samples: vec![CanonicalRhrIngestItem {
+                origin_record_id: format!("rt-rhr-{ready_day}"),
+                device_id: Some("apple_watch_ultra_3".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Watch".to_string()),
+                recorded_date: ready_day.format("%Y-%m-%d").to_string(),
+                recorded_at_ms: day_ts_ms(ready_day, 7),
+                bpm: 51.0,
+                source_revision: Some(2),
+                is_deleted: true,
+            }],
+        },
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::OK);
+
+    let (_, trends_after_del) = e2ee_get_canonical_trends(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "from=2026-12-27&through=2026-12-27",
+    )
+    .await;
+    assert_eq!(trends_after_del.days.len(), 1);
+    assert_eq!(trends_after_del.days[0].resting_bpm, None);
+    assert_eq!(trends_after_del.days[0].readiness, None);
+    assert_eq!(trends_after_del.days[0].sleep_minutes, Some(450));
 }

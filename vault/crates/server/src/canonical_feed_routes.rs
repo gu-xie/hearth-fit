@@ -9,7 +9,7 @@
 //! - Requires sender-authenticated v2 E2EE (`application/vnd.pulsebridge.e2ee+json`) on ALL POST requests (both LAN and relay; rejects plaintext with `415 e2ee_required`).
 //! - ALWAYS seals success responses as Vault-authenticated v2 E2EE envelopes (NEVER returns plaintext JSON).
 
-use crate::routes::{authenticate_device, json_err, AuthedDevice};
+use crate::routes::{authenticate_device, json_err, reject_plaintext_e2ee_headers, AuthedDevice};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -17,16 +17,18 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{NaiveDate, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use pulsebridge_core::canonical_triage::{
-    build_canonical_feed, ingest_canonical_health_batch, resolve_canonical_triage_conflict,
-    submit_canonical_triage_decision, CanonicalHealthIngestRequest, CanonicalTriageSubmitRequest,
-    ResolveCanonicalTriageConflictRequest,
+    build_canonical_feed, build_canonical_trends, ingest_canonical_health_batch,
+    resolve_canonical_triage_conflict, submit_canonical_triage_decision,
+    CanonicalHealthIngestRequest, CanonicalTriageSubmitRequest,
+    ResolveCanonicalTriageConflictRequest, DEFAULT_TRENDS_DAYS, MAX_TRENDS_DAYS,
+    MAX_TZ_OFFSET_MINUTES, MIN_TZ_OFFSET_MINUTES,
 };
 use pulsebridge_core::e2ee::{
     open_authenticated_envelope, seal_authenticated_envelope, E2eeEnvelope,
 };
-use pulsebridge_core::health_summary::DEFAULT_SLEEP_GOAL_HOURS;
+use pulsebridge_core::health_summary::{date_from_timestamp_ms, DEFAULT_SLEEP_GOAL_HOURS};
 use serde::{Deserialize, Serialize};
 
 const E2EE_CONTENT_TYPE: &str = "application/vnd.pulsebridge.e2ee+json";
@@ -34,6 +36,7 @@ const E2EE_CONTENT_TYPE: &str = "application/vnd.pulsebridge.e2ee+json";
 pub fn device_routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/sync/canonical/feed", get(canonical_feed_get))
+        .route("/api/v1/sync/canonical/trends", get(canonical_trends_get))
         .route("/api/v1/sync/canonical/triage", post(canonical_triage_post))
         .route(
             "/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve",
@@ -250,6 +253,162 @@ async fn canonical_feed_get(
         Err(e) => json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "canonical_feed_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CanonicalTrendsQuery {
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    through: Option<String>,
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    sleep_goal_hours: Option<f64>,
+}
+
+async fn canonical_trends_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanonicalTrendsQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
+
+    let tz_offset_minutes = match q.tz_offset_minutes {
+        Some(v) if !(MIN_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&v) => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_tz_offset",
+                "Query parameter 'tz_offset_minutes' must be between -840 and 840",
+            );
+        }
+        Some(v) => v,
+        None => 0,
+    };
+
+    let sleep_goal_hours = match q.sleep_goal_hours {
+        Some(v) if !v.is_finite() || v <= 0.0 => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_sleep_goal",
+                "Query parameter 'sleep_goal_hours' must be a finite positive number",
+            );
+        }
+        Some(v) => v,
+        None => DEFAULT_SLEEP_GOAL_HOURS,
+    };
+
+    let through = match q
+        .through
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            Ok(d) => d,
+            Err(_) => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date",
+                    "Query parameter 'through' must be formatted as YYYY-MM-DD",
+                );
+            }
+        },
+        None => date_from_timestamp_ms(Utc::now().timestamp_millis(), tz_offset_minutes),
+    };
+
+    if let Some(days) = q.days {
+        if !(1..=MAX_TRENDS_DAYS).contains(&days) {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_date_range",
+                "Query parameter 'days' must be between 1 and 90",
+            );
+        }
+    }
+
+    let from = match q.from.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+                Ok(d) => d,
+                Err(_) => {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_date",
+                        "Query parameter 'from' must be formatted as YYYY-MM-DD",
+                    );
+                }
+            };
+            if parsed > through {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date_range",
+                    "Query parameter 'from' must be on or before 'through'",
+                );
+            }
+            let span = (through - parsed).num_days() + 1;
+            if !(1..=MAX_TRENDS_DAYS).contains(&span) {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date_range",
+                    "Requested date range must be between 1 and 90 inclusive days",
+                );
+            }
+            if let Some(req_days) = q.days {
+                if req_days != span {
+                    return json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_date_range",
+                        "Query parameter 'days' must match the inclusive span of 'from' and 'through'",
+                    );
+                }
+            }
+            parsed
+        }
+        None => {
+            let span = q.days.unwrap_or(DEFAULT_TRENDS_DAYS);
+            through - Duration::days(span - 1)
+        }
+    };
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_canonical_trends(&db, from, through, tz_offset_minutes, sleep_goal_hours) {
+        Ok(trends) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/trends",
+            &trends,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_trends_failed",
             e.to_string(),
         ),
     }
