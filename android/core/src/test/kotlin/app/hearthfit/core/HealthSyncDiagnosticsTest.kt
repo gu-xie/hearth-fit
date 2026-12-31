@@ -254,4 +254,41 @@ class HealthSyncDiagnosticsTest {
             assertFalse(detail.contains("Unlock your phone", ignoreCase = true))
         }
     }
+
+    @Test
+    fun refreshStatusOnResumeClearsStaleReadingIssueWhenAllPermissionsBecomeGranted() = runBlocking {
+        val required = setOf(
+            "android.permission.health.READ_EXERCISE",
+            "android.permission.health.READ_SLEEP",
+        )
+        val client = FakeDiagnosticHealthClient(
+            availabilityState = HealthConnectAvailability.Available,
+            granted = emptySet(),
+            requested = required,
+            missingLabels = listOf("Workouts", "Sleep"),
+            promptResult = WorkoutReadPrompt.needed,
+            throwOnAuthorize = HealthConnectReadException(
+                kind = HealthConnectFailureKind.PermissionMissing,
+                missingPermissionLabels = listOf("Workouts", "Sleep"),
+                message = formatMissingPermissionReason(listOf("Workouts", "Sleep")),
+            ),
+        )
+        val store = newStore(client)
+
+        // Prior failed attempt sets readingIssue while importWorkouts stays false
+        store.health.set(HealthScope.read, enabled = true, store = store)
+        assertNotNull(store.health.readingIssue)
+        assertFalse(store.log.health?.importWorkouts == true)
+
+        // User grants all requested permissions in system Health Connect and returns
+        client.granted = required
+        client.missingLabels = emptyList()
+        client.promptResult = WorkoutReadPrompt.unnecessary
+
+        store.health.refreshStatusOnResume(store)
+        assertNull(store.health.readingIssue)
+        assertNull(store.health.diagnostics.failureKind)
+        assertEquals(required, store.health.diagnostics.grantedPermissions)
+        assertEquals(required, store.health.diagnostics.requestedPermissions)
+    }
 }

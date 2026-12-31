@@ -1,8 +1,10 @@
 package app.hearthfit.android.ui.settings
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,8 +50,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +82,7 @@ import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.tabular
 import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectDiagnostics
 import app.hearthfit.core.HealthConnectFailureKind
 import app.hearthfit.core.HealthConnectTypeStatus
 import app.hearthfit.core.HealthScope
@@ -91,10 +97,76 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
+internal const val ACTION_MANAGE_HEALTH_PERMISSIONS =
+    "android.health.connect.action.MANAGE_HEALTH_PERMISSIONS"
+
+internal data class HealthConnectPermissionSummary(
+    val grantedCount: Int,
+    val requestedCount: Int,
+    val missingCount: Int,
+) {
+    val isKnown: Boolean get() = requestedCount > 0
+    val allGranted: Boolean get() = isKnown && grantedCount == requestedCount
+    val noneGranted: Boolean get() = isKnown && grantedCount == 0
+    val partiallyGranted: Boolean get() = isKnown && grantedCount in 1 until requestedCount
+}
+
+internal sealed interface HealthConnectAccessCardState {
+    data object Hidden : HealthConnectAccessCardState
+    data object FullAskCard : HealthConnectAccessCardState
+    data class PartialRow(val grantedCount: Int, val requestedCount: Int) : HealthConnectAccessCardState
+}
+
+internal fun summarizeHealthConnectPermissions(
+    diagnostics: HealthConnectDiagnostics,
+): HealthConnectPermissionSummary {
+    val requested = diagnostics.requestedPermissions
+    if (requested.isEmpty()) {
+        return HealthConnectPermissionSummary(
+            grantedCount = 0,
+            requestedCount = 0,
+            missingCount = 0,
+        )
+    }
+    val grantedCount = requested.count { it in diagnostics.grantedPermissions }
+    val missingCount = (requested.size - grantedCount).coerceAtLeast(0)
+    return HealthConnectPermissionSummary(
+        grantedCount = grantedCount,
+        requestedCount = requested.size,
+        missingCount = missingCount,
+    )
+}
+
+internal fun resolveHealthConnectAccessCardState(
+    available: Boolean,
+    diagnostics: HealthConnectDiagnostics,
+    askCardDismissed: Boolean,
+): HealthConnectAccessCardState {
+    if (!available || diagnostics.availability != HealthConnectAvailability.Available) {
+        return HealthConnectAccessCardState.Hidden
+    }
+    val summary = summarizeHealthConnectPermissions(diagnostics)
+    return when {
+        !summary.isKnown -> HealthConnectAccessCardState.Hidden
+        summary.allGranted -> HealthConnectAccessCardState.Hidden
+        summary.partiallyGranted -> HealthConnectAccessCardState.PartialRow(
+            grantedCount = summary.grantedCount,
+            requestedCount = summary.requestedCount,
+        )
+        summary.noneGranted -> if (askCardDismissed) {
+            HealthConnectAccessCardState.Hidden
+        } else {
+            HealthConnectAccessCardState.FullAskCard
+        }
+        else -> HealthConnectAccessCardState.Hidden
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HealthSettingsSheet(
     onDismiss: () -> Unit,
+    onOpenHealthConnectPermissions: (() -> Unit)? = null,
 ) {
     val store = LocalWorkoutStore.current
     rememberStoreRevision(store)
@@ -107,6 +179,22 @@ fun HealthSettingsSheet(
     val diagnostics = healthState.diagnostics
     val availability = connection.availability
     val settings = store.log.health ?: HealthSettings()
+    var askCardDismissed by rememberSaveable { mutableStateOf(false) }
+
+    val openPermissionsScreen: () -> Unit = {
+        if (onOpenHealthConnectPermissions != null) {
+            onOpenHealthConnectPermissions()
+        } else {
+            openHealthConnectPermissions(context)
+        }
+    }
+
+    val permissionSummary = summarizeHealthConnectPermissions(diagnostics)
+    val accessCardState = resolveHealthConnectAccessCardState(
+        available = connection.available,
+        diagnostics = diagnostics,
+        askCardDismissed = askCardDismissed,
+    )
 
     DisposableEffect(lifecycleOwner, connection, store) {
         val observer = LifecycleEventObserver { _, event ->
@@ -120,12 +208,6 @@ fun HealthSettingsSheet(
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        scope.launch {
-            connection.refreshStatusOnResume(store)
-            if (BuildConfig.DEBUG) {
-                connection.refreshTypeSummaries()
-            }
-        }
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val dateTimeFormatter = remember {
@@ -197,69 +279,119 @@ fun HealthSettingsSheet(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                // Permission rationale header/copy (spec §12.6)
-                Panel(padding = 14.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                when (accessCardState) {
+                    HealthConnectAccessCardState.Hidden -> Unit
+
+                    HealthConnectAccessCardState.FullAskCard -> {
+                        // Permission rationale ask card (shown only when 0 of M requested permissions are granted)
+                        Panel(
+                            padding = 14.dp,
+                            modifier = Modifier.testTag("healthRationaleCard"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Favorite,
-                                contentDescription = null,
-                                tint = Brand.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "Let Hearth Fit read your health data",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Brand.text,
-                                modifier = Modifier.testTag("healthRationaleTitle"),
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = null,
+                                        tint = Brand.accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = "Let Hearth Fit read your health data",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Brand.text,
+                                        modifier = Modifier.testTag("healthRationaleTitle"),
+                                    )
+                                }
+                                val onboardingState = LocalOnboardingV2Store.current?.state?.collectAsState()?.value
+                                val isOfflineOnly = onboardingState?.shouldSuppressConnectionPrompts == true
+                                Text(
+                                    text = if (isOfflineOnly) {
+                                        "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone. Nothing is sent to a vault. Hearth Fit never writes to Health Connect."
+                                    } else {
+                                        "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone and syncs end-to-end to your Mac vault once paired and approved. Hearth Fit never writes to Health Connect."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Brand.secondary,
+                                    modifier = Modifier.testTag("healthRationaleBody"),
+                                )
+                                Rule()
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch { connection.set(HealthScope.read, true, store) }
+                                        },
+                                        enabled = !healthState.busy,
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .testTag("healthRationaleContinue"),
+                                    ) {
+                                        Text(
+                                            text = "Continue",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.accent,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { askCardDismissed = true },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .testTag("healthRationaleNotNow"),
+                                    ) {
+                                        Text(
+                                            text = "Not now",
+                                            fontWeight = FontWeight.Medium,
+                                            color = Brand.secondary,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        val onboardingState = LocalOnboardingV2Store.current?.state?.collectAsState()?.value
-                        val isOfflineOnly = onboardingState?.shouldSuppressConnectionPrompts == true
-                        Text(
-                            text = if (isOfflineOnly) {
-                                "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone. Nothing is sent to a vault. Hearth Fit never writes to Health Connect."
-                            } else {
-                                "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone and syncs end-to-end to your Mac vault once paired and approved. Hearth Fit never writes to Health Connect."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Brand.secondary,
-                            modifier = Modifier.testTag("healthRationaleBody"),
-                        )
-                        if (connection.available) {
-                            Rule()
+                    }
+
+                    is HealthConnectAccessCardState.PartialRow -> {
+                        Panel(
+                            padding = 14.dp,
+                            modifier = Modifier.testTag("healthPermissionsPartialRow"),
+                        ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 44.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Favorite,
+                                    contentDescription = null,
+                                    tint = Brand.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "${accessCardState.grantedCount} of ${accessCardState.requestedCount} allowed",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium).tabular,
+                                    color = Brand.text,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("healthPermissionsPartialCount"),
+                                )
                                 TextButton(
-                                    onClick = {
-                                        scope.launch { connection.set(HealthScope.read, true, store) }
-                                    },
+                                    onClick = openPermissionsScreen,
                                     enabled = !healthState.busy,
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 44.dp)
-                                        .testTag("healthRationaleContinue"),
+                                        .testTag("healthPermissionsPartialReview"),
                                 ) {
                                     Text(
-                                        text = "Continue",
+                                        text = "Review",
                                         fontWeight = FontWeight.SemiBold,
                                         color = Brand.accent,
-                                    )
-                                }
-                                TextButton(
-                                    onClick = onDismiss,
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 44.dp)
-                                        .testTag("healthRationaleNotNow"),
-                                ) {
-                                    Text(
-                                        text = "Not now",
-                                        fontWeight = FontWeight.Medium,
-                                        color = Brand.secondary,
                                     )
                                 }
                             }
@@ -467,11 +599,10 @@ fun HealthSettingsSheet(
                                 val granted = diagnostics.grantedPermissions
                                 val requested = diagnostics.requestedPermissions
                                 val allPermissions = HealthConnectReadSet.ALL_26_READ_PERMISSIONS.toList()
-                                val grantedCount = allPermissions.count { it in granted }
-                                val missingBulkCount = allPermissions.count { permission ->
-                                    permission != HealthConnectReadSet.READ_EXERCISE_ROUTES &&
-                                        permission !in granted &&
-                                        (requested.isEmpty() || permission in requested)
+                                val summaryText = if (permissionSummary.isKnown) {
+                                    "${permissionSummary.grantedCount} of ${permissionSummary.requestedCount}"
+                                } else {
+                                    "Checking…"
                                 }
                                 Row(
                                     modifier = Modifier
@@ -486,9 +617,10 @@ fun HealthSettingsSheet(
                                     )
                                     Spacer(modifier = Modifier.weight(1f))
                                     Text(
-                                        text = "$grantedCount of ${allPermissions.size}",
+                                        text = summaryText,
                                         style = MaterialTheme.typography.bodyMedium.tabular,
-                                        color = if (missingBulkCount == 0) Brand.success else Brand.secondary,
+                                        color = if (permissionSummary.allGranted) Brand.success else Brand.secondary,
+                                        modifier = Modifier.testTag("healthPermissionsSummaryCount"),
                                     )
                                 }
                                 Rule()
@@ -533,11 +665,15 @@ fun HealthSettingsSheet(
                                         )
                                     }
                                 }
-                                if (missingBulkCount > 0) {
+                                if (permissionSummary.missingCount > 0) {
                                     Rule()
                                     TextButton(
                                         onClick = {
-                                            scope.launch { connection.set(HealthScope.read, true, store) }
+                                            if (permissionSummary.partiallyGranted) {
+                                                openPermissionsScreen()
+                                            } else {
+                                                scope.launch { connection.set(HealthScope.read, true, store) }
+                                            }
                                         },
                                         enabled = !healthState.busy,
                                         modifier = Modifier
@@ -545,7 +681,11 @@ fun HealthSettingsSheet(
                                             .testTag("healthGrantPermissions"),
                                     ) {
                                         Text(
-                                            text = "Grant read permissions",
+                                            text = if (permissionSummary.partiallyGranted) {
+                                                "Review permissions"
+                                            } else {
+                                                "Grant read permissions"
+                                            },
                                             fontWeight = FontWeight.SemiBold,
                                             color = Brand.accent,
                                         )
@@ -1239,10 +1379,41 @@ private fun openHealthConnectPlayStore(context: Context) {
     }
 }
 
+internal fun buildHealthConnectPermissionsIntent(
+    context: Context,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Intent = if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+    Intent(ACTION_MANAGE_HEALTH_PERMISSIONS).apply {
+        putExtra(Intent.EXTRA_PACKAGE_NAME, context.packageName)
+        if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+} else {
+    Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
+        if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+}
+
+internal fun openHealthConnectPermissions(context: Context) {
+    val opened = runCatching {
+        context.startActivity(buildHealthConnectPermissionsIntent(context))
+        true
+    }.getOrDefault(false)
+
+    if (!opened) {
+        openHealthConnectSettings(context)
+    }
+}
+
 private fun openHealthConnectSettings(context: Context) {
     val opened = runCatching {
         val intent = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         context.startActivity(intent)
         true
@@ -1252,7 +1423,9 @@ private fun openHealthConnectSettings(context: Context) {
         runCatching {
             val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.fromParts("package", context.packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             context.startActivity(fallback)
         }
