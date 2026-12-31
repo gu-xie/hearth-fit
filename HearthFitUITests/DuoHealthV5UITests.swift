@@ -36,6 +36,54 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.maxX, windowWidth + 1.0, "\(name) overflows right edge (\(frame.maxX) > \(windowWidth))", file: file, line: line)
     }
 
+    func testDuoTodayDefaultsToDayRailSplitWithoutDebugFlagsAndHidesPostWorkoutCTA() throws {
+        // Launch cleanly with ZERO -healthv5-* debug flags.
+        let app = launchApp()
+
+        let windowWidth = app.windows.firstMatch.frame.width
+        try XCTSkipUnless(windowWidth >= 720, "Duo wide test requires a >=720pt screen (got \(windowWidth)pt)")
+
+        app.finishSetup("Full gym", requireReview: false, openFullView: false)
+
+        // 1. Duo Today lands directly on the 45%/55% Day Rail split view by default
+        let wideTabs = app.otherElements["wideTabs"]
+        XCTAssertTrue(wideTabs.waitForExistence(timeout: 6))
+        let leading = app.scrollViews["duo.today.leading"]
+        let trailing = app.scrollViews["duo.today.trailing"]
+        XCTAssertTrue(leading.waitForExistence(timeout: 5))
+        XCTAssertTrue(trailing.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(leading.frame.maxX, trailing.frame.minX + 2.0)
+        XCTAssertTrue(app.staticTexts["today.title"].exists)
+        XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 4))
+
+        // 2. No completed workout -> post-workout CTA and Finished / Workout saved copy MUST NOT appear
+        let forbiddenFinished = NSPredicate(format: "label CONTAINS[c] 'Finished'")
+        let assertNoPostWorkoutState = {
+            XCTAssertFalse(app.buttons["duo.today.finishOrSummary"].exists)
+            XCTAssertFalse(app.buttons["Finish workout & rate effort"].exists)
+            XCTAssertFalse(app.staticTexts["Finish workout & rate effort"].exists)
+            XCTAssertFalse(app.staticTexts["Workout saved"].exists)
+            XCTAssertEqual(app.staticTexts.matching(forbiddenFinished).count, 0)
+        }
+        assertNoPostWorkoutState()
+        for _ in 0..<3 {
+            trailing.swipeUp()
+            assertNoPostWorkoutState()
+        }
+
+        // 3. Full view > opens full WorkoutView inline (keeping 5-tab bar) and back returns to split
+        let fullView = app.buttons["today.workout.fullView"]
+        XCTAssertTrue(fullView.waitForExistence(timeout: 4))
+        fullView.tap()
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(wideTabs.buttons["Health"].isHittable)
+        let backToDayRail = app.buttons["today.fullWorkout.back"]
+        XCTAssertTrue(backToDayRail.waitForExistence(timeout: 4))
+        backToDayRail.tap()
+        XCTAssertTrue(leading.waitForExistence(timeout: 5))
+        XCTAssertTrue(trailing.waitForExistence(timeout: 5))
+    }
+
     func testDuoWideFiveTabBarAndTodaySplitInspector() throws {
         let app = launchApp(extraArgs: [
             "-healthv5-skip-setup",
@@ -74,6 +122,8 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertTrue(app.buttons["today.controls.split.Push"].exists)
         XCTAssertTrue(app.buttons["today.controls.mode.Normal"].exists)
         XCTAssertTrue(app.buttons["today.controls.toggleWarmups"].exists)
+        XCTAssertFalse(app.buttons["duo.today.finishOrSummary"].exists)
+        XCTAssertFalse(app.buttons["Finish workout & rate effort"].exists)
 
         // 4. Driving trailing inspector from leading Day Rail (Bedtime -> Tomorrow -> Readiness)
         let bedtimeToken = app.buttons["today.bedtime.token"]
@@ -127,6 +177,31 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertTrue(effort8.waitForExistence(timeout: 4))
         effort8.tap()
         XCTAssertEqual(effortBadge.label, "8/10")
+
+        // Wide Post-Workout Summary provides a clear back control returning to Workout Controls
+        let wideBack = app.buttons["healthv5.postWorkout.back"]
+        XCTAssertTrue(wideBack.waitForExistence(timeout: 4))
+        wideBack.tap()
+        XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["healthv5.postWorkout.effortBadge"].exists)
+
+        // When a completed workout exists, the trailing CTA can reopen summary and Done returns back
+        let reopenSummary = app.buttons["duo.today.finishOrSummary"]
+        for _ in 0..<6 where !reopenSummary.isHittable {
+            trailing.swipeUp()
+        }
+        XCTAssertTrue(reopenSummary.waitForExistence(timeout: 4))
+        reopenSummary.tap()
+        XCTAssertTrue(effortBadge.waitForExistence(timeout: 4))
+
+        let wideDone = app.buttons["healthv5.postWorkout.done"]
+        for _ in 0..<5 where !wideDone.isHittable {
+            trailing.swipeUp()
+        }
+        XCTAssertTrue(wideDone.waitForExistence(timeout: 4))
+        wideDone.tap()
+        XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["healthv5.postWorkout.effortBadge"].exists)
     }
 
     func testDuoWideHealthSplitInspectorHonestyAndConflictBadge() throws {

@@ -8,6 +8,7 @@ import SwiftUI
 /// - Combined-source explanation with collapsed `Why this source?` (§10.4 factors only)
 /// - Working `Undo merge (keep separate)` / `Combine again`
 struct PostWorkoutSummaryView: View {
+    @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -37,20 +38,45 @@ struct PostWorkoutSummaryView: View {
         return snapshot.canonicalWorkouts.first
     }
 
+    private var localCompletedWorkout: TrainingSession? {
+        guard workoutID == nil else { return nil }
+        return store.lastCompletedWorkout
+    }
+
+    private var hasCompletedWorkout: Bool {
+        effortItem != nil || canonicalWorkout != nil || localCompletedWorkout != nil
+    }
+
+    private var showsBackControl: Bool {
+        !wide || onDone != nil
+    }
+
     private var workoutTitle: String {
-        effortItem?.title ?? canonicalWorkout?.title ?? snapshot.railWorkout?.title ?? "Workout"
+        effortItem?.title
+            ?? canonicalWorkout?.title
+            ?? localCompletedWorkout?.plan.split.rawValue
+            ?? "Workout"
     }
 
     private var durationMinutes: Int {
-        effortItem?.activeMinutes ?? snapshot.railWorkout?.durationMinutes ?? 0
+        if let mins = effortItem?.activeMinutes { return mins }
+        if let local = localCompletedWorkout {
+            let end = local.finishedAt ?? local.startedAt
+            return max(1, Int(round(end.timeIntervalSince(local.startedAt) / 60)))
+        }
+        return 0
     }
 
     private var detailSummary: String {
         if let summary = effortItem?.detailSummary, !summary.isEmpty {
             return "\(durationMinutes) min · \(summary)"
         }
-        if let rail = snapshot.railWorkout, rail.totalSets > 0 {
-            return "\(durationMinutes) min · \(rail.totalSets) sets · \(rail.volumeText)"
+        if let local = localCompletedWorkout {
+            let sets = local.workingSets.count
+            if sets > 0 {
+                return "\(durationMinutes) min · \(sets) sets"
+            }
+            return "\(durationMinutes) min"
         }
         return durationMinutes > 0 ? "\(durationMinutes) min" : "Session saved"
     }
@@ -74,47 +100,106 @@ struct PostWorkoutSummaryView: View {
         }
     }
 
+    @ViewBuilder
     private var summaryContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            headerSection
-            savedPlateCard
-            effortRatingCard
-            combinedSourcesCard
-
-            if !wide {
-                Button {
-                    closeSummary()
-                } label: {
-                    Text("Done · Back to \(backLabel)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.onAccent)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(HealthV5Colors.accent, in: Plate(cut: 8))
+        if hasCompletedWorkout {
+            VStack(alignment: .leading, spacing: 14) {
+                headerSection
+                savedPlateCard
+                if effortItem != nil {
+                    effortRatingCard
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("healthv5.postWorkout.done")
+                combinedSourcesCard
+
+                if showsBackControl {
+                    doneButton
+                }
+            }
+        } else {
+            emptySummaryContent
+        }
+    }
+
+    private var emptySummaryContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    if showsBackControl {
+                        backButton
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Post-workout summary")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(HealthV5Colors.text)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("No completed workout yet")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    }
+                }
+                Rule()
+            }
+
+            HealthV5ChamferCard(
+                cut: 9,
+                borderColor: HealthV5Colors.separator,
+                background: HealthV5Colors.surface
+            ) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No completed workout to review")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(HealthV5Colors.text)
+                    Text("Complete a workout to review your session and rate effort.")
+                        .font(.subheadline)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityIdentifier("healthv5.postWorkout.empty")
+
+            if showsBackControl {
+                doneButton
             }
         }
+    }
+
+    private var backButton: some View {
+        Button {
+            closeSummary()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                Text(wide ? "Back to \(backLabel)" : backLabel)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(HealthV5Colors.accent)
+            .frame(minHeight: 36)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("healthv5.postWorkout.back")
+    }
+
+    private var doneButton: some View {
+        Button {
+            closeSummary()
+        } label: {
+            Text("Done · Back to \(backLabel)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(HealthV5Colors.onAccent)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(HealthV5Colors.accent, in: Plate(cut: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("healthv5.postWorkout.done")
     }
 
     private var headerSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                if !wide {
-                    Button {
-                        closeSummary()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                                .font(.subheadline.weight(.semibold))
-                            Text(backLabel)
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(HealthV5Colors.accent)
-                        .frame(minHeight: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("healthv5.postWorkout.back")
+                if showsBackControl {
+                    backButton
                 }
 
                 VStack(alignment: .leading, spacing: 2) {

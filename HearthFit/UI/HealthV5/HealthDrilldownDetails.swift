@@ -26,7 +26,12 @@ struct HealthV5DetailView: View {
         case .workout(let workoutID):
             HealthWorkoutDetailView(workoutID: workoutID, wide: wide, onDismiss: onDismiss)
         case .postWorkout:
-            PostWorkoutSummaryView(wide: wide, onSelectRoute: onSelectRoute, onDone: onDismiss)
+            PostWorkoutSummaryView(
+                wide: wide,
+                backLabel: "Health",
+                onSelectRoute: onSelectRoute,
+                onDone: onDismiss
+            )
         }
     }
 }

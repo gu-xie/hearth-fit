@@ -86,7 +86,12 @@ struct DuoHealthSplitView: View {
                         onOpenWhy: { metric in
                             openWhy(metric)
                         },
-                        onDismiss: nil
+                        onDismiss: {
+                            let fallback: HealthV5DetailRoute = (healthV5.snapshot.hasConflictAlert || healthV5.snapshot.openAlertCount > 0)
+                                ? .triage
+                                : .readiness
+                            selectRoute(fallback)
+                        }
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 10)

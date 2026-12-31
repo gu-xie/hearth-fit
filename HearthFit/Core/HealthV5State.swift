@@ -1296,6 +1296,32 @@ struct HealthV5Snapshot: Equatable, Sendable {
         )
     }
 
+    /// Whether the snapshot itself carries at least one completed workout record.
+    var hasRecordedCompletedWorkout: Bool {
+        !activityLoad.workouts.isEmpty || !canonicalWorkouts.isEmpty
+    }
+
+    /// Whether a completed workout actually exists for Today's post-workout summary CTA/inspector.
+    /// Guards against showing post-workout controls or "Finished"/"Workout saved" when no workout
+    /// has been completed yet.
+    func hasCompletedWorkoutForTodaySummary(
+        dayMode: HealthV5DayMode,
+        showingPostWorkoutSummary: Bool,
+        hasLocalCompletedWorkout: Bool
+    ) -> Bool {
+        if hasLocalCompletedWorkout {
+            return true
+        }
+        guard hasRecordedCompletedWorkout else {
+            return false
+        }
+        if showingPostWorkoutSummary || dayMode == .evening || railWorkout?.secondWorkout != nil {
+            return true
+        }
+        // Real linked snapshots (without a morning debug rail fixture) represent synced workouts.
+        return railWorkout == nil
+    }
+
     var primarySleepSelection: HealthV5SleepSelection? {
         HealthV5SleepSelector.selectPrimary(from: sleepSessions)
     }

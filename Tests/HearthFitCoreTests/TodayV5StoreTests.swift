@@ -334,4 +334,69 @@ struct TodayV5StoreTests {
         #expect(label.contains("sets unavailable"))
         #expect(label.contains("Opening lift unavailable."))
     }
+
+    @Test("Post-workout summary gating requires an actual completed workout")
+    func postWorkoutSummaryGatingRequiresCompletedWorkout() throws {
+        // 1. Fresh store has no completed workout today
+        let store = makeStore()
+        #expect(store.lastCompletedWorkout == nil)
+        #expect(!HealthV5Snapshot.empty.hasRecordedCompletedWorkout)
+        #expect(!HealthV5Snapshot.empty.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: false,
+            hasLocalCompletedWorkout: false
+        ))
+        // Even if showingPostWorkoutSummary is forced on an empty snapshot, never treat empty as completed
+        #expect(!HealthV5Snapshot.empty.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: true,
+            hasLocalCompletedWorkout: false
+        ))
+
+        // 2. Discarding an active workout with 0 logged sets does NOT count as completed
+        store.start()
+        #expect(store.log.active != nil)
+        store.end(showSummary: false)
+        #expect(store.lastCompletedWorkout == nil)
+
+        // 3. Real local completed workout (with logged work) unlocks summary even on empty HealthV5 snapshot
+        store.start()
+        let firstSet = try #require(store.log.active?.next)
+        #expect(store.save { try $0.record(firstSet, load: firstSet.target.load, reps: firstSet.target.reps) })
+        store.end(showSummary: false)
+        #expect(store.log.active == nil)
+        #expect(store.lastCompletedWorkout != nil)
+        #expect(HealthV5Snapshot.empty.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: false,
+            hasLocalCompletedWorkout: store.lastCompletedWorkout != nil
+        ))
+
+        #if DEBUG
+        // 3. Morning planned normal fixture is NOT completed yet
+        let normal = HealthV5DebugFixtures.snapshot(for: .normal)
+        #expect(!normal.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: false,
+            hasLocalCompletedWorkout: false
+        ))
+        // Evening mode, explicit post-workout route, or two-workouts fixture ARE completed
+        #expect(normal.hasCompletedWorkoutForTodaySummary(
+            dayMode: .evening,
+            showingPostWorkoutSummary: false,
+            hasLocalCompletedWorkout: false
+        ))
+        #expect(normal.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: true,
+            hasLocalCompletedWorkout: false
+        ))
+        let twoWorkouts = HealthV5DebugFixtures.snapshot(for: .edgeTwoWorkouts)
+        #expect(twoWorkouts.hasCompletedWorkoutForTodaySummary(
+            dayMode: .morning,
+            showingPostWorkoutSummary: false,
+            hasLocalCompletedWorkout: false
+        ))
+        #endif
+    }
 }

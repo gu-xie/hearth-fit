@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Adaptive Today tab entry point supporting iPhone Duo Wide (45%/55% split pane)
 /// and automatic single-column reflow on compact iPhone screens or AX3 Dynamic Type.
-/// Unlinked installs (`usesDayRailOnToday == false`) preserve `WorkoutView(gym: gym)` directly.
+/// Launches directly onto the Today Day Rail split view by default, with `Full view >`
+/// opening `WorkoutView(gym:)` inside the Today tab whenever the user wants full editing.
 struct DuoTodaySplitView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
@@ -33,8 +34,16 @@ struct DuoTodaySplitView: View {
         let id: String
     }
 
+    private var hasCompletedWorkout: Bool {
+        healthV5.snapshot.hasCompletedWorkoutForTodaySummary(
+            dayMode: healthV5.dayMode,
+            showingPostWorkoutSummary: healthV5.showingPostWorkoutSummary,
+            hasLocalCompletedWorkout: store.lastCompletedWorkout != nil
+        )
+    }
+
     private var defaultInspector: TodayV5InspectorSelection {
-        if healthV5.showingPostWorkoutSummary {
+        if healthV5.showingPostWorkoutSummary && hasCompletedWorkout {
             return .postWorkoutSummary
         }
         if healthV5.showingBedtimeSheet {
@@ -50,13 +59,19 @@ struct DuoTodaySplitView: View {
     }
 
     private var activeInspector: TodayV5InspectorSelection {
-        selectedInspector ?? defaultInspector
+        let candidate = selectedInspector ?? defaultInspector
+        if candidate == .postWorkoutSummary && !hasCompletedWorkout {
+            return .workoutControls
+        }
+        return candidate
     }
 
     var body: some View {
         Group {
             if !healthV5.usesDayRailOnToday {
                 WorkoutView(gym: gym)
+            } else if showingFullWorkout {
+                WorkoutView(gym: gym, onBackToDayRail: { showingFullWorkout = false })
             } else {
                 GeometryReader { bounds in
                     let wide = bounds.size.width >= HealthV5Layout.duoBreakpoint && dynamicTypeSize <= .xxLarge
@@ -67,6 +82,11 @@ struct DuoTodaySplitView: View {
                     }
                 }
                 .background(HealthV5Colors.canvas.ignoresSafeArea())
+            }
+        }
+        .onChange(of: store.isReplay, initial: true) { _, isReplay in
+            if isReplay {
+                showingFullWorkout = true
             }
         }
     }
@@ -135,19 +155,6 @@ struct DuoTodaySplitView: View {
 
             toastOverlay
         }
-        .fullScreenCover(isPresented: $showingFullWorkout) {
-            NavigationStack {
-                WorkoutView(gym: gym)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Today") {
-                                showingFullWorkout = false
-                            }
-                            .accessibilityIdentifier("today.fullWorkout.back")
-                        }
-                    }
-            }
-        }
         .sheet(item: Binding<EffortSheetSelection?>(
             get: { ratingWorkoutID.map(EffortSheetSelection.init(id:)) },
             set: { ratingWorkoutID = $0?.id }
@@ -191,12 +198,15 @@ struct DuoTodaySplitView: View {
         case .postWorkoutSummary:
             PostWorkoutSummaryView(
                 wide: true,
-                backLabel: "Today",
+                backLabel: "workout",
                 onSelectRoute: { route in
                     handleDetailJump(route)
                 },
                 onDone: {
-                    selectedInspector = .workoutControls
+                    withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                        healthV5.showingPostWorkoutSummary = false
+                        selectedInspector = .workoutControls
+                    }
                 }
             )
         case .tomorrowPreview:
@@ -261,7 +271,7 @@ struct DuoTodaySplitView: View {
     private var workoutControlsInspector: some View {
         let dayOverride = store.activeDayPlanOverride
         let rail = healthV5.snapshot.railWorkout
-        let isRest = dayOverride == .rest || (dayOverride == nil && rail?.isRestDay == true)
+        let isRest = healthV5.snapshot.isEffectiveRestDay(dayPlanOverride: dayOverride)
         let isCardio = dayOverride == .cardio
         let modeText: String = {
             if isRest { return "Rest" }
@@ -306,14 +316,13 @@ struct DuoTodaySplitView: View {
                 }
             )
 
-            if !isRest && !isCardio {
+            if !isRest && !isCardio && hasCompletedWorkout {
                 Button {
                     withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                         selectedInspector = .postWorkoutSummary
                     }
                 } label: {
-                    let isFinished = rail?.secondWorkout != nil || healthV5.dayMode == .evening
-                    Text(isFinished ? "View post-workout summary" : "Finish workout & rate effort")
+                    Text("View post-workout summary")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.onAccent)
                         .frame(maxWidth: .infinity, minHeight: 46)
@@ -329,7 +338,7 @@ struct DuoTodaySplitView: View {
         guard let tomorrow else {
             return "—"
         }
-        return "\(tomorrow.title) · \(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets"
+        return "\(tomorrow.title) · \(tomorrow.formattedMetricsSummary)"
     }
 
     private func trailingHeader(eyebrow: String, title: String) -> some View {
@@ -365,7 +374,9 @@ struct DuoTodaySplitView: View {
         case .triage:
             selectedInspector = .triage
         case .postWorkout:
-            selectedInspector = .postWorkoutSummary
+            if hasCompletedWorkout {
+                selectedInspector = .postWorkoutSummary
+            }
         case .vitals, .activityLoad, .trends, .workout:
             healthV5.openDetail(route)
         }
