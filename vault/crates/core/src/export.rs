@@ -170,6 +170,10 @@ pub struct ExportRawSleepSession {
     pub updated_at: String,
 }
 
+fn default_source_revision() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRawHrvSample {
     pub id: String,
@@ -182,6 +186,8 @@ pub struct ExportRawHrvSample {
     pub recorded_date: String,
     pub recorded_at_ms: i64,
     pub value_ms: f64,
+    #[serde(default = "default_source_revision")]
+    pub source_revision: i64,
     pub is_deleted: bool,
     pub updated_at: String,
 }
@@ -197,6 +203,8 @@ pub struct ExportRawRhrSample {
     pub recorded_date: String,
     pub recorded_at_ms: i64,
     pub bpm: f64,
+    #[serde(default = "default_source_revision")]
+    pub source_revision: i64,
     pub is_deleted: bool,
     pub updated_at: String,
 }
@@ -391,6 +399,15 @@ pub struct ExportTrainingTombstone {
     pub deleted_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportHealthSampleTombstone {
+    pub ecosystem: String,
+    pub entity_type: String,
+    pub origin_record_id: String,
+    pub revision: i64,
+    pub deleted_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportCanonicalTriageDecision {
     pub target_key: String,
@@ -508,6 +525,8 @@ pub struct FullVaultExport {
     pub tombstones: Vec<ExportTombstone>,
     #[serde(default)]
     pub training_tombstones: Vec<ExportTrainingTombstone>,
+    #[serde(default)]
+    pub health_sample_tombstones: Vec<ExportHealthSampleTombstone>,
     pub canonical_triage_decisions: Vec<ExportCanonicalTriageDecision>,
     pub canonical_triage_conflicts: Vec<ExportCanonicalTriageConflict>,
     pub triage_decision_log: Vec<ExportTriageDecisionLogEntry>,
@@ -588,6 +607,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     let mirror_components = query_mirror_components(conn)?;
     let tombstones = query_tombstones(conn)?;
     let training_tombstones = query_training_tombstones(conn)?;
+    let health_sample_tombstones = query_health_sample_tombstones(conn)?;
     let canonical_triage_decisions = query_canonical_triage_decisions(conn)?;
     let canonical_triage_conflicts = query_canonical_triage_conflicts(conn)?;
     let triage_decision_log = query_triage_decision_log(conn)?;
@@ -640,6 +660,10 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     counts.insert("tombstones".to_string(), tombstones.len());
     counts.insert("training_tombstones".to_string(), training_tombstones.len());
     counts.insert(
+        "health_sample_tombstones".to_string(),
+        health_sample_tombstones.len(),
+    );
+    counts.insert(
         "canonical_triage_decisions".to_string(),
         canonical_triage_decisions.len(),
     );
@@ -685,6 +709,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
         mirror_components,
         tombstones,
         training_tombstones,
+        health_sample_tombstones,
         canonical_triage_decisions,
         canonical_triage_conflicts,
         triage_decision_log,
@@ -988,12 +1013,18 @@ fn query_raw_hrv_samples(conn: &Connection) -> Result<Vec<ExportRawHrvSample>> {
     if !table_exists(conn, "raw_hrv_samples")? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
+    let rev_expr = if column_exists(conn, "raw_hrv_samples", "source_revision")? {
+        "source_revision"
+    } else {
+        "1"
+    };
+    let sql = format!(
         "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
+                method, recorded_date, recorded_at_ms, value_ms, {rev_expr}, is_deleted, updated_at
          FROM raw_hrv_samples
-         ORDER BY recorded_date ASC, recorded_at_ms ASC, id ASC",
-    )?;
+         ORDER BY recorded_date ASC, recorded_at_ms ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawHrvSample {
             id: r.get(0)?,
@@ -1006,8 +1037,9 @@ fn query_raw_hrv_samples(conn: &Connection) -> Result<Vec<ExportRawHrvSample>> {
             recorded_date: r.get(7)?,
             recorded_at_ms: r.get(8)?,
             value_ms: r.get(9)?,
-            is_deleted: r.get::<_, i64>(10)? != 0,
-            updated_at: r.get(11)?,
+            source_revision: r.get(10)?,
+            is_deleted: r.get::<_, i64>(11)? != 0,
+            updated_at: r.get(12)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1018,12 +1050,18 @@ fn query_raw_rhr_samples(conn: &Connection) -> Result<Vec<ExportRawRhrSample>> {
     if !table_exists(conn, "raw_rhr_samples")? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
+    let rev_expr = if column_exists(conn, "raw_rhr_samples", "source_revision")? {
+        "source_revision"
+    } else {
+        "1"
+    };
+    let sql = format!(
         "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
+                recorded_date, recorded_at_ms, bpm, {rev_expr}, is_deleted, updated_at
          FROM raw_rhr_samples
-         ORDER BY recorded_date ASC, recorded_at_ms ASC, id ASC",
-    )?;
+         ORDER BY recorded_date ASC, recorded_at_ms ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawRhrSample {
             id: r.get(0)?,
@@ -1035,8 +1073,9 @@ fn query_raw_rhr_samples(conn: &Connection) -> Result<Vec<ExportRawRhrSample>> {
             recorded_date: r.get(6)?,
             recorded_at_ms: r.get(7)?,
             bpm: r.get(8)?,
-            is_deleted: r.get::<_, i64>(9)? != 0,
-            updated_at: r.get(10)?,
+            source_revision: r.get(9)?,
+            is_deleted: r.get::<_, i64>(10)? != 0,
+            updated_at: r.get(11)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1418,6 +1457,28 @@ fn query_training_tombstones(conn: &Connection) -> Result<Vec<ExportTrainingTomb
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("querying training_tombstones for full export")
+}
+
+fn query_health_sample_tombstones(conn: &Connection) -> Result<Vec<ExportHealthSampleTombstone>> {
+    if !table_exists(conn, "health_sample_tombstones")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT ecosystem, entity_type, origin_record_id, revision, deleted_at
+         FROM health_sample_tombstones
+         ORDER BY ecosystem ASC, entity_type ASC, origin_record_id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ExportHealthSampleTombstone {
+            ecosystem: r.get(0)?,
+            entity_type: r.get(1)?,
+            origin_record_id: r.get(2)?,
+            revision: r.get(3)?,
+            deleted_at: r.get(4)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("querying health_sample_tombstones for full export")
 }
 
 fn query_canonical_triage_decisions(

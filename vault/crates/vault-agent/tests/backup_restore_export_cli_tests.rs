@@ -225,26 +225,26 @@ fn seed_comprehensive_v5_vault_dir(data_dir: &Path, master_key: &MasterKey) {
                 source_revision, is_deleted, updated_at
              ) VALUES
                 ('sl_cli_night_ios', 'ios', 'hk-cli-sleep-night', 'watch_cli_ios', 'watch_or_wearable', 'Synthetic Health',
-                 1798588800000, 1798614000000, 24000000, 25200000, ?1, 1, 0, ?2),
+                 1798588800000, 1798614000000, 24000000, 25200000, ?1, 3, 0, ?2),
                 ('sl_cli_night_and', 'android', 'hc-cli-sleep-night', 'watch_cli_and', 'watch_or_wearable', 'Synthetic Tracker',
-                 1798589100000, 1798613700000, 23400000, NULL, '[]', 1, 0, ?2),
+                 1798589100000, 1798613700000, 23400000, NULL, '[]', 2, 0, ?2),
                 ('sl_cli_nap_ios', 'ios', 'hk-cli-sleep-nap', 'watch_cli_ios', 'watch_or_wearable', 'Synthetic Health',
                  1798639200000, 1798641900000, 2400000, 2700000, '[]', 1, 0, ?2)",
             params![stages, now],
         )
         .unwrap();
 
-    // 7. HRV (sdnn + rmssd) & RHR.
+    // 7. HRV (sdnn + rmssd) & RHR with Schema v6 `source_revision` + `health_sample_tombstones`.
     db.conn()
         .execute(
             "INSERT INTO raw_hrv_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
+                method, recorded_date, recorded_at_ms, value_ms, source_revision, is_deleted, updated_at
              ) VALUES
                 ('hrv_cli_sdnn', 'ios', 'hk-cli-hrv-1', 'watch_cli_ios', 'watch_or_wearable', 'Synthetic Health',
-                 'sdnn', '2026-12-30', 1798614600000, 64.2, 0, ?1),
+                 'sdnn', '2026-12-30', 1798614600000, 64.2, 4, 0, ?1),
                 ('hrv_cli_rmssd', 'android', 'hc-cli-hrv-1', 'watch_cli_and', 'watch_or_wearable', 'Synthetic Tracker',
-                 'rmssd', '2026-12-30', 1798614900000, 52.8, 0, ?1)",
+                 'rmssd', '2026-12-30', 1798614900000, 52.8, 2, 0, ?1)",
             [now],
         )
         .unwrap();
@@ -253,12 +253,24 @@ fn seed_comprehensive_v5_vault_dir(data_dir: &Path, master_key: &MasterKey) {
         .execute(
             "INSERT INTO raw_rhr_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
+                recorded_date, recorded_at_ms, bpm, source_revision, is_deleted, updated_at
              ) VALUES
                 ('rhr_cli_ios', 'ios', 'hk-cli-rhr-1', 'watch_cli_ios', 'watch_or_wearable', 'Synthetic Health',
-                 '2026-12-30', 1798615200000, 51.0, 0, ?1),
+                 '2026-12-30', 1798615200000, 51.0, 5, 0, ?1),
                 ('rhr_cli_and', 'android', 'hc-cli-rhr-1', 'watch_cli_and', 'watch_or_wearable', 'Synthetic Tracker',
-                 '2026-12-30', 1798615500000, 52.5, 0, ?1)",
+                 '2026-12-30', 1798615500000, 52.5, 2, 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO health_sample_tombstones (
+                ecosystem, entity_type, origin_record_id, revision, deleted_at
+             ) VALUES
+                ('ios', 'sleep', 'hk-cli-sleep-del-1', 4, ?1),
+                ('ios', 'hrv', 'hk-cli-hrv-del-1', 3, ?1),
+                ('android', 'rhr', 'hc-cli-rhr-del-1', 2, ?1)",
             [now],
         )
         .unwrap();
@@ -646,6 +658,7 @@ fn cli_export_backup_restore_clean_vault_roundtrip_is_identical_and_excludes_sec
     assert_eq!(exp1_summary["counts"]["raw_sleep_sessions"], 3);
     assert_eq!(exp1_summary["counts"]["raw_hrv_samples"], 2);
     assert_eq!(exp1_summary["counts"]["raw_rhr_samples"], 2);
+    assert_eq!(exp1_summary["counts"]["health_sample_tombstones"], 3);
 
     // Stdout MUST be counts-only with ZERO health data, titles, GPS coordinates, or secrets.
     for forbidden in [
@@ -927,8 +940,20 @@ fn cli_export_backup_restore_clean_vault_roundtrip_is_identical_and_excludes_sec
     assert_eq!(export1.raw_activity_samples.len(), 3);
     assert_eq!(export1.raw_hr_samples.len(), 1);
     assert_eq!(export1.raw_sleep_sessions.len(), 3);
+    assert!(export1
+        .raw_sleep_sessions
+        .iter()
+        .any(|s| s.origin_record_id == "hk-cli-sleep-night" && s.source_revision == 3));
     assert_eq!(export1.raw_hrv_samples.len(), 2);
+    assert!(export1
+        .raw_hrv_samples
+        .iter()
+        .any(|s| s.origin_record_id == "hk-cli-hrv-1" && s.source_revision == 4));
     assert_eq!(export1.raw_rhr_samples.len(), 2);
+    assert!(export1
+        .raw_rhr_samples
+        .iter()
+        .any(|s| s.origin_record_id == "hk-cli-rhr-1" && s.source_revision == 5));
     assert_eq!(export1.training_gyms.len(), 1);
     assert_eq!(export1.training_routines.len(), 1);
     assert_eq!(export1.training_workouts.len(), 1);
@@ -941,6 +966,7 @@ fn cli_export_backup_restore_clean_vault_roundtrip_is_identical_and_excludes_sec
     assert_eq!(export1.comparison_reports.len(), 1);
     assert_eq!(export1.mirror_components.len(), 1);
     assert_eq!(export1.tombstones.len(), 1);
+    assert_eq!(export1.health_sample_tombstones.len(), 3);
     assert_eq!(export1.canonical_triage_decisions.len(), 1);
     assert_eq!(export1.canonical_triage_conflicts.len(), 1);
     assert_eq!(export1.triage_decision_log.len(), 1);

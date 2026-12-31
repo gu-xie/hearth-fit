@@ -5,6 +5,10 @@ use hearth_dedupe::{
 use pulsebridge_core::backup::{
     create_encrypted_vault_backup, restore_encrypted_vault_backup, BackupManifest,
 };
+use pulsebridge_core::canonical_triage::{
+    ingest_canonical_health_batch, CanonicalHealthIngestRequest, CanonicalHrvIngestItem,
+    CanonicalRhrIngestItem, CanonicalSleepIngestItem,
+};
 use pulsebridge_core::db::{Database, MasterKey, LATEST_SCHEMA_VERSION};
 use pulsebridge_core::dedupe_bridge::{
     get_canonical_revision, get_canonical_triage_items, get_canonical_workouts,
@@ -247,26 +251,27 @@ fn seed_comprehensive_v5_vault(db_path: &Path, master_key: &MasterKey) {
                 source_revision, is_deleted, updated_at
              ) VALUES
                 ('sl_night_ios', 'ios', 'hk-sleep-night-1', 'watch_alpha', 'watch_or_wearable', 'Synthetic Health',
-                 1798588800000, 1798614000000, 24000000, 25200000, ?1, 1, 0, ?2),
+                 1798588800000, 1798614000000, 24000000, 25200000, ?1, 3, 0, ?2),
                 ('sl_night_and', 'android', 'hc-sleep-night-1', 'watch_beta', 'watch_or_wearable', 'Synthetic Tracker',
-                 1798589100000, 1798613700000, 23400000, NULL, '[]', 1, 0, ?2),
+                 1798589100000, 1798613700000, 23400000, NULL, '[]', 2, 0, ?2),
                 ('sl_nap_ios', 'ios', 'hk-sleep-nap-1', 'watch_alpha', 'watch_or_wearable', 'Synthetic Health',
                  1798639200000, 1798641900000, 2400000, 2700000, '[]', 1, 0, ?2)",
             params![night_stages, now],
         )
         .unwrap();
 
-    // 7. Multi-method / multi-device HRV (rmssd + sdnn) and RHR samples.
+    // 7. Multi-method / multi-device HRV (rmssd + sdnn) and RHR samples with Schema v6
+    //    `source_revision` values plus `health_sample_tombstones` for sleep, HRV, and RHR.
     db.conn()
         .execute(
             "INSERT INTO raw_hrv_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
+                method, recorded_date, recorded_at_ms, value_ms, source_revision, is_deleted, updated_at
              ) VALUES
                 ('hrv_sdnn_ios', 'ios', 'hk-hrv-1', 'watch_alpha', 'watch_or_wearable', 'Synthetic Health',
-                 'sdnn', '2026-12-30', 1798614600000, 64.2, 0, ?1),
+                 'sdnn', '2026-12-30', 1798614600000, 64.2, 4, 0, ?1),
                 ('hrv_rmssd_and', 'android', 'hc-hrv-1', 'watch_beta', 'watch_or_wearable', 'Synthetic Tracker',
-                 'rmssd', '2026-12-30', 1798614900000, 52.8, 0, ?1)",
+                 'rmssd', '2026-12-30', 1798614900000, 52.8, 2, 0, ?1)",
             [now],
         )
         .unwrap();
@@ -275,12 +280,24 @@ fn seed_comprehensive_v5_vault(db_path: &Path, master_key: &MasterKey) {
         .execute(
             "INSERT INTO raw_rhr_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
+                recorded_date, recorded_at_ms, bpm, source_revision, is_deleted, updated_at
              ) VALUES
                 ('rhr_ios_1', 'ios', 'hk-rhr-1', 'watch_alpha', 'watch_or_wearable', 'Synthetic Health',
-                 '2026-12-30', 1798615200000, 51.0, 0, ?1),
+                 '2026-12-30', 1798615200000, 51.0, 5, 0, ?1),
                 ('rhr_and_1', 'android', 'hc-rhr-1', 'watch_beta', 'watch_or_wearable', 'Synthetic Tracker',
-                 '2026-12-30', 1798615500000, 52.5, 0, ?1)",
+                 '2026-12-30', 1798615500000, 52.5, 2, 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO health_sample_tombstones (
+                ecosystem, entity_type, origin_record_id, revision, deleted_at
+             ) VALUES
+                ('ios', 'sleep', 'hk-sleep-deleted-1', 4, ?1),
+                ('ios', 'hrv', 'hk-hrv-deleted-1', 3, ?1),
+                ('android', 'rhr', 'hc-rhr-deleted-1', 2, ?1)",
             [now],
         )
         .unwrap();
@@ -735,16 +752,28 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
     assert_eq!(exported.raw_activity_samples.len(), 4);
     assert_eq!(exported.raw_hr_samples.len(), 2);
     assert_eq!(exported.raw_sleep_sessions.len(), 3);
+    assert!(exported
+        .raw_sleep_sessions
+        .iter()
+        .any(|s| s.origin_record_id == "hk-sleep-night-1" && s.source_revision == 3));
     assert_eq!(exported.raw_hrv_samples.len(), 2);
     assert!(exported
         .raw_hrv_samples
         .iter()
-        .any(|s| s.method == "rmssd" && s.device_id == "watch_beta"));
+        .any(|s| s.method == "rmssd" && s.device_id == "watch_beta" && s.source_revision == 2));
     assert!(exported
         .raw_hrv_samples
         .iter()
-        .any(|s| s.method == "sdnn" && s.device_id == "watch_alpha"));
+        .any(|s| s.method == "sdnn" && s.device_id == "watch_alpha" && s.source_revision == 4));
     assert_eq!(exported.raw_rhr_samples.len(), 2);
+    assert!(exported
+        .raw_rhr_samples
+        .iter()
+        .any(|s| s.origin_record_id == "hk-rhr-1" && s.source_revision == 5));
+    assert!(exported
+        .raw_rhr_samples
+        .iter()
+        .any(|s| s.origin_record_id == "hc-rhr-1" && s.source_revision == 2));
 
     assert_eq!(exported.training_gyms.len(), 1);
     assert_eq!(exported.training_routines.len(), 1);
@@ -786,6 +815,26 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
         "Synthetic Retired Split"
     );
     assert_eq!(exported.counts.get("training_tombstones"), Some(&1));
+    assert_eq!(exported.health_sample_tombstones.len(), 3);
+    assert_eq!(exported.counts.get("health_sample_tombstones"), Some(&3));
+    assert!(exported.health_sample_tombstones.iter().any(|t| {
+        t.ecosystem == "ios"
+            && t.entity_type == "sleep"
+            && t.origin_record_id == "hk-sleep-deleted-1"
+            && t.revision == 4
+    }));
+    assert!(exported.health_sample_tombstones.iter().any(|t| {
+        t.ecosystem == "ios"
+            && t.entity_type == "hrv"
+            && t.origin_record_id == "hk-hrv-deleted-1"
+            && t.revision == 3
+    }));
+    assert!(exported.health_sample_tombstones.iter().any(|t| {
+        t.ecosystem == "android"
+            && t.entity_type == "rhr"
+            && t.origin_record_id == "hc-rhr-deleted-1"
+            && t.revision == 2
+    }));
     assert_eq!(exported.canonical_triage_decisions.len(), 1);
     assert_eq!(exported.canonical_triage_conflicts.len(), 1);
     assert_eq!(exported.triage_decision_log.len(), 1);
@@ -848,6 +897,14 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
     assert_eq!(
         manifest.pre_migration_state.schema_version,
         LATEST_SCHEMA_VERSION
+    );
+    assert_eq!(
+        manifest
+            .pre_migration_state
+            .tables
+            .get("health_sample_tombstones")
+            .map(|d| d.row_count),
+        Some(3)
     );
     assert!(manifest.phone_snapshots.is_empty());
 
@@ -936,9 +993,129 @@ fn encrypted_vault_backup_and_clean_vault_restore_reproduce_identical_vault_stat
 
         let restored_export = export_full_vault(&restored_db).unwrap();
         assert_eq!(
-            normalized_for_comparison(restored_export),
+            normalized_for_comparison(restored_export.clone()),
             normalized_for_comparison(src_full_export)
         );
+        assert_eq!(restored_export.schema_version, LATEST_SCHEMA_VERSION);
+        assert_eq!(restored_export.health_sample_tombstones.len(), 3);
+        assert!(restored_export
+            .raw_hrv_samples
+            .iter()
+            .any(|s| s.origin_record_id == "hk-hrv-1" && s.source_revision == 4));
+        assert!(restored_export
+            .raw_rhr_samples
+            .iter()
+            .any(|s| s.origin_record_id == "hk-rhr-1" && s.source_revision == 5));
+    }
+
+    // Verify Schema v6 revision guards and tombstones remain enforced on the restored clean vault:
+    // stale lower-revision uploads are ignored and tombstoned samples cannot resurrect.
+    {
+        let mut restored_db = Database::open_file(&clean_db_path, &master_key).unwrap();
+        let ios_replay = ingest_canonical_health_batch(
+            &mut restored_db,
+            "ios",
+            "watch_alpha",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("post-restore-ios-stale-and-tombstoned".to_string()),
+                sleep_sessions: vec![
+                    CanonicalSleepIngestItem {
+                        origin_record_id: "hk-sleep-night-1".to_string(),
+                        device_id: Some("watch_alpha".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Synthetic Health".to_string()),
+                        start_ms: 1_798_588_800_000,
+                        end_ms: 1_798_614_000_000,
+                        asleep_duration_ms: 10_000_000,
+                        in_bed_duration_ms: None,
+                        stages: Vec::new(),
+                        source_revision: Some(2), // stale vs restored rev 3
+                        is_deleted: false,
+                    },
+                    CanonicalSleepIngestItem {
+                        origin_record_id: "hk-sleep-deleted-1".to_string(),
+                        device_id: Some("watch_alpha".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Synthetic Health".to_string()),
+                        start_ms: 1_798_500_000_000,
+                        end_ms: 1_798_520_000_000,
+                        asleep_duration_ms: 18_000_000,
+                        in_bed_duration_ms: None,
+                        stages: Vec::new(),
+                        source_revision: Some(99), // tombstoned at rev 4
+                        is_deleted: false,
+                    },
+                ],
+                hrv_samples: vec![
+                    CanonicalHrvIngestItem {
+                        origin_record_id: "hk-hrv-1".to_string(),
+                        device_id: Some("watch_alpha".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Synthetic Health".to_string()),
+                        method: "sdnn".to_string(),
+                        recorded_date: "2026-12-30".to_string(),
+                        recorded_at_ms: 1_798_614_600_000,
+                        value_ms: 12.3,
+                        source_revision: Some(3), // stale vs restored rev 4
+                        is_deleted: false,
+                    },
+                    CanonicalHrvIngestItem {
+                        origin_record_id: "hk-hrv-deleted-1".to_string(),
+                        device_id: Some("watch_alpha".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Synthetic Health".to_string()),
+                        method: "sdnn".to_string(),
+                        recorded_date: "2026-12-30".to_string(),
+                        recorded_at_ms: 1_798_614_700_000,
+                        value_ms: 70.0,
+                        source_revision: Some(99), // tombstoned at rev 3
+                        is_deleted: false,
+                    },
+                ],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "hk-rhr-1".to_string(),
+                    device_id: Some("watch_alpha".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Synthetic Health".to_string()),
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_615_200_000,
+                    bpm: 88.0,
+                    source_revision: Some(4), // stale vs restored rev 5
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(ios_replay.accepted_sleep, 0);
+        assert_eq!(ios_replay.accepted_hrv, 0);
+        assert_eq!(ios_replay.accepted_rhr, 0);
+        assert_eq!(ios_replay.ignored_stale, 3);
+        assert_eq!(ios_replay.blocked_tombstoned, 2);
+
+        let android_replay = ingest_canonical_health_batch(
+            &mut restored_db,
+            "android",
+            "watch_beta",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("post-restore-android-tombstoned-rhr".to_string()),
+                sleep_sessions: Vec::new(),
+                hrv_samples: Vec::new(),
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "hc-rhr-deleted-1".to_string(),
+                    device_id: Some("watch_beta".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Synthetic Tracker".to_string()),
+                    recorded_date: "2026-12-30".to_string(),
+                    recorded_at_ms: 1_798_615_600_000,
+                    bpm: 55.0,
+                    source_revision: Some(99), // tombstoned at rev 2
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(android_replay.accepted_rhr, 0);
+        assert_eq!(android_replay.blocked_tombstoned, 1);
     }
 
     // Verify encrypted secret is intact and readable via EncryptedSqlVault on the restored vault.
