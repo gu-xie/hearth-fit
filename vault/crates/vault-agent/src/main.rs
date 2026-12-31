@@ -17,7 +17,7 @@ use tokio::sync::watch;
 
 fn print_usage() {
     println!(
-        "pulsebridge-vault {} — PulseBridge Privacy Vault (SQLCipher + E2EE + Menu Bar)
+        "pulsebridge-vault {} — Hearth Fit Vault (SQLCipher + E2EE + Menu Bar)
 
 USAGE:
   pulsebridge-vault run [--port 8787] [--bind 127.0.0.1] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--relay-token TOKEN]
@@ -473,7 +473,7 @@ async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .with_context(|| format!("binding {addr}"))?;
-    tracing::info!(%addr, demo = opts.demo, "PulseBridge Vault listening");
+    tracing::info!(%addr, demo = opts.demo, "Hearth Fit Vault listening");
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
@@ -521,7 +521,7 @@ fn main() -> Result<()> {
             .block_on(cmd_run(paths, opts)),
         "status" => {
             let cfg = paths.load_config()?;
-            println!("PulseBridge Vault {}", env!("CARGO_PKG_VERSION"));
+            println!("Hearth Fit Vault {}", env!("CARGO_PKG_VERSION"));
             println!("  Data dir: {}", paths.root.display());
             println!("  Device:   {}", cfg.device_name);
             println!("  Port:     {}", cfg.local_port);
