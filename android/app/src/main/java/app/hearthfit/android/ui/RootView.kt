@@ -66,12 +66,16 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hearthfit.android.BuildConfig
 import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
+import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.platform.HealthV5ReminderTime
+import app.hearthfit.android.platform.LocalHealthConnectSnapshot
 import app.hearthfit.android.platform.MorningNotificationScheduler
+import app.hearthfit.android.platform.buildLocalHealthConnectSnapshot
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
@@ -118,18 +122,23 @@ import app.hearthfit.android.ui.week.WeekView
 import app.hearthfit.android.ui.workout.ActiveWorkoutView
 import app.hearthfit.android.ui.workout.WorkoutSummarySheet
 import app.hearthfit.core.Exercise
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectDiagnostics
 import app.hearthfit.core.MovementGuide
 import app.hearthfit.core.MovementPlaybackState
 import app.hearthfit.core.MovementRoutine
 import app.hearthfit.core.WorkoutStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZonedDateTime
 
 internal const val EVENING_START_HOUR: Int = 18
@@ -421,6 +430,7 @@ internal fun RootView(
 ) {
     rememberStoreRevision(store)
 
+    val healthState by store.health.state.collectAsState()
 
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -449,6 +459,7 @@ internal fun RootView(
     }
     var trendRefreshSignal by remember { mutableIntStateOf(0) }
     var hasLoadedHealthDay by remember { mutableStateOf(false) }
+    var localHealthConnectSnapshot by remember { mutableStateOf<LocalHealthConnectSnapshot?>(null) }
     var lastVaultIdentity by remember { mutableStateOf<String?>(null) }
     var pausedSinceLastResume by remember { mutableStateOf(false) }
     var previousSelectedTab by remember { mutableStateOf(selectedTab) }
@@ -469,6 +480,72 @@ internal fun RootView(
         scope.launch { store.health.refresh(store) }
     }
 
+    fun syncHealthConnectPhaseAAndB(referenceDate: LocalDate = healthUi.scoreDate) {
+        if (initialHealthUi != null || store.loadFailed) return
+        val app = context.applicationContext as? HearthFitApplication ?: return
+        scope.launch(Dispatchers.IO) {
+            val adapter = app.healthConnectAdapter
+            if (adapter.sdkAvailability() != HealthConnectAvailability.Available) return@launch
+            val granted = runCatching { adapter.getGrantedPermissions() }.getOrDefault(emptySet())
+            if (granted.none { it in HealthConnectReadSet.ALL_26_READ_PERMISSIONS }) return@launch
+
+            // Phase A: incremental read + best-effort E2EE Vault upload (zero health values in logs).
+            val syncResult = runCatching {
+                adapter.syncIncrementalToVaultPayload(now = Instant.now(clock))
+            }.getOrNull()
+            if (syncResult != null) {
+                if (BuildConfig.DEBUG) {
+                    store.health.updateTypeSummaries(syncResult.summaries)
+                }
+                runCatching { app.uploadHealthConnectBatch(syncResult.batch) }
+            }
+
+            // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot for Health detail screens.
+            val hasPhaseBSignalPermission =
+                HealthConnectReadSet.READ_SLEEP in granted ||
+                    HealthConnectReadSet.READ_HEART_RATE_VARIABILITY in granted ||
+                    HealthConnectReadSet.READ_RESTING_HEART_RATE in granted ||
+                    HealthConnectReadSet.READ_STEPS in granted
+            if (!hasPhaseBSignalPermission) return@launch
+
+            val nowInstant = Instant.now(clock)
+            val signals = runCatching {
+                adapter.readV1HealthSignals(
+                    since = nowInstant.minus(Duration.ofDays(30)),
+                    now = nowInstant,
+                )
+            }.getOrNull() ?: return@launch
+
+            val stepsByDate = signals.totalSteps
+                ?.takeIf { it > 0L }
+                ?.let { mapOf(referenceDate to it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()) }
+                .orEmpty()
+            val snapshot = buildLocalHealthConnectSnapshot(
+                sleepSessions = signals.sleepSessions,
+                hrvRmssdSamples = signals.hrvRmssdSamples,
+                rhrSamples = signals.restingHeartRateSamples,
+                stepsByDate = stepsByDate,
+                referenceDate = referenceDate,
+                zoneId = ZoneId.systemDefault(),
+            )
+            withContext(Dispatchers.Main.immediate) {
+                localHealthConnectSnapshot = snapshot
+                healthUi = healthUi.withLocalHealthConnectSnapshot(snapshot)
+            }
+        }
+    }
+
+    fun refreshHealthStatus() {
+        if (store.loadFailed) return
+        scope.launch {
+            store.health.refreshStatusOnResume(store)
+            if (BuildConfig.DEBUG && initialHealthUi == null) {
+                store.health.refreshTypeSummaries()
+            }
+        }
+        syncHealthConnectPhaseAAndB()
+    }
+
     fun handleForegroundSync(refreshTrends: Boolean = true) {
         liveAccess.refresh()
         if (initialHealthUi == null) {
@@ -479,7 +556,7 @@ internal fun RootView(
         }
         store.expireLighterPlan()
         store.replanForHealth()
-        refreshHealthIfEnabled()
+        refreshHealthStatus()
         trainingSyncController?.triggerSyncAsync(TrainingSyncTrigger.ForegroundResume)
         if (refreshTrends && trendRepository != null) {
             trendRefreshSignal += 1
@@ -499,6 +576,34 @@ internal fun RootView(
         }
     }
 
+    // Bridge live Health Connect diagnostics into HealthV5UiState without clobbering test-injected initialHealthUi.
+    val importWorkoutsEnabled = store.log.health?.importWorkouts == true
+    LaunchedEffect(
+        healthState.diagnostics,
+        healthState.readingIssue,
+        importWorkoutsEnabled,
+        initialHealthUi,
+    ) {
+        if (initialHealthUi != null) return@LaunchedEffect
+        val liveDiag = healthState.diagnostics
+        val shouldSurfaceLiveDiagnostics = importWorkoutsEnabled ||
+            healthState.readingIssue != null ||
+            liveDiag.grantedPermissions.isNotEmpty() ||
+            liveDiag.availability == HealthConnectAvailability.UpdateRequired ||
+            liveDiag.availability == HealthConnectAvailability.Error
+        val targetDiagnostics = if (shouldSurfaceLiveDiagnostics) liveDiag else HealthConnectDiagnostics()
+        if (healthUi.healthConnectDiagnostics != targetDiagnostics) {
+            healthUi = healthUi.copy(healthConnectDiagnostics = targetDiagnostics)
+        }
+    }
+
+    // Re-run Phase A upload + Phase B local snapshot after post-grant permission updates or day rollover.
+    LaunchedEffect(healthState.diagnostics.grantedPermissions, healthUi.scoreDate, initialHealthUi) {
+        if (initialHealthUi != null) return@LaunchedEffect
+        if (healthState.diagnostics.grantedPermissions.isNotEmpty()) {
+            syncHealthConnectPhaseAAndB(referenceDate = healthUi.scoreDate)
+        }
+    }
     // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
     // On midnight rollover in foreground, also expire previous-day workout plans and refresh Health data;
     // the scoreDate-keyed effects below reload HealthSession, stored day data, and 90-day Vault trends.
@@ -569,6 +674,9 @@ internal fun RootView(
         ) { transform ->
             healthUi = transform(healthUi)
         }
+        localHealthConnectSnapshot?.let { snapshot ->
+            healthUi = healthUi.withLocalHealthConnectSnapshot(snapshot)
+        }
         hasLoadedHealthDay = true
     }
 
@@ -593,6 +701,11 @@ internal fun RootView(
             clearWhenUnbound = initialHealthUi == null,
         ) { transform ->
             healthUi = transform(healthUi)
+        }
+        if (initialHealthUi == null) {
+            localHealthConnectSnapshot?.let { snapshot ->
+                healthUi = healthUi.withLocalHealthConnectSnapshot(snapshot)
+            }
         }
     }
 
@@ -688,6 +801,7 @@ internal fun RootView(
             resolvingConflictId = healthUi.resolvingConflictId,
             conflictError = healthUi.conflictError,
             syncError = healthUi.syncError,
+            healthConnectDiagnostics = healthUi.healthConnectDiagnostics,
             trendPoints = healthUi.trendPoints,
             trendBaselines = healthUi.trendBaselines,
             trendLoading = healthUi.trendLoading,
@@ -1286,6 +1400,7 @@ private fun RestExpiryIssueBanner(
 @Composable
 private fun FullScreenSheetContainer(
     onDismiss: () -> Unit,
+    secure: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val hostInsets = androidx.compose.foundation.layout.WindowInsets.systemBars
@@ -1298,7 +1413,7 @@ private fun FullScreenSheetContainer(
             dismissOnClickOutside = false,
         ),
     ) {
-        DialogPrivacyHost(fullScreen = true) {
+        DialogPrivacyHost(fullScreen = true, secure = secure) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

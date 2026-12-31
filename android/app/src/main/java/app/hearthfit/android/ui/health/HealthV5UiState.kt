@@ -1,5 +1,10 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.android.platform.LocalHealthConnectSnapshot
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectDiagnostics
+import app.hearthfit.core.HealthConnectFailureKind
+import app.hearthfit.core.formatMissingPermissionReason
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -238,9 +243,119 @@ internal data class HealthV5UiState(
     val toastMessage: String? = null,
     val vaultConnected: Boolean = false,
     val lastSyncedLabel: String? = null,
+    val healthConnectDiagnostics: HealthConnectDiagnostics = HealthConnectDiagnostics(),
 ) {
     val isVaultUnreachable: Boolean
         get() = core.offline || !trendError.isNullOrBlank() || !syncError.isNullOrBlank()
+
+    fun healthConnectInlineReason(): String? =
+        healthConnectDiagnostics.inlineReason?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun healthConnectFailureKind(): HealthConnectFailureKind? =
+        healthConnectDiagnostics.failureKind
+
+    fun healthConnectDetailReason(metric: Metric): String? {
+        val diagnostics = healthConnectDiagnostics
+        val kind = diagnostics.failureKind ?: return null
+        val inlineReason = healthConnectInlineReason()
+        return when (kind) {
+            HealthConnectFailureKind.NotInstalled,
+            HealthConnectFailureKind.UpdateRequired,
+            HealthConnectFailureKind.ReadError,
+            HealthConnectFailureKind.HistoryPermissionMissing,
+            -> inlineReason
+
+            HealthConnectFailureKind.PermissionMissing -> {
+                val missingLabels = diagnostics.missingPermissionLabels
+                val granted = diagnostics.grantedPermissions
+                val requested = diagnostics.requestedPermissions
+
+                fun isPermissionGranted(rawPermission: String, label: String): Boolean =
+                    rawPermission in granted &&
+                        missingLabels.none { it.equals(label, ignoreCase = true) }
+
+                fun isPermissionMissing(rawPermission: String, label: String, keyword: String? = null): Boolean {
+                    if (isPermissionGranted(rawPermission, label)) return false
+                    if (missingLabels.any {
+                            it.equals(label, ignoreCase = true) ||
+                                (keyword != null && it.contains(keyword, ignoreCase = true))
+                        }
+                    ) {
+                        return true
+                    }
+                    return rawPermission in requested && rawPermission !in granted
+                }
+
+                when (metric) {
+                    Metric.Sleep -> when {
+                        isPermissionGranted(HC_READ_SLEEP, HC_LABEL_SLEEP) -> null
+                        isPermissionMissing(HC_READ_SLEEP, HC_LABEL_SLEEP) ->
+                            formatMissingPermissionReason(listOf(HC_LABEL_SLEEP))
+                        missingLabels.isEmpty() -> inlineReason
+                        else -> null
+                    }
+
+                    Metric.Hrv -> when {
+                        isPermissionGranted(HC_READ_HRV, HC_LABEL_HRV) -> null
+                        isPermissionMissing(HC_READ_HRV, HC_LABEL_HRV, keyword = "HRV") ->
+                            formatMissingPermissionReason(listOf(HC_LABEL_HRV))
+                        missingLabels.isEmpty() -> inlineReason
+                        else -> null
+                    }
+
+                    Metric.RestingHr -> when {
+                        // Never blank or report RHR as missing if RHR itself is granted
+                        // or omitted from a non-empty missing permission list.
+                        isPermissionGranted(HC_READ_RHR, HC_LABEL_RHR) -> null
+                        isPermissionMissing(HC_READ_RHR, HC_LABEL_RHR) ->
+                            formatMissingPermissionReason(listOf(HC_LABEL_RHR))
+                        missingLabels.isEmpty() -> inlineReason
+                        else -> null
+                    }
+
+                    Metric.Readiness -> {
+                        val missingForReadiness = buildList {
+                            if (isPermissionMissing(HC_READ_SLEEP, HC_LABEL_SLEEP)) add(HC_LABEL_SLEEP)
+                            if (isPermissionMissing(HC_READ_HRV, HC_LABEL_HRV, keyword = "HRV")) add(HC_LABEL_HRV)
+                            if (isPermissionMissing(HC_READ_RHR, HC_LABEL_RHR)) add(HC_LABEL_RHR)
+                        }
+                        when {
+                            missingForReadiness.isNotEmpty() -> formatMissingPermissionReason(missingForReadiness)
+                            missingLabels.isEmpty() -> inlineReason
+                            else -> null
+                        }
+                    }
+
+                    Metric.Strain -> {
+                        val missingForStrain = buildList {
+                            if (isPermissionMissing(HC_READ_EXERCISE, HC_LABEL_WORKOUTS)) add(HC_LABEL_WORKOUTS)
+                            if (isPermissionMissing(HC_READ_STEPS, HC_LABEL_STEPS)) add(HC_LABEL_STEPS)
+                        }
+                        when {
+                            missingForStrain.isNotEmpty() -> formatMissingPermissionReason(missingForStrain)
+                            missingLabels.isEmpty() -> inlineReason
+                            else -> null
+                        }
+                    }
+
+                    Metric.Activity -> {
+                        val missingForActivity = buildList {
+                            if (isPermissionMissing(HC_READ_STEPS, HC_LABEL_STEPS)) add(HC_LABEL_STEPS)
+                            if (isPermissionMissing(HC_READ_DISTANCE, HC_LABEL_DISTANCE)) add(HC_LABEL_DISTANCE)
+                            if (isPermissionMissing(HC_READ_ACTIVE_CALORIES, HC_LABEL_ACTIVE_CALORIES)) {
+                                add(HC_LABEL_ACTIVE_CALORIES)
+                            }
+                        }
+                        when {
+                            missingForActivity.isNotEmpty() -> formatMissingPermissionReason(missingForActivity)
+                            missingLabels.isEmpty() -> inlineReason
+                            else -> null
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val readinessScore: Int? get() = core.metrics?.readiness
     val readinessText: String get() = core.readinessText
@@ -412,6 +527,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptyReadinessReason(): String {
+        healthConnectDetailReason(Metric.Readiness)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         if (firstWeek != null && effectiveBaselineNights < 7) return firstWeek.subtitle
         val day = core.day
@@ -452,6 +568,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptySleepReason(): String {
+        healthConnectDetailReason(Metric.Sleep)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         if (isVaultUnreachable && core.day?.mainSleep == null) return HealthV5Copy.VAULT_UNREACHABLE
         if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
@@ -460,6 +577,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptyHrvReason(key: HrvKey? = effectiveHrvKey()): String {
+        healthConnectDetailReason(Metric.Hrv)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         val storedReason = key?.let {
             feedMeta?.hrvBaselines?.get(it)?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
@@ -472,6 +590,7 @@ internal data class HealthV5UiState(
     }
 
     fun emptyRhrReason(): String {
+        healthConnectDetailReason(Metric.RestingHr)?.let { return it }
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         val storedReason = feedMeta?.rhrMeta?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
             ?: feedMeta?.rhrUnavailableReason?.trim()?.takeIf(String::isNotEmpty)
@@ -1167,6 +1286,37 @@ internal data class HealthV5UiState(
                 nightSevenJustArrived = true,
             ),
         )
+
+    /**
+     * Phase B real-device Sleep, HRV (RMSSD), and RHR bridge.
+     *
+     * Merges local Health Connect readings from [snapshot] into `core.day` and `trendPoints`
+     * ONLY where Vault canonical data for a date/field is absent:
+     * - Never overwrites authoritative Vault readiness scores, component scores, or baselines.
+     * - Never fabricates readiness scores or 28-day baselines.
+     * - Keeps Android `HrvMethod.RMSSD` strictly separate from `HrvMethod.SDNN`.
+     * - Preserves §14(35) latest-completed-reading resolution across Sleep, HRV, and RHR details.
+     */
+    fun withLocalHealthConnectSnapshot(snapshot: LocalHealthConnectSnapshot): HealthV5UiState {
+        if (snapshot.todayDay == null && snapshot.trendDays.isEmpty()) return this
+
+        val mergedDay = mergeLocalHealthDay(
+            existing = core.day,
+            local = snapshot.todayDay,
+            applyTodayReadings = snapshot.referenceDate == scoreDate || core.day == null,
+        )
+
+        val mergedTrendPoints = mergeLocalTrendPoints(
+            existingPoints = trendPoints,
+            localTrendDays = snapshot.trendDays,
+            referenceDate = maxOf(scoreDate, snapshot.referenceDate),
+        )
+
+        return copy(
+            core = if (mergedDay != core.day) core.copy(day = mergedDay) else core,
+            trendPoints = mergedTrendPoints,
+        )
+    }
 }
 
 internal fun formatVaultConflictChoice(rawValue: String): String {
@@ -1292,6 +1442,139 @@ private fun formatDurationMinutes(minutes: Int): String {
     val m = minutes % 60
     return if (h > 0) "${h}h ${m}m" else "${m}m"
 }
+
+private fun mergeLocalHealthDay(
+    existing: HealthDay?,
+    local: HealthDay?,
+    applyTodayReadings: Boolean,
+): HealthDay? {
+    if (local == null) return existing
+    if (existing == null) {
+        return local.copy(components = VaultReadinessComponents())
+    }
+    if (!applyTodayReadings) return existing
+
+    // Keep HRV methods strictly separated (RMSSD never merges into SDNN);
+    // authoritative Vault values win for any identical (deviceId, method) key.
+    val mergedHrv = LinkedHashMap<HrvKey, Int>(local.hrvMs.size + existing.hrvMs.size).apply {
+        putAll(local.hrvMs)
+        putAll(existing.hrvMs)
+    }
+
+    val mergedHistory = mergeLocalNightHistory(existing.history, local.history)
+
+    return existing.copy(
+        sleep = if (existing.sleep.isNotEmpty()) existing.sleep else local.sleep,
+        hrvMs = mergedHrv,
+        restingBpm = existing.restingBpm ?: local.restingBpm,
+        components = existing.components, // Never overwrite or fabricate Vault readiness components.
+        readinessKey = existing.readinessKey ?: local.readinessKey,
+        steps = existing.steps ?: local.steps,
+        distanceKm = existing.distanceKm ?: local.distanceKm,
+        activeKcal = existing.activeKcal ?: local.activeKcal,
+        history = mergedHistory,
+        previousLoads = existing.previousLoads,
+    )
+}
+
+private fun mergeLocalNightHistory(
+    existing: List<Night>,
+    local: List<Night>,
+): List<Night> {
+    if (local.isEmpty()) return existing
+    if (existing.isEmpty()) return local
+    val maxLen = maxOf(existing.size, local.size)
+    return List(maxLen) { idx ->
+        val existingIdx = idx - (maxLen - existing.size)
+        val localIdx = idx - (maxLen - local.size)
+        val ex = existing.getOrNull(existingIdx)
+        val lo = local.getOrNull(localIdx)
+        when {
+            ex == null -> requireNotNull(lo)
+            lo == null -> ex
+            else -> {
+                val mergedHrv = LinkedHashMap<HrvKey, Int>(lo.hrvMs.size + ex.hrvMs.size).apply {
+                    putAll(lo.hrvMs)
+                    putAll(ex.hrvMs)
+                }
+                Night(
+                    sleepMinutes = ex.sleepMinutes ?: lo.sleepMinutes,
+                    hrvMs = mergedHrv,
+                    restingBpm = ex.restingBpm ?: lo.restingBpm,
+                )
+            }
+        }
+    }
+}
+
+private fun mergeLocalTrendPoints(
+    existingPoints: List<TrendPoint>,
+    localTrendDays: Map<LocalDate, VaultTrendDay>,
+    referenceDate: LocalDate,
+): List<TrendPoint> {
+    if (localTrendDays.isEmpty()) return existingPoints
+
+    val existingByDate = existingPoints.associateBy { it.date }
+    val baseDates: List<LocalDate> = if (existingPoints.isNotEmpty()) {
+        val windowStart = existingPoints.first().date
+        val windowEnd = maxOf(existingPoints.last().date, referenceDate)
+        val extraDates = localTrendDays.keys.filter { !it.isBefore(windowStart) && !it.isAfter(windowEnd) }
+        (existingPoints.map { it.date } + extraDates).distinct().sorted()
+    } else {
+        val start = referenceDate.minusDays(89)
+        List(90) { offset -> start.plusDays(offset.toLong()) }
+    }
+
+    return baseDates.map { date ->
+        val ex = existingByDate[date]?.day
+        val lo = localTrendDays[date]
+        val merged = when {
+            ex == null && lo == null -> null
+            ex == null -> requireNotNull(lo).copy(readiness = null)
+            lo == null -> ex
+            else -> {
+                val mergedHrv = LinkedHashMap<HrvKey, Int>(lo.hrv.size + ex.hrv.size).apply {
+                    putAll(lo.hrv)
+                    putAll(ex.hrv)
+                }
+                val mergedLabels = LinkedHashMap<HrvKey, String>(
+                    lo.hrvSourceLabels.size + ex.hrvSourceLabels.size,
+                ).apply {
+                    putAll(lo.hrvSourceLabels)
+                    putAll(ex.hrvSourceLabels)
+                }
+                VaultTrendDay(
+                    readiness = ex.readiness, // Authoritative Vault readiness only; never fabricated locally.
+                    sleepMinutes = ex.sleepMinutes ?: lo.sleepMinutes,
+                    strain = ex.strain ?: lo.strain,
+                    hrv = mergedHrv,
+                    restingBpm = ex.restingBpm ?: lo.restingBpm,
+                    steps = ex.steps ?: lo.steps,
+                    distanceKm = ex.distanceKm ?: lo.distanceKm,
+                    activeKcal = ex.activeKcal ?: lo.activeKcal,
+                    hrvSourceLabels = mergedLabels,
+                )
+            }
+        }
+        TrendPoint(date = date, day = merged)
+    }
+}
+
+private const val HC_READ_EXERCISE = "android.permission.health.READ_EXERCISE"
+private const val HC_READ_SLEEP = "android.permission.health.READ_SLEEP"
+private const val HC_READ_HRV = "android.permission.health.READ_HEART_RATE_VARIABILITY"
+private const val HC_READ_RHR = "android.permission.health.READ_RESTING_HEART_RATE"
+private const val HC_READ_STEPS = "android.permission.health.READ_STEPS"
+private const val HC_READ_ACTIVE_CALORIES = "android.permission.health.READ_ACTIVE_CALORIES_BURNED"
+private const val HC_READ_DISTANCE = "android.permission.health.READ_DISTANCE"
+
+private const val HC_LABEL_WORKOUTS = "Workouts"
+private const val HC_LABEL_SLEEP = "Sleep"
+private const val HC_LABEL_HRV = "HRV (RMSSD)"
+private const val HC_LABEL_RHR = "Resting heart rate"
+private const val HC_LABEL_STEPS = "Steps"
+private const val HC_LABEL_ACTIVE_CALORIES = "Active calories"
+private const val HC_LABEL_DISTANCE = "Distance"
 
 private fun roundOneDecimal(value: Double): Double = round(value * 10.0) / 10.0
 private fun formatOneDecimal(value: Double): String = String.format(Locale.US, "%.1f", value)

@@ -4,7 +4,7 @@ The Kotlin app supports Android 8.0 and later. The `:core` module handles traini
 
 ## Screenshots and Recents
 
-Foreground screens and dialogs allow screenshots, including when Health Connect import is enabled. The app covers paused content and disables Recents thumbnails on Android 13 and later. Screenshots you take can include private workout and health details.
+Foreground screens and regular dialogs allow screenshots, including when Health Connect import is enabled. The app covers paused content and disables Recents thumbnails on Android 13 and later (`setRecentsScreenshotEnabled(false)`), while reserving `FLAG_SECURE` exclusively for pairing and recovery-key screens. Screenshots you take can include private workout and health details.
 
 ## Today Day Rail and Health v5
 
@@ -21,7 +21,7 @@ Foreground screens and dialogs allow screenshots, including when Health Connect 
   - **7D / 30D / 90D Trends:** Vault-backed multi-window charts with explicit empty states in release builds until the live vault feed connects (all synthetic preview scenarios stay strictly in `src/debug/`).
   - **Review queue & Recorded sources:** Synced with Today's alerts; unified workouts show plain-language primary reasons with a collapsed **Why this source?** disclosure, while offline conflicts preserve both device decisions so newest never wins silently.
 - **Edge Days and local morning reminder:** Dedicated handling for Rest days, Two-workout days, Missed workouts, Travel timezone shifts, and 3+ alerts. The optional morning notification uses a real local AlarmManager schedule (rescheduling automatically on app launch and device reboot) and displays only `"Your day is ready"`—never health numbers on the lock screen.
-- **Read-only Health Connect and v1 scope:** Health Connect access is optional and strictly read-only (Hearth Fit never writes back) with a local Pixel offline cache. Android OS widgets and Live Activity equivalents are out of v1 scope.
+- **Read-only Health Connect and v1 scope:** Health Connect access is optional and strictly read-only (zero write permissions; zero nutrition, hydration, caffeine, or glucose types), requesting the 26 read-only permissions matching `vault/contracts/health-read-set.json`: exercise, active and total calories, heart rate, distance, steps, elevation gained, floors climbed, speed, power, activity intensity, sleep, HRV (RMSSD), resting heart rate, respiratory rate, oxygen saturation, skin and body temperature, VO2 max, weight, body fat, lean body mass, blood pressure, exercise routes (behind per-session foreground consent), history older than 30 days, and background sync. Granted permissions are re-read after grant (once resumed) and on Activity resume, surfacing exact inline failure reasons (not installed, update needed, missing permissions by name, 30-day history limit, or exact read error) instead of generic error text. Phase A uploads incremental Health Connect batches over the E2EE Vault path (with a debug-only Health Connect Data View), while Phase B drives Sleep, HRV (RMSSD), and Resting HR detail views directly from real-device Health Connect signals alongside Vault baselines and a local offline cache when disconnected. Android OS widgets and Live Activity equivalents are out of v1 scope.
 
 ## Build and test
 

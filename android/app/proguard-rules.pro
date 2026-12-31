@@ -15,3 +15,27 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep enum app.hearthfit.core.** { *; }
+
+-keep,includedescriptorclasses class app.hearthfit.android.**$$serializer { *; }
+-keepclassmembers class app.hearthfit.android.** {
+    *** Companion;
+}
+-keepclasseswithmembers class app.hearthfit.android.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep enum app.hearthfit.android.** { *; }
+
+# Keep Health Connect client, records, permissions, contracts, changes, and platform IPC/proto classes in release builds
+-keep class androidx.health.connect.client.HealthConnectClient { *; }
+-keep class androidx.health.connect.client.HealthConnectFeatures { *; }
+-keep class androidx.health.connect.client.PermissionController { *; }
+-keep class androidx.health.connect.client.changes.** { *; }
+-keep class androidx.health.connect.client.contracts.** { *; }
+-keep class androidx.health.connect.client.permission.** { *; }
+-keep class androidx.health.connect.client.records.** { *; }
+-keep class androidx.health.connect.client.request.** { *; }
+-keep class androidx.health.connect.client.response.** { *; }
+-keep class androidx.health.connect.client.aggregate.** { *; }
+-keep class androidx.health.connect.client.time.** { *; }
+-keep class androidx.health.connect.client.units.** { *; }
+-keep class androidx.health.platform.client.** { *; }

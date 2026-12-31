@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -25,7 +26,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.lifecycleScope
-import app.hearthfit.android.platform.HealthConnectAdapter
+import app.hearthfit.android.platform.HealthConnectV1Permissions
 import app.hearthfit.android.platform.RestTimerBridge
 import app.hearthfit.android.ui.AppTab
 import app.hearthfit.android.ui.RootView
@@ -34,9 +35,13 @@ import app.hearthfit.android.ui.health.HealthV5LaunchBundle
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultHealthRepository
 import app.hearthfit.android.ui.theme.HearthFitTheme
+import app.hearthfit.android.ui.theme.LocalSecureWindowController
+import app.hearthfit.android.ui.theme.SecureWindowController
 import app.hearthfit.core.LogImportPreview
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -80,6 +85,8 @@ class MainActivity : ComponentActivity() {
     private var appearanceOverride by mutableStateOf<Boolean?>(null)
     private var storeEpoch by mutableIntStateOf(0)
 
+    private val isResumed = MutableStateFlow(false)
+
     private var pendingHealthDeferred: CompletableDeferred<Set<String>>? = null
     private var pendingHealthCallback: ((Boolean) -> Unit)? = null
     private var pendingHealthRequested: Set<String> = emptySet()
@@ -88,18 +95,34 @@ class MainActivity : ComponentActivity() {
     private var pendingNotificationCallback: ((Boolean) -> Unit)? = null
 
     private var pendingImportCallback: ((ByteArray) -> Unit)? = null
+    private val secureWindowController by lazy { SecureWindowController(::applySecureWindowFlag) }
 
     private val healthPermissionLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
-        pendingHealthDeferred?.complete(granted)
+        val deferred = pendingHealthDeferred
         pendingHealthDeferred = null
 
         val callback = pendingHealthCallback
         val requested = pendingHealthRequested
         pendingHealthCallback = null
         pendingHealthRequested = emptySet()
-        callback?.invoke(requested.isNotEmpty() && requested.all { it in granted })
+
+        // Wait until Activity.onResume() has completed before re-reading granted permissions
+        // or reading Health Connect records so Android 14+ foreground-only reads never race
+        // onActivityResult and fail with SecurityException.
+        lifecycleScope.launch {
+            isResumed.first { it }
+            val actualGranted = runCatching {
+                hearthApp.healthConnectAdapter.getGrantedPermissions()
+            }.getOrElse { granted }
+            deferred?.complete(actualGranted)
+            if (callback != null) {
+                val hasReadAccess = requested.isNotEmpty() &&
+                    (HealthConnectV1Permissions.READ_EXERCISE in actualGranted || requested.all { it in actualGranted })
+                callback.invoke(hasReadAccess)
+            }
+        }
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -216,7 +239,10 @@ class MainActivity : ComponentActivity() {
                 baseDensity
             }
 
-            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+            CompositionLocalProvider(
+                LocalDensity provides effectiveDensity,
+                LocalSecureWindowController provides secureWindowController,
+            ) {
                 HearthFitTheme(darkTheme = darkTheme) {
                     // Reference epoch so test intent switches recompose cleanly.
                     if (epoch >= 0) {
@@ -272,11 +298,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isResumed.value = true
         RestTimerBridge.isAppForeground = true
         hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundResume)
+        lifecycleScope.launch {
+            hearthApp.store.health.refreshStatusOnResume(hearthApp.store)
+        }
     }
 
     override fun onPause() {
+        isResumed.value = false
         RestTimerBridge.isAppForeground = false
         super.onPause()
     }
@@ -421,10 +452,13 @@ class MainActivity : ComponentActivity() {
 
     private fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit) {
         if (!hearthApp.healthConnectAdapter.available) {
+            lifecycleScope.launch {
+                hearthApp.store.health.refreshStatusOnResume(hearthApp.store)
+            }
             onResult(false)
             return
         }
-        val requested = HealthConnectAdapter.readPermissions(includeMetrics)
+        val requested = hearthApp.healthConnectAdapter.requestedPermissions()
         pendingHealthRequested = requested
         pendingHealthCallback = onResult
         healthPermissionLauncher.launch(requested)
@@ -493,6 +527,14 @@ class MainActivity : ComponentActivity() {
             "health" -> AppTab.Health
             else -> null
         }
+
+    private fun applySecureWindowFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     companion object {
         const val EXTRA_OPEN_ACTIVE_WORKOUT = "extra_open_active_workout"

@@ -61,6 +61,7 @@ import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
 import app.hearthfit.android.ui.theme.isReduceMotionEnabled
+import app.hearthfit.core.HealthConnectFailureKind
 import java.text.NumberFormat
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -260,6 +261,7 @@ internal fun HealthV5Screen(
                                             HealthPage.Strain -> StrainDetail(
                                                 state = state,
                                                 onUiChange = onUiChange,
+                                                onPermissions = onPermissions,
                                             )
 
                                             HealthPage.Vitals -> VitalsDetail(
@@ -585,7 +587,7 @@ private fun HealthOverviewContent(
                     onUiChange(state.closeTrends())
                     onCoreChange { it.navigate(HealthPage.Inbox) }
                 }
-                state.core.missingPermission -> onPermissions()
+                state.core.missingPermission || state.healthConnectFailureKind() != null -> onPermissions()
             }
         },
     )
@@ -646,7 +648,52 @@ private fun HealthOverviewContent(
         )
     }
 
-    if (state.core.missingPermission) {
+    val hcInlineReason = state.healthConnectInlineReason()
+    if (hcInlineReason != null) {
+        val hcKind = state.healthConnectFailureKind()
+        val hcTitle = when (hcKind) {
+            HealthConnectFailureKind.NotInstalled -> "Health Connect not installed"
+            HealthConnectFailureKind.UpdateRequired -> "Health Connect update required"
+            HealthConnectFailureKind.PermissionMissing -> "Health Connect permission needed"
+            HealthConnectFailureKind.HistoryPermissionMissing -> "30-day Health Connect history limit"
+            HealthConnectFailureKind.ReadError -> "Health Connect read error"
+            null -> "Health Connect status"
+        }
+        val hcTone = if (hcKind == HealthConnectFailureKind.ReadError) {
+            HealthTone.Danger
+        } else {
+            HealthTone.Caution
+        }
+        val hcIcon = when (hcKind) {
+            HealthConnectFailureKind.ReadError -> Icons.Rounded.ErrorOutline
+            HealthConnectFailureKind.PermissionMissing,
+            HealthConnectFailureKind.HistoryPermissionMissing,
+            -> Icons.Rounded.Lock
+            else -> Icons.Rounded.WarningAmber
+        }
+        val hcActionLabel = when (hcKind) {
+            HealthConnectFailureKind.PermissionMissing,
+            HealthConnectFailureKind.HistoryPermissionMissing,
+            -> "Grant read"
+            HealthConnectFailureKind.UpdateRequired -> "Update Health Connect"
+            HealthConnectFailureKind.ReadError,
+            HealthConnectFailureKind.NotInstalled,
+            null,
+            -> "Health Connect settings"
+        }
+        InfoBanner(
+            title = hcTitle,
+            message = hcInlineReason,
+            tone = hcTone,
+            leadingIcon = hcIcon,
+            actionLabel = hcActionLabel,
+            onAction = onPermissions,
+            chamfered = true,
+            testTag = "health.banner.healthConnect",
+        )
+    }
+
+    if (state.core.missingPermission && hcInlineReason == null) {
         InfoBanner(
             title = "Sleep & HRV read permission off",
             message = "Grant read-only access in Health Connect. Hearth Fit reads signals only and never writes back.",
@@ -657,7 +704,9 @@ private fun HealthOverviewContent(
             chamfered = true,
             testTag = "health.banner.permission",
         )
-    } else if (isEmptyState) {
+    }
+
+    if (!state.core.missingPermission && isEmptyState) {
         EmptyFirstRunCard(onPermissions = onPermissions)
     }
 
@@ -737,22 +786,36 @@ private fun HealthOverviewHeader(
     val dateHeader = remember(state.scoreDate) {
         state.scoreDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US))
     }
+    val hcKind = state.healthConnectFailureKind()
     val statusLabel = when {
         !state.syncError.isNullOrBlank() -> "Sync paused"
         state.hasAnyConflict -> "${state.vaultConflicts.size + state.core.conflicts.size} conflict"
         state.core.missingPermission -> "Permission off"
+        hcKind == HealthConnectFailureKind.ReadError -> "Read error"
+        hcKind == HealthConnectFailureKind.UpdateRequired -> "Update needed"
+        hcKind == HealthConnectFailureKind.NotInstalled -> "Not installed"
+        hcKind == HealthConnectFailureKind.PermissionMissing -> "Permission off"
+        hcKind == HealthConnectFailureKind.HistoryPermissionMissing -> "30-day limit"
         state.core.offline -> "Vault offline${state.lastSyncedLabel?.let { " · $it" }.orEmpty()}"
         state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} to review"
         state.vaultConnected -> "Vault synced"
         else -> "Not linked"
     }
     val statusTone = when {
-        !state.syncError.isNullOrBlank() || state.hasAnyConflict -> HealthTone.Danger
-        state.core.missingPermission || state.core.offline || state.totalOpenAlerts > 0 -> HealthTone.Caution
+        !state.syncError.isNullOrBlank() ||
+            state.hasAnyConflict ||
+            hcKind == HealthConnectFailureKind.ReadError -> HealthTone.Danger
+        state.core.missingPermission ||
+            hcKind != null ||
+            state.core.offline ||
+            state.totalOpenAlerts > 0 -> HealthTone.Caution
         state.vaultConnected -> HealthTone.Success
         else -> HealthTone.Neutral
     }
-    val clickable = state.hasAnyConflict || state.totalOpenAlerts > 0 || state.core.missingPermission
+    val clickable = state.hasAnyConflict ||
+        state.totalOpenAlerts > 0 ||
+        state.core.missingPermission ||
+        hcKind != null
 
     WrapRow(
         spacing = HealthLayout.space2,

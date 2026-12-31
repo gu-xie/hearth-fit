@@ -3,24 +3,157 @@ package app.hearthfit.android.platform
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RestingHeartRateRecord
+import androidx.health.connect.client.records.SleepSessionRecord
+import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectDiagnostics
+import app.hearthfit.core.HealthConnectFailureKind
+import app.hearthfit.core.HealthConnectReadException
+import app.hearthfit.core.HealthConnectTypeSummary
 import app.hearthfit.core.HealthWorkout
 import app.hearthfit.core.WorkoutHealthClient
 import app.hearthfit.core.WorkoutReadPrompt
+import app.hearthfit.core.classifyThrowable
+import app.hearthfit.core.formatHealthConnectFailure
+import app.hearthfit.core.formatMissingPermissionReason
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import kotlin.reflect.KClass
+
+private const val HC_ADAPTER_LOG_TAG = "HearthFitHealthConnect"
+
+/**
+ * Compatibility facade over [HealthConnectReadSet] exposing the exact 26-permission Bevel-parity
+ * read-only Health Connect permission catalog matching AndroidManifest.xml 1:1.
+ *
+ * Strictly read-only (zero WRITE_* permissions, zero deferred v1.1 types, and exercise routes
+ * remain behind foreground per-session ExerciseRouteRequestContract consent).
+ */
+object HealthConnectV1Permissions {
+    val READ_EXERCISE: String = HealthConnectReadSet.READ_EXERCISE
+    val READ_SLEEP: String = HealthConnectReadSet.READ_SLEEP
+    val READ_HEART_RATE: String = HealthConnectReadSet.READ_HEART_RATE
+    val READ_HEART_RATE_VARIABILITY: String = HealthConnectReadSet.READ_HEART_RATE_VARIABILITY
+    val READ_RESTING_HEART_RATE: String = HealthConnectReadSet.READ_RESTING_HEART_RATE
+    val READ_STEPS: String = HealthConnectReadSet.READ_STEPS
+    val READ_ACTIVE_CALORIES: String = HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED
+    val READ_DISTANCE: String = HealthConnectReadSet.READ_DISTANCE
+    val READ_ELEVATION_GAINED: String = HealthConnectReadSet.READ_ELEVATION_GAINED
+
+    /** All 23 data-type read permissions (strictly read-only). */
+    val DATA_READ_PERMISSIONS: Set<String> = HealthConnectReadSet.DATA_READ_PERMISSIONS
+
+    /** History read permission (>30 days on Android 14+ Health Connect). */
+    val HISTORY_READ_PERMISSION: String = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY
+
+    /** Background read permission (WorkManager periodic sync when granted). */
+    val BACKGROUND_READ_PERMISSION: String = HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND
+
+    /** Exact 26 Health Connect read permissions matching AndroidManifest.xml 1:1. */
+    val ALL_READ_PERMISSIONS: Set<String> = HealthConnectReadSet.ALL_26_READ_PERMISSIONS
+
+    fun requestedPermissions(
+        historyFeatureSupported: Boolean,
+        skinTemperatureSupported: Boolean = false,
+        backgroundSupported: Boolean = false,
+        activityIntensitySupported: Boolean = false,
+    ): Set<String> = HealthConnectReadSet.bulkRequestPermissions(
+        HealthConnectFeatureSupport(
+            skinTemperature = skinTemperatureSupported,
+            history = historyFeatureSupported,
+            background = backgroundSupported,
+            activityIntensity = activityIntensitySupported,
+        ),
+    )
+
+    fun displayName(permission: String): String = HealthConnectReadSet.displayName(permission)
+}
+
+data class ReadWindowResult(
+    val effectiveStart: Instant,
+    val historyLimited: Boolean,
+)
+
+/**
+ * Pure read-window clamp enforcing Android 14+ Health Connect's 30-day lookback cap
+ * whenever `READ_HEALTH_DATA_HISTORY` is not granted (with a 1-minute safety buffer inside
+ * the 30-day boundary to avoid sub-second clock-drift SecurityExceptions).
+ */
+fun computeReadWindow(
+    requestedStart: Instant,
+    now: Instant,
+    hasHistoryPermission: Boolean,
+): ReadWindowResult {
+    require(requestedStart.isBefore(now)) {
+        "requestedStart ($requestedStart) must be before now ($now)"
+    }
+    if (hasHistoryPermission) {
+        return ReadWindowResult(effectiveStart = requestedStart, historyLimited = false)
+    }
+    val safeThirtyDayStart = now
+        .minus(Duration.ofDays(HEALTH_CONNECT_NO_HISTORY_LOOKBACK_DAYS))
+        .plus(Duration.ofMinutes(1))
+    return if (requestedStart.isBefore(safeThirtyDayStart)) {
+        ReadWindowResult(effectiveStart = safeThirtyDayStart, historyLimited = true)
+    } else {
+        ReadWindowResult(effectiveStart = requestedStart, historyLimited = false)
+    }
+}
+
+private const val HEALTH_CONNECT_NO_HISTORY_LOOKBACK_DAYS = 30L
+
+data class HealthConnectSleepSample(
+    val id: String,
+    val source: String,
+    val startTime: Instant,
+    val endTime: Instant,
+    val asleepMinutes: Int,
+    val stageCount: Int,
+)
+
+data class HealthConnectHrvRmssdSample(
+    val id: String,
+    val source: String,
+    val time: Instant,
+    val rmssdMillis: Double,
+)
+
+data class HealthConnectRhrSample(
+    val id: String,
+    val source: String,
+    val time: Instant,
+    val beatsPerMinute: Long,
+)
+
+data class HealthConnectV1Signals(
+    val windowStart: Instant,
+    val windowEnd: Instant,
+    val historyLimited: Boolean,
+    val sleepSessions: List<HealthConnectSleepSample>,
+    val hrvRmssdSamples: List<HealthConnectHrvRmssdSample>,
+    val restingHeartRateSamples: List<HealthConnectRhrSample>,
+    val totalSteps: Long?,
+    val grantedPermissions: Set<String>,
+    val missingPermissionLabels: List<String>,
+)
 
 /**
  * Strictly read-only Android Health Connect client.
@@ -32,31 +165,233 @@ class HealthConnectAdapter(
     private var permissionRequester: (suspend (Set<String>) -> Set<String>)? = null,
 ) : WorkoutHealthClient {
     private val appContext = context.applicationContext
+    private val changeTokenStore = HealthConnectChangeTokenStore(appContext)
 
     @Volatile
     private var _earliestReadDate: Instant? = null
     override val earliestReadDate: Instant?
         get() = _earliestReadDate
 
+    @Volatile
+    private var _historyPermissionMissing: Boolean = false
+    val historyPermissionMissing: Boolean
+        get() = _historyPermissionMissing
+
+    @Volatile
+    private var _lastClientError: String? = null
+
     val sdkStatus: Int
         get() = HealthConnectClient.getSdkStatus(appContext)
 
-    override val available: Boolean
-        get() = sdkStatus == HealthConnectClient.SDK_AVAILABLE
-
-    private val client: HealthConnectClient?
-        get() = if (available) {
-            runCatching { HealthConnectClient.getOrCreate(appContext) }.getOrNull()
-        } else {
-            null
+    override fun sdkAvailability(): HealthConnectAvailability = when (sdkStatus) {
+        HealthConnectClient.SDK_AVAILABLE -> {
+            try {
+                HealthConnectClient.getOrCreate(appContext)
+                _lastClientError = null
+                HealthConnectAvailability.Available
+            } catch (t: Throwable) {
+                val (_, detail) = classifyThrowable(t)
+                _lastClientError = detail
+                HealthConnectAvailability.Error
+            }
         }
+        HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED -> {
+            _lastClientError = null
+            HealthConnectAvailability.UpdateRequired
+        }
+        else -> {
+            _lastClientError = null
+            HealthConnectAvailability.NotInstalled
+        }
+    }
+
+    override fun sdkAvailabilityDetail(): String? = _lastClientError
+
+    override val available: Boolean
+        get() = sdkAvailability() == HealthConnectAvailability.Available
+
+    private fun requireClient(): HealthConnectClient = when (sdkAvailability()) {
+        HealthConnectAvailability.Available -> {
+            try {
+                HealthConnectClient.getOrCreate(appContext).also { _lastClientError = null }
+            } catch (t: Throwable) {
+                val (_, detail) = classifyThrowable(t)
+                _lastClientError = detail
+                throw HealthConnectReadException(
+                    kind = HealthConnectFailureKind.ReadError,
+                    message = detail,
+                    cause = t,
+                )
+            }
+        }
+        HealthConnectAvailability.UpdateRequired -> throw HealthConnectReadException(
+            kind = HealthConnectFailureKind.UpdateRequired,
+            message = formatHealthConnectFailure(HealthConnectFailureKind.UpdateRequired),
+        )
+        HealthConnectAvailability.NotInstalled -> throw HealthConnectReadException(
+            kind = HealthConnectFailureKind.NotInstalled,
+            message = formatHealthConnectFailure(HealthConnectFailureKind.NotInstalled),
+        )
+        HealthConnectAvailability.Error -> throw HealthConnectReadException(
+            kind = HealthConnectFailureKind.ReadError,
+            message = _lastClientError ?: "Health Connect client initialization failed.",
+        )
+    }
 
     fun bindPermissionRequester(requester: (suspend (Set<String>) -> Set<String>)?) {
         permissionRequester = requester
     }
 
+    fun detectFeatureSupport(): HealthConnectFeatureSupport {
+        val hc = runCatching { requireClient() }.getOrNull() ?: return HealthConnectFeatureSupport()
+        val skinTemp = runCatching {
+            hc.features.getFeatureStatus(HealthConnectFeatures.FEATURE_SKIN_TEMPERATURE) ==
+                HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        }.getOrDefault(false)
+        val history = runCatching {
+            hc.features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_HISTORY) ==
+                HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        }.getOrDefault(false)
+        val background = runCatching {
+            hc.features.getFeatureStatus(HealthConnectFeatures.FEATURE_READ_HEALTH_DATA_IN_BACKGROUND) ==
+                HealthConnectFeatures.FEATURE_STATUS_AVAILABLE
+        }.getOrDefault(false)
+        val support = HealthConnectFeatureSupport(
+            skinTemperature = skinTemp,
+            history = history,
+            background = background,
+            // ActivityIntensityRecord / FEATURE_ACTIVITY_INTENSITY require connect-client 1.2+ (compileSdk 36).
+            activityIntensity = false,
+        )
+        val unavailable = HealthConnectReadSet.unavailableFeaturePermissions(support)
+        if (unavailable.isNotEmpty()) {
+            runCatching {
+                Log.i(HC_ADAPTER_LOG_TAG, "health_connect_feature_gated_off permissions=${unavailable.joinToString(",")}")
+            }
+        }
+        return support
+    }
+
+    fun isHistoryFeatureSupported(): Boolean = detectFeatureSupport().history
+
+    fun requestedPermissions(): Set<String> =
+        HealthConnectReadSet.bulkRequestPermissions(detectFeatureSupport())
+
+    suspend fun getGrantedPermissions(): Set<String> =
+        requireClient().permissionController.getGrantedPermissions()
+
+    override suspend fun inspectDiagnostics(includeMetrics: Boolean): HealthConnectDiagnostics {
+        val availability = sdkAvailability()
+        if (availability != HealthConnectAvailability.Available) {
+            val kind = when (availability) {
+                HealthConnectAvailability.UpdateRequired -> HealthConnectFailureKind.UpdateRequired
+                HealthConnectAvailability.NotInstalled -> HealthConnectFailureKind.NotInstalled
+                HealthConnectAvailability.Error -> HealthConnectFailureKind.ReadError
+                HealthConnectAvailability.Available -> null
+            }
+            val detail = _lastClientError
+            val reason = kind?.let { formatHealthConnectFailure(it, detail = detail) }
+            return HealthConnectDiagnostics(
+                availability = availability,
+                failureKind = kind,
+                failureDetail = detail,
+                inlineReason = reason,
+            )
+        }
+
+        val hc = requireClient()
+        val featureSupport = detectFeatureSupport()
+        val requested = HealthConnectReadSet.bulkRequestPermissions(featureSupport)
+        val granted = hc.permissionController.getGrantedPermissions()
+
+        HealthConnectBackgroundSyncWorker.scheduleOrCancel(
+            context = appContext,
+            backgroundPermissionGranted = HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND in granted,
+        )
+
+        val missingAll = requested.filter { it !in granted }
+        val missingData = missingAll.filter {
+            it != HealthConnectReadSet.READ_HEALTH_DATA_HISTORY &&
+                it != HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND
+        }
+        val historyMissing = featureSupport.history &&
+            HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
+        _historyPermissionMissing = historyMissing
+
+        val missingLabels = missingAll.map(HealthConnectReadSet::displayName)
+        val missingDataLabels = missingData.map(HealthConnectReadSet::displayName)
+
+        val (failureKind, inlineReason) = when {
+            missingDataLabels.isNotEmpty() -> HealthConnectFailureKind.PermissionMissing to
+                formatMissingPermissionReason(missingDataLabels)
+            historyMissing -> HealthConnectFailureKind.HistoryPermissionMissing to
+                formatHealthConnectFailure(HealthConnectFailureKind.HistoryPermissionMissing)
+            else -> null to null
+        }
+
+        return HealthConnectDiagnostics(
+            availability = HealthConnectAvailability.Available,
+            grantedPermissions = granted,
+            requestedPermissions = requested,
+            missingPermissionLabels = missingLabels,
+            historyPermissionMissing = historyMissing,
+            failureKind = failureKind,
+            failureDetail = null,
+            inlineReason = inlineReason,
+        )
+    }
+
+    override suspend fun readTypeSummaries(): List<HealthConnectTypeSummary> {
+        val hc = runCatching { requireClient() }.getOrNull() ?: return emptyList()
+        val featureSupport = detectFeatureSupport()
+        val granted = hc.permissionController.getGrantedPermissions()
+        val now = Instant.now()
+        val reader = HealthConnectIncrementalReader(
+            client = hc,
+            tokenStore = changeTokenStore,
+            sourceLabelResolver = ::resolveSourceLabel,
+        )
+        return reader.readTypeSummaries(
+            grantedPermissions = granted,
+            featureSupport = featureSupport,
+            requestedStart = now.minus(Duration.ofDays(DEFAULT_LOOKBACK_DAYS)),
+            now = now,
+        )
+    }
+
+    /**
+     * Runs Phase A incremental change-token read across ALL granted ship-list types and
+     * returns the canonical §11 [HealthConnectVaultSyncBatch] + per-type summaries.
+     */
+    suspend fun syncIncrementalToVaultPayload(
+        lookbackDays: Long = DEFAULT_LOOKBACK_DAYS,
+        now: Instant = Instant.now(),
+    ): HealthConnectIncrementalSyncResult {
+        val hc = requireClient()
+        val featureSupport = detectFeatureSupport()
+        val granted = hc.permissionController.getGrantedPermissions()
+        HealthConnectBackgroundSyncWorker.scheduleOrCancel(
+            context = appContext,
+            backgroundPermissionGranted = HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND in granted,
+        )
+        val reader = HealthConnectIncrementalReader(
+            client = hc,
+            tokenStore = changeTokenStore,
+            sourceLabelResolver = ::resolveSourceLabel,
+        )
+        return reader.syncIncremental(
+            grantedPermissions = granted,
+            featureSupport = featureSupport,
+            requestedStart = now.minus(Duration.ofDays(lookbackDays)),
+            now = now,
+        )
+    }
+
     override suspend fun workoutReadPrompt(): WorkoutReadPrompt {
-        val hc = client ?: return WorkoutReadPrompt.unknown
+        if (sdkAvailability() != HealthConnectAvailability.Available) {
+            return WorkoutReadPrompt.unknown
+        }
+        val hc = runCatching { requireClient() }.getOrNull() ?: return WorkoutReadPrompt.unknown
         val granted = try {
             hc.permissionController.getGrantedPermissions()
         } catch (e: CancellationException) {
@@ -72,39 +407,90 @@ class HealthConnectAdapter(
     }
 
     override suspend fun authorize(includeMetrics: Boolean) {
-        val hc = client ?: throw IllegalStateException("Health Connect is unavailable on this device.")
-        val requested = readPermissions(includeMetrics)
-        val granted = hc.permissionController.getGrantedPermissions()
-        if (requested.all { it in granted }) return
+        val hc = requireClient()
+        val featureSupport = detectFeatureSupport()
+        val requested = HealthConnectReadSet.bulkRequestPermissions(featureSupport)
+        val currentlyGranted = hc.permissionController.getGrantedPermissions()
+        if (requested.all { it in currentlyGranted }) {
+            HealthConnectBackgroundSyncWorker.scheduleOrCancel(
+                context = appContext,
+                backgroundPermissionGranted = HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND in currentlyGranted,
+            )
+            return
+        }
 
         val requester = permissionRequester
-            ?: throw IllegalStateException("No Health Connect permission launcher is currently attached.")
+            ?: throw HealthConnectReadException(
+                kind = HealthConnectFailureKind.ReadError,
+                message = "No Health Connect permission launcher is currently attached.",
+            )
         requester(requested)
+
+        // Always re-query actual granted permissions from Health Connect after the prompt finishes.
+        val afterGranted = hc.permissionController.getGrantedPermissions()
+        HealthConnectBackgroundSyncWorker.scheduleOrCancel(
+            context = appContext,
+            backgroundPermissionGranted = HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND in afterGranted,
+        )
+        if (HealthConnectReadSet.READ_EXERCISE !in afterGranted) {
+            val missingDataLabels = requested
+                .filter {
+                    it !in afterGranted &&
+                        it != HealthConnectReadSet.READ_HEALTH_DATA_HISTORY &&
+                        it != HealthConnectReadSet.READ_HEALTH_DATA_IN_BACKGROUND
+                }
+                .map(HealthConnectReadSet::displayName)
+                .ifEmpty { listOf(HealthConnectReadSet.displayName(HealthConnectReadSet.READ_EXERCISE)) }
+            throw HealthConnectReadException(
+                kind = HealthConnectFailureKind.PermissionMissing,
+                missingPermissionLabels = missingDataLabels,
+                message = formatMissingPermissionReason(missingDataLabels),
+            )
+        }
     }
 
     override suspend fun workouts(includeMetrics: Boolean): List<HealthWorkout> {
-        val hc = client ?: return emptyList()
-        val granted = hc.permissionController.getGrantedPermissions()
-        if (PERMISSION_READ_EXERCISE !in granted) {
-            return emptyList()
-        }
-
         val now = Instant.now()
-        val preferredStart = now.minus(Duration.ofDays(DEFAULT_LOOKBACK_DAYS))
-        val fallbackStart = now.minus(Duration.ofDays(FALLBACK_LOOKBACK_DAYS))
+        val requestedStart = now.minus(Duration.ofDays(DEFAULT_LOOKBACK_DAYS))
+        return workouts(since = requestedStart, now = now, includeMetrics = includeMetrics)
+    }
 
-        val (sessions, windowStart) = try {
-            readExerciseSessions(hc, preferredStart, now) to preferredStart
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: SecurityException) {
-            readExerciseSessions(hc, fallbackStart, now) to fallbackStart
+    suspend fun workouts(
+        since: Instant,
+        now: Instant = Instant.now(),
+        includeMetrics: Boolean = true,
+    ): List<HealthWorkout> {
+        val hc = requireClient()
+        val granted = hc.permissionController.getGrantedPermissions()
+        if (HealthConnectReadSet.READ_EXERCISE !in granted) {
+            val missing = listOf(HealthConnectReadSet.displayName(HealthConnectReadSet.READ_EXERCISE))
+            throw HealthConnectReadException(
+                kind = HealthConnectFailureKind.PermissionMissing,
+                missingPermissionLabels = missing,
+                message = formatMissingPermissionReason(missing),
+            )
         }
-        _earliestReadDate = windowStart
 
-        val canReadDistance = PERMISSION_READ_DISTANCE in granted
-        val canReadCalories = includeMetrics && PERMISSION_READ_ACTIVE_CALORIES in granted
-        val canReadHeartRate = includeMetrics && PERMISSION_READ_HEART_RATE in granted
+        val hasHistoryPermission = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY in granted
+        val window = computeReadWindow(
+            requestedStart = since,
+            now = now,
+            hasHistoryPermission = hasHistoryPermission,
+        )
+        _historyPermissionMissing = window.historyLimited
+
+        val sessions = readAllRecords(
+            client = hc,
+            recordType = ExerciseSessionRecord::class,
+            start = window.effectiveStart,
+            end = now,
+        )
+        _earliestReadDate = window.effectiveStart
+
+        val canReadDistance = HealthConnectReadSet.READ_DISTANCE in granted
+        val canReadElevation = HealthConnectReadSet.READ_ELEVATION_GAINED in granted
+        val canReadCalories = includeMetrics && HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED in granted
+        val canReadHeartRate = includeMetrics && HealthConnectReadSet.READ_HEART_RATE in granted
 
         val ownPackage = appContext.packageName
         val sourceLabels = HashMap<String, String>()
@@ -128,6 +514,7 @@ class HealthConnectAdapter(
                     readDistance = canReadDistance,
                     readCalories = canReadCalories,
                     readHeartRate = canReadHeartRate,
+                    readElevation = canReadElevation,
                 )
 
                 HealthWorkout(
@@ -144,25 +531,146 @@ class HealthConnectAdapter(
                     averageHeartRate = if (includeMetrics) metrics.averageHeartRate else null,
                     maximumHeartRate = if (includeMetrics) metrics.maximumHeartRate else null,
                     effortScore = null,
+                    elevationGainMeters = metrics.elevationGainMeters,
                 )
             }
     }
 
-    private suspend fun readExerciseSessions(
+    /**
+     * Reads v1 overnight & daily health signals (`SleepSessionRecord`,
+     * `HeartRateVariabilityRmssdRecord`, `RestingHeartRateRecord`, `StepsRecord`) gated strictly
+     * per granted permission and clamped via [computeReadWindow] when history permission is off.
+     */
+    suspend fun readV1HealthSignals(
+        since: Instant,
+        now: Instant = Instant.now(),
+    ): HealthConnectV1Signals {
+        val hc = requireClient()
+        val granted = hc.permissionController.getGrantedPermissions()
+        val hasHistoryPermission = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY in granted
+        val window = computeReadWindow(
+            requestedStart = since,
+            now = now,
+            hasHistoryPermission = hasHistoryPermission,
+        )
+        _historyPermissionMissing = window.historyLimited
+        _earliestReadDate = window.effectiveStart
+
+        val sourceLabels = HashMap<String, String>()
+        fun sourceFor(pkg: String): String =
+            sourceLabels.getOrPut(pkg) { resolveSourceLabel(pkg) }
+
+        val sleepSessions = if (HealthConnectReadSet.READ_SLEEP in granted) {
+            readAllRecords(hc, SleepSessionRecord::class, window.effectiveStart, now).map { record ->
+                val asleepMinutes = computeSleepAsleepMinutes(record)
+                HealthConnectSleepSample(
+                    id = record.metadata.id,
+                    source = sourceFor(record.metadata.dataOrigin.packageName),
+                    startTime = record.startTime,
+                    endTime = record.endTime,
+                    asleepMinutes = asleepMinutes,
+                    stageCount = record.stages.size,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val hrvSamples = if (HealthConnectReadSet.READ_HEART_RATE_VARIABILITY in granted) {
+            readAllRecords(hc, HeartRateVariabilityRmssdRecord::class, window.effectiveStart, now).map { record ->
+                HealthConnectHrvRmssdSample(
+                    id = record.metadata.id,
+                    source = sourceFor(record.metadata.dataOrigin.packageName),
+                    time = record.time,
+                    rmssdMillis = record.heartRateVariabilityMillis,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val rhrSamples = if (HealthConnectReadSet.READ_RESTING_HEART_RATE in granted) {
+            readAllRecords(hc, RestingHeartRateRecord::class, window.effectiveStart, now).map { record ->
+                HealthConnectRhrSample(
+                    id = record.metadata.id,
+                    source = sourceFor(record.metadata.dataOrigin.packageName),
+                    time = record.time,
+                    beatsPerMinute = record.beatsPerMinute,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val totalSteps = if (HealthConnectReadSet.READ_STEPS in granted) {
+            val agg = hc.aggregate(
+                AggregateRequest(
+                    metrics = setOf(StepsRecord.COUNT_TOTAL),
+                    timeRangeFilter = TimeRangeFilter.between(window.effectiveStart, now),
+                ),
+            )
+            agg[StepsRecord.COUNT_TOTAL]
+        } else {
+            null
+        }
+
+        val signalPermissions = listOf(
+            HealthConnectReadSet.READ_SLEEP,
+            HealthConnectReadSet.READ_HEART_RATE_VARIABILITY,
+            HealthConnectReadSet.READ_RESTING_HEART_RATE,
+            HealthConnectReadSet.READ_STEPS,
+        )
+        val missingLabels = signalPermissions
+            .filter { it !in granted }
+            .map(HealthConnectReadSet::displayName)
+
+        return HealthConnectV1Signals(
+            windowStart = window.effectiveStart,
+            windowEnd = now,
+            historyLimited = window.historyLimited,
+            sleepSessions = sleepSessions,
+            hrvRmssdSamples = hrvSamples,
+            restingHeartRateSamples = rhrSamples,
+            totalSteps = totalSteps,
+            grantedPermissions = granted,
+            missingPermissionLabels = missingLabels,
+        )
+    }
+
+    private fun computeSleepAsleepMinutes(record: SleepSessionRecord): Int {
+        val asleepStages = record.stages.filter { stage ->
+            stage.stage == SleepSessionRecord.STAGE_TYPE_SLEEPING ||
+                stage.stage == SleepSessionRecord.STAGE_TYPE_LIGHT ||
+                stage.stage == SleepSessionRecord.STAGE_TYPE_DEEP ||
+                stage.stage == SleepSessionRecord.STAGE_TYPE_REM
+        }
+        val millis = if (asleepStages.isNotEmpty()) {
+            asleepStages.sumOf { stage ->
+                Duration.between(stage.startTime, stage.endTime).toMillis().coerceAtLeast(0L)
+            }
+        } else {
+            Duration.between(record.startTime, record.endTime).toMillis().coerceAtLeast(0L)
+        }
+        return (millis / 60_000L).toInt().coerceAtLeast(0)
+    }
+
+    private suspend fun <T : Record> readAllRecords(
         client: HealthConnectClient,
+        recordType: KClass<T>,
         start: Instant,
         end: Instant,
-    ): List<ExerciseSessionRecord> {
-        val all = ArrayList<ExerciseSessionRecord>()
+    ): List<T> {
+        require(start.isBefore(end)) { "start ($start) must be before end ($end)" }
+        val all = ArrayList<T>()
         var pageToken: String? = null
         var pages = 0
         do {
             val response = client.readRecords(
                 ReadRecordsRequest(
-                    recordType = ExerciseSessionRecord::class,
+                    recordType = recordType,
                     timeRangeFilter = TimeRangeFilter.between(start, end),
                     pageToken = pageToken,
-                )
+                ),
             )
             all.addAll(response.records)
             pageToken = response.pageToken
@@ -176,6 +684,7 @@ class HealthConnectAdapter(
         val kilocalories: Double? = null,
         val averageHeartRate: Double? = null,
         val maximumHeartRate: Double? = null,
+        val elevationGainMeters: Double? = null,
     )
 
     /**
@@ -188,6 +697,7 @@ class HealthConnectAdapter(
         readDistance: Boolean,
         readCalories: Boolean,
         readHeartRate: Boolean,
+        readElevation: Boolean,
     ): SessionMetrics {
         if (!startTime.isBefore(endTime)) return SessionMetrics()
         val aggregateMetrics = buildSet {
@@ -197,6 +707,7 @@ class HealthConnectAdapter(
                 add(HeartRateRecord.BPM_AVG)
                 add(HeartRateRecord.BPM_MAX)
             }
+            if (readElevation) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
         }
         if (aggregateMetrics.isEmpty()) return SessionMetrics()
 
@@ -205,13 +716,14 @@ class HealthConnectAdapter(
                 AggregateRequest(
                     metrics = aggregateMetrics,
                     timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
-                )
+                ),
             )
             SessionMetrics(
                 distanceMeters = if (readDistance) result[DistanceRecord.DISTANCE_TOTAL]?.inMeters else null,
                 kilocalories = if (readCalories) result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories else null,
                 averageHeartRate = if (readHeartRate) result[HeartRateRecord.BPM_AVG]?.toDouble() else null,
                 maximumHeartRate = if (readHeartRate) result[HeartRateRecord.BPM_MAX]?.toDouble() else null,
+                elevationGainMeters = if (readElevation) result[ElevationGainedRecord.ELEVATION_GAINED_TOTAL]?.inMeters else null,
             )
         } catch (e: CancellationException) {
             throw e
@@ -240,36 +752,41 @@ class HealthConnectAdapter(
 
     companion object {
         private const val DEFAULT_LOOKBACK_DAYS = 90L
-        private const val FALLBACK_LOOKBACK_DAYS = 30L
         private const val MAX_PAGES = 20
 
-        val PERMISSION_READ_EXERCISE: String =
-            HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+        val PERMISSION_READ_EXERCISE: String = HealthConnectReadSet.READ_EXERCISE
+        val PERMISSION_READ_SLEEP: String = HealthConnectReadSet.READ_SLEEP
+        val PERMISSION_READ_ACTIVE_CALORIES: String = HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED
+        val PERMISSION_READ_HEART_RATE: String = HealthConnectReadSet.READ_HEART_RATE
+        val PERMISSION_READ_HEART_RATE_VARIABILITY: String = HealthConnectReadSet.READ_HEART_RATE_VARIABILITY
+        val PERMISSION_READ_RESTING_HEART_RATE: String = HealthConnectReadSet.READ_RESTING_HEART_RATE
+        val PERMISSION_READ_STEPS: String = HealthConnectReadSet.READ_STEPS
+        val PERMISSION_READ_DISTANCE: String = HealthConnectReadSet.READ_DISTANCE
+        val PERMISSION_READ_ELEVATION_GAINED: String = HealthConnectReadSet.READ_ELEVATION_GAINED
+        val PERMISSION_READ_HISTORY: String = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY
 
-        val PERMISSION_READ_ACTIVE_CALORIES: String =
-            HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
-
-        val PERMISSION_READ_HEART_RATE: String =
-            HealthPermission.getReadPermission(HeartRateRecord::class)
-
-        val PERMISSION_READ_DISTANCE: String =
-            HealthPermission.getReadPermission(DistanceRecord::class)
-
-        /** Base read-only workout permission set (never includes any write permission). */
+        /** Base read-only workout permission check (never includes any write permission). */
         val WORKOUT_READ_PERMISSIONS: Set<String> = setOf(
             PERMISSION_READ_EXERCISE,
         )
 
-        /** Expanded read-only workout + metrics permission set (never includes any write permission). */
-        val METRICS_READ_PERMISSIONS: Set<String> = setOf(
-            PERMISSION_READ_EXERCISE,
-            PERMISSION_READ_ACTIVE_CALORIES,
-            PERMISSION_READ_HEART_RATE,
-            PERMISSION_READ_DISTANCE,
-        )
+        /** Full read-only data permissions (never includes any write permission). */
+        val METRICS_READ_PERMISSIONS: Set<String> = HealthConnectReadSet.DATA_READ_PERMISSIONS
 
-        fun readPermissions(includeMetrics: Boolean): Set<String> =
-            if (includeMetrics) METRICS_READ_PERMISSIONS else WORKOUT_READ_PERMISSIONS
+        fun readPermissions(
+            includeMetrics: Boolean,
+            historyFeatureSupported: Boolean = true,
+            skinTemperatureSupported: Boolean = false,
+            backgroundSupported: Boolean = false,
+            activityIntensitySupported: Boolean = false,
+        ): Set<String> = HealthConnectReadSet.bulkRequestPermissions(
+            HealthConnectFeatureSupport(
+                skinTemperature = skinTemperatureSupported,
+                history = historyFeatureSupported,
+                background = backgroundSupported,
+                activityIntensity = activityIntensitySupported,
+            ),
+        )
 
         fun createPermissionContract(): ActivityResultContract<Set<String>, Set<String>> =
             PermissionController.createRequestPermissionResultContract()

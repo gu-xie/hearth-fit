@@ -25,9 +25,12 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,6 +63,8 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hearthfit.android.BuildConfig
+import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.journal.SetupStrengthReview
@@ -70,12 +75,17 @@ import app.hearthfit.android.ui.theme.Panel
 import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.tabular
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectFailureKind
+import app.hearthfit.core.HealthConnectTypeStatus
 import app.hearthfit.core.HealthScope
 import app.hearthfit.core.HealthSettings
 import app.hearthfit.core.TrainingMethod
 import app.hearthfit.core.WorkoutReadPrompt
+import app.hearthfit.core.formatHealthConnectFailure
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -90,9 +100,33 @@ fun HealthSettingsSheet(
     val healthState by store.health.state.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val connection = store.health
+    val diagnostics = healthState.diagnostics
+    val availability = connection.availability
     val settings = store.log.health ?: HealthSettings()
+
+    DisposableEffect(lifecycleOwner, connection, store) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    connection.refreshStatusOnResume(store)
+                    if (BuildConfig.DEBUG) {
+                        connection.refreshTypeSummaries()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        scope.launch {
+            connection.refreshStatusOnResume(store)
+            if (BuildConfig.DEBUG) {
+                connection.refreshTypeSummaries()
+            }
+        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val dateTimeFormatter = remember {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
             .withZone(ZoneId.systemDefault())
@@ -162,6 +196,70 @@ fun HealthSettingsSheet(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
+                // Permission rationale header/copy (spec §12.6)
+                Panel(padding = 14.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = Brand.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Let Hearth Fit read your health data",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Brand.text,
+                                modifier = Modifier.testTag("healthRationaleTitle"),
+                            )
+                        }
+                        Text(
+                            text = "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. It keeps them in your own Mac vault so your history and trends build up over time. Hearth Fit never writes to Health Connect. Nothing is sent to outside AI services.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Brand.secondary,
+                            modifier = Modifier.testTag("healthRationaleBody"),
+                        )
+                        if (connection.available) {
+                            Rule()
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch { connection.set(HealthScope.read, true, store) }
+                                    },
+                                    enabled = !healthState.busy,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("healthRationaleContinue"),
+                                ) {
+                                    Text(
+                                        text = "Continue",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Brand.accent,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("healthRationaleNotNow"),
+                                ) {
+                                    Text(
+                                        text = "Not now",
+                                        fontWeight = FontWeight.Medium,
+                                        color = Brand.secondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (connection.available) {
                     // Section 1: Track with your fitness app + reminder
                     Panel(padding = 14.dp) {
@@ -336,9 +434,10 @@ fun HealthSettingsSheet(
                                     }
                                 }
 
-                                healthState.readingIssue?.let { IssueRow(it) }
-                                healthState.metricsIssue?.let { IssueRow(it) }
-                                healthState.reviewIssue?.let { IssueRow(it) }
+                                val primaryIssue = healthState.readingIssue ?: diagnostics.inlineReason
+                                primaryIssue?.let { IssueRow(it, testTag = "healthInlineIssue") }
+                                healthState.metricsIssue?.takeIf { it != primaryIssue }?.let { IssueRow(it) }
+                                healthState.reviewIssue?.takeIf { it != primaryIssue }?.let { IssueRow(it) }
                             }
                         }
                         Text(
@@ -353,6 +452,212 @@ fun HealthSettingsSheet(
                         )
                     }
 
+                    // Section 2b: Read-only 26-permission breakdown
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IndexLabel("Read permissions")
+                        Panel(padding = 14.dp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val granted = diagnostics.grantedPermissions
+                                val requested = diagnostics.requestedPermissions
+                                val allPermissions = HealthConnectReadSet.ALL_26_READ_PERMISSIONS.toList()
+                                val grantedCount = allPermissions.count { it in granted }
+                                val missingBulkCount = allPermissions.count { permission ->
+                                    permission != HealthConnectReadSet.READ_EXERCISE_ROUTES &&
+                                        permission !in granted &&
+                                        (requested.isEmpty() || permission in requested)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("healthPermissionsSummary"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Granted",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = Brand.text,
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = "$grantedCount of ${allPermissions.size}",
+                                        style = MaterialTheme.typography.bodyMedium.tabular,
+                                        color = if (missingBulkCount == 0) Brand.success else Brand.secondary,
+                                    )
+                                }
+                                Rule()
+                                allPermissions.forEach { permission ->
+                                    val isRoute = permission == HealthConnectReadSet.READ_EXERCISE_ROUTES
+                                    val isGranted = permission in granted
+                                    val isUnavailable = !isRoute &&
+                                        !isGranted &&
+                                        requested.isNotEmpty() &&
+                                        permission !in requested
+                                    val statusText = when {
+                                        isRoute -> "Foreground consent per workout"
+                                        isGranted -> "Granted"
+                                        isUnavailable -> "Unavailable on device"
+                                        else -> "Permission off"
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isGranted) {
+                                                Icons.Rounded.CheckCircle
+                                            } else {
+                                                Icons.Rounded.RadioButtonUnchecked
+                                            },
+                                            contentDescription = statusText,
+                                            tint = if (isGranted) Brand.success else Brand.secondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = HealthConnectReadSet.displayName(permission),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Brand.text,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isGranted) Brand.success else Brand.secondary,
+                                        )
+                                    }
+                                }
+                                if (missingBulkCount > 0) {
+                                    Rule()
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch { connection.set(HealthScope.read, true, store) }
+                                        },
+                                        enabled = !healthState.busy,
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 44.dp)
+                                            .testTag("healthGrantPermissions"),
+                                    ) {
+                                        Text(
+                                            text = "Grant read permissions",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Brand.accent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 2c: Debug-only Health Connect Data View (Issue #68 criterion 6; zero health values logged)
+                    if (BuildConfig.DEBUG) {
+                        val summaries = healthState.typeSummaries
+                        val localDateFormatter = remember {
+                            DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IndexLabel("Health Connect data (debug)")
+                            Panel(
+                                padding = 14.dp,
+                                modifier = Modifier.testTag("healthDebugDataView"),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val withDataCount = summaries.count {
+                                            it.status == HealthConnectTypeStatus.Granted && it.recordCount > 0
+                                        }
+                                        Text(
+                                            text = if (summaries.isEmpty()) {
+                                                "Data inventory"
+                                            } else {
+                                                "$withDataCount of ${summaries.size} types with data"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = Brand.text,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch { connection.refreshTypeSummaries() }
+                                            },
+                                            enabled = !healthState.busy,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 44.dp)
+                                                .testTag("healthDebugRefreshInventory"),
+                                        ) {
+                                            Text(
+                                                text = "Refresh data inventory",
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Brand.accent,
+                                            )
+                                        }
+                                    }
+                                    if (summaries.isEmpty()) {
+                                        Rule()
+                                        Text(
+                                            text = "No data inventory loaded yet. Tap Refresh data inventory.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Brand.secondary,
+                                        )
+                                    } else {
+                                        summaries.forEach { summary ->
+                                            Rule()
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("healthDebugType.${summary.typeKey}"),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = summary.displayName,
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                        color = Brand.text,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(
+                                                        text = summary.statusLabel,
+                                                        style = MaterialTheme.typography.labelSmall.tabular,
+                                                        color = when {
+                                                            summary.status == HealthConnectTypeStatus.Granted && summary.recordCount > 0 -> Brand.success
+                                                            summary.status == HealthConnectTypeStatus.ReadError -> Brand.caution
+                                                            else -> Brand.secondary
+                                                        },
+                                                    )
+                                                }
+                                                val dateRange = formatDebugDateRange(
+                                                    first = summary.firstDate,
+                                                    last = summary.lastDate,
+                                                    formatter = localDateFormatter,
+                                                )
+                                                if (dateRange != null) {
+                                                    Text(
+                                                        text = dateRange,
+                                                        style = MaterialTheme.typography.labelSmall.tabular,
+                                                        color = Brand.secondary,
+                                                    )
+                                                }
+                                                if (summary.sources.isNotEmpty()) {
+                                                    Text(
+                                                        text = "Sources: ${summary.sources.joinToString(", ")}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Brand.secondary,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Section 3: Workout history status
                     val lastRead = healthState.lastRead
                     if (settings.importWorkouts && lastRead != null) {
@@ -361,6 +666,9 @@ fun HealthSettingsSheet(
                             Panel(padding = 14.dp) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     val count = healthState.workouts.size
+                                    val hasReadFailure = healthState.readingIssue != null ||
+                                        diagnostics.failureKind == HealthConnectFailureKind.ReadError ||
+                                        diagnostics.failureKind == HealthConnectFailureKind.PermissionMissing
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -370,9 +678,13 @@ fun HealthSettingsSheet(
                                         Text("Imported", style = MaterialTheme.typography.bodyMedium, color = Brand.text)
                                         Spacer(modifier = Modifier.weight(1f))
                                         Text(
-                                            text = "$count ${if (count == 1) "workout" else "workouts"}",
+                                            text = when {
+                                                hasReadFailure -> "Read error"
+                                                count == 0 -> "Connected · 0 workouts found"
+                                                else -> "$count ${if (count == 1) "workout" else "workouts"}"
+                                            },
                                             style = MaterialTheme.typography.bodyMedium.tabular,
-                                            color = Brand.secondary,
+                                            color = if (hasReadFailure) Brand.caution else Brand.secondary,
                                         )
                                     }
                                     Rule()
@@ -389,7 +701,15 @@ fun HealthSettingsSheet(
                                         )
                                     }
                                     val first = healthState.earliestReadDate
-                                    if (first != null) {
+                                    if (diagnostics.historyPermissionMissing) {
+                                        Rule()
+                                        Text(
+                                            text = formatHealthConnectFailure(HealthConnectFailureKind.HistoryPermissionMissing),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Brand.caution,
+                                            modifier = Modifier.testTag("healthReadLimit"),
+                                        )
+                                    } else if (first != null) {
                                         Rule()
                                         Text(
                                             text = "Reading workouts since ${dateOnlyFormatter.format(first)}. Check Health Connect permissions to adjust historical access.",
@@ -398,10 +718,10 @@ fun HealthSettingsSheet(
                                             modifier = Modifier.testTag("healthReadLimit"),
                                         )
                                     }
-                                    if (healthState.workouts.isEmpty()) {
+                                    if (healthState.workouts.isEmpty() && !hasReadFailure) {
                                         Rule()
                                         Text(
-                                            text = "No workouts are visible. Check that you have workouts in Health Connect and that Hearth Fit has read permission.",
+                                            text = "Connected · 0 workouts found in the readable window.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Brand.secondary,
                                             modifier = Modifier.testTag("healthNoWorkouts"),
@@ -443,23 +763,85 @@ fun HealthSettingsSheet(
                             }
                         }
                     }
+                } else if (availability == HealthConnectAvailability.UpdateRequired) {
+                    Panel(
+                        padding = 14.dp,
+                        modifier = Modifier.testTag("healthUpdateRequired"),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = Brand.caution,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = diagnostics.inlineReason
+                                        ?: formatHealthConnectFailure(HealthConnectFailureKind.UpdateRequired),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Brand.text,
+                                )
+                            }
+                            TextButton(
+                                onClick = { openHealthConnectPlayStore(context) },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("openHealthConnectUpdate"),
+                            ) {
+                                Text(
+                                    text = "Update Health Connect",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Brand.accent,
+                                )
+                            }
+                        }
+                    }
                 } else {
                     Panel(padding = 14.dp) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
-                                contentDescription = null,
-                                tint = Brand.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "Health Connect is unavailable on this device. You can still log every set in Hearth Fit.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Brand.text,
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Icon(
+                                    imageVector = if (availability == HealthConnectAvailability.Error) {
+                                        Icons.Outlined.ErrorOutline
+                                    } else {
+                                        Icons.Outlined.Info
+                                    },
+                                    contentDescription = null,
+                                    tint = if (availability == HealthConnectAvailability.Error) Brand.caution else Brand.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text(
+                                    text = if (availability == HealthConnectAvailability.Error) {
+                                        diagnostics.inlineReason ?: "Health Connect client initialization failed."
+                                    } else {
+                                        "Health Connect is not installed or unavailable on this device. You can still log every set in Hearth Fit."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Brand.text,
+                                    modifier = Modifier.testTag("healthInlineIssue"),
+                                )
+                            }
+                            if (availability == HealthConnectAvailability.Error) {
+                                TextButton(
+                                    onClick = { openHealthConnectSettings(context) },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("openHealthConnectSettings"),
+                                ) {
+                                    Text(
+                                        text = "Open Health Connect settings",
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Brand.accent,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -468,9 +850,13 @@ fun HealthSettingsSheet(
 }
 
 @Composable
-private fun IssueRow(message: String) {
+private fun IssueRow(
+    message: String,
+    testTag: String? = null,
+) {
     Rule()
     Row(
+        modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -699,12 +1085,24 @@ fun HealthButton(
     rememberStoreRevision(store)
     val healthState by store.health.state.collectAsState()
 
+    val diagnostics = healthState.diagnostics
     val subtitle = when {
-        !store.health.available -> "Unavailable on this device"
-        healthState.readingIssue != null || healthState.reviewIssue != null -> "Check workout history"
+        store.health.availability == HealthConnectAvailability.UpdateRequired -> "Update required"
+        store.health.availability == HealthConnectAvailability.NotInstalled -> "Not installed"
+        store.health.availability == HealthConnectAvailability.Error -> "Read error"
+        healthState.readingIssue != null ||
+            healthState.reviewIssue != null ||
+            diagnostics.failureKind == HealthConnectFailureKind.ReadError -> "Read error"
+        store.log.health?.importWorkouts == true &&
+            (diagnostics.failureKind == HealthConnectFailureKind.PermissionMissing ||
+                healthState.readPrompt == WorkoutReadPrompt.needed) -> "Permission missing"
         store.log.health?.importWorkouts == true -> {
             val count = healthState.workouts.size
-            if (count == 0) "No workouts visible" else "$count imported · Read only"
+            if (count == 0) "Connected · 0 workouts found" else "$count imported · Read only"
+        }
+        diagnostics.grantedPermissions.isNotEmpty() -> {
+            val count = healthState.workouts.size
+            if (count == 0) "Connected · 0 workouts found" else "$count imported · Read only"
         }
         else -> "Import workouts to review in Journal"
     }
@@ -793,6 +1191,43 @@ fun HealthButton(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun formatDebugDateRange(
+    first: LocalDate?,
+    last: LocalDate?,
+    formatter: DateTimeFormatter,
+): String? = when {
+    first != null && last != null && first != last ->
+        "${formatter.format(first)} – ${formatter.format(last)}"
+    first != null -> formatter.format(first)
+    last != null -> formatter.format(last)
+    else -> null
+}
+
+private fun openHealthConnectPlayStore(context: Context) {
+    val opened = runCatching {
+        val marketIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("market://details?id=com.google.android.apps.healthdata"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(marketIntent)
+        true
+    }.getOrDefault(false)
+
+    if (!opened) {
+        runCatching {
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.apps.healthdata"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(webIntent)
         }
     }
 }

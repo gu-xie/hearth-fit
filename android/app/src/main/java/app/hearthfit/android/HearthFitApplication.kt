@@ -13,11 +13,15 @@ import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultDebugLaunchConfig
 import app.hearthfit.android.ui.health.VaultHealthRepository
+import app.hearthfit.android.ui.health.VaultHealthUploadAck
+import app.hearthfit.android.ui.health.VaultHealthUploadClient
 import app.hearthfit.android.ui.health.VaultSyncCredentials
 import app.hearthfit.android.ui.health.VaultSyncCredentialsStore
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
+import app.hearthfit.android.platform.HealthConnectBackgroundSyncWorker
+import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
 import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.RestActivityAndroidClient
 import app.hearthfit.android.platform.RestAlertAndroidClient
@@ -63,6 +67,20 @@ class HearthFitApplication : Application() {
 
     internal val trendRepository: VaultHealthRepository?
         get() = if (::trainingSyncController.isInitialized) trainingSyncController.trendRepository else null
+
+    internal val healthUploadClient: VaultHealthUploadClient?
+        get() = VaultHealthUploadClient.fromCredentialsStore(
+            credentialsStore = vaultCredentialsStore,
+            keyStore = phoneE2eeKeyStore,
+        )
+
+    internal suspend fun uploadHealthConnectBatch(
+        batch: HealthConnectVaultSyncBatch,
+    ): Result<VaultHealthUploadAck>? {
+        if (batch.totalRecordCount == 0 && batch.tombstones.isEmpty()) return null
+        val client = healthUploadClient ?: return null
+        return client.uploadHealthBatch(batch)
+    }
 
     private var connectivityCallbackRegistered = false
 
@@ -111,6 +129,9 @@ class HearthFitApplication : Application() {
             credentials = initialCreds,
             queueFile = defaultSyncQueueFile(),
         )
+        HealthConnectBackgroundSyncWorker.onBatchReady = { batch, _ ->
+            runCatching { uploadHealthConnectBatch(batch) }
+        }
         registerReconnectCallback()
         wireRestTimerBridge()
         runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }

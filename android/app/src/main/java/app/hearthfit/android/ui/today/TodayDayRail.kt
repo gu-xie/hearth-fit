@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.ThumbsUpDown
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -134,6 +135,7 @@ import app.hearthfit.android.ui.theme.isReduceMotionEnabled
 import app.hearthfit.core.DayPlanKind
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.Gym
+import app.hearthfit.core.HealthConnectFailureKind
 import app.hearthfit.core.Preference
 import app.hearthfit.core.StrengthProfile
 import app.hearthfit.core.WorkoutStore
@@ -639,6 +641,79 @@ internal fun TodayDayRail(
                                 onClick = { actions.openHealthSettings() },
                                 style = ActionChipStyle.Caution,
                                 testTag = "today.banner.permission.action",
+                            )
+                        }
+                    }
+                }
+
+                val hcDiagnostics = healthUi.healthConnectDiagnostics
+                val hcInlineReason = hcDiagnostics.inlineReason?.takeIf { it.isNotBlank() }
+                if (hcInlineReason != null && !healthUi.core.missingPermission) {
+                    val hcFailureKind = hcDiagnostics.failureKind
+                    val hcIsDanger = hcFailureKind == HealthConnectFailureKind.ReadError
+                    val hcTone = if (hcIsDanger) colors.dangerTone else colors.cautionTone
+                    val hcTitle = when (hcFailureKind) {
+                        HealthConnectFailureKind.NotInstalled -> "Health Connect not installed"
+                        HealthConnectFailureKind.UpdateRequired -> "Health Connect update required"
+                        HealthConnectFailureKind.PermissionMissing -> "Health Connect permissions missing"
+                        HealthConnectFailureKind.HistoryPermissionMissing -> "Health Connect 30-day history limit"
+                        HealthConnectFailureKind.ReadError -> "Health Connect read error"
+                        null -> "Health Connect"
+                    }
+                    val hcIcon = when (hcFailureKind) {
+                        HealthConnectFailureKind.UpdateRequired -> Icons.Rounded.SystemUpdate
+                        HealthConnectFailureKind.ReadError -> Icons.Rounded.WarningAmber
+                        else -> Icons.Rounded.Lock
+                    }
+                    val hcActionLabel = when (hcFailureKind) {
+                        HealthConnectFailureKind.UpdateRequired -> "Update Health Connect"
+                        HealthConnectFailureKind.PermissionMissing,
+                        HealthConnectFailureKind.HistoryPermissionMissing -> "Grant read"
+                        else -> "Health Connect settings"
+                    }
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = hcTone.surface,
+                        borderColor = hcTone.border,
+                        contentPadding = PaddingValues(HealthLayout.space4),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                        testTag = "today.banner.healthConnect",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = hcIcon,
+                                contentDescription = null,
+                                tint = hcTone.foreground,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
+                            ) {
+                                Text(
+                                    text = hcTitle,
+                                    style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                                    color = hcTone.foreground,
+                                )
+                                Text(
+                                    text = hcInlineReason,
+                                    style = HealthType.caption,
+                                    color = Brand.text,
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            ActionChip(
+                                text = hcActionLabel,
+                                onClick = { actions.openHealthSettings() },
+                                style = ActionChipStyle.Caution,
+                                testTag = "today.banner.healthConnect.action",
                             )
                         }
                     }

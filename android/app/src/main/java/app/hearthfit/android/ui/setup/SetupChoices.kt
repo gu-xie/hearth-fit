@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,6 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.rememberStoreRevision
@@ -79,6 +83,8 @@ import app.hearthfit.android.ui.theme.tabular
 import app.hearthfit.android.ui.today.SplitMark
 import app.hearthfit.android.ui.today.parseNumberOrNull
 import app.hearthfit.core.Exercise
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectFailureKind
 import app.hearthfit.core.HealthScope
 import app.hearthfit.core.HealthWorkout
 import app.hearthfit.core.PlannedLift
@@ -654,12 +660,32 @@ fun SetupHealthCheck(
     val healthState by store.health.state.collectAsState()
     val scope = rememberCoroutineScope()
     val largeType = LocalDensity.current.fontScale > 1.3f
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(Unit) {
-        store.health.checkSetupAccess(store)
+    DisposableEffect(lifecycleOwner, store) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { store.health.refreshStatusOnResume(store) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        scope.launch { store.health.refreshStatusOnResume(store) }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (!store.health.available) {
+    val diagnostics = healthState.diagnostics
+    val availability = store.health.availability
+    if (availability != HealthConnectAvailability.Available) {
+        val unavailableMessage = when (availability) {
+            HealthConnectAvailability.UpdateRequired ->
+                diagnostics.inlineReason
+                    ?: "Health Connect update required before Hearth Fit can read records."
+            HealthConnectAvailability.Error ->
+                diagnostics.inlineReason ?: "Health Connect client initialization failed."
+            HealthConnectAvailability.NotInstalled,
+            HealthConnectAvailability.Available ->
+                "Health Connect is not installed or unavailable on this device. You can still log every set."
+        }
         Row(
             modifier = modifier
                 .fillMaxWidth()
@@ -670,15 +696,23 @@ fun SetupHealthCheck(
             Icon(
                 imageVector = Icons.Outlined.Info,
                 contentDescription = null,
-                tint = Brand.secondary,
+                tint = if (availability == HealthConnectAvailability.UpdateRequired || availability == HealthConnectAvailability.Error) {
+                    Brand.caution
+                } else {
+                    Brand.secondary
+                },
                 modifier = Modifier
                     .padding(top = 1.dp)
                     .size(16.dp),
             )
             Text(
-                text = "Health Connect is unavailable on this device. You can still log every set.",
+                text = unavailableMessage,
                 style = MaterialTheme.typography.bodySmall,
-                color = Brand.secondary,
+                color = if (availability == HealthConnectAvailability.UpdateRequired || availability == HealthConnectAvailability.Error) {
+                    Brand.caution
+                } else {
+                    Brand.secondary
+                },
             )
         }
         return
@@ -686,10 +720,15 @@ fun SetupHealthCheck(
 
     val enabled = store.log.health?.importWorkouts == true
     val needsAction = !enabled || healthState.readPrompt == WorkoutReadPrompt.needed
+    val explicitIssue = healthState.readingIssue
+        ?: diagnostics.inlineReason.takeIf {
+            diagnostics.failureKind == HealthConnectFailureKind.ReadError ||
+                (enabled && diagnostics.failureKind == HealthConnectFailureKind.PermissionMissing)
+        }
 
     val statusText = when {
         healthState.busy -> "Checking workout access…"
-        healthState.readingIssue != null -> healthState.readingIssue!!
+        explicitIssue != null -> explicitIssue
         !enabled -> when (healthState.readPrompt) {
             WorkoutReadPrompt.needed -> "Optional · Android will ask to read workouts"
             WorkoutReadPrompt.unnecessary -> "Import is off · No new prompt expected"
@@ -697,7 +736,7 @@ fun SetupHealthCheck(
         }
         healthState.readPrompt == WorkoutReadPrompt.needed -> "Review workout access to resume import"
         healthState.lastRead == null -> "Workout access hasn’t been checked yet"
-        healthState.workouts.isEmpty() -> "No workouts visible"
+        healthState.workouts.isEmpty() -> "Connected · 0 workouts found"
         else -> {
             val count = healthState.workouts.size
             "$count ${if (count == 1) "workout" else "workouts"} visible · Read only"
@@ -705,8 +744,12 @@ fun SetupHealthCheck(
     }
 
     val detailText = when {
-        enabled && !needsAction && !healthState.busy && (healthState.workouts.isEmpty() || healthState.readingIssue != null) ->
-            "Your history may be empty or access may be off. Check Health Connect permissions for Hearth Fit. You can finish setup either way."
+        explicitIssue != null ->
+            "Check Health Connect permissions for Hearth Fit or try again. You can finish setup either way."
+        enabled && !needsAction && !healthState.busy && diagnostics.historyPermissionMissing ->
+            diagnostics.inlineReason ?: "Health Connect history permission (>30 days) is off — showing the last 30 days."
+        enabled && !needsAction && !healthState.busy && healthState.workouts.isEmpty() ->
+            "Connected to Health Connect — no workouts found in the readable window yet. You can finish setup either way."
         enabled && healthState.reviewIssue != null -> healthState.reviewIssue!!
         enabled && healthState.workouts.isNotEmpty() ->
             if (store.log.health?.useForRecovery == false) {
