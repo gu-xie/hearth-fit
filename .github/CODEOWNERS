@@ -1,0 +1,7 @@
+# Code owners for CI workflows, repository guard scripts, and secret scanning config.
+
+/.github/CODEOWNERS @gu-xie
+/.github/workflows/ @gu-xie
+/.github/scripts/public-repo-guard.py @gu-xie
+/.github/scripts/test_public_repo_guard.py @gu-xie
+/.gitleaks.toml @gu-xie
