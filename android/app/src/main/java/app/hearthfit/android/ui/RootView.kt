@@ -108,6 +108,7 @@ import app.hearthfit.android.ui.journal.JournalView
 import app.hearthfit.android.ui.motion.MovementLibrary
 import app.hearthfit.android.ui.motion.RoutinePreviewSheet
 import app.hearthfit.android.ui.muscles.MusclesView
+import app.hearthfit.android.ui.settings.AccountConnectionSheet
 import app.hearthfit.android.ui.settings.HealthSettingsSheet
 import app.hearthfit.android.ui.settings.SettingsSheet
 import app.hearthfit.android.ui.setup.WelcomeView
@@ -413,11 +414,13 @@ internal fun RootView(
     onExportCsvSets: () -> Unit = {},
     onPickImportJson: ((ByteArray) -> Unit) -> Unit = {},
     onShareText: (String, String) -> Unit = { _, _ -> },
+    onStartGoogleSignIn: () -> Unit = {},
     openTodaySignal: Int = 0,
     openTodayMorningSignal: Int = 0,
     launchSignal: Int = 0,
     launchTab: AppTab = AppTab.Today,
     openHealthSettingsSignal: Int = 0,
+    openVaultAccountSignal: Int = 0,
     healthSession: HealthSession? = null,
     useApplicationHealthSession: Boolean = true,
     loadStoredHealthDay: (suspend (LocalDate) -> StoredHealthDaySnapshot?)? = null,
@@ -468,6 +471,7 @@ internal fun RootView(
     var showSettings by remember { mutableStateOf(false) }
     var showHealthSettings by remember { mutableStateOf(false) }
     var showLiveSettings by remember { mutableStateOf(false) }
+    var showVaultAccount by remember { mutableStateOf(false) }
 
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val isForeground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -657,6 +661,12 @@ internal fun RootView(
     LaunchedEffect(openHealthSettingsSignal) {
         if (openHealthSettingsSignal > 0) {
             showHealthSettings = true
+        }
+    }
+
+    LaunchedEffect(openVaultAccountSignal) {
+        if (openVaultAccountSignal > 0) {
+            showVaultAccount = true
         }
     }
 
@@ -1046,6 +1056,7 @@ internal fun RootView(
         onExportCsvSets,
         onPickImportJson,
         onShareText,
+        onStartGoogleSignIn,
     ) {
         object : AppActions {
             override val guideVisible: Boolean get() = guideRequest != null
@@ -1072,6 +1083,14 @@ internal fun RootView(
 
             override fun openLiveSettings() {
                 showLiveSettings = true
+            }
+
+            override fun openVaultAccount() {
+                showVaultAccount = true
+            }
+
+            override fun startGoogleSignIn() {
+                onStartGoogleSignIn()
             }
 
             override fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit) {
@@ -1208,6 +1227,8 @@ internal fun RootView(
                                     onUiChange = onUiChange,
                                     onCoreChange = onCoreChange,
                                     onPermissions = { showHealthSettings = true },
+                                    onSignInWithGoogle = { actions.startGoogleSignIn() },
+                                    onOpenVaultAccount = { showVaultAccount = true },
                                     onResolveVaultConflict = onResolveVaultConflict,
                                     onRefreshConflicts = onRefreshConflicts,
                                     onTriageDecision = onTriageDecision,
@@ -1280,6 +1301,18 @@ internal fun RootView(
             if (showLiveSettings) {
                 FullScreenSheetContainer(onDismiss = { showLiveSettings = false }) {
                     LiveSettingsSheet(onDismiss = { showLiveSettings = false })
+                }
+            }
+
+            if (showVaultAccount) {
+                val accountManager = (context.applicationContext as? HearthFitApplication)?.accountConnectionManager
+                if (accountManager != null) {
+                    FullScreenSheetContainer(onDismiss = { showVaultAccount = false }) {
+                        AccountConnectionSheet(
+                            manager = accountManager,
+                            onDismiss = { showVaultAccount = false },
+                        )
+                    }
                 }
             }
 

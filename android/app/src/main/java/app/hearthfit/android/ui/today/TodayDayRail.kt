@@ -1542,7 +1542,25 @@ internal fun TodayDayRail(
                                 style = HealthType.caption,
                                 color = Brand.secondary,
                             )
-                            Row(modifier = Modifier.padding(top = HealthLayout.space1)) {
+                            WrapRow(
+                                spacing = HealthLayout.space2,
+                                lineSpacing = HealthLayout.space2,
+                                modifier = Modifier.padding(top = HealthLayout.space1),
+                            ) {
+                                if (!healthUi.vaultConnected) {
+                                    ActionChip(
+                                        text = "Sign in with Google",
+                                        onClick = { actions.startGoogleSignIn() },
+                                        style = ActionChipStyle.Primary,
+                                        testTag = "today.banner.empty.signInGoogle",
+                                    )
+                                    ActionChip(
+                                        text = "Vault & Account",
+                                        onClick = { actions.openVaultAccount() },
+                                        style = ActionChipStyle.Tonal,
+                                        testTag = "today.banner.empty.vaultAccount",
+                                    )
+                                }
                                 ActionChip(
                                     text = "Health Connect settings",
                                     onClick = { actions.openHealthSettings() },

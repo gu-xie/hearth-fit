@@ -46,6 +46,8 @@ interface AppActions {
     fun openSettings()
     fun openHealthSettings()
     fun openLiveSettings()
+    fun openVaultAccount() {}
+    fun startGoogleSignIn() {}
     fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit)
     fun requestNotificationPermission(onResult: (Boolean) -> Unit)
     fun exportJsonBackup()
