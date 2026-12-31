@@ -33,7 +33,8 @@ describe("AI provider key isolation from account control plane & D1 (#90)", () =
     });
     const env = makeEnv(db);
     const web = await signInWeb(app, env);
-    const linked = await linkPrimaryVault(app, env, web.sessionCookieValue);
+    expect(web.sessionCookieValue).toBeTruthy();
+    const linked = await linkPrimaryVault(app, env, web.sessionCookieValue!);
     const mobile = await signInMobile(app, env, {
       deviceId: "iphone-ai-iso-1",
       platform: "ios",
