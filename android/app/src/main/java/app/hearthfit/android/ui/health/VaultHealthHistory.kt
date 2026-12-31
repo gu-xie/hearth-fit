@@ -12,6 +12,7 @@ internal data class VaultTrendDay(
     val steps: Int? = null,
     val distanceKm: Double? = null,
     val activeKcal: Int? = null,
+    val hrvSourceLabels: Map<HrvKey, String> = emptyMap(),
 )
 
 internal fun interface VaultHealthRepository {

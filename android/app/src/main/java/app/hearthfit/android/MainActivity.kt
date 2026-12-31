@@ -33,6 +33,7 @@ import app.hearthfit.android.ui.RootView
 import app.hearthfit.android.ui.health.HealthV5DebugProvider
 import app.hearthfit.android.ui.health.HealthV5LaunchBundle
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
+import app.hearthfit.android.ui.health.VaultHealthRepository
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.LogImportPreview
 import kotlinx.coroutines.CompletableDeferred
@@ -43,6 +44,25 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
+
+/**
+ * Selects the active 90-day [VaultHealthRepository] for [RootView].
+ *
+ * Release builds (`!isDebugBuild`) ALWAYS use the paired Vault repository (or `null` when
+ * unpaired) and NEVER read debug fixtures, even if a debug repository is passed.
+ * Debug builds use [debugTrendRepository] ONLY when an explicit debug health launch override
+ * is active (`hasDebugHealthOverride`).
+ */
+internal fun resolveRootTrendRepository(
+    isDebugBuild: Boolean,
+    hasDebugHealthOverride: Boolean,
+    debugTrendRepository: VaultHealthRepository?,
+    vaultTrendRepository: VaultHealthRepository?,
+): VaultHealthRepository? = if (isDebugBuild && hasDebugHealthOverride) {
+    debugTrendRepository
+} else {
+    vaultTrendRepository
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -197,6 +217,14 @@ class MainActivity : ComponentActivity() {
                 HearthFitTheme(darkTheme = darkTheme) {
                     // Reference epoch so test intent switches recompose cleanly.
                     if (epoch >= 0) {
+                        val resolvedSyncController = activeSyncController ?: hearthApp.trainingSyncController
+                        val useDebugHealth = BuildConfig.DEBUG && hasDebugHealthOverride
+                        val resolvedTrendRepository = resolveRootTrendRepository(
+                            isDebugBuild = BuildConfig.DEBUG,
+                            hasDebugHealthOverride = hasDebugHealthOverride,
+                            debugTrendRepository = debugHealthBundle?.trendRepository,
+                            vaultTrendRepository = resolvedSyncController.trendRepository,
+                        )
                         RootView(
                             store = activeStore,
                             liveAccess = activeLiveAccess,
@@ -211,15 +239,15 @@ class MainActivity : ComponentActivity() {
                             launchSignal = launchSignal,
                             launchTab = launchTab,
                             openHealthSettingsSignal = openHealthSettingsSignal,
-                            useApplicationHealthSession = !hasDebugHealthOverride,
-                            trendRepository = debugHealthBundle?.trendRepository,
-                            conflictInbox = debugHealthBundle?.conflictInbox,
-                            trainingSyncController = if (!hasDebugHealthOverride) {
-                                activeSyncController ?: hearthApp.trainingSyncController
+                            useApplicationHealthSession = !useDebugHealth,
+                            trendRepository = resolvedTrendRepository,
+                            conflictInbox = if (useDebugHealth) debugHealthBundle?.conflictInbox else null,
+                            trainingSyncController = if (!useDebugHealth) {
+                                resolvedSyncController
                             } else {
                                 null
                             },
-                            initialHealthUi = debugHealthBundle?.uiState,
+                            initialHealthUi = if (useDebugHealth) debugHealthBundle?.uiState else null,
                             healthLaunchSignal = healthLaunchSignal,
                             onSecureWindowChange = ::applySecureWindowFlag,
                         )

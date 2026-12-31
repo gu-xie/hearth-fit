@@ -12,6 +12,7 @@ import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultDebugLaunchConfig
+import app.hearthfit.android.ui.health.VaultHealthRepository
 import app.hearthfit.android.ui.health.VaultSyncCredentials
 import app.hearthfit.android.ui.health.VaultSyncCredentialsStore
 import app.hearthfit.android.platform.DisabledRestActivityClient
@@ -59,6 +60,9 @@ class HearthFitApplication : Application() {
     private val _trainingSyncControllerFlow = MutableStateFlow<AndroidTrainingSyncController?>(null)
     internal val trainingSyncControllerFlow: StateFlow<AndroidTrainingSyncController?> =
         _trainingSyncControllerFlow.asStateFlow()
+
+    internal val trendRepository: VaultHealthRepository?
+        get() = if (::trainingSyncController.isInitialized) trainingSyncController.trendRepository else null
 
     private var connectivityCallbackRegistered = false
 
@@ -283,6 +287,7 @@ class HearthFitApplication : Application() {
             applyOnStoreThread = { block ->
                 withContext(Dispatchers.Main.immediate) { block() }
             },
+            sleepGoalMinutesProvider = { healthSession.currentGoalMinutes },
         )
         _trainingSyncControllerFlow.value = trainingSyncController
         trainingSyncController.triggerSyncAsync(trigger)

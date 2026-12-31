@@ -543,7 +543,11 @@ internal data class HealthV5UiState(
         else feedMeta?.rhrMeta?.sourceLabel?.takeIf { it.isNotBlank() }
 
     fun sourceLabelFor(key: HrvKey): String =
-        feedMeta?.hrvBaselines?.get(key)?.sourceLabel?.takeIf { it.isNotBlank() } ?: key.deviceId
+        feedMeta?.hrvBaselines?.get(key)?.sourceLabel?.takeIf { it.isNotBlank() }
+            ?: trendPoints.asReversed().firstNotNullOfOrNull {
+                it.day?.hrvSourceLabels?.get(key)?.takeIf(String::isNotBlank)
+            }
+            ?: key.deviceId
 
     fun hrvSourceLabel(key: HrvKey? = effectiveHrvKey()): String? =
         if (core.missingPermission || key == null) null
@@ -566,6 +570,18 @@ internal data class HealthV5UiState(
         WhyTopic.Strain -> core.metrics?.strain != null
         WhyTopic.Hrv -> latestHrvReading() != null
         WhyTopic.Rhr -> latestRhrReading() != null
+    }
+
+    val hasAnyTrendData: Boolean
+        get() = TrendMetricKey.entries.any { metric ->
+            trendChartSeries(metric, trendWindow).hasData
+        }
+
+    fun emptyTrendsReason(): String = when {
+        !trendError.isNullOrBlank() -> trendError
+        core.offline -> "Vault offline. 7D, 30D, and 90D trends will load when your local Vault is reachable."
+        !vaultConnected -> "${HealthV5Copy.VITALS_NOT_LINKED}. Pair your local Vault to load 7D, 30D, and 90D trends — never generated from phone-only workout logs."
+        else -> "No health history recorded in your local Vault yet. Missing days stay blank and are never filled with zeros."
     }
 
     /**

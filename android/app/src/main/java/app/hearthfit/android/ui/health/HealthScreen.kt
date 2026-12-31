@@ -573,7 +573,8 @@ private fun HealthOverviewContent(
     val isEmptyState = !state.core.missingPermission &&
         state.core.day == null &&
         state.core.route.workouts.isEmpty() &&
-        state.firstWeek == null
+        state.firstWeek == null &&
+        state.trendPoints.none { it.day != null }
 
     // 1. Clean Body & Recovery Header (zero duplicated Today Workout / Morning Call cards)
     HealthOverviewHeader(
@@ -831,23 +832,44 @@ private fun OverviewReadinessCard(
 ) {
     val colors = rememberHealthColors()
     val day = state.core.day
-    val score = state.readinessScore
-    val band = state.readinessBand
+    val resolvedReadiness = if (day == null && state.firstWeek == null) {
+        state.latestReadinessReading()
+    } else {
+        null
+    }
+    val score = state.readinessScore ?: resolvedReadiness?.value
+    val band = if (state.readinessScore != null || resolvedReadiness == null) {
+        state.readinessBand
+    } else {
+        HealthV5Copy.readinessBand(
+            score = resolvedReadiness.value,
+            baselineNights = state.effectiveBaselineNights,
+            hasDayData = true,
+        )
+    }
     val bandColors = colors.readinessColors(band)
-    val deltaText = readinessDeltaOrReasonText(state)
+    val deltaText = readinessDeltaOrReasonText(state, resolvedReadiness)
+    val fallbackDateLabel = resolvedReadiness?.takeIf { it.isFallback }?.let {
+        HealthV5Copy.readinessDateLabel(it.date, state.scoreDate)
+    }
+    val fallbackTrendDay = resolvedReadiness?.let { state.trendDayFor(it.date) }
     val highFontScale = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
 
     val readinessKey = day?.readinessKey
+        ?: fallbackTrendDay?.hrv?.keys?.firstOrNull { it.method == HrvMethod.SDNN }
+        ?: fallbackTrendDay?.hrv?.keys?.firstOrNull()
     val hrvTileValue = if (state.core.missingPermission || readinessKey == null) {
         "—"
     } else {
-        day.hrvMs[readinessKey]?.let { "$it ms" } ?: "—"
+        val ms = day?.hrvMs?.get(readinessKey) ?: fallbackTrendDay?.hrv?.get(readinessKey)
+        ms?.let { "$it ms" } ?: "—"
     }
-    val rhrTileValue = day?.restingBpm?.let { "$it bpm" } ?: "—"
+    val rhrTileValue = (day?.restingBpm ?: fallbackTrendDay?.restingBpm)?.let { "$it bpm" } ?: "—"
     val sleepTileValue = if (state.core.missingPermission) {
         "—"
     } else {
-        day?.mainSleep?.asleepMinutes?.let(::formatDetailDuration) ?: "—"
+        val minutes = day?.mainSleep?.asleepMinutes ?: fallbackTrendDay?.sleepMinutes
+        minutes?.let(::formatDetailDuration) ?: "—"
     }
 
     ChamferedPlate(
@@ -897,7 +919,7 @@ private fun OverviewReadinessCard(
 
         WrapRow(spacing = HealthLayout.space3, lineSpacing = HealthLayout.space1) {
             Text(
-                text = state.readinessText,
+                text = score?.toString() ?: "—",
                 style = HealthType.heroMetric,
                 color = if (score != null) bandColors.foreground else Brand.secondary,
                 modifier = Modifier
@@ -914,7 +936,18 @@ private fun OverviewReadinessCard(
             )
         }
 
-        ReadinessGaugeOrFirstWeek(state = state)
+        if (fallbackDateLabel != null) {
+            Text(
+                text = HealthV5Copy.latestCompletedReadingNote(fallbackDateLabel),
+                style = HealthType.caption,
+                color = Brand.accent,
+            )
+        }
+
+        ReadinessGaugeOrFirstWeek(
+            state = state,
+            resolvedReadiness = resolvedReadiness,
+        )
 
         // 3 raised signal tiles (stack vertically at 200% font scale; available readings stay visible)
         if (highFontScale) {
@@ -1426,6 +1459,9 @@ private fun OverviewTrendsCard(
     val previewSeries = remember(state.trendPoints, window) {
         state.trendChartSeries(TrendMetricKey.Readiness, window)
     }
+    val hasAnyTrendData = remember(state.trendPoints, window) {
+        state.hasAnyTrendData
+    }
 
     ChamferedPlate(
         cut = HealthLayout.chamferSm,
@@ -1442,18 +1478,30 @@ private fun OverviewTrendsCard(
             )
             HealthStatusPill(
                 text = "7D · 30D · 90D",
-                tone = if (previewSeries.hasData) HealthTone.Info else HealthTone.Neutral,
+                tone = if (hasAnyTrendData) HealthTone.Info else HealthTone.Neutral,
             )
         }
 
-        if (state.trendPoints.isEmpty() || !previewSeries.hasData) {
+        if (state.trendPoints.isEmpty() || !hasAnyTrendData) {
             Text(
                 text = "No vault trend history yet",
                 style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
                 color = Brand.text,
             )
             Text(
-                text = "7D, 30D, and 90D baseline trends load directly from your local Vault history.",
+                text = state.emptyTrendsReason(),
+                style = HealthType.caption,
+                color = Brand.secondary,
+                modifier = Modifier.testTag("health.trends.emptyReason"),
+            )
+        } else if (!previewSeries.hasData) {
+            Text(
+                text = "Vault history available",
+                style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                color = Brand.text,
+            )
+            Text(
+                text = "Open Trends to view Sleep, Heartbeat spacing, Resting HR, and Daily activity load across 7D, 30D, and 90D.",
                 style = HealthType.caption,
                 color = Brand.secondary,
             )

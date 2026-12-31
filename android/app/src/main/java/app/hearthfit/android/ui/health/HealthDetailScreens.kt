@@ -1289,9 +1289,14 @@ internal fun TrendsDetail(
                     color = Brand.text,
                 )
                 Text(
-                    text = "7D, 30D, and 90D trends load directly from your local Vault history — never generated from phone-only workout logs.",
+                    text = if (!state.trendError.isNullOrBlank()) {
+                        "7D, 30D, and 90D trends load directly from your local Vault history — never generated from phone-only workout logs."
+                    } else {
+                        state.emptyTrendsReason()
+                    },
                     style = HealthType.caption,
                     color = Brand.secondary,
+                    modifier = Modifier.testTag("health.trends.emptyReason"),
                 )
             }
         } else {
