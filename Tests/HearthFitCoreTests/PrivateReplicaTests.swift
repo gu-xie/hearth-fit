@@ -8,13 +8,15 @@ private func delta(
     _ revision: Int,
     workouts: String = "",
     sets: String = "",
+    gyms: String = "",
     preferences: String = "",
+    routines: String = "",
     reviews: String = "",
     tombstones: String = ""
 ) -> Data {
     Data("""
     {"since_revision":\(since),"current_revision":\(revision),"workouts":[\(workouts)],
-     "sets":[\(sets)],"gyms":[],"preferences":[\(preferences)],"routines":[],"reviews":[\(reviews)],"triage_decisions":[],
+     "sets":[\(sets)],"gyms":[\(gyms)],"preferences":[\(preferences)],"routines":[\(routines)],"reviews":[\(reviews)],"triage_decisions":[],
      "tombstones":[\(tombstones)]}
     """.utf8)
 }
@@ -739,6 +741,220 @@ struct PrivateReplicaTests {
         #expect(!replica.needsReconnectRecheck)
         let payload = try #require(await replica.cached(atLeast: 2)?.rows[key]?.payload)
         #expect(String(decoding: payload, as: UTF8.self).contains("\"minutes\":40"))
+    }
+
+    // MARK: - Recursive Nested Diff Summaries
+
+    @Test func routineAndWorkoutPlanLiftsNestedMismatchShowsActualValuesNotItemCounts() async throws {
+        // 1. Saved routine with 1 lift on both sides differing ONLY in nested reps and load.
+        do {
+            let cloud = FakeCloud()
+            let storedRoutine = #"{"id":"r-1","revision":1,"name":"Upper A","lifts":[{"exercise":"Bench Press","sets":3,"reps":5,"load":185}]}"#
+            let vaultRoutine = #"{"id":"r-1","revision":1,"name":"Upper A","lifts":[{"exercise":"Bench Press","sets":3,"reps":8,"load":195}]}"#
+            let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 1, routines: storedRoutine))
+            try await cloud.save(snapshot, matching: nil)
+
+            let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 1, routines: vaultRoutine)]), store: cloud, enabled: true)
+            let status = await replica.refresh()
+            guard case .needsTriage(let mismatches) = status else {
+                Issue.record("Expected needsTriage, got \(status)")
+                return
+            }
+            let mismatch = try #require(mismatches.first)
+            #expect(mismatches.count == 1)
+            #expect(mismatch.key == ReplicaSnapshot.Key(kind: .routine, id: "r-1"))
+            #expect(mismatch.iCloudCopy != mismatch.macVaultCopy)
+            #expect(!mismatch.iCloudCopy.contains("1 items"))
+            #expect(!mismatch.macVaultCopy.contains("1 items"))
+            #expect(mismatch.iCloudCopy.contains("#1"))
+            #expect(mismatch.iCloudCopy.contains("Bench Press"))
+            #expect(mismatch.iCloudCopy.contains("185"))
+            #expect(mismatch.iCloudCopy.contains("5"))
+            #expect(mismatch.macVaultCopy.contains("#1"))
+            #expect(mismatch.macVaultCopy.contains("Bench Press"))
+            #expect(mismatch.macVaultCopy.contains("195"))
+            #expect(mismatch.macVaultCopy.contains("8"))
+        }
+
+        // 2. Workout with plan.lifts (same array count = 1) differing ONLY in nested reps and load.
+        do {
+            let cloud = FakeCloud()
+            let storedWorkout = #"{"id":"w-plan","revision":2,"minutes":45,"plan":{"name":"Push Day","lifts":[{"exercise":"Bench Press","sets":3,"reps":5,"load":185}]}}"#
+            let vaultWorkout = #"{"id":"w-plan","revision":2,"minutes":45,"plan":{"name":"Push Day","lifts":[{"exercise":"Bench Press","sets":3,"reps":8,"load":195}]}}"#
+            let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 2, workouts: storedWorkout))
+            try await cloud.save(snapshot, matching: nil)
+
+            let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 2, workouts: vaultWorkout)]), store: cloud, enabled: true)
+            let status = await replica.refresh()
+            guard case .needsTriage(let mismatches) = status else {
+                Issue.record("Expected needsTriage, got \(status)")
+                return
+            }
+            let mismatch = try #require(mismatches.first)
+            #expect(mismatches.count == 1)
+            #expect(mismatch.key == ReplicaSnapshot.Key(kind: .workout, id: "w-plan"))
+            #expect(mismatch.iCloudCopy != mismatch.macVaultCopy)
+            #expect(!mismatch.iCloudCopy.contains("1 items"))
+            #expect(!mismatch.macVaultCopy.contains("1 items"))
+            #expect(mismatch.iCloudCopy.contains("Bench Press"))
+            #expect(mismatch.iCloudCopy.contains("185"))
+            #expect(mismatch.iCloudCopy.contains("5"))
+            #expect(mismatch.macVaultCopy.contains("Bench Press"))
+            #expect(mismatch.macVaultCopy.contains("195"))
+            #expect(mismatch.macVaultCopy.contains("8"))
+        }
+
+        // 3. Array length mismatch (1 lift vs 2 lifts) shows added lift's name, load, and reps.
+        do {
+            let cloud = FakeCloud()
+            let oneLift = #"{"id":"r-len","revision":3,"name":"Upper B","lifts":[{"exercise":"Bench Press","sets":3,"reps":5,"load":185}]}"#
+            let twoLifts = #"{"id":"r-len","revision":3,"name":"Upper B","lifts":[{"exercise":"Bench Press","sets":3,"reps":5,"load":185},{"exercise":"Incline Dumbbell Press","sets":4,"reps":10,"load":70}]}"#
+            let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 3, routines: oneLift))
+            try await cloud.save(snapshot, matching: nil)
+
+            let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 3, routines: twoLifts)]), store: cloud, enabled: true)
+            let status = await replica.refresh()
+            guard case .needsTriage(let mismatches) = status else {
+                Issue.record("Expected needsTriage, got \(status)")
+                return
+            }
+            let mismatch = try #require(mismatches.first)
+            #expect(mismatch.iCloudCopy != mismatch.macVaultCopy)
+            #expect(!mismatch.iCloudCopy.contains("items"))
+            #expect(!mismatch.macVaultCopy.contains("items"))
+            #expect(mismatch.iCloudCopy.contains("#2"))
+            #expect(mismatch.macVaultCopy.contains("#2"))
+            #expect(mismatch.macVaultCopy.contains("Incline Dumbbell Press"))
+            #expect(mismatch.macVaultCopy.contains("70"))
+            #expect(mismatch.macVaultCopy.contains("10"))
+            #expect(mismatch.macVaultCopy.contains("4"))
+        }
+
+        // 4. Removed routine with nested lifts shows full nested lifts on iCloud side and preserves Mac vault removal label.
+        do {
+            let cloud = FakeCloud()
+            let storedRoutine = #"{"id":"r-del","revision":1,"name":"Legs","lifts":[{"exercise":"Back Squat","sets":3,"reps":5,"load":225}]}"#
+            let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 1, routines: storedRoutine))
+            try await cloud.save(snapshot, matching: nil)
+
+            let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 1)]), store: cloud, enabled: true)
+            let status = await replica.refresh()
+            guard case .needsTriage(let mismatches) = status else {
+                Issue.record("Expected needsTriage, got \(status)")
+                return
+            }
+            let mismatch = try #require(mismatches.first)
+            #expect(!mismatch.iCloudCopy.contains("1 items"))
+            #expect(mismatch.iCloudCopy.contains("Back Squat"))
+            #expect(mismatch.iCloudCopy.contains("225"))
+            #expect(mismatch.iCloudCopy.contains("5"))
+            #expect(mismatch.macVaultCopy == "Removed in Mac vault")
+        }
+    }
+
+    @Test func mismatchRetainsAllDifferingKeysBeyondFourIncludingNestedObjectsAndScalarArrays() async throws {
+        let cloud = FakeCloud()
+        let storedGym = """
+        {"id":"g-1","revision":2,
+         "name":"Home Garage",
+         "unit":"lb",
+         "single_dumbbell":false,
+         "use_plate_increments":false,
+         "equipment":["barbell","dumbbell"],
+         "bar_plates":[45,25,10],
+         "bar_range":{"minimum":45,"maximum":315,"increment":5,"available":true,"name":"Standard Bar","unit":"lb"}}
+        """
+        let vaultGym = """
+        {"id":"g-1","revision":2,
+         "name":"Downtown Club",
+         "unit":"kg",
+         "single_dumbbell":true,
+         "use_plate_increments":true,
+         "equipment":["barbell","dumbbell","cable"],
+         "bar_plates":[20,10,5,2.5],
+         "bar_range":{"minimum":20,"maximum":220,"increment":2.5,"available":false,"name":"Competition Bar","unit":"kg"}}
+        """
+        let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 2, gyms: storedGym))
+        try await cloud.save(snapshot, matching: nil)
+
+        let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 2, gyms: vaultGym)]), store: cloud, enabled: true)
+        let status = await replica.refresh()
+        guard case .needsTriage(let mismatches) = status else {
+            Issue.record("Expected needsTriage, got \(status)")
+            return
+        }
+        let mismatch = try #require(mismatches.first)
+        #expect(mismatch.key == ReplicaSnapshot.Key(kind: .gym, id: "g-1"))
+        #expect(mismatch.iCloudCopy != mismatch.macVaultCopy)
+        #expect(!mismatch.iCloudCopy.contains("…"))
+        #expect(!mismatch.macVaultCopy.contains("…"))
+        #expect(!mismatch.iCloudCopy.contains("items"))
+        #expect(!mismatch.macVaultCopy.contains("items"))
+
+        // Every one of the 7 top-level keys AND all 6 nested bar_range keys must be present!
+        let expectedICloudTokens = [
+            "Bar plates: 45, 25, 10",
+            "Available: Yes",
+            "Increment: 5",
+            "Maximum: 315",
+            "Minimum: 45",
+            "Name: Standard Bar",
+            "Unit: lb",
+            "Equipment: barbell, dumbbell",
+            "Name: Home Garage",
+            "Single dumbbell: No",
+            "Use plate increments: No"
+        ]
+        let expectedMacVaultTokens = [
+            "Bar plates: 20, 10, 5, 2.5",
+            "Available: No",
+            "Increment: 2.5",
+            "Maximum: 220",
+            "Minimum: 20",
+            "Name: Competition Bar",
+            "Unit: kg",
+            "Equipment: barbell, dumbbell, cable",
+            "Name: Downtown Club",
+            "Single dumbbell: Yes",
+            "Use plate increments: Yes"
+        ]
+        for token in expectedICloudTokens {
+            #expect(mismatch.iCloudCopy.contains(token), "Missing iCloud token: \(token) in \(mismatch.iCloudCopy)")
+        }
+        for token in expectedMacVaultTokens {
+            #expect(mismatch.macVaultCopy.contains(token), "Missing Mac vault token: \(token) in \(mismatch.macVaultCopy)")
+        }
+    }
+
+    @Test func longStringOver159CharactersShowsFullDistinctTailWithoutTruncation() async throws {
+        let sharedPrefix = String(repeating: "session-note-block-", count: 10) // 190 chars (> 170 and > 159)
+        let iCloudTail = "icloud-tail-delta-alpha"
+        let macVaultTail = "macvault-tail-delta-omega"
+        let iCloudNotes = sharedPrefix + iCloudTail
+        let macVaultNotes = sharedPrefix + macVaultTail
+        #expect(iCloudNotes.count > 200)
+        #expect(macVaultNotes.count > 200)
+
+        let cloud = FakeCloud()
+        let storedWorkout = #"{"id":"w-long","revision":1,"minutes":45,"notes":"\#(iCloudNotes)"}"#
+        let vaultWorkout = #"{"id":"w-long","revision":1,"minutes":45,"notes":"\#(macVaultNotes)"}"#
+        let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 1, workouts: storedWorkout))
+        try await cloud.save(snapshot, matching: nil)
+
+        let replica = PrivateReplica(vaultID: id, vault: SyntheticVault([0: delta(0, 1, workouts: vaultWorkout)]), store: cloud, enabled: true)
+        let status = await replica.refresh()
+        guard case .needsTriage(let mismatches) = status else {
+            Issue.record("Expected needsTriage, got \(status)")
+            return
+        }
+        let mismatch = try #require(mismatches.first)
+        #expect(mismatch.iCloudCopy != mismatch.macVaultCopy)
+        #expect(!mismatch.iCloudCopy.contains("…"))
+        #expect(!mismatch.macVaultCopy.contains("…"))
+        #expect(mismatch.iCloudCopy == "Notes: \(iCloudNotes)")
+        #expect(mismatch.macVaultCopy == "Notes: \(macVaultNotes)")
+        #expect(mismatch.iCloudCopy.hasSuffix(iCloudTail))
+        #expect(mismatch.macVaultCopy.hasSuffix(macVaultTail))
     }
 
     #if DEBUG

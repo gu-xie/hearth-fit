@@ -1593,6 +1593,7 @@ struct HealthReviewQueueView: View {
             Text(value)
                 .font(.caption)
                 .foregroundStyle(HealthV5Colors.text)
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

@@ -352,8 +352,9 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
 
             for field in selectedKeys {
                 let label = humanLabel(for: field)
-                lhsParts.append("\(label): \(formatValue(lhs[field]))")
-                rhsParts.append("\(label): \(formatValue(rhs[field]))")
+                let (lhsValue, rhsValue) = diffPair(lhs: lhs[field], rhs: rhs[field])
+                lhsParts.append("\(label): \(lhsValue)")
+                rhsParts.append("\(label): \(rhsValue)")
             }
 
             let iCloudSummary = lhsParts.isEmpty ? "Present (revision \(iCloudRow.revision))" : lhsParts.joined(separator: " · ")
@@ -374,6 +375,137 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         }()
 
         return (iCloudSummary, macVaultSummary)
+    }
+
+    private static let elementContextKeys = ["exercise", "name", "title"]
+
+    private static func elementContextLabel(in object: [String: Any]) -> (key: String, value: String)? {
+        for key in elementContextKeys {
+            if let text = object[key] as? String, !text.isEmpty {
+                return (key, text)
+            }
+        }
+        return nil
+    }
+
+    private static func isScalarValue(_ value: Any) -> Bool {
+        !(value is [String: Any]) && !(value is [Any])
+    }
+
+    private static func isScalarArray(_ array: [Any]) -> Bool {
+        array.allSatisfy(isScalarValue)
+    }
+
+    private static func diffPair(lhs: Any?, rhs: Any?) -> (String, String) {
+        if let lhsObj = lhs as? [String: Any], let rhsObj = rhs as? [String: Any] {
+            return diffObject(lhsObj, rhsObj)
+        }
+        if let lhsArr = lhs as? [Any], let rhsArr = rhs as? [Any] {
+            return diffArray(lhsArr, rhsArr)
+        }
+        let lhsText = formatValue(lhs)
+        let rhsText = formatValue(rhs)
+        if lhsText == rhsText && canonicalJSONString(lhs) != canonicalJSONString(rhs) {
+            return (typeQualifiedValue(lhs), typeQualifiedValue(rhs))
+        }
+        return (lhsText, rhsText)
+    }
+
+    private static func diffObject(_ lhs: [String: Any], _ rhs: [String: Any]) -> (String, String) {
+        let allKeys = Set(lhs.keys).union(rhs.keys).sorted()
+        let differingKeys = allKeys.filter { key in
+            canonicalJSONString(lhs[key]) != canonicalJSONString(rhs[key])
+        }
+        guard !differingKeys.isEmpty else {
+            return (formatObject(lhs), formatObject(rhs))
+        }
+        var lhsEntries: [String] = []
+        var rhsEntries: [String] = []
+        for key in differingKeys {
+            let label = humanLabel(for: key)
+            let (lhsValue, rhsValue) = diffPair(lhs: lhs[key], rhs: rhs[key])
+            lhsEntries.append("\(label): \(lhsValue)")
+            rhsEntries.append("\(label): \(rhsValue)")
+        }
+        return (lhsEntries.joined(separator: ", "), rhsEntries.joined(separator: ", "))
+    }
+
+    private static func diffArray(_ lhs: [Any], _ rhs: [Any]) -> (String, String) {
+        if isScalarArray(lhs) && isScalarArray(rhs) {
+            let lhsText = formatValue(lhs)
+            let rhsText = formatValue(rhs)
+            if lhsText == rhsText && canonicalJSONString(lhs) != canonicalJSONString(rhs) {
+                return (
+                    lhs.map(typeQualifiedValue).joined(separator: ", "),
+                    rhs.map(typeQualifiedValue).joined(separator: ", ")
+                )
+            }
+            return (lhsText, rhsText)
+        }
+        if lhs.isEmpty {
+            return ("None", formatStructuredArray(rhs))
+        }
+        if rhs.isEmpty {
+            return (formatStructuredArray(lhs), "None")
+        }
+
+        let count = max(lhs.count, rhs.count)
+        var lhsEntries: [String] = []
+        var rhsEntries: [String] = []
+        for index in 0..<count {
+            let lhsElement: Any? = index < lhs.count ? lhs[index] : nil
+            let rhsElement: Any? = index < rhs.count ? rhs[index] : nil
+            if let lhsElement, let rhsElement,
+               canonicalJSONString(lhsElement) == canonicalJSONString(rhsElement) {
+                continue
+            }
+            let (lhsEntry, rhsEntry) = diffArrayElement(index: index, lhs: lhsElement, rhs: rhsElement)
+            lhsEntries.append(lhsEntry)
+            rhsEntries.append(rhsEntry)
+        }
+        if lhsEntries.isEmpty && rhsEntries.isEmpty {
+            return (formatStructuredArray(lhs), formatStructuredArray(rhs))
+        }
+        return (lhsEntries.joined(separator: "; "), rhsEntries.joined(separator: "; "))
+    }
+
+    private static func diffArrayElement(index: Int, lhs: Any?, rhs: Any?) -> (String, String) {
+        let prefix = "#\(index + 1)"
+        if let lhsObj = lhs as? [String: Any], let rhsObj = rhs as? [String: Any] {
+            let allKeys = Set(lhsObj.keys).union(rhsObj.keys).sorted()
+            let differingKeys = allKeys.filter { key in
+                canonicalJSONString(lhsObj[key]) != canonicalJSONString(rhsObj[key])
+            }
+            guard !differingKeys.isEmpty else {
+                return ("\(prefix) \(formatElementObject(lhsObj))", "\(prefix) \(formatElementObject(rhsObj))")
+            }
+            var lhsParts: [String] = []
+            var rhsParts: [String] = []
+            for key in differingKeys {
+                let label = humanLabel(for: key)
+                let (lhsValue, rhsValue) = diffPair(lhs: lhsObj[key], rhs: rhsObj[key])
+                lhsParts.append("\(label): \(lhsValue)")
+                rhsParts.append("\(label): \(rhsValue)")
+            }
+            let lhsBody = lhsParts.joined(separator: ", ")
+            let rhsBody = rhsParts.joined(separator: ", ")
+
+            let lhsContext = elementContextLabel(in: lhsObj)
+            let rhsContext = elementContextLabel(in: rhsObj)
+            if let lhsContext, let rhsContext,
+               lhsContext.key == rhsContext.key, lhsContext.value == rhsContext.value {
+                return ("\(prefix) \(lhsContext.value) (\(lhsBody))", "\(prefix) \(rhsContext.value) (\(rhsBody))")
+            }
+            return ("\(prefix) \(lhsBody)", "\(prefix) \(rhsBody)")
+        }
+        if let lhsObj = lhs as? [String: Any], rhs == nil {
+            return ("\(prefix) \(formatElementObject(lhsObj))", "\(prefix) —")
+        }
+        if lhs == nil, let rhsObj = rhs as? [String: Any] {
+            return ("\(prefix) —", "\(prefix) \(formatElementObject(rhsObj))")
+        }
+        let (lhsValue, rhsValue) = diffPair(lhs: lhs, rhs: rhs)
+        return ("\(prefix) \(lhsValue)", "\(prefix) \(rhsValue)")
     }
 
     private static func summarizeSinglePayload(_ payload: Data, revision: Int64) -> String {
@@ -438,11 +570,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
     private static func formatValue(_ value: Any?) -> String {
         guard let value, !(value is NSNull) else { return "—" }
         if let text = value as? String {
-            if text.isEmpty { return "—" }
-            if text.count > 160 {
-                return String(text.prefix(159)) + "…"
-            }
-            return text
+            return text.isEmpty ? "(empty)" : text
         }
         if let number = value as? NSNumber {
             if CFGetTypeID(number) == CFBooleanGetTypeID() {
@@ -456,22 +584,66 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         }
         if let array = value as? [Any] {
             if array.isEmpty { return "None" }
-            let primitives = array.compactMap { element -> String? in
-                if element is [String: Any] || element is [Any] { return nil }
-                return formatValue(element)
+            if isScalarArray(array) {
+                return array.map(formatValue).joined(separator: ", ")
             }
-            if primitives.count == array.count {
-                return primitives.joined(separator: ", ")
-            }
-            return "\(array.count) items"
+            return formatStructuredArray(array)
         }
         if let object = value as? [String: Any] {
-            if object.isEmpty { return "None" }
-            let entries = object.keys.sorted().prefix(4).map { k in
-                "\(humanLabel(for: k)): \(formatValue(object[k]))"
+            return formatObject(object)
+        }
+        return String(describing: value)
+    }
+
+    private static func formatStructuredArray(_ array: [Any]) -> String {
+        if array.isEmpty { return "None" }
+        return array.enumerated().map { index, element in
+            let prefix = "#\(index + 1)"
+            if let object = element as? [String: Any] {
+                return "\(prefix) \(formatElementObject(object))"
             }
-            let suffix = object.count > 4 ? " …" : ""
-            return entries.joined(separator: ", ") + suffix
+            return "\(prefix) \(formatValue(element))"
+        }.joined(separator: "; ")
+    }
+
+    private static func formatElementObject(_ object: [String: Any]) -> String {
+        if object.isEmpty { return "None" }
+        if let context = elementContextLabel(in: object) {
+            let remaining = object.keys.sorted().filter { $0 != context.key }.map { key in
+                "\(humanLabel(for: key)): \(formatValue(object[key]))"
+            }
+            if remaining.isEmpty {
+                return context.value
+            }
+            return "\(context.value) (\(remaining.joined(separator: ", ")))"
+        }
+        return formatObject(object)
+    }
+
+    private static func formatObject(_ object: [String: Any]) -> String {
+        if object.isEmpty { return "None" }
+        return object.keys.sorted().map { key in
+            "\(humanLabel(for: key)): \(formatValue(object[key]))"
+        }.joined(separator: ", ")
+    }
+
+    private static func typeQualifiedValue(_ value: Any?) -> String {
+        guard let value else { return "—" }
+        if value is NSNull { return "Null" }
+        if let text = value as? String {
+            return text.isEmpty ? "(empty)" : "\"\(text)\""
+        }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue ? "Yes (bool)" : "No (bool)"
+            }
+            return formatValue(number)
+        }
+        if let array = value as? [Any] {
+            return array.isEmpty ? "[]" : "[\(formatValue(array))]"
+        }
+        if let object = value as? [String: Any] {
+            return object.isEmpty ? "{}" : "{\(formatObject(object))}"
         }
         return String(describing: value)
     }
