@@ -1,9 +1,9 @@
-Hearth Fit 0.1.0 (23) · Internal testing
+Hearth Fit 0.1.0 (24) · Internal testing
 
 If you’re updating, keep the app installed. Check that your workout history, saved routines, and any workout in progress stay intact, and that launch opens calmly with no automatic modals or permission popups.
 
-With Apple Health sharing enabled and a paired Hearth Fit Vault, verify that optional HealthKit readings sync to your Vault on both iPhone and iPhone Duo, and that Health details and 7D / 30D / 90D trends reflect synced data.
+Try Google sign-in on both iPhone and iPhone Duo (Settings → Account & Vault): confirm the system browser sign-in sheet opens against app.hearthfit.app, returns cleanly via hearthfit://auth/callback, and automatically discovers your linked Mac Hearth Fit Vault.
 
-Take a foreground screenshot in the app and confirm it captures normally, then swipe up to the app switcher and confirm the preview stays shielded.
+Also test canceling sign-in and signing out, and confirm offline workouts continue working without signing in.
 
-Continue checking Today Day Rail (Wake verdict, 1-tap Customize, Bedtime, Tomorrow) and iPhone Duo (closed and open) split panes. If anything looks off, note your iPhone model, Duo state, and the screen you were on.
+Verify optional HealthKit readings sync to your paired Vault, foreground screenshots work while app-switcher previews stay shielded, and iPhone Duo (closed and open) layouts remain clean. If anything looks off, note your iPhone model, Duo state, and the screen you were on.
