@@ -234,12 +234,15 @@ internal object HealthV5Copy {
     fun pmDuplicateStopA11yLabel(title: String, openCount: Int): String =
         "PM possible duplicate. $title saved twice. $openCount open."
 
+    fun pmConflictStopA11yLabel(title: String): String =
+        "PM offline conflict. $title: two devices made different choices."
+
     fun pmConflictStopA11yLabel(
         title: String,
-        firstDevice: String = "iPhone",
-        firstChoice: String = "Merge",
-        secondDevice: String = "Pixel",
-        secondChoice: String = "Keep separate",
+        firstDevice: String,
+        firstChoice: String,
+        secondDevice: String,
+        secondChoice: String,
     ): String =
         "PM offline conflict. $title: $firstDevice chose $firstChoice, $secondDevice chose $secondChoice."
 

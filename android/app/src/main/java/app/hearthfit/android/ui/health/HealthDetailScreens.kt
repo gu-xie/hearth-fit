@@ -1062,7 +1062,7 @@ internal fun VitalsDetail(
 }
 
 /**
- * 7D / 30D / 90D Clarity Trends Detail screen.
+ * 7D / 30D / 90D Trends Detail screen.
  * Preserves `null` calendar gaps via [ChartPoint] and renders an honest empty state
  * ("No vault trend history yet") when unconnected.
  */
