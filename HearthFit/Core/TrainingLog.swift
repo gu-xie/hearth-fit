@@ -332,6 +332,18 @@ struct TrainingLog: Codable, Equatable {
         history[index].review = review?.isEmpty == true ? nil : review
     }
 
+    mutating func ensureAllLoggedSetsHaveIDs() {
+        active?.ensureLoggedSetIDs()
+        for index in history.indices {
+            history[index].ensureLoggedSetIDs()
+        }
+    }
+
+    mutating func replaceSyncedSessions(active newActive: TrainingSession?, history newHistory: [TrainingSession]) {
+        active = newActive
+        history = newHistory
+    }
+
     /// A planning estimate. Matched Health workouts add telemetry to a local
     /// session, never a second load or a second set of muscle penalties.
     func recovery(at date: Date, including workouts: [HealthWorkout] = []) -> [Muscle: Int] {

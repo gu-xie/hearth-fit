@@ -36,6 +36,10 @@ final class WorkoutStore {
     /// Callback invoked whenever a local user action updates or clears today's `dayPlanOverride`.
     /// Not invoked when applying remote synced snapshots to avoid echo loops.
     var onDayPlanOverrideChange: ((DayPlanOverrideChange) -> Void)?
+    /// Callback invoked synchronously right after a local user commit succeeds on disk.
+    /// Not invoked when applying remote synced snapshots to avoid echo loops.
+    var onTrainingLogCommitted: ((_ before: TrainingLog, _ after: TrainingLog) -> Void)?
+    private var isApplyingRemoteSync = false
 
     init(
         file: LocalLog = .application,
@@ -101,9 +105,16 @@ final class WorkoutStore {
     @discardableResult
     func save(_ update: (inout TrainingLog) throws -> Void) -> Bool {
         guard !loadFailed else { return false }
+        let before = log
         do {
-            try file.commit(&log, update)
+            try file.commit(&log) { next in
+                try update(&next)
+                next.ensureAllLoggedSetsHaveIDs()
+            }
             syncRestActivity()
+            if !isApplyingRemoteSync {
+                onTrainingLogCommitted?(before, log)
+            }
             return true
         } catch {
             message = error.localizedDescription
@@ -613,6 +624,652 @@ final class WorkoutStore {
         let payload = try JSONDecoder().decode(TrainingSyncPullPayload.self, from: data)
         _ = try applySyncedDayPlanPull(payload)
         return payload.currentRevision
+    }
+
+    /// Applies a full decrypted Vault training sync pull payload (`gyms`, `routines`, `workouts`,
+    /// `sets` unioned by stable `set.id`, `reviews`, `preferences`, `day_plan_overrides`, and
+    /// `tombstones`) without emitting local commit hooks (`isApplyingRemoteSync = true`).
+    @discardableResult
+    func applySyncedTrainingPull(
+        _ payload: TrainingSyncPullPayload,
+        knownEntityRevisions: [String: Int64] = [:],
+        skipEntityKeys: Set<String> = []
+    ) throws -> [String: Int64] {
+        guard payload.currentRevision >= payload.sinceRevision else {
+            throw ReplicaError.invalid
+        }
+
+        isApplyingRemoteSync = true
+        defer { isApplyingRemoteSync = false }
+
+        var updatedRevisions: [String: Int64] = [:]
+
+        // 1. Apply day-plan overrides & tombstones via the existing validated path.
+        let knownDayPlanRevs: [String: Int64] = Dictionary(
+            uniqueKeysWithValues: knownEntityRevisions.compactMap { key, rev in
+                guard key.hasPrefix("day_plan_override:") else { return nil }
+                return (String(key.dropFirst("day_plan_override:".count)), rev)
+            }
+        )
+        let skipDayPlanDates: Set<String> = Set(
+            skipEntityKeys.compactMap { key in
+                guard key.hasPrefix("day_plan_override:") else { return nil }
+                return String(key.dropFirst("day_plan_override:".count))
+            }
+        )
+        let dayPlanRevs = try applySyncedDayPlanPull(
+            payload,
+            knownDateRevisions: knownDayPlanRevs,
+            skipDates: skipDayPlanDates
+        )
+        for (date, rev) in dayPlanRevs {
+            updatedRevisions["day_plan_override:\(date)"] = rev
+        }
+
+        // Index tombstones by entity_key for non-day-plan entities.
+        var tombstonesByKey: [String: Int64] = [:]
+        for marker in payload.tombstones {
+            guard marker.deletedRevision > 0, marker.deletedRevision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            if marker.entityType == "day_plan_override" { continue }
+            let key = "\(marker.entityType):\(marker.entityId)"
+            tombstonesByKey[key] = max(tombstonesByKey[key] ?? 0, marker.deletedRevision)
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, marker.deletedRevision)
+        }
+
+        let hasOtherEntities = !payload.gyms.isEmpty
+            || !payload.routines.isEmpty
+            || !payload.workouts.isEmpty
+            || !payload.sets.isEmpty
+            || !payload.reviews.isEmpty
+            || !payload.preferences.isEmpty
+            || !tombstonesByKey.isEmpty
+
+        guard !loadFailed, hasOtherEntities else {
+            return updatedRevisions
+        }
+
+        var nextLog = log
+        var didMutate = false
+
+        // 2. Gyms
+        for record in payload.gyms {
+            let key = "gym:\(record.id)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+            if let gym = Self.decodeSyncedGym(record), gym.isValid {
+                if let idx = nextLog.gyms.firstIndex(where: { $0.id == gym.id }) {
+                    if nextLog.gyms[idx] != gym {
+                        nextLog.gyms[idx] = gym
+                        didMutate = true
+                    }
+                } else {
+                    nextLog.gyms.append(gym)
+                    didMutate = true
+                }
+            }
+        }
+
+        // 3. Saved routines
+        for record in payload.routines {
+            let key = "routine:\(record.id)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+            if let routine = Self.decodeSyncedRoutine(record), routine.isValid {
+                var list = nextLog.routines ?? []
+                if let idx = list.firstIndex(where: { $0.id == routine.id }) {
+                    if list[idx] != routine {
+                        list[idx] = routine
+                        nextLog.routines = list
+                        didMutate = true
+                    }
+                } else {
+                    list.insert(routine, at: 0)
+                    nextLog.routines = list
+                    didMutate = true
+                }
+            }
+        }
+
+        // 4. Collect sets grouped by lowercased workout_id
+        var pulledSetsByWorkout: [String: [SyncedSetRecord]] = [:]
+        for record in payload.sets {
+            let key = "set:\(record.id)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+            pulledSetsByWorkout[record.workoutId.lowercased(), default: []].append(record)
+        }
+
+        // Build mutable session map from existing active + history
+        var activeSession = nextLog.active
+        var historySessions = nextLog.history
+        var sessionsChanged = false
+
+        // 5. Workouts
+        for record in payload.workouts {
+            let key = "workout:\(record.id)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+
+            guard let workoutUUID = UUID(uuidString: record.id) else { continue }
+            let existingSession: TrainingSession? = {
+                if activeSession?.id == workoutUUID { return activeSession }
+                return historySessions.first { $0.id == workoutUUID }
+            }()
+
+            let incomingSets = pulledSetsByWorkout.removeValue(forKey: record.id.lowercased()) ?? []
+            guard let mergedSession = Self.reconstructSyncedSession(
+                record: record,
+                workoutUUID: workoutUUID,
+                existing: existingSession,
+                incomingSets: incomingSets,
+                tombstonedSetKeys: tombstonesByKey,
+                skipEntityKeys: skipEntityKeys,
+                availableGyms: nextLog.gyms
+            ), mergedSession.isValid else {
+                continue
+            }
+
+            if mergedSession.finishedAt != nil {
+                if activeSession?.id == workoutUUID {
+                    activeSession = nil
+                }
+                if let idx = historySessions.firstIndex(where: { $0.id == workoutUUID }) {
+                    if historySessions[idx] != mergedSession {
+                        historySessions[idx] = mergedSession
+                        sessionsChanged = true
+                    }
+                } else {
+                    historySessions.append(mergedSession)
+                    sessionsChanged = true
+                }
+            } else {
+                // Active workout (only replace if matching current active or no active locally)
+                if activeSession == nil || activeSession?.id == workoutUUID {
+                    if activeSession != mergedSession {
+                        activeSession = mergedSession
+                        sessionsChanged = true
+                    }
+                    // Ensure active workout's gym is selected so TrainingLog.isValid passes
+                    if nextLog.selectedGymID == nil || nextLog.gym != mergedSession.plan.gym {
+                        if !nextLog.gyms.contains(where: { $0.id == mergedSession.plan.gym.id }) {
+                            nextLog.gyms.append(mergedSession.plan.gym)
+                        }
+                        nextLog.selectedGymID = mergedSession.plan.gym.id
+                        didMutate = true
+                    }
+                }
+            }
+        }
+
+        // 6. Standalone sets belonging to already-known workouts (offline set union across phones!)
+        for (workoutIDKey, incomingSets) in pulledSetsByWorkout {
+            guard let workoutUUID = UUID(uuidString: workoutIDKey) else { continue }
+            if let currentActive = activeSession, currentActive.id == workoutUUID {
+                if let updated = Self.mergeSetsIntoSession(
+                    currentActive,
+                    incomingSets: incomingSets,
+                    tombstonedSetKeys: tombstonesByKey,
+                    skipEntityKeys: skipEntityKeys
+                ), updated != currentActive, updated.isValid {
+                    activeSession = updated
+                    sessionsChanged = true
+                }
+            } else if let idx = historySessions.firstIndex(where: { $0.id == workoutUUID }) {
+                if let updated = Self.mergeSetsIntoSession(
+                    historySessions[idx],
+                    incomingSets: incomingSets,
+                    tombstonedSetKeys: tombstonesByKey,
+                    skipEntityKeys: skipEntityKeys
+                ), updated != historySessions[idx], updated.isValid {
+                    historySessions[idx] = updated
+                    sessionsChanged = true
+                }
+            }
+        }
+
+        // 7. Apply tombstones for sets, workouts, routines, reviews
+        for (key, tombRev) in tombstonesByKey {
+            if skipEntityKeys.contains(key) { continue }
+            if tombRev < (knownEntityRevisions[key] ?? 0) { continue }
+            let parts = key.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let entityType = String(parts[0])
+            let entityId = String(parts[1])
+            switch entityType {
+            case "workout":
+                if let uuid = UUID(uuidString: entityId) {
+                    if activeSession?.id == uuid {
+                        activeSession = nil
+                        sessionsChanged = true
+                    }
+                    let beforeCount = historySessions.count
+                    historySessions.removeAll { $0.id == uuid }
+                    if historySessions.count != beforeCount {
+                        sessionsChanged = true
+                    }
+                }
+            case "set":
+                if let setUUID = UUID(uuidString: entityId) {
+                    if let currentActive = activeSession,
+                       currentActive.completed.contains(where: { $0.id == setUUID }) {
+                        let filtered = currentActive.completed.filter { $0.id != setUUID }
+                        let updated = Self.sessionWithAlignedPlan(currentActive, completed: filtered)
+                        if updated.isValid {
+                            activeSession = updated
+                            sessionsChanged = true
+                        }
+                    }
+                    for idx in historySessions.indices where historySessions[idx].completed.contains(where: { $0.id == setUUID }) {
+                        let filtered = historySessions[idx].completed.filter { $0.id != setUUID }
+                        if filtered.isEmpty {
+                            // A finished session must keep valid sets if still present; skip empty strip unless workout deleted.
+                            continue
+                        }
+                        let updated = Self.sessionWithAlignedPlan(historySessions[idx], completed: filtered)
+                        if updated.isValid {
+                            historySessions[idx] = updated
+                            sessionsChanged = true
+                        }
+                    }
+                }
+            case "routine":
+                if let uuid = UUID(uuidString: entityId), var list = nextLog.routines {
+                    let beforeCount = list.count
+                    list.removeAll { $0.id == uuid }
+                    if list.count != beforeCount {
+                        nextLog.routines = list.isEmpty ? nil : list
+                        didMutate = true
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        // 8. Native workout reviews
+        for record in payload.reviews where record.targetKind == "training_workout" {
+            let key = "review:\(record.reviewId)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if let tombRev = tombstonesByKey[key], tombRev >= record.revision { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+            guard let widString = record.trainingWorkoutId,
+                  let wid = UUID(uuidString: widString),
+                  let idx = historySessions.firstIndex(where: { $0.id == wid }) else {
+                continue
+            }
+            let review = Self.decodeSyncedReview(record)
+            if review.isValid, historySessions[idx].review != (review.isEmpty ? nil : review) {
+                historySessions[idx].review = review.isEmpty ? nil : review
+                sessionsChanged = true
+            }
+        }
+
+        if sessionsChanged {
+            historySessions.sort { $0.startedAt > $1.startedAt }
+            nextLog.replaceSyncedSessions(active: activeSession, history: historySessions)
+            didMutate = true
+        }
+
+        // 9. Preferences
+        for record in payload.preferences {
+            let key = "preference:\(record.scope):\(record.prefKey)"
+            guard record.revision > 0, record.revision <= payload.currentRevision else {
+                throw ReplicaError.invalid
+            }
+            updatedRevisions[key] = max(updatedRevisions[key] ?? 0, record.revision)
+            if skipEntityKeys.contains(key) { continue }
+            if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
+            if record.scope == "setting" {
+                switch record.prefKey {
+                case "default_split":
+                    if let raw = record.value.stringValue, let parsed = Split(rawValue: raw),
+                       nextLog.defaultSplit != parsed {
+                        nextLog.defaultSplit = parsed
+                        didMutate = true
+                    }
+                case "minutes":
+                    if let mins = record.value.intValue.map(Int.init),
+                       [20, 30, 45, 60].contains(mins),
+                       nextLog.minutes != mins {
+                        nextLog.minutes = mins
+                        didMutate = true
+                    }
+                case "goal":
+                    if let raw = record.value.stringValue, let parsed = TrainingGoal(rawValue: raw) {
+                        let normalized: TrainingGoal? = (parsed == .balanced) ? nil : parsed
+                        if nextLog.goal != normalized {
+                            nextLog.goal = normalized
+                            didMutate = true
+                        }
+                    }
+                default:
+                    break
+                }
+            } else if record.scope == "exercise" {
+                if let exercise = Exercise(rawValue: record.prefKey),
+                   let rawPref = record.value.stringValue,
+                   let parsed = Preference(rawValue: rawPref),
+                   nextLog.preferences[exercise] != parsed {
+                    nextLog.preferences[exercise] = parsed
+                    didMutate = true
+                }
+            }
+        }
+
+        if didMutate && nextLog.isValid {
+            let committed = nextLog
+            _ = save { $0 = committed }
+            if log.active == nil {
+                resetDraft()
+            }
+        }
+
+        return updatedRevisions
+    }
+
+    private static func decodeSyncedGym(_ record: SyncedGymRecord) -> Gym? {
+        guard let uuid = UUID(uuidString: record.id),
+              let unit = WeightUnit(rawValue: record.unit),
+              let bar = try? record.barRange.decode(LoadRange.self),
+              let dumbbell = try? record.dumbbellRange.decode(LoadRange.self) else {
+            return nil
+        }
+        let equipmentRaw: [String] = (try? record.equipment.decode([String].self)) ?? []
+        let equipment = Set(equipmentRaw.compactMap(Equipment.init(rawValue:)))
+        var gym = Gym(name: record.name, equipment: equipment, unit: unit)
+        gym.id = uuid
+        gym.bar = bar
+        gym.dumbbell = dumbbell
+        gym.singleDumbbell = record.singleDumbbell
+        if let platesVal = record.barPlates, let plates = try? platesVal.decode([Double].self) {
+            gym.barPlates = plates
+        }
+        if let pairsVal = record.barPlatePairs, case .object(let dict) = pairsVal {
+            var pairs: [Double: Int] = [:]
+            for (k, v) in dict {
+                if let d = Double(k), let c = v.intValue {
+                    pairs[d] = Int(c)
+                }
+            }
+            gym.barPlatePairs = pairs.isEmpty ? nil : pairs
+        }
+        gym.usePlateIncrements = record.usePlateIncrements
+        if let customVal = record.customRanges, case .object(let dict) = customVal {
+            for (k, v) in dict {
+                if let eq = Equipment(rawValue: k), let range = try? v.decode(LoadRange.self) {
+                    gym.setInventory(range, for: eq)
+                }
+            }
+        }
+        return gym
+    }
+
+    private static func decodeSyncedRoutine(_ record: SyncedRoutineRecord) -> SavedRoutine? {
+        guard let uuid = UUID(uuidString: record.id),
+              let split = Split(rawValue: record.split),
+              let unit = WeightUnit(rawValue: record.unit),
+              let lifts = try? record.lifts.decode([SavedRoutineLift].self) else {
+            return nil
+        }
+        let mode = RoutineReloadMode(rawValue: record.defaultMode) ?? .adapt
+        let updatedAt = record.updatedAt.flatMap(TrainingSyncTimestamp.parse) ?? .now
+        return SavedRoutine(
+            id: uuid,
+            name: record.name,
+            split: split,
+            minutes: Int(record.minutes),
+            unit: unit,
+            sourceGymName: record.sourceGymName,
+            defaultMode: mode,
+            lifts: lifts,
+            updatedAt: updatedAt
+        )
+    }
+
+    private static func decodeSyncedReview(_ record: SyncedReviewRecord) -> WorkoutReview {
+        var review = WorkoutReview()
+        review.split = record.split.flatMap(Split.init(rawValue:))
+        if let musclesRaw = try? record.customMuscles.decode([String].self) {
+            review.customMuscles = Set(musclesRaw.compactMap(Muscle.init(rawValue:)))
+        }
+        review.effort = record.effort.map(Int.init)
+        if case .object(let dict) = record.feelings {
+            var feelings: [Muscle: WorkoutReview.Feeling] = [:]
+            for (k, v) in dict {
+                if let m = Muscle(rawValue: k),
+                   let rawFeeling = v.stringValue,
+                   let f = WorkoutReview.Feeling(rawValue: rawFeeling) {
+                    feelings[m] = f
+                }
+            }
+            review.feelings = feelings
+        }
+        review.notes = record.notes
+        return review
+    }
+
+    private static func decodeSyncedSet(_ record: SyncedSetRecord) -> LoggedSet? {
+        guard let setUUID = UUID(uuidString: record.id),
+              let exercise = Exercise(rawValue: record.exercise),
+              let loggedAt = TrainingSyncTimestamp.parse(record.loggedAt) else {
+            return nil
+        }
+        return LoggedSet(
+            id: setUUID,
+            exercise: exercise,
+            actual: SetTarget(load: record.load, reps: Int(record.reps), isWarmup: record.isWarmup),
+            repsInReserve: record.repsInReserve.map(Int.init),
+            loggedAt: loggedAt
+        )
+    }
+
+    private static func reconstructSyncedSession(
+        record: SyncedWorkoutRecord,
+        workoutUUID: UUID,
+        existing: TrainingSession?,
+        incomingSets: [SyncedSetRecord],
+        tombstonedSetKeys: [String: Int64],
+        skipEntityKeys: Set<String>,
+        availableGyms: [Gym]
+    ) -> TrainingSession? {
+        guard let startedAt = TrainingSyncTimestamp.parse(record.startedAt) else { return nil }
+        let finishedAt = record.finishedAt.flatMap(TrainingSyncTimestamp.parse)
+        let restStartedAt = record.restStartedAt.flatMap(TrainingSyncTimestamp.parse)
+        let restUntil = record.restUntil.flatMap(TrainingSyncTimestamp.parse)
+        let preparedSet = record.preparedSet.flatMap { try? $0.decode(SetAdjustment.self) }
+
+        var plan: WorkoutPlan
+        if let decodedPlan = try? record.plan.decode(WorkoutPlan.self) {
+            plan = decodedPlan
+        } else if let existing {
+            plan = existing.plan
+        } else {
+            let gymUUID = UUID(uuidString: record.gymId)
+            let gym = availableGyms.first(where: { $0.id == gymUUID })
+                ?? Gym(name: "Synced Gym", equipment: Set(Equipment.allCases), unit: .lb)
+            let split = Split(rawValue: record.split) ?? .full
+            let minutes = [20, 30, 45, 60].contains(Int(record.minutes)) ? Int(record.minutes) : 45
+            plan = WorkoutPlan(gym: gym, split: split, minutes: minutes, lifts: [])
+        }
+
+        let baseSession = TrainingSession(
+            syncedID: workoutUUID,
+            plan: plan,
+            startedAt: startedAt,
+            completed: existing?.completed ?? [],
+            preparedSet: preparedSet,
+            restStartedAt: restStartedAt,
+            restUntil: restUntil,
+            finishedAt: finishedAt,
+            review: existing?.review
+        )
+
+        return mergeSetsIntoSession(
+            baseSession,
+            incomingSets: incomingSets,
+            tombstonedSetKeys: tombstonedSetKeys,
+            skipEntityKeys: skipEntityKeys
+        )
+    }
+
+    /// Unions local and remote sets by lowercase UUID (zero duplicates!), respects tombstones
+    /// and local pending keys, and keeps `plan.lifts` aligned so `TrainingSession.isValid` holds.
+    private static func mergeSetsIntoSession(
+        _ session: TrainingSession,
+        incomingSets: [SyncedSetRecord],
+        tombstonedSetKeys: [String: Int64],
+        skipEntityKeys: Set<String>
+    ) -> TrainingSession? {
+        struct Entry {
+            let order: Int64
+            let set: LoggedSet
+        }
+
+        var byID: [UUID: Entry] = [:]
+        for (idx, set) in session.completed.enumerated() {
+            let sid = set.id ?? TrainingLogSyncMapper.deterministicFallbackSetID(
+                workoutID: session.id,
+                index: idx,
+                set: set
+            )
+            let key = "set:\(sid.uuidString.lowercased())"
+            if tombstonedSetKeys[key] != nil && !skipEntityKeys.contains(key) {
+                continue
+            }
+            var normalized = set
+            normalized.id = sid
+            byID[sid] = Entry(order: Int64(idx), set: normalized)
+        }
+
+        for record in incomingSets {
+            guard let decoded = decodeSyncedSet(record), let sid = decoded.id else { continue }
+            byID[sid] = Entry(order: record.completedIndex, set: decoded)
+        }
+
+        let mergedSets = byID.values
+            .sorted { lhs, rhs in
+                if lhs.order != rhs.order { return lhs.order < rhs.order }
+                if lhs.set.loggedAt != rhs.set.loggedAt { return lhs.set.loggedAt < rhs.set.loggedAt }
+                return (lhs.set.id?.uuidString ?? "") < (rhs.set.id?.uuidString ?? "")
+            }
+            .map(\.set)
+
+        return sessionWithAlignedPlan(session, completed: mergedSets)
+    }
+
+    /// Ensures `session.plan` has valid gym/lift slots covering `completed` so cross-device
+    /// offline set unions always satisfy `TrainingSession.isValid`.
+    private static func sessionWithAlignedPlan(
+        _ session: TrainingSession,
+        completed: [LoggedSet]
+    ) -> TrainingSession {
+        var plan = session.plan
+
+        // Check whether existing plan already validates every completed slot cleanly.
+        let candidate = TrainingSession(
+            syncedID: session.id,
+            plan: plan,
+            startedAt: session.startedAt,
+            completed: completed,
+            preparedSet: session.preparedSet,
+            restStartedAt: session.restStartedAt,
+            restUntil: session.restUntil,
+            finishedAt: session.finishedAt,
+            review: session.review
+        )
+        if candidate.isValid {
+            return candidate
+        }
+
+        // Rebuild lifts preserving existing exercises + extending for any cross-device offline sets.
+        var gym = plan.gym
+        for set in completed {
+            gym.equipment.formUnion(set.exercise.gear)
+            if set.exercise.gear.contains(.barbell), !gym.allowsLoad(set.actual.load, for: set.exercise) {
+                gym.barPlates = nil
+                gym.barPlatePairs = nil
+                gym.usePlateIncrements = nil
+                let lo = min(gym.bar.minimum, max(0.25, set.actual.load))
+                let hi = max(gym.bar.maximum, set.actual.load)
+                gym.bar = LoadRange(minimum: lo, increment: 0.25, maximum: hi)
+            } else if set.exercise.gear.contains(.dumbbells), !gym.allowsLoad(set.actual.load, for: set.exercise) {
+                let lo = min(gym.dumbbell.minimum, max(0.25, set.actual.load))
+                let hi = max(gym.dumbbell.maximum, set.actual.load)
+                gym.dumbbell = LoadRange(minimum: lo, increment: 0.25, maximum: hi)
+            }
+        }
+
+        // Build contiguous lift list matching completed order (grouping consecutive sets by exercise).
+        var rebuiltLifts: [PlannedLift] = []
+        var usedExercises: Set<Exercise> = []
+        var index = 0
+        while index < completed.count {
+            let ex = completed[index].exercise
+            var targets: [SetTarget] = []
+            while index < completed.count && completed[index].exercise == ex {
+                targets.append(completed[index].actual)
+                index += 1
+            }
+            if usedExercises.insert(ex).inserted {
+                rebuiltLifts.append(PlannedLift(exercise: ex, sets: targets, supersetID: nil))
+            }
+        }
+        // Preserve any remaining unstarted lifts from the original plan.
+        for lift in plan.lifts where !usedExercises.contains(lift.exercise) {
+            if gym.supports(lift.exercise) {
+                var clean = lift
+                clean.supersetID = nil
+                rebuiltLifts.append(clean)
+            }
+        }
+        if rebuiltLifts.isEmpty {
+            rebuiltLifts = plan.lifts
+        }
+        plan = WorkoutPlan(
+            gym: gym,
+            split: plan.split,
+            minutes: [20, 30, 45, 60].contains(plan.minutes) ? plan.minutes : 45,
+            lifts: rebuiltLifts,
+            isReplay: plan.isReplay,
+            isCustom: true
+        )
+        return TrainingSession(
+            syncedID: session.id,
+            plan: plan,
+            startedAt: session.startedAt,
+            completed: completed,
+            preparedSet: nil,
+            restStartedAt: session.restStartedAt,
+            restUntil: session.restUntil,
+            finishedAt: session.finishedAt,
+            review: session.review
+        )
     }
 
     /// Real planned working set count computed from the actual draft lifts (never an estimate).

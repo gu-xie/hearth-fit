@@ -492,6 +492,38 @@ struct TrainingSession: Codable, Equatable, Identifiable {
         self.startedAt = startedAt
     }
 
+    init(
+        syncedID: UUID,
+        plan: WorkoutPlan,
+        startedAt: Date,
+        completed: [LoggedSet],
+        preparedSet: SetAdjustment?,
+        restStartedAt: Date?,
+        restUntil: Date?,
+        finishedAt: Date?,
+        review: WorkoutReview?
+    ) {
+        self.id = syncedID
+        self.plan = plan
+        self.startedAt = startedAt
+        self.completed = completed
+        self.preparedSet = preparedSet
+        self.restStartedAt = restStartedAt
+        self.restUntil = restUntil
+        self.finishedAt = finishedAt
+        self.review = review
+    }
+
+    mutating func ensureLoggedSetIDs() {
+        for index in completed.indices where completed[index].id == nil {
+            completed[index].id = TrainingLogSyncMapper.deterministicFallbackSetID(
+                workoutID: id,
+                index: index,
+                set: completed[index]
+            )
+        }
+    }
+
     var workingSets: [LoggedSet] { completed.filter { !$0.actual.isWarmup } }
 
     /// A Core finisher can accompany any split, but can't complete a split by itself.

@@ -1581,6 +1581,12 @@ struct TodayDayRailView: View {
                 )
             case .replicaConflict(_, _, _, let title, let summary):
                 return "\(title). \(summary)"
+            case .vaultSyncConflict(_, _, let title, let acceptedSummary, let incomingSummary):
+                return HealthV5Accessibility.pmOfflineConflictStopLabel(
+                    title: title,
+                    localSummary: acceptedSummary,
+                    remoteSummary: incomingSummary
+                )
             case .staleSync:
                 return HealthV5Accessibility.pmAlertsStopLabel(count: snapshot.openAlertCount, isExpanded: true)
             }
@@ -1590,7 +1596,7 @@ struct TodayDayRailView: View {
             switch alert {
             case .replicaConflict:
                 return "Private replica mismatch"
-            case .offlineConflict:
+            case .offlineConflict, .vaultSyncConflict:
                 return "Devices disagree"
             case .duplicateWorkout, .staleSync:
                 return "Possible duplicate · \(snapshot.openAlertCount) open"
@@ -1681,6 +1687,16 @@ struct TodayDayRailView: View {
                         }
                     }
                     .accessibilityIdentifier("today.alert.reviewReplica.\(id)")
+
+                case .vaultSyncConflict(_, let conflictId, _, _, _):
+                    HealthV5CompactActionButton(title: "Review conflict", emphasis: .primary) {
+                        if wide, let onSelectInspector {
+                            onSelectInspector(.triage)
+                        } else {
+                            healthV5.openDetail(.triage)
+                        }
+                    }
+                    .accessibilityIdentifier("today.alert.reviewVaultConflict.\(conflictId)")
 
                 case .staleSync(let id, let sourceName, _):
                     HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .primary) {

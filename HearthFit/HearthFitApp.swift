@@ -7,11 +7,13 @@ struct HearthFitApp: App {
     @State private var store: WorkoutStore
     @State private var liveAccess = LiveAccess()
     @State private var healthV5: HealthV5Store
+    @State private var trainingSync: TrainingSyncController
 
     init() {
         Self.configureOpaqueTabBar()
+        let logFile = Self.logFile
         let store = WorkoutStore(
-            file: Self.logFile,
+            file: logFile,
             healthClient: Self.healthClient,
             restActivityClient: Self.restActivityClient,
             restAlertClient: Self.restAlertClient
@@ -42,8 +44,15 @@ struct HearthFitApp: App {
         #else
         let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #endif
+        let trainingSync = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            credentials: VaultCredentialsStore.resolveActiveCredentials(),
+            queueStore: TrainingSyncQueueStore.forLogURL(logFile.url)
+        )
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)
+        _trainingSync = State(initialValue: trainingSync)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -160,6 +169,7 @@ struct HearthFitApp: App {
             .environment(store)
             .environment(liveAccess)
             .environment(healthV5)
+            .environment(trainingSync)
             #if DEBUG
             .preferredColorScheme(Self.testAppearance)
             #endif
@@ -255,6 +265,7 @@ struct RootView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(HealthV5Store.self) private var healthV5
+    @Environment(TrainingSyncController.self) private var trainingSync
     @Environment(\.scenePhase) private var scene
 
     private func tabBadge(for destination: Tab) -> DuoTabBadge {
@@ -326,6 +337,9 @@ struct RootView: View {
             }
         }
         .sensoryFeedback(.success, trigger: restCompleted)
+        .task {
+            await trainingSync.syncNow(trigger: .launch)
+        }
         .onChange(of: scene, initial: true) {
             privacyShield.setVisible(shouldConcealDetails)
             replicaConnectivity.attach(to: healthV5)
@@ -335,8 +349,10 @@ struct RootView: View {
                 store.replanForHealth()
                 refreshHealth()
                 replicaConnectivity.setAppActive(true)
+                trainingSync.handleScenePhaseActive()
             } else {
                 replicaConnectivity.setAppActive(false)
+                trainingSync.handleScenePhaseInactive()
             }
         }
         .onChange(of: healthV5.privateReplica?.enabled == true) { _, enabled in
@@ -349,6 +365,7 @@ struct RootView: View {
         }
         .onDisappear {
             replicaConnectivity.stop()
+            trainingSync.stop()
         }
         .onOpenURL { url in
             if MorningNotificationPayload.isMorningDeepLink(url) {

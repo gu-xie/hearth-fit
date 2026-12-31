@@ -1331,6 +1331,10 @@ struct HealthReviewQueueView: View {
         snapshot.replicaTriageItems
     }
 
+    private var vaultSyncConflicts: [VaultConflict] {
+        snapshot.vaultSyncConflicts
+    }
+
     private var pendingDuplicates: [HealthV5CanonicalWorkout] {
         snapshot.canonicalWorkouts.filter { $0.decision == .pending && $0.conflict == nil }
     }
@@ -1367,6 +1371,17 @@ struct HealthReviewQueueView: View {
             ForEach(conflictWorkouts) { workout in
                 if let conflict = workout.conflict {
                     conflictCard(workout: workout, conflict: conflict)
+                }
+            }
+
+            // Live Vault sync conflicts (day-plan overrides, workouts, sets, preferences, triage)
+            if !vaultSyncConflicts.isEmpty {
+                Text("Vault sync conflicts (\(vaultSyncConflicts.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HealthV5Colors.secondary)
+
+                ForEach(vaultSyncConflicts) { conflict in
+                    vaultSyncConflictCard(conflict: conflict)
                 }
             }
 
@@ -1465,6 +1480,77 @@ struct HealthReviewQueueView: View {
                 }
             }
         }
+    }
+
+    private func vaultSyncConflictCard(conflict: VaultConflict) -> some View {
+        let cols = Array(
+            repeating: GridItem(.flexible(), spacing: 8),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        )
+
+        return HealthV5ChamferCard(
+            borderColor: HealthV5Colors.dangerBorder,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("Your devices disagree")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(HealthV5Colors.danger)
+                } trailing: {
+                    HealthV5StatusTag(text: "Pick 1 choice", tone: .danger)
+                }
+
+                Text(conflict.displayTitle)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(HealthV5Colors.text)
+
+                Text("Two devices edited this item while offline. Newest never wins automatically — both stay saved until you pick one.")
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                LazyVGrid(columns: cols, spacing: 8) {
+                    conflictChoiceBox(
+                        device: conflict.acceptedByDeviceId,
+                        choice: conflict.acceptedLabel,
+                        selected: false
+                    )
+                    conflictChoiceBox(
+                        device: conflict.incomingByDeviceId,
+                        choice: conflict.incomingLabel,
+                        selected: false
+                    )
+                }
+
+                WrapLayout(spacing: 8, lineSpacing: 8) {
+                    HealthV5CompactActionButton(
+                        title: "Keep \(conflict.acceptedLabel)",
+                        emphasis: .primary
+                    ) {
+                        Task {
+                            _ = await healthV5.resolveVaultSyncConflict(conflict, choice: .keepAccepted)
+                        }
+                    }
+                    .disabled(healthV5.vaultConflictActionBusy)
+                    .accessibilityIdentifier("healthv5.triage.vaultConflict.keepAccepted.\(conflict.conflictId)")
+
+                    HealthV5CompactActionButton(
+                        title: "Use \(conflict.incomingLabel)",
+                        emphasis: .secondary,
+                        minHeight: 44
+                    ) {
+                        Task {
+                            _ = await healthV5.resolveVaultSyncConflict(conflict, choice: .applyIncoming)
+                        }
+                    }
+                    .disabled(healthV5.vaultConflictActionBusy)
+                    .accessibilityIdentifier("healthv5.triage.vaultConflict.applyIncoming.\(conflict.conflictId)")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("healthv5.triage.vaultConflict.\(conflict.conflictId)")
     }
 
     private func replicaTriageCard(item: HealthV5ReplicaTriageItem) -> some View {

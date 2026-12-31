@@ -1037,4 +1037,88 @@ struct PrivateReplicaTests {
         #expect(clearedRow.revision == 3)
         #expect(clearedRow.payload == nil)
     }
+
+    @Test func dayPlanOverrideInvalidKindAndInvalidTombstoneDateFailClosed() throws {
+        let invalidKindPayload = Data("""
+        {"since_revision":0,"current_revision":1,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],
+         "day_plan_overrides":[{"date":"2026-06-15","kind":"swimming","revision":1}],
+         "triage_decisions":[],"tombstones":[]}
+        """.utf8)
+        #expect(throws: ReplicaError.self) {
+            try ReplicaSnapshot(vaultID: id).advancing(with: invalidKindPayload)
+        }
+
+        let invalidTombstoneDatePayload = Data("""
+        {"since_revision":0,"current_revision":1,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],"day_plan_overrides":[],
+         "triage_decisions":[],
+         "tombstones":[{"entity_type":"day_plan_override","entity_id":"2026-02-30","deleted_revision":1}]}
+        """.utf8)
+        #expect(throws: ReplicaError.self) {
+            try ReplicaSnapshot(vaultID: id).advancing(with: invalidTombstoneDatePayload)
+        }
+    }
+
+    @Test func deletedDayPlanOverrideStaysDeletedAcrossIncrementalPullsAndReconnectReconciling() async throws {
+        let overrideKey = ReplicaSnapshot.Key(kind: .dayPlanOverride, id: "2026-06-15")
+        let liveRev1 = Data("""
+        {"since_revision":0,"current_revision":1,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],
+         "day_plan_overrides":[{"date":"2026-06-15","kind":"cardio","revision":1}],
+         "triage_decisions":[],"tombstones":[]}
+        """.utf8)
+        let deletedRev2 = Data("""
+        {"since_revision":1,"current_revision":2,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],"day_plan_overrides":[],
+         "triage_decisions":[],
+         "tombstones":[{"entity_type":"day_plan_override","entity_id":"2026-06-15","deleted_revision":2}]}
+        """.utf8)
+        let emptyFullPullRev3 = Data("""
+        {"since_revision":0,"current_revision":3,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],"day_plan_overrides":[],
+         "triage_decisions":[],"tombstones":[]}
+        """.utf8)
+        let staleResurrectionAtRev2 = Data("""
+        {"since_revision":0,"current_revision":2,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],
+         "day_plan_overrides":[{"date":"2026-06-15","kind":"cardio","revision":2}],
+         "triage_decisions":[],"tombstones":[]}
+        """.utf8)
+        let staleIncrementalRev1 = Data("""
+        {"since_revision":2,"current_revision":3,"workouts":[],"sets":[],"gyms":[],
+         "preferences":[],"routines":[],"reviews":[],
+         "day_plan_overrides":[{"date":"2026-06-15","kind":"cardio","revision":1}],
+         "triage_decisions":[],"tombstones":[]}
+        """.utf8)
+
+        let snap1 = try ReplicaSnapshot(vaultID: id).advancing(with: liveRev1)
+        #expect(snap1.rows[overrideKey]?.payload != nil)
+
+        let snap2 = try snap1.advancing(with: deletedRev2)
+        let tombRow = try #require(snap2.rows[overrideKey])
+        #expect(tombRow.revision == 2)
+        #expect(tombRow.payload == nil)
+
+        // Stale incremental pull with rev 1 live row must fail closed and never resurrect.
+        #expect(throws: ReplicaError.self) {
+            try snap2.advancing(with: staleIncrementalRev1)
+        }
+
+        // Reconnect full pull where Vault has compacted/absent tombstone keeps deleted (no resurrection, no spurious mismatch).
+        let reconciledClean = try snap2.reconciling(with: emptyFullPullRev3)
+        let keptTombstone = try #require(reconciledClean.rows[overrideKey])
+        #expect(keptTombstone.revision == 2)
+        #expect(keptTombstone.payload == nil)
+
+        // Reconnect full pull where Vault contradicts with a live row at same revision 2 flags mismatch and NEVER resurrects.
+        do {
+            _ = try snap2.reconciling(with: staleResurrectionAtRev2)
+            Issue.record("Expected ReplicaError.mismatch when vault contradicts tombstoned day_plan_override")
+        } catch ReplicaError.mismatch(let mismatches) {
+            #expect(mismatches.count == 1)
+            #expect(mismatches.first?.key == overrideKey)
+            #expect(mismatches.first?.iCloudCopy == "Removed in iCloud")
+        }
+    }
 }
