@@ -64,7 +64,7 @@ Use `name=iPhone Duo` for the additional hinge test. [Core tests](Tests/HearthFi
 
 The app saves a protected JSON snapshot atomically under Application Support. An active workout includes the exact original gym, load targets, completed sets and rest deadline. An unstarted draft stays in memory. Use **Training settings → Your data** to export before deleting the app or resetting a simulator.
 
-Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets, effort and eligible imported activity, with optional 48-hour manual overrides. It cannot measure physiological readiness. Private iCloud sync (CloudKit container and multi-device merge) remains deferred. Register the `app.hearthfit.ios.widgets` Widget Extension App ID in Apple Developer Portal before the next TestFlight release.
+Time and starting weights are estimates. Exclusions and equipment can leave fewer lifts. Low weight ceilings can shorten a warm-up ramp or require repeated loads. Recovery uses a provisional primary-muscle calculation described in Muscles. It estimates training load from logged sets, effort and eligible imported activity, with optional 48-hour manual overrides. It cannot measure physiological readiness. The [private iCloud replica](docs/PRIVATE_REPLICA.md) copies vault-confirmed training revisions and deletion markers to the user’s private CloudKit database after pairing and opt-in. The Mac mini vault remains authoritative. GPS routes are excluded. Local logging works without iCloud. Container provisioning and app activation are pending. Register the `app.hearthfit.ios.widgets` Widget Extension App ID in Apple Developer Portal before the next TestFlight release.
 
 ## The Hearth philosophy
 
@@ -84,7 +84,7 @@ These principles guide the family as the apps develop.
 4. **Exercise preferences.** One tap marks an exercise Preferred, Neutral, Deprioritize, or Exclude, with an optional short tag or note. Excluded exercises never appear. Filtering related movements for an injury comes later.
 5. **Effort, warm-ups, and progression.** Exercises are tiered as Heavy Compound, Secondary Compound, or Isolation. Heavy compounds get automatic warm-up ramp sets and progressive loading schemes (ramp or pyramid, top set plus back-off, double progression) instead of flat straight sets. Reps in reserve or RPE per set, plate math.
 6. **Native iPhone experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use. Apple Watch live logging is deferred to Phase 2.
-7. **Data ownership.** On-device storage and planned private iCloud sync, with no Hearth account or workout server. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
+7. **Data ownership.** On-device storage with an optional private iCloud replica of the paired vault. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
 8. **Analytics and Apple Health.** Weekly sets per muscle, strength trends and a combined journal of local sessions and shared Apple Health activities.
 
 ## Documents
