@@ -144,7 +144,7 @@ While resting between sets, tap **-15s** or **+15s** (up to 15 minutes) to adjus
 
 ## Stable identifiers and deferred sync
 
-Newly logged sets carry stable UUIDs (`LoggedSet.id`) validated for uniqueness alongside session UUIDs (legacy logs omitting `LoggedSet.id` continue to decode cleanly). Sessions also record optional `restStartedAt` timestamps alongside `restUntil` (legacy logs omitting `restStartedAt` remain valid). Private iCloud sync (CloudKit container transport and multi-device merge) remains deferred until the Apple Developer Portal container is registered. Register the `app.hearthfit.ios.widgets` Widget Extension App ID before the next TestFlight release.
+Newly logged sets carry stable UUIDs (`LoggedSet.id`) validated for uniqueness alongside session UUIDs (legacy logs omitting `LoggedSet.id` continue to decode cleanly). Sessions also record optional `restStartedAt` timestamps alongside `restUntil` (legacy logs omitting `restStartedAt` remain valid). The [private iCloud replica](PRIVATE_REPLICA.md) follows vault revisions and tombstones. Local workout saves never wait for CloudKit. Activation requires a provisioned container and paired account. Register the `app.hearthfit.ios.widgets` Widget Extension App ID before the next TestFlight release.
 
 ## Core recovery
 
