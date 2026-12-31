@@ -117,7 +117,10 @@ import app.hearthfit.core.Equipment
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.GenerationVariability
 import app.hearthfit.core.Gym
+import app.hearthfit.core.HealthConnectAvailability
+import app.hearthfit.core.HealthConnectFailureKind
 import app.hearthfit.core.LoadRange
+import app.hearthfit.core.WorkoutReadPrompt
 import app.hearthfit.core.LoadingScheme
 import app.hearthfit.core.LogImportPreview
 import app.hearthfit.core.Preference
@@ -607,9 +610,18 @@ fun SettingsSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel("Your data")
                     Panel(padding = 0.dp) {
+                        val hcDiagnostics = healthState.diagnostics
                         val healthSummary = when {
-                            !store.health.available -> "Unavailable"
+                            store.health.availability == HealthConnectAvailability.UpdateRequired -> "Update required"
+                            store.health.availability == HealthConnectAvailability.NotInstalled -> "Not installed"
+                            store.health.availability == HealthConnectAvailability.Error -> "Read error"
+                            healthState.readingIssue != null ||
+                                hcDiagnostics.failureKind == HealthConnectFailureKind.ReadError -> "Read error"
+                            store.log.health?.importWorkouts == true &&
+                                (hcDiagnostics.failureKind == HealthConnectFailureKind.PermissionMissing ||
+                                    healthState.readPrompt == WorkoutReadPrompt.needed) -> "Permission needed"
                             store.log.health?.importWorkouts == true -> "${healthState.workouts.size} imported"
+                            hcDiagnostics.grantedPermissions.isNotEmpty() -> "${healthState.workouts.size} imported"
                             else -> "Off"
                         }
                         SettingsNavRow(

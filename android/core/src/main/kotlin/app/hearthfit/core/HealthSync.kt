@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.min
 
@@ -39,6 +40,7 @@ data class HealthWorkout(
     val maximumHeartRate: Double? = null,
     val effortScore: Double? = null,
     val review: WorkoutReview? = null,
+    val elevationGainMeters: Double? = null,
 ) {
     /**
      * These are product estimates for planning, never measured readiness.
@@ -161,10 +163,165 @@ enum class WorkoutReadPrompt {
     unknown,
 }
 
+enum class HealthConnectAvailability {
+    Available,
+    UpdateRequired,
+    NotInstalled,
+    Error,
+}
+
+enum class HealthConnectFailureKind {
+    NotInstalled,
+    UpdateRequired,
+    PermissionMissing,
+    HistoryPermissionMissing,
+    ReadError,
+}
+
+data class HealthConnectDiagnostics(
+    val availability: HealthConnectAvailability = HealthConnectAvailability.NotInstalled,
+    val grantedPermissions: Set<String> = emptySet(),
+    val requestedPermissions: Set<String> = emptySet(),
+    val missingPermissionLabels: List<String> = emptyList(),
+    val historyPermissionMissing: Boolean = false,
+    val failureKind: HealthConnectFailureKind? = null,
+    val failureDetail: String? = null,
+    val inlineReason: String? = null,
+)
+
+class HealthConnectReadException(
+    val kind: HealthConnectFailureKind,
+    val missingPermissionLabels: List<String> = emptyList(),
+    message: String,
+    cause: Throwable? = null,
+) : Exception(message, cause)
+
+fun formatMissingPermissionReason(missingLabels: List<String>): String =
+    if (missingLabels.isEmpty()) {
+        "Health Connect read permission is missing."
+    } else {
+        "Health Connect permission missing for: ${missingLabels.joinToString(", ")}."
+    }
+
+fun formatHealthConnectFailure(
+    kind: HealthConnectFailureKind,
+    missingLabels: List<String> = emptyList(),
+    detail: String? = null,
+): String = when (kind) {
+    HealthConnectFailureKind.NotInstalled ->
+        "Health Connect is not installed or unavailable on this device."
+    HealthConnectFailureKind.UpdateRequired ->
+        "Health Connect update required before Hearth Fit can read records."
+    HealthConnectFailureKind.PermissionMissing ->
+        formatMissingPermissionReason(missingLabels)
+    HealthConnectFailureKind.HistoryPermissionMissing ->
+        "Health Connect history permission (>30 days) is off — showing the last 30 days."
+    HealthConnectFailureKind.ReadError ->
+        detail?.trim()?.takeIf { it.isNotEmpty() } ?: "Health Connect read failed."
+}
+
+fun classifyThrowable(t: Throwable): Pair<HealthConnectFailureKind, String> {
+    if (t is HealthConnectReadException) {
+        val reason = formatHealthConnectFailure(
+            kind = t.kind,
+            missingLabels = t.missingPermissionLabels,
+            detail = t.message,
+        )
+        return t.kind to reason
+    }
+    val typeName = t::class.simpleName?.takeIf { it.isNotBlank() } ?: "Error"
+    val cleanMessage = t.message
+        ?.replace(Regex("\\s+"), " ")
+        ?.trim()
+        ?.take(180)
+        .orEmpty()
+    val detail = if (cleanMessage.isNotEmpty()) {
+        "Health Connect read failed ($typeName): $cleanMessage"
+    } else {
+        "Health Connect read failed ($typeName)."
+    }
+    return HealthConnectFailureKind.ReadError to detail
+}
+
+private const val READ_EXERCISE_PERMISSION_STRING = "android.permission.health.READ_EXERCISE"
+
+private fun availabilityDiagnostics(
+    availability: HealthConnectAvailability,
+    detail: String? = null,
+): HealthConnectDiagnostics = when (availability) {
+    HealthConnectAvailability.Available -> HealthConnectDiagnostics(
+        availability = HealthConnectAvailability.Available,
+    )
+    HealthConnectAvailability.UpdateRequired -> HealthConnectDiagnostics(
+        availability = HealthConnectAvailability.UpdateRequired,
+        failureKind = HealthConnectFailureKind.UpdateRequired,
+        failureDetail = detail,
+        inlineReason = formatHealthConnectFailure(HealthConnectFailureKind.UpdateRequired),
+    )
+    HealthConnectAvailability.NotInstalled -> HealthConnectDiagnostics(
+        availability = HealthConnectAvailability.NotInstalled,
+        failureKind = HealthConnectFailureKind.NotInstalled,
+        failureDetail = detail,
+        inlineReason = formatHealthConnectFailure(HealthConnectFailureKind.NotInstalled),
+    )
+    HealthConnectAvailability.Error -> HealthConnectDiagnostics(
+        availability = HealthConnectAvailability.Error,
+        failureKind = HealthConnectFailureKind.ReadError,
+        failureDetail = detail,
+        inlineReason = formatHealthConnectFailure(
+            kind = HealthConnectFailureKind.ReadError,
+            detail = detail ?: "Health Connect client initialization failed.",
+        ),
+    )
+}
+
+enum class HealthConnectTypeStatus {
+    Granted,
+    PermissionOff,
+    FeatureUnavailable,
+    ReadError,
+}
+
+data class HealthConnectTypeSummary(
+    val typeKey: String,
+    val displayName: String,
+    val permission: String,
+    val permissionGranted: Boolean,
+    val featureAvailable: Boolean,
+    val recordCount: Int,
+    val firstDate: LocalDate? = null,
+    val lastDate: LocalDate? = null,
+    val sources: List<String> = emptyList(),
+    val status: HealthConnectTypeStatus = HealthConnectTypeStatus.PermissionOff,
+    val errorReason: String? = null,
+) {
+    val statusLabel: String
+        get() = when (status) {
+            HealthConnectTypeStatus.FeatureUnavailable -> "Unavailable on device"
+            HealthConnectTypeStatus.PermissionOff -> "Permission off"
+            HealthConnectTypeStatus.ReadError -> errorReason ?: "Read error"
+            HealthConnectTypeStatus.Granted -> when (recordCount) {
+                0 -> "No data"
+                1 -> "1 record"
+                else -> "$recordCount records"
+            }
+        }
+}
+
 interface WorkoutHealthClient {
     val available: Boolean
     val earliestReadDate: Instant?
         get() = null
+
+    fun sdkAvailability(): HealthConnectAvailability =
+        if (available) HealthConnectAvailability.Available else HealthConnectAvailability.NotInstalled
+
+    fun sdkAvailabilityDetail(): String? = null
+
+    suspend fun inspectDiagnostics(includeMetrics: Boolean = true): HealthConnectDiagnostics =
+        availabilityDiagnostics(sdkAvailability(), sdkAvailabilityDetail())
+
+    suspend fun readTypeSummaries(): List<HealthConnectTypeSummary> = emptyList()
 
     suspend fun workoutReadPrompt(): WorkoutReadPrompt = WorkoutReadPrompt.unknown
     suspend fun authorize(includeMetrics: Boolean)
@@ -180,13 +337,19 @@ data class HealthSyncState(
     val metricsIssue: String? = null,
     val reviewIssue: String? = null,
     val busy: Boolean = false,
+    val diagnostics: HealthConnectDiagnostics = HealthConnectDiagnostics(),
+    val typeSummaries: List<HealthConnectTypeSummary> = emptyList(),
 )
 
 class HealthSync(
     private val client: WorkoutHealthClient? = null,
     private val now: () -> Instant = { Instant.now() },
 ) {
-    private val _state = MutableStateFlow(HealthSyncState())
+    private val _state = MutableStateFlow(
+        HealthSyncState(
+            diagnostics = initialDiagnostics(client),
+        ),
+    )
     val state: StateFlow<HealthSyncState> = _state.asStateFlow()
 
     val workouts: List<HealthWorkout> get() = _state.value.workouts
@@ -197,18 +360,73 @@ class HealthSync(
     val metricsIssue: String? get() = _state.value.metricsIssue
     val reviewIssue: String? get() = _state.value.reviewIssue
     val busy: Boolean get() = _state.value.busy
+    val diagnostics: HealthConnectDiagnostics get() = _state.value.diagnostics
+    val typeSummaries: List<HealthConnectTypeSummary> get() = _state.value.typeSummaries
+    val availability: HealthConnectAvailability
+        get() = client?.sdkAvailability() ?: HealthConnectAvailability.NotInstalled
     val available: Boolean get() = client?.available == true
+
+    fun updateTypeSummaries(summaries: List<HealthConnectTypeSummary>) {
+        _state.update { it.copy(typeSummaries = summaries) }
+    }
+
+    suspend fun refreshTypeSummaries(): List<HealthConnectTypeSummary> {
+        val activeClient = client ?: return emptyList()
+        val summaries = try {
+            activeClient.readTypeSummaries()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        _state.update { it.copy(typeSummaries = summaries) }
+        return summaries
+    }
 
     private var refreshRequested: Boolean = false
     private var generation: Int = 0
+
+    private fun initialDiagnostics(activeClient: WorkoutHealthClient?): HealthConnectDiagnostics =
+        if (activeClient == null) {
+            availabilityDiagnostics(HealthConnectAvailability.NotInstalled)
+        } else {
+            availabilityDiagnostics(activeClient.sdkAvailability(), activeClient.sdkAvailabilityDetail())
+        }
+
+    private suspend fun inspectClientDiagnostics(
+        activeClient: WorkoutHealthClient,
+        includeMetrics: Boolean,
+    ): HealthConnectDiagnostics = try {
+        activeClient.inspectDiagnostics(includeMetrics)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        val (kind, detail) = classifyThrowable(t)
+        val missing = (t as? HealthConnectReadException)?.missingPermissionLabels.orEmpty()
+        HealthConnectDiagnostics(
+            availability = activeClient.sdkAvailability(),
+            missingPermissionLabels = missing,
+            failureKind = kind,
+            failureDetail = detail,
+            inlineReason = formatHealthConnectFailure(kind, missing, detail),
+        )
+    }
 
     /**
      * Before opt-in, only check whether the OS would need to ask. Returning
      * lifters who already enabled import get a fresh read of the visible data.
      */
     suspend fun checkSetupAccess(store: WorkoutStore) {
+        if (store.loadFailed) return
         val activeClient = client
-        if (store.loadFailed || activeClient == null || !activeClient.available) return
+        if (activeClient == null) {
+            _state.update { it.copy(diagnostics = availabilityDiagnostics(HealthConnectAvailability.NotInstalled)) }
+            return
+        }
+        val includeMetrics = store.log.health?.includeMetrics != false
+        val diag = inspectClientDiagnostics(activeClient, includeMetrics)
+        _state.update { it.copy(diagnostics = diag) }
+        if (!activeClient.available) return
         if (store.log.health?.importWorkouts == true) {
             if (!busy) refresh(store)
             return
@@ -218,6 +436,22 @@ class HealthSync(
         _state.update { it.copy(busy = true) }
         val prompt = try {
             activeClient.workoutReadPrompt()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val (kind, detail) = classifyThrowable(t)
+            val missing = (t as? HealthConnectReadException)?.missingPermissionLabels.orEmpty()
+            val reason = formatHealthConnectFailure(kind, missing, detail)
+            _state.update {
+                it.copy(
+                    diagnostics = diag.copy(
+                        failureKind = kind,
+                        failureDetail = detail,
+                        inlineReason = reason,
+                    ),
+                )
+            }
+            WorkoutReadPrompt.unknown
         } finally {
             _state.update { it.copy(busy = false) }
         }
@@ -225,12 +459,123 @@ class HealthSync(
         _state.update { it.copy(readPrompt = prompt) }
     }
 
+    /**
+     * Always re-reads SDK availability and granted Health Connect permissions on Activity ON_RESUME,
+     * and refreshes records immediately whenever workout import is enabled OR READ_EXERCISE has been
+     * granted directly in Android Settings -> Health Connect.
+     */
+    suspend fun refreshStatusOnResume(store: WorkoutStore) {
+        if (store.loadFailed) return
+        val activeClient = client
+        if (activeClient == null) {
+            _state.update { it.copy(diagnostics = availabilityDiagnostics(HealthConnectAvailability.NotInstalled)) }
+            return
+        }
+        val includeMetrics = store.log.health?.includeMetrics != false
+        val diag = inspectClientDiagnostics(activeClient, includeMetrics)
+        if (!activeClient.available) {
+            _state.update { current ->
+                current.copy(
+                    diagnostics = diag,
+                    readingIssue = if (store.log.health?.importWorkouts == true) diag.inlineReason else current.readingIssue,
+                )
+            }
+            return
+        }
+
+        val prompt = try {
+            activeClient.workoutReadPrompt()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            WorkoutReadPrompt.unknown
+        }
+        _state.update { it.copy(readPrompt = prompt, diagnostics = diag) }
+
+        val importEnabled = store.log.health?.importWorkouts == true
+        val exerciseGrantedInOs = READ_EXERCISE_PERMISSION_STRING in diag.grantedPermissions
+        if (importEnabled) {
+            refresh(store)
+        } else if (exerciseGrantedInOs && !busy) {
+            readGrantedRecordsWithoutEnablingImport(store, activeClient, includeMetrics)
+        }
+    }
+
+    private suspend fun readGrantedRecordsWithoutEnablingImport(
+        store: WorkoutStore,
+        activeClient: WorkoutHealthClient,
+        includeMetrics: Boolean,
+    ) {
+        val run = generation
+        _state.update { it.copy(busy = true) }
+        try {
+            val snapshot = activeClient.workouts(includeMetrics = includeMetrics)
+            if (run != generation) return
+            val timestamp = now()
+            val visible = HealthWorkout.visible(snapshot, at = timestamp)
+            val (attached, loadedReviewIssue) = withReviews(visible, store, includeMetrics)
+            val earliest = activeClient.earliestReadDate
+            val postDiag = inspectClientDiagnostics(activeClient, includeMetrics)
+            _state.update { current ->
+                current.copy(
+                    workouts = attached,
+                    earliestReadDate = earliest,
+                    lastRead = timestamp,
+                    readingIssue = null,
+                    reviewIssue = loadedReviewIssue,
+                    diagnostics = postDiag,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            if (run != generation) return
+            val (kind, detail) = classifyThrowable(t)
+            val missing = (t as? HealthConnectReadException)?.missingPermissionLabels.orEmpty()
+            val reason = formatHealthConnectFailure(kind, missing, detail)
+            _state.update { current ->
+                current.copy(
+                    readingIssue = reason,
+                    diagnostics = current.diagnostics.copy(
+                        failureKind = kind,
+                        failureDetail = detail,
+                        inlineReason = reason,
+                        missingPermissionLabels = if (missing.isNotEmpty()) missing else current.diagnostics.missingPermissionLabels,
+                    ),
+                )
+            }
+        } finally {
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
     suspend fun set(scope: HealthScope, enabled: Boolean, store: WorkoutStore) {
         if (store.loadFailed || (busy && enabled)) return
         if (scope != HealthScope.read && store.log.health?.importWorkouts != true) return
         if (enabled) {
             val activeClient = client
-            if (activeClient == null || !activeClient.available) return
+            if (activeClient == null) {
+                val diag = availabilityDiagnostics(HealthConnectAvailability.NotInstalled)
+                _state.update {
+                    it.copy(
+                        diagnostics = diag,
+                        readingIssue = if (scope == HealthScope.read) diag.inlineReason else it.readingIssue,
+                        metricsIssue = if (scope == HealthScope.metrics) diag.inlineReason else it.metricsIssue,
+                    )
+                }
+                return
+            }
+            if (!activeClient.available) {
+                val diag = inspectClientDiagnostics(activeClient, includeMetrics = true)
+                _state.update {
+                    it.copy(
+                        diagnostics = diag,
+                        readingIssue = if (scope == HealthScope.read) diag.inlineReason else it.readingIssue,
+                        metricsIssue = if (scope == HealthScope.metrics) diag.inlineReason else it.metricsIssue,
+                    )
+                }
+                return
+            }
             val run = generation
             _state.update { it.copy(busy = true) }
             try {
@@ -240,18 +585,30 @@ class HealthSync(
                 )
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
                 if (run == generation) {
+                    val (kind, detail) = classifyThrowable(t)
+                    val missing = (t as? HealthConnectReadException)?.missingPermissionLabels.orEmpty()
+                    val reason = formatHealthConnectFailure(kind, missing, detail)
+                    val freshDiag = inspectClientDiagnostics(activeClient, includeMetrics = true)
+                    val updatedDiag = freshDiag.copy(
+                        failureKind = kind,
+                        failureDetail = detail,
+                        inlineReason = reason,
+                        missingPermissionLabels = if (missing.isNotEmpty()) missing else freshDiag.missingPermissionLabels,
+                    )
                     if (scope == HealthScope.metrics) {
                         _state.update {
                             it.copy(
-                                metricsIssue = "Couldn’t request workout metrics. You can still read workouts.",
+                                metricsIssue = reason,
+                                diagnostics = updatedDiag,
                             )
                         }
                     } else {
                         _state.update {
                             it.copy(
-                                readingIssue = "Couldn’t request access. Try again on your phone.",
+                                readingIssue = reason,
+                                diagnostics = updatedDiag,
                             )
                         }
                     }
@@ -415,10 +772,28 @@ class HealthSync(
      * overlap. Coalesce refreshes and discard results for an old log or scope.
      */
     suspend fun refresh(store: WorkoutStore) {
+        if (store.loadFailed || store.log.health?.importWorkouts != true) {
+            return
+        }
         val activeClient = client
-        if (store.loadFailed || store.log.health?.importWorkouts != true ||
-            activeClient == null || !activeClient.available
-        ) {
+        if (activeClient == null) {
+            val diag = availabilityDiagnostics(HealthConnectAvailability.NotInstalled)
+            _state.update {
+                it.copy(
+                    diagnostics = diag,
+                    readingIssue = diag.inlineReason,
+                )
+            }
+            return
+        }
+        if (!activeClient.available) {
+            val diag = inspectClientDiagnostics(activeClient, includeMetrics = store.log.health?.includeMetrics == true)
+            _state.update {
+                it.copy(
+                    diagnostics = diag,
+                    readingIssue = diag.inlineReason,
+                )
+            }
             return
         }
         if (busy) {
@@ -433,12 +808,31 @@ class HealthSync(
                 val settings = store.log.health
                 if (settings == null || !settings.importWorkouts) return
                 val metrics = settings.includeMetrics == true
-                val prompt = activeClient.workoutReadPrompt()
+                val preDiag = inspectClientDiagnostics(activeClient, includeMetrics = metrics)
+                val prompt = try {
+                    activeClient.workoutReadPrompt()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    WorkoutReadPrompt.unknown
+                }
                 if (run != generation || store.log.health?.importWorkouts != true) continue
-                _state.update { it.copy(readPrompt = prompt) }
+                _state.update { it.copy(readPrompt = prompt, diagnostics = preDiag) }
                 if (prompt == WorkoutReadPrompt.needed) {
                     // A restored preference or reset permission isn't consent.
+                    val missingLabels = preDiag.missingPermissionLabels.ifEmpty { listOf("Workouts") }
+                    val missingReason = formatMissingPermissionReason(missingLabels)
                     clearSnapshot()
+                    _state.update { current ->
+                        current.copy(
+                            readingIssue = missingReason,
+                            diagnostics = preDiag.copy(
+                                missingPermissionLabels = missingLabels,
+                                failureKind = HealthConnectFailureKind.PermissionMissing,
+                                inlineReason = missingReason,
+                            ),
+                        )
+                    }
                     store.replanForHealth()
                     continue
                 }
@@ -449,6 +843,7 @@ class HealthSync(
                     val visible = HealthWorkout.visible(snapshot, at = timestamp)
                     val (attached, loadedReviewIssue) = withReviews(visible, store, metrics)
                     val earliest = activeClient.earliestReadDate
+                    val postDiag = inspectClientDiagnostics(activeClient, includeMetrics = metrics)
                     _state.update { current ->
                         current.copy(
                             workouts = attached,
@@ -456,16 +851,26 @@ class HealthSync(
                             lastRead = timestamp,
                             readingIssue = null,
                             reviewIssue = loadedReviewIssue,
+                            diagnostics = postDiag,
                         )
                     }
                     store.replanForHealth()
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
                     if (run != generation || store.log.health?.importWorkouts != true) continue
-                    _state.update {
-                        it.copy(
-                            readingIssue = "Couldn’t refresh your workout history. Unlock your phone and try again.",
+                    val (kind, detail) = classifyThrowable(t)
+                    val missing = (t as? HealthConnectReadException)?.missingPermissionLabels.orEmpty()
+                    val reason = formatHealthConnectFailure(kind, missing, detail)
+                    _state.update { current ->
+                        current.copy(
+                            readingIssue = reason,
+                            diagnostics = current.diagnostics.copy(
+                                failureKind = kind,
+                                failureDetail = detail,
+                                inlineReason = reason,
+                                missingPermissionLabels = if (missing.isNotEmpty()) missing else current.diagnostics.missingPermissionLabels,
+                            ),
                         )
                     }
                     store.replanForHealth()

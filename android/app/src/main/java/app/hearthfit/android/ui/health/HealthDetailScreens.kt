@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
+import app.hearthfit.core.HealthConnectFailureKind
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
@@ -104,11 +107,26 @@ internal fun ReadinessDetail(
         useFallbackDay -> fallbackDay?.sleepMinutes?.takeIf { it > 0 }
         else -> day?.mainSleep?.asleepMinutes?.takeIf { it > 0 }
     }
+    val hcFailureKind = state.healthConnectFailureKind()
+    val readinessFailureReason = when {
+        score == null -> state.healthConnectDetailReason(Metric.Readiness)
+        hcFailureKind == HealthConnectFailureKind.HistoryPermissionMissing ||
+            hcFailureKind == HealthConnectFailureKind.ReadError -> state.healthConnectInlineReason()
+        else -> null
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
+        if (readinessFailureReason != null) {
+            HealthConnectDetailNotice(
+                kind = hcFailureKind,
+                reason = readinessFailureReason,
+                onPermissions = onPermissions,
+            )
+        }
+
         ChamferedPlate(
             cut = HealthLayout.chamferMd,
             containerColor = Brand.surface,
@@ -165,7 +183,7 @@ internal fun ReadinessDetail(
                 color = Brand.secondary,
             )
 
-            if (state.core.missingPermission) {
+            if (state.core.missingPermission && readinessFailureReason == null) {
                 ActionChip(
                     text = "Grant Health Connect read",
                     onClick = onPermissions,
@@ -190,8 +208,7 @@ internal fun ReadinessDetail(
                 label = readinessKey?.let { "Heartbeat spacing (${it.method.name})" } ?: "Heartbeat spacing (HRV)",
                 value = hrvVal?.let { "$it ms" } ?: "—",
                 detail = when {
-                    state.core.missingPermission -> "40% · ${HealthV5Copy.VITALS_PERMISSION_REQUIRED}"
-                    hrvVal == null -> "40% · ${state.emptyHrvReason(readinessKey)}"
+                    hrvVal == null -> "40% · ${state.healthConnectDetailReason(Metric.Hrv) ?: state.emptyHrvReason(readinessKey)}"
                     else -> buildList {
                         add("40%")
                         hrvMedian?.let { add("Usual ${it.roundToInt()} ms") }
@@ -206,7 +223,7 @@ internal fun ReadinessDetail(
                 label = "Resting heart rate",
                 value = rhrVal?.let { "$it bpm" } ?: "—",
                 detail = when {
-                    rhrVal == null -> "30% · ${state.emptyRhrReason()}"
+                    rhrVal == null -> "30% · ${state.healthConnectDetailReason(Metric.RestingHr) ?: state.emptyRhrReason()}"
                     else -> buildList {
                         add("30%")
                         rhrMedian?.let { add("Usual ${it.roundToInt()} bpm") }
@@ -221,8 +238,7 @@ internal fun ReadinessDetail(
                 label = "Main sleep",
                 value = sleepVal?.let(::formatDetailDuration) ?: "—",
                 detail = when {
-                    state.core.missingPermission -> "30% · ${HealthV5Copy.VITALS_PERMISSION_REQUIRED}"
-                    sleepVal == null -> "30% · ${state.emptySleepReason()}"
+                    sleepVal == null -> "30% · ${state.healthConnectDetailReason(Metric.Sleep) ?: state.emptySleepReason()}"
                     else -> buildList {
                         add("30%")
                         add("Goal ${state.sleepGoalHoursLabel}")
@@ -344,11 +360,26 @@ internal fun SleepDetail(
     val mainEntry = if (isTodaySleep) state.mainSleepEntry else null
     val stages = if (isTodaySleep) state.feedMeta?.sleepStages else null
     val highFontScale = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
+    val hcFailureKind = state.healthConnectFailureKind()
+    val sleepFailureReason = when {
+        resolvedSleep == null -> state.healthConnectDetailReason(Metric.Sleep)
+        hcFailureKind == HealthConnectFailureKind.HistoryPermissionMissing ||
+            hcFailureKind == HealthConnectFailureKind.ReadError -> state.healthConnectInlineReason()
+        else -> null
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
+        if (sleepFailureReason != null) {
+            HealthConnectDetailNotice(
+                kind = hcFailureKind,
+                reason = sleepFailureReason,
+                onPermissions = onPermissions,
+            )
+        }
+
         ChamferedPlate(
             cut = HealthLayout.chamferMd,
             containerColor = Brand.surface,
@@ -424,7 +455,7 @@ internal fun SleepDetail(
                 )
             } else if (resolvedSleep == null) {
                 Text(
-                    text = state.emptySleepReason(),
+                    text = sleepFailureReason ?: state.emptySleepReason(),
                     style = HealthType.sub,
                     color = Brand.secondary,
                     modifier = Modifier.testTag("health.sleep.emptyReason"),
@@ -434,7 +465,7 @@ internal fun SleepDetail(
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
-                if (state.core.missingPermission) {
+                if (state.core.missingPermission && sleepFailureReason == null) {
                     ActionChip(
                         text = "Grant Health Connect read",
                         onClick = onPermissions,
@@ -531,7 +562,7 @@ internal fun SleepDetail(
                             .padding(HealthLayout.space4),
                     ) {
                         Text(
-                            text = if (state.core.missingPermission) {
+                            text = sleepFailureReason ?: if (state.core.missingPermission) {
                                 "Health Connect permission required to read sleep sessions."
                             } else {
                                 state.emptySleepReason()
@@ -628,12 +659,20 @@ internal fun SleepDetail(
 internal fun StrainDetail(
     state: HealthV5UiState,
     onUiChange: (HealthV5UiState) -> Unit,
+    onPermissions: () -> Unit = {},
 ) {
     val colors = rememberHealthColors()
     val totalLoad = state.core.metrics?.strain
     val sevenDayAvg = state.core.day?.averageLoad ?: state.feedMeta?.strainSevenDayAverage
     val stepsCount = state.core.day?.steps
     val highFontScale = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
+    val hcFailureKind = state.healthConnectFailureKind()
+    val strainFailureReason = when {
+        totalLoad == null -> state.healthConnectDetailReason(Metric.Strain)
+        hcFailureKind == HealthConnectFailureKind.HistoryPermissionMissing ||
+            hcFailureKind == HealthConnectFailureKind.ReadError -> state.healthConnectInlineReason()
+        else -> null
+    }
 
     val strengthWorkouts = state.canonicalWorkouts.filter { state.isStrengthWorkout(it) }
     val cardioWorkouts = state.canonicalWorkouts.filterNot { state.isStrengthWorkout(it) }
@@ -647,6 +686,14 @@ internal fun StrainDetail(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
+        if (strainFailureReason != null) {
+            HealthConnectDetailNotice(
+                kind = hcFailureKind,
+                reason = strainFailureReason,
+                onPermissions = onPermissions,
+            )
+        }
+
         ChamferedPlate(
             cut = HealthLayout.chamferMd,
             containerColor = Brand.surface,
@@ -738,7 +785,7 @@ internal fun StrainDetail(
                 }
             } else {
                 Text(
-                    text = state.core.missingReason(Metric.Strain),
+                    text = strainFailureReason ?: state.core.missingReason(Metric.Strain),
                     style = HealthType.sub,
                     color = Brand.secondary,
                 )
@@ -986,10 +1033,31 @@ internal fun VitalsDetail(
     val rhrSource = if (resolvedRhr != null && !resolvedRhr.isFallback) state.rhrSourceLabel() else null
     val rhrMedian = rhrMeta?.baselineMedianBpm ?: state.trendBaselineMedianForRhr()
 
+    val hcFailureKind = state.healthConnectFailureKind()
+    val hrvFailureReason = if (resolvedHrv == null) state.healthConnectDetailReason(Metric.Hrv) else null
+    val rhrFailureReason = if (resolvedRhr == null) state.healthConnectDetailReason(Metric.RestingHr) else null
+    val vitalsFailureReason = when {
+        hrvFailureReason != null && rhrFailureReason != null && hrvFailureReason != rhrFailureReason ->
+            state.healthConnectInlineReason() ?: hrvFailureReason
+        hrvFailureReason != null -> hrvFailureReason
+        rhrFailureReason != null -> rhrFailureReason
+        hcFailureKind == HealthConnectFailureKind.HistoryPermissionMissing ||
+            hcFailureKind == HealthConnectFailureKind.ReadError -> state.healthConnectInlineReason()
+        else -> null
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
+        if (vitalsFailureReason != null) {
+            HealthConnectDetailNotice(
+                kind = hcFailureKind,
+                reason = vitalsFailureReason,
+                onPermissions = onPermissions,
+            )
+        }
+
         if (availableKeys.size > 1 && activeKey != null) {
             SegmentedOptionRow(
                 options = availableKeys,
@@ -1058,7 +1126,8 @@ internal fun VitalsDetail(
                     }
                     Text(
                         text = when {
-                            state.core.missingPermission || hrvValue == null -> state.emptyHrvReason(activeKey)
+                            state.core.missingPermission || hrvValue == null ->
+                                hrvFailureReason ?: state.emptyHrvReason(activeKey)
                             hrvMedian != null -> {
                                 val delta = hrvValue - hrvMedian.roundToInt()
                                 val sign = if (delta >= 0) "+" else ""
@@ -1095,7 +1164,7 @@ internal fun VitalsDetail(
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
-            } else if (resolvedHrv == null && state.core.missingPermission) {
+            } else if (resolvedHrv == null && state.core.missingPermission && vitalsFailureReason == null) {
                 ActionChip(
                     text = "Grant Health Connect read",
                     onClick = onPermissions,
@@ -1152,7 +1221,7 @@ internal fun VitalsDetail(
                     }
                     Text(
                         text = when {
-                            rhrValue == null -> state.emptyRhrReason()
+                            rhrValue == null -> rhrFailureReason ?: state.emptyRhrReason()
                             rhrMedian != null -> {
                                 val delta = rhrValue - rhrMedian.roundToInt()
                                 val sign = if (delta >= 0) "+" else ""
@@ -1514,7 +1583,7 @@ internal fun readinessDeltaOrReasonText(
     resolvedReadiness: ResolvedReading<Int>? = null,
 ): String {
     val score = resolvedReadiness?.value ?: state.readinessScore
-        ?: return state.emptyReadinessReason()
+        ?: return state.healthConnectDetailReason(Metric.Readiness) ?: state.emptyReadinessReason()
     val readinessSeries = state.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days30)
     val med = state.feedMeta?.usualReadinessMidpoint ?: readinessSeries.median?.roundToInt()
     return if (med != null) {
@@ -1524,6 +1593,54 @@ internal fun readinessDeltaOrReasonText(
     } else {
         "Personal baseline"
     }
+}
+
+@Composable
+private fun HealthConnectDetailNotice(
+    kind: HealthConnectFailureKind?,
+    reason: String,
+    onPermissions: () -> Unit,
+    testTag: String = "health.detail.failureReason",
+) {
+    val title = when (kind) {
+        HealthConnectFailureKind.NotInstalled -> "Health Connect not installed"
+        HealthConnectFailureKind.UpdateRequired -> "Health Connect update required"
+        HealthConnectFailureKind.PermissionMissing -> "Health Connect permission needed"
+        HealthConnectFailureKind.HistoryPermissionMissing -> "30-day Health Connect history limit"
+        HealthConnectFailureKind.ReadError -> "Health Connect read error"
+        null -> "Health Connect status"
+    }
+    val tone = if (kind == HealthConnectFailureKind.ReadError) {
+        HealthTone.Danger
+    } else {
+        HealthTone.Caution
+    }
+    val icon = when (kind) {
+        HealthConnectFailureKind.ReadError -> Icons.Rounded.ErrorOutline
+        HealthConnectFailureKind.PermissionMissing,
+        HealthConnectFailureKind.HistoryPermissionMissing,
+        -> Icons.Rounded.Lock
+        else -> Icons.Rounded.WarningAmber
+    }
+    val actionLabel = when (kind) {
+        HealthConnectFailureKind.PermissionMissing -> "Grant Health Connect read"
+        HealthConnectFailureKind.HistoryPermissionMissing -> "Grant read"
+        HealthConnectFailureKind.UpdateRequired -> "Update Health Connect"
+        HealthConnectFailureKind.ReadError,
+        HealthConnectFailureKind.NotInstalled,
+        null,
+        -> "Health Connect settings"
+    }
+    InfoBanner(
+        title = title,
+        message = reason,
+        tone = tone,
+        leadingIcon = icon,
+        actionLabel = actionLabel,
+        onAction = onPermissions,
+        chamfered = true,
+        testTag = testTag,
+    )
 }
 
 private fun trendMetaLabel(series: HealthV5TrendSeries, unitSuffix: String): String {

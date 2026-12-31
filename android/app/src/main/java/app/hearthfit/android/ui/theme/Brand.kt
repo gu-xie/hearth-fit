@@ -308,7 +308,100 @@ fun HearthFitTheme(
 }
 
 val LocalPrivacyConcealed = compositionLocalOf { false }
+
+@Deprecated("App-wide FLAG_SECURE removed; use SecureScreenEffect() or DialogPrivacyHost(secure = true) on pairing and recovery-key screens only.")
 val LocalPrivacySecureFlag = compositionLocalOf { false }
+
+/**
+ * Ref-counted controller for Activity-window `FLAG_SECURE` leases.
+ * Used exclusively by pairing and recovery-key screens via [SecureScreenEffect]
+ * so overlapping transitions never clear `FLAG_SECURE` early.
+ */
+class SecureWindowController(
+    private val applyFlag: (Boolean) -> Unit,
+) {
+    private var activeLeases = 0
+
+    val isSecure: Boolean
+        get() = activeLeases > 0
+
+    fun acquire() {
+        activeLeases += 1
+        if (activeLeases == 1) {
+            applyFlag(true)
+        }
+    }
+
+    fun release() {
+        if (activeLeases <= 0) return
+        activeLeases -= 1
+        if (activeLeases == 0) {
+            applyFlag(false)
+        }
+    }
+}
+
+val LocalSecureWindowController = compositionLocalOf<SecureWindowController?> { null }
+
+private tailrec fun Context.findHostActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
+private fun findDialogWindow(view: android.view.View): android.view.Window? =
+    generateSequence(view.parent) { it.parent }
+        .filterIsInstance<DialogWindowProvider>()
+        .firstOrNull()
+        ?.window
+
+/**
+ * Applies `FLAG_SECURE` strictly while this composable is mounted and clears it on dispose.
+ * Reserve exclusively for Vault pairing and recovery-key display/entry screens; normal
+ * foreground screens and dialogs remain screenshot-enabled.
+ */
+@Composable
+fun SecureScreenEffect(
+    enabled: Boolean = true,
+) {
+    if (!enabled) return
+    val controller = LocalSecureWindowController.current
+    val view = LocalView.current
+    val context = LocalContext.current
+
+    DisposableEffect(controller, view, context) {
+        val dialogWindow = findDialogWindow(view)
+        val dialogHadSecure = dialogWindow != null &&
+            (dialogWindow.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (dialogWindow != null && !dialogHadSecure) {
+            dialogWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
+        val activityWindow = if (controller == null && dialogWindow == null) {
+            context.findHostActivity()?.window
+        } else {
+            null
+        }
+        val activityHadSecure = activityWindow != null &&
+            (activityWindow.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (controller != null) {
+            controller.acquire()
+        } else if (activityWindow != null && !activityHadSecure) {
+            activityWindow.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
+        onDispose {
+            if (dialogWindow != null && !dialogHadSecure) {
+                dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            if (controller != null) {
+                controller.release()
+            } else if (activityWindow != null && !activityHadSecure) {
+                activityWindow.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+}
 
 @Composable
 fun PrivacyShieldContent(
@@ -343,26 +436,23 @@ fun PrivacyShieldContent(
 }
 
 /**
- * Mirrors Activity-level `FLAG_SECURE` and background privacy shielding inside
- * separate Compose `Dialog` windows so sensitive content cannot leak in Recents
- * or screen captures.
+ * Covers separate Compose `Dialog` windows with [PrivacyShieldContent] while the host
+ * is paused/concealed. Foreground dialogs allow screenshots by default; set [secure]
+ * to `true` ONLY for Vault pairing or recovery-key dialogs.
  */
 @Composable
 fun DialogPrivacyHost(
     fullScreen: Boolean = false,
+    secure: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val secureFlag = LocalPrivacySecureFlag.current
     val concealed = LocalPrivacyConcealed.current
     val view = LocalView.current
 
-    SideEffect {
-        val window = generateSequence(view.parent) { it.parent }
-            .filterIsInstance<DialogWindowProvider>()
-            .firstOrNull()
-            ?.window
-        if (window != null) {
-            if (fullScreen) {
+    if (fullScreen) {
+        SideEffect {
+            val window = findDialogWindow(view)
+            if (window != null) {
                 androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
                 window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
                 window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
@@ -378,13 +468,11 @@ fun DialogPrivacyHost(
                 )
                 window.setDimAmount(0f)
             }
-            val hasFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            if (secureFlag && !hasFlag) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            } else if (!secureFlag && hasFlag) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
         }
+    }
+
+    if (secure) {
+        SecureScreenEffect(enabled = true)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
