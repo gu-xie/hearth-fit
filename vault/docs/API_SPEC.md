@@ -191,14 +191,40 @@ Mandatory v2 E2EE response (sealed with `method = "GET"`, `path = "/api/v1/sync/
         "distance_km": 6.31,
         "active_kcal": 540.0
       }
-    ]
+    ],
+    "baselines": {
+      "window_days": 28,
+      "min_days": 7,
+      "from": "2026-12-02",
+      "through": "2026-12-29",
+      "readiness": { "median": 82.5, "days_count": 14, "min_days": 7, "days_needed": 0 },
+      "sleep_minutes": { "median": 456.0, "days_count": 21, "min_days": 7, "days_needed": 0 },
+      "strain": { "median": 64.25, "days_count": 18, "min_days": 7, "days_needed": 0 },
+      "resting_bpm": { "median": 53.0, "days_count": 28, "min_days": 7, "days_needed": 0 },
+      "hrv": [
+        {
+          "device_id": "apple_watch_ultra_3",
+          "method": "sdnn",
+          "source_label": "Apple Watch Ultra 3",
+          "median_ms": 60.0,
+          "days_count": 28,
+          "min_days": 7,
+          "days_needed": 0
+        }
+      ]
+    }
   }
   ```
 - **Semantics:**
   - `days` always contains `(through - from) + 1` inclusive calendar slots strictly oldest-first (`from..=through`).
-  - Empty vaults return `200 OK` (E2EE-sealed) with all requested calendar slots having scalar fields `null` and `hrv: []`.
+  - Empty vaults return `200 OK` (E2EE-sealed) with all requested calendar slots having scalar fields `null` and `hrv: []`, and `baselines` having `median: null`, `days_count: 0`, `min_days: 7`, `days_needed: 7`, and `hrv: []`.
   - Sparse/gap days preserve `null` and `hrv: []`; measured `0` remains `0` / `0.0`.
-  - Each day is computed via the exact §11 `compute_health_summary` pipeline (loading 28 preceding baseline days prior to `from` so even the earliest requested day has its full 28-day baseline): `readiness` is `null` unless `status == "ready"` (`>= 7` prior baseline days for sleep, HRV, and RHR), `sleep_minutes` reflects only the main overnight sleep session (never summing naps), `strain` is full-precision `daily_load` (`null` if steps are missing), and `hrv` is strictly separated and sorted by `(device_id, method)`.
+  - Each day is computed via the exact §11 `compute_health_summary` pipeline (loading 28 preceding baseline days prior to `min(from, through - 28)` so every day in both `[from, through]` and `[through - 28, through - 1]` has its full 28-day baseline): `readiness` is `null` unless `status == "ready"` (`>= 7` prior baseline days for sleep, HRV, and RHR), `sleep_minutes` reflects only the main overnight sleep session (never summing naps), `strain` is full-precision `daily_load` (`null` if steps are missing), and `hrv` is strictly separated and sorted by `(device_id, method)`.
+  - **`baselines` (§11 28-day median baselines, strictly excluding `through` / today):**
+    - Anchored strictly to `[through - 28, through - 1]` (`window_days: 28`, `min_days: 7`, `from: through - 28`, `through: through - 1`) and invariant to the requested `from` / `days` span. Mutating `through` (today) never changes `baselines`.
+    - §11 defines only the 28-day median (no IQR / usual-range band is fabricated).
+    - When `days_count < 7`, `median` / `median_ms` is always `null` and `days_needed == 7 - days_count`. When `days_count >= 7`, `days_needed == 0` and `median` / `median_ms` is the exact §11 28-day median over `[through - 28, through - 1]`.
+    - `readiness` summarizes prior `Ready` readiness scores (`0..=100`); `sleep_minutes` summarizes prior qualifying main overnight sleep durations in minutes (never summing naps; `days_count` matches `health_summary.sleep.sleep_baseline_days`); `strain` summarizes prior valid §11 `daily_load` days (steps present); `resting_bpm` matches `health_summary.resting_hr.baseline_median_bpm` and `baseline_days`; and `hrv` matches `health_summary.hrv.baselines` strictly separated and deterministically sorted by `(device_id, method)`.
 
 ---
 

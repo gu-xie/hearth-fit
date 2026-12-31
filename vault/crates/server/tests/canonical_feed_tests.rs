@@ -2407,6 +2407,28 @@ async fn canonical_trends_empty_vault_and_window_filtering_and_ordering() {
         empty_90.through,
         NaiveDate::from_ymd_opt(2026, 12, 30).unwrap()
     );
+    assert_eq!(empty_90.baselines.window_days, 28);
+    assert_eq!(empty_90.baselines.min_days, 7);
+    assert_eq!(
+        empty_90.baselines.from,
+        NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()
+    );
+    assert_eq!(
+        empty_90.baselines.through,
+        NaiveDate::from_ymd_opt(2026, 12, 29).unwrap()
+    );
+    for b in [
+        &empty_90.baselines.readiness,
+        &empty_90.baselines.sleep_minutes,
+        &empty_90.baselines.strain,
+        &empty_90.baselines.resting_bpm,
+    ] {
+        assert_eq!(b.median, None);
+        assert_eq!(b.days_count, 0);
+        assert_eq!(b.min_days, 7);
+        assert_eq!(b.days_needed, 7);
+    }
+    assert!(empty_90.baselines.hrv.is_empty());
     assert_eq!(empty_90.days.len(), 90);
     for (idx, day) in empty_90.days.iter().enumerate() {
         let expected_date = empty_90.from + Duration::days(idx as i64);
@@ -2858,4 +2880,520 @@ async fn canonical_trends_roundtrip_from_health_ingest_and_push_matches_canonica
     assert_eq!(trends_after_del.days[0].resting_bpm, None);
     assert_eq!(trends_after_del.days[0].readiness, None);
     assert_eq!(trends_after_del.days[0].sleep_minutes, Some(450));
+}
+
+#[tokio::test]
+async fn canonical_trends_baselines_e2ee_parity_min_days_exclusion_and_hrv_separation() {
+    let key = MasterKey::from_bytes([0x94; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "iphone_bl_e2ee",
+        "ios",
+        "iPhone Baselines",
+        "Apple Watch Ultra 3",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "pixel_bl_e2ee",
+        "android",
+        "Pixel Baselines",
+        "Fitbit Air",
+    )
+    .await;
+
+    let through = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+    // Phase 1: Seed 6 prior days (through - 6 ..= through - 1) PLUS `through` (today) = 7 total days.
+    // Because `through` is strictly excluded from `[through - 28, through - 1]`, EVERY baseline MUST
+    // still be `median: null`, `days_count: 6`, `days_needed: 1` (and readiness `0` / `7`).
+    let mut phase1_ios_sleep = Vec::new();
+    let mut phase1_ios_hrv = Vec::new();
+    let mut phase1_ios_rhr = Vec::new();
+    let mut phase1_and_hrv = Vec::new();
+    let mut phase1_steps = Vec::new();
+
+    for offset in 0..=6 {
+        let d = through - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let wake_ms = day_ts_ms(d, 7);
+        let asleep_ms = (440 + offset * 5) * 60_000;
+        phase1_ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: format!("e2e-bl-sleep-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch".to_string()),
+            start_ms: wake_ms - asleep_ms,
+            end_ms: wake_ms,
+            asleep_duration_ms: asleep_ms,
+            in_bed_duration_ms: Some(asleep_ms + 20 * 60_000),
+            stages: vec![],
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase1_ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("e2e-bl-hrv-ultra-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch Ultra 3".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            value_ms: 58.0 + offset as f64,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        // Second SDNN device only recorded on 3 prior days + today -> stays < 7 even in Phase 2!
+        if offset <= 3 {
+            phase1_ios_hrv.push(CanonicalHrvIngestItem {
+                origin_record_id: format!("e2e-bl-hrv-s10-{ds}"),
+                device_id: Some("apple_watch_s10".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Watch S10".to_string()),
+                method: HRV_METHOD_SDNN.to_string(),
+                recorded_date: ds.clone(),
+                recorded_at_ms: wake_ms,
+                value_ms: 44.0,
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+        phase1_ios_rhr.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("e2e-bl-rhr-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch Ultra 3".to_string()),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            bpm: 52.0 + offset as f64,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase1_and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("e2e-bl-hrv-fitbit-{ds}"),
+            device_id: Some("fitbit_air".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Fitbit".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            value_ms: 74.0 + offset as f64,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase1_steps.push(PushActivitySample {
+            origin_record_id: format!("e2e-bl-steps-{ds}"),
+            device_id: "apple_watch_ultra_3".to_string(),
+            device_tier: DeviceTier::Watch,
+            metric_type: MetricType::Steps,
+            start_time: format!("{ds}T10:00:00Z"),
+            end_time: format!("{ds}T11:00:00Z"),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            tz_name: None,
+            int_value: Some(8_000 + offset * 500),
+            real_value: None,
+            recording_method: "automatically_recorded".to_string(),
+            source_revision: 1,
+        });
+    }
+
+    let (st1, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-p1-ios".to_string()),
+            sleep_sessions: phase1_ios_sleep,
+            hrv_samples: phase1_ios_hrv,
+            rhr_samples: phase1_ios_rhr,
+        },
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    let (st2, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-p1-and".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: phase1_and_hrv,
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    let (st3, _): (StatusCode, serde_json::Value) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/push",
+        &PushBatchRequest {
+            batch_id: "e2e-bl-p1-steps".to_string(),
+            pushed_at: "2026-12-30T12:00:00Z".to_string(),
+            activity_samples: phase1_steps,
+            workouts: vec![],
+            deletions: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK);
+
+    let (_, tr_p1) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30&days=30").await;
+    assert_eq!(tr_p1.baselines.sleep_minutes.median, None);
+    assert_eq!(tr_p1.baselines.sleep_minutes.days_count, 6);
+    assert_eq!(tr_p1.baselines.sleep_minutes.days_needed, 1);
+    assert_eq!(tr_p1.baselines.strain.median, None);
+    assert_eq!(tr_p1.baselines.strain.days_count, 6);
+    assert_eq!(tr_p1.baselines.strain.days_needed, 1);
+    assert_eq!(tr_p1.baselines.resting_bpm.median, None);
+    assert_eq!(tr_p1.baselines.resting_bpm.days_count, 6);
+    assert_eq!(tr_p1.baselines.resting_bpm.days_needed, 1);
+    assert_eq!(tr_p1.baselines.readiness.median, None);
+    assert_eq!(tr_p1.baselines.readiness.days_count, 0);
+    assert_eq!(tr_p1.baselines.readiness.days_needed, 7);
+    assert_eq!(tr_p1.baselines.hrv.len(), 3);
+    assert!(tr_p1.baselines.hrv.iter().all(|h| h.median_ms.is_none()));
+    let s10_p1 = tr_p1
+        .baselines
+        .hrv
+        .iter()
+        .find(|h| h.device_id == "apple_watch_s10" && h.method == "sdnn")
+        .unwrap();
+    assert_eq!(s10_p1.days_count, 3);
+    assert_eq!(s10_p1.days_needed, 4);
+
+    // Phase 2: Seed prior days 7..=14 so Sleep, Strain, RHR, (ultra_3, sdnn), and (fitbit_air, rmssd)
+    // reach 14 prior days, and Readiness reaches 7 prior Ready days (through - 7 ..= through - 1).
+    let mut phase2_ios_sleep = Vec::new();
+    let mut phase2_ios_hrv = Vec::new();
+    let mut phase2_ios_rhr = Vec::new();
+    let mut phase2_and_hrv = Vec::new();
+    let mut phase2_steps = Vec::new();
+    for offset in 7..=14 {
+        let d = through - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let wake_ms = day_ts_ms(d, 7);
+        phase2_ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: format!("e2e-bl-sleep-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch".to_string()),
+            start_ms: wake_ms - 460 * 60_000,
+            end_ms: wake_ms,
+            asleep_duration_ms: 460 * 60_000,
+            in_bed_duration_ms: Some(480 * 60_000),
+            stages: vec![],
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase2_ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("e2e-bl-hrv-ultra-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch Ultra 3".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            value_ms: 62.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase2_ios_rhr.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("e2e-bl-rhr-{ds}"),
+            device_id: Some("apple_watch_ultra_3".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Apple Watch Ultra 3".to_string()),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            bpm: 55.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase2_and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("e2e-bl-hrv-fitbit-{ds}"),
+            device_id: Some("fitbit_air".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Fitbit".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: wake_ms,
+            value_ms: 78.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        phase2_steps.push(PushActivitySample {
+            origin_record_id: format!("e2e-bl-steps-{ds}"),
+            device_id: "apple_watch_ultra_3".to_string(),
+            device_tier: DeviceTier::Watch,
+            metric_type: MetricType::Steps,
+            start_time: format!("{ds}T10:00:00Z"),
+            end_time: format!("{ds}T11:00:00Z"),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            tz_name: None,
+            int_value: Some(9_000),
+            real_value: None,
+            recording_method: "automatically_recorded".to_string(),
+            source_revision: 1,
+        });
+    }
+
+    let (st4, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-p2-ios".to_string()),
+            sleep_sessions: phase2_ios_sleep,
+            hrv_samples: phase2_ios_hrv,
+            rhr_samples: phase2_ios_rhr,
+        },
+    )
+    .await;
+    assert_eq!(st4, StatusCode::OK);
+    let (st5, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-p2-and".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: phase2_and_hrv,
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st5, StatusCode::OK);
+    let (st6, _): (StatusCode, serde_json::Value) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/push",
+        &PushBatchRequest {
+            batch_id: "e2e-bl-p2-steps".to_string(),
+            pushed_at: "2026-12-30T12:05:00Z".to_string(),
+            activity_samples: phase2_steps,
+            workouts: vec![],
+            deletions: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st6, StatusCode::OK);
+
+    // Fetch trends on both phones + canonical feed for `through`.
+    let (_, tr_ios_90) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30&days=90").await;
+    let (_, tr_and_90) =
+        e2ee_get_canonical_trends(&app, &phone_and, &vault_pub, "through=2026-12-30&days=90").await;
+    let (_, tr_ios_7) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30&days=7").await;
+    let (_, feed_through) =
+        e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, "date=2026-12-30").await;
+
+    assert_eq!(tr_ios_90, tr_and_90);
+    assert_eq!(tr_ios_90.baselines, tr_ios_7.baselines);
+
+    // Verify exact §11 parity with canonical feed and expected medians.
+    assert_eq!(tr_ios_90.baselines.readiness.days_count, 7);
+    assert_eq!(tr_ios_90.baselines.readiness.days_needed, 0);
+    assert!(tr_ios_90.baselines.readiness.median.is_some());
+
+    assert_eq!(
+        tr_ios_90.baselines.sleep_minutes.days_count,
+        feed_through.health_summary.sleep.sleep_baseline_days
+    );
+    assert_eq!(tr_ios_90.baselines.sleep_minutes.days_count, 14);
+    assert!((tr_ios_90.baselines.sleep_minutes.median.unwrap() - 460.0).abs() < 1e-9);
+
+    assert_eq!(tr_ios_90.baselines.strain.days_count, 14);
+    assert!((tr_ios_90.baselines.strain.median.unwrap() - 9.0).abs() < 1e-9);
+
+    assert_eq!(
+        tr_ios_90.baselines.resting_bpm.median,
+        feed_through.health_summary.resting_hr.baseline_median_bpm
+    );
+    assert_eq!(
+        tr_ios_90.baselines.resting_bpm.days_count,
+        feed_through.health_summary.resting_hr.baseline_days
+    );
+
+    // Strictly separated HRV baselines: apple_watch_s10 (sdnn, 3d -> null),
+    // apple_watch_ultra_3 (sdnn, 14d -> 62.0), fitbit_air (rmssd, 14d -> 78.0).
+    assert_eq!(tr_ios_90.baselines.hrv.len(), 3);
+    assert_eq!(tr_ios_90.baselines.hrv[0].device_id, "apple_watch_s10");
+    assert_eq!(tr_ios_90.baselines.hrv[0].method, "sdnn");
+    assert_eq!(tr_ios_90.baselines.hrv[0].median_ms, None);
+    assert_eq!(tr_ios_90.baselines.hrv[0].days_count, 3);
+    assert_eq!(tr_ios_90.baselines.hrv[0].days_needed, 4);
+
+    assert_eq!(tr_ios_90.baselines.hrv[1].device_id, "apple_watch_ultra_3");
+    assert_eq!(tr_ios_90.baselines.hrv[1].method, "sdnn");
+    assert_eq!(tr_ios_90.baselines.hrv[1].days_count, 14);
+    assert_eq!(tr_ios_90.baselines.hrv[1].days_needed, 0);
+    assert!((tr_ios_90.baselines.hrv[1].median_ms.unwrap() - 62.0).abs() < 1e-9);
+
+    assert_eq!(tr_ios_90.baselines.hrv[2].device_id, "fitbit_air");
+    assert_eq!(tr_ios_90.baselines.hrv[2].method, "rmssd");
+    assert_eq!(tr_ios_90.baselines.hrv[2].days_count, 14);
+    assert_eq!(tr_ios_90.baselines.hrv[2].days_needed, 0);
+    assert!((tr_ios_90.baselines.hrv[2].median_ms.unwrap() - 78.0).abs() < 1e-9);
+
+    for b in &tr_ios_90.baselines.hrv {
+        let feed_series = feed_through
+            .health_summary
+            .hrv
+            .baselines
+            .iter()
+            .find(|s| s.device_id == b.device_id && s.method == b.method)
+            .unwrap();
+        assert_eq!(b.median_ms, feed_series.baseline_median_ms);
+        assert_eq!(b.days_count, feed_series.baseline_days);
+    }
+
+    // Phase 3: Mutate EVERY reading on `through` (today) via HTTP E2EE ingest + push ->
+    // verify `baselines` does NOT change by even a bit while `days.last()` updates!
+    let before_baselines = tr_ios_90.baselines.clone();
+    let ds_today = through.format("%Y-%m-%d").to_string();
+    let wake_today = day_ts_ms(through, 7);
+    let (st7, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-mutate-today-ios".to_string()),
+            sleep_sessions: vec![CanonicalSleepIngestItem {
+                origin_record_id: format!("e2e-bl-sleep-{ds_today}"),
+                device_id: Some("apple_watch_ultra_3".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Watch".to_string()),
+                start_ms: wake_today - 200 * 60_000,
+                end_ms: wake_today,
+                asleep_duration_ms: 200 * 60_000,
+                in_bed_duration_ms: Some(220 * 60_000),
+                stages: vec![],
+                source_revision: Some(2),
+                is_deleted: false,
+            }],
+            hrv_samples: vec![
+                CanonicalHrvIngestItem {
+                    origin_record_id: format!("e2e-bl-hrv-ultra-{ds_today}"),
+                    device_id: Some("apple_watch_ultra_3".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Apple Watch Ultra 3".to_string()),
+                    method: HRV_METHOD_SDNN.to_string(),
+                    recorded_date: ds_today.clone(),
+                    recorded_at_ms: wake_today,
+                    value_ms: 195.0,
+                    source_revision: Some(2),
+                    is_deleted: false,
+                },
+                CanonicalHrvIngestItem {
+                    origin_record_id: format!("e2e-bl-hrv-s10-{ds_today}"),
+                    device_id: Some("apple_watch_s10".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Apple Watch S10".to_string()),
+                    method: HRV_METHOD_SDNN.to_string(),
+                    recorded_date: ds_today.clone(),
+                    recorded_at_ms: wake_today,
+                    value_ms: 150.0,
+                    source_revision: Some(2),
+                    is_deleted: false,
+                },
+            ],
+            rhr_samples: vec![CanonicalRhrIngestItem {
+                origin_record_id: format!("e2e-bl-rhr-{ds_today}"),
+                device_id: Some("apple_watch_ultra_3".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Apple Watch Ultra 3".to_string()),
+                recorded_date: ds_today.clone(),
+                recorded_at_ms: wake_today,
+                bpm: 92.0,
+                source_revision: Some(2),
+                is_deleted: false,
+            }],
+        },
+    )
+    .await;
+    assert_eq!(st7, StatusCode::OK);
+    let (st8, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("e2e-bl-mutate-today-and".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: vec![CanonicalHrvIngestItem {
+                origin_record_id: format!("e2e-bl-hrv-fitbit-{ds_today}"),
+                device_id: Some("fitbit_air".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Fitbit".to_string()),
+                method: HRV_METHOD_RMSSD.to_string(),
+                recorded_date: ds_today.clone(),
+                recorded_at_ms: wake_today,
+                value_ms: 18.0,
+                source_revision: Some(2),
+                is_deleted: false,
+            }],
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st8, StatusCode::OK);
+    let (st9, _): (StatusCode, serde_json::Value) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/push",
+        &PushBatchRequest {
+            batch_id: "e2e-bl-mutate-today-steps".to_string(),
+            pushed_at: "2026-12-30T13:00:00Z".to_string(),
+            activity_samples: vec![PushActivitySample {
+                origin_record_id: format!("e2e-bl-steps-{ds_today}"),
+                device_id: "apple_watch_ultra_3".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::Steps,
+                start_time: format!("{ds_today}T10:00:00Z"),
+                end_time: format!("{ds_today}T11:00:00Z"),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: Some(45_000),
+                real_value: None,
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 2,
+            }],
+            workouts: vec![],
+            deletions: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st9, StatusCode::OK);
+
+    let (_, tr_after) =
+        e2ee_get_canonical_trends(&app, &phone_ios, &vault_pub, "through=2026-12-30&days=90").await;
+    assert_eq!(
+        tr_after.baselines, before_baselines,
+        "mutating `through` (today) MUST NOT change any 28-day baseline"
+    );
+    let today_slot = tr_after.days.last().unwrap();
+    assert_eq!(today_slot.date, through);
+    assert_eq!(today_slot.sleep_minutes, Some(200));
+    assert_eq!(today_slot.resting_bpm, Some(92.0));
+    assert!((today_slot.strain.unwrap() - 45.0).abs() < 1e-9);
 }

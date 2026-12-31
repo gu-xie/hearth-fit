@@ -8,11 +8,11 @@ use crate::dedupe_bridge::{
     serialize_engine_snapshot, sync_vault_to_dedupe_engine,
 };
 use crate::health_summary::{
-    compute_health_summary, date_from_timestamp_ms, normalize_hrv_method,
+    compute_health_summary, compute_median, date_from_timestamp_ms, normalize_hrv_method,
     CanonicalWorkoutSummaryInput, DailyActivityInput, HealthDeviceKind, HealthSummary,
     HealthSummaryConfig, HealthSummaryInput, HrvSampleInput, ReadinessStatus, RestingHrSampleInput,
     SleepEntryInput, SleepStageKind as SummarySleepStageKind, SleepStageSegmentInput,
-    WatchPriorityPolicy, WatchPriorityPolicyVersion, BASELINE_WINDOW_DAYS,
+    WatchPriorityPolicy, WatchPriorityPolicyVersion, BASELINE_MIN_DAYS, BASELINE_WINDOW_DAYS,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
@@ -249,6 +249,65 @@ pub struct CanonicalTrendDay {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalTrendMetricBaseline {
+    pub median: Option<f64>,
+    pub days_count: usize,
+    pub min_days: usize,
+    pub days_needed: usize,
+}
+
+impl CanonicalTrendMetricBaseline {
+    pub fn from_raw(median: Option<f64>, days_count: usize) -> Self {
+        let min_days = BASELINE_MIN_DAYS;
+        let effective_median = if days_count >= min_days {
+            median.filter(|v| v.is_finite())
+        } else {
+            None
+        };
+        Self {
+            median: effective_median,
+            days_count,
+            min_days,
+            days_needed: min_days.saturating_sub(days_count),
+        }
+    }
+
+    pub fn from_samples(values: &[f64]) -> Self {
+        let days_count = values.len();
+        let median = if days_count >= BASELINE_MIN_DAYS {
+            compute_median(values)
+        } else {
+            None
+        };
+        Self::from_raw(median, days_count)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalTrendHrvBaseline {
+    pub device_id: String,
+    pub method: String,
+    pub source_label: String,
+    pub median_ms: Option<f64>,
+    pub days_count: usize,
+    pub min_days: usize,
+    pub days_needed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanonicalTrendBaselines {
+    pub window_days: i64,
+    pub min_days: usize,
+    pub from: NaiveDate,
+    pub through: NaiveDate,
+    pub readiness: CanonicalTrendMetricBaseline,
+    pub sleep_minutes: CanonicalTrendMetricBaseline,
+    pub strain: CanonicalTrendMetricBaseline,
+    pub resting_bpm: CanonicalTrendMetricBaseline,
+    pub hrv: Vec<CanonicalTrendHrvBaseline>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalTrendsResponse {
     pub vault_revision: i64,
     pub read_only_health: bool,
@@ -258,6 +317,7 @@ pub struct CanonicalTrendsResponse {
     pub sleep_goal_hours: f64,
     pub is_estimate: bool,
     pub days: Vec<CanonicalTrendDay>,
+    pub baselines: CanonicalTrendBaselines,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2002,22 +2062,101 @@ pub fn build_canonical_trends(
     let canonical_workouts = engine.canonical_workouts();
     let triage_items = engine.triage_items();
 
-    // Load 28 extra preceding days so even the first day in [from, through] has its full §11 baseline.
+    let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
+    let baseline_through = through - Duration::days(1);
+    let compute_start = from.min(baseline_from);
+
+    // Load 28 extra preceding days prior to `compute_start` so every day in both
+    // `[from, through]` and `[through - 28, through - 1]` has its full §11 28-day baseline
+    // lookback (keeping `baselines` strictly anchored to `through` and invariant to `from`/`days`).
     let summary_input = build_health_summary_input(
         db,
         &engine,
         canonical_workouts,
         triage_items,
-        from - Duration::days(BASELINE_WINDOW_DAYS),
+        compute_start - Duration::days(BASELINE_WINDOW_DAYS),
         through,
         tz_offset_minutes,
         sleep_goal_hours,
     )?;
 
+    let total_days = (through - compute_start).num_days() + 1;
     let mut days = Vec::with_capacity(span as usize);
-    for offset in 0..span {
-        let date = from + Duration::days(offset);
+    let mut baseline_readiness_vals: Vec<f64> = Vec::new();
+    let mut baseline_sleep_minutes_vals: Vec<f64> = Vec::new();
+    let mut baseline_strain_vals: Vec<f64> = Vec::new();
+    let mut through_rhr_baseline: Option<CanonicalTrendMetricBaseline> = None;
+    let mut through_hrv_baselines: Vec<CanonicalTrendHrvBaseline> = Vec::new();
+
+    for offset in 0..total_days {
+        let date = compute_start + Duration::days(offset);
         let summary = compute_health_summary(date, &summary_input);
+
+        if date >= baseline_from && date <= baseline_through {
+            if summary.readiness.status == ReadinessStatus::Ready {
+                if let Some(score) = summary.readiness.score.filter(|v| v.is_finite()) {
+                    baseline_readiness_vals.push(score.clamp(0.0, 100.0));
+                }
+            }
+            if let Some(night) = summary
+                .sleep
+                .last_night
+                .as_ref()
+                .filter(|n| n.asleep_duration_ms > 0)
+            {
+                baseline_sleep_minutes_vals.push(night.asleep_duration_ms as f64 / 60_000.0);
+            }
+            if let Some(load) = summary
+                .strain
+                .daily_load
+                .filter(|v| v.is_finite() && *v >= 0.0)
+            {
+                baseline_strain_vals.push(load);
+            }
+        }
+
+        if date == through {
+            debug_assert_eq!(
+                baseline_sleep_minutes_vals.len(),
+                summary.sleep.sleep_baseline_days
+            );
+            through_rhr_baseline = Some(CanonicalTrendMetricBaseline::from_raw(
+                summary.resting_hr.baseline_median_bpm,
+                summary.resting_hr.baseline_days,
+            ));
+            through_hrv_baselines = summary
+                .hrv
+                .baselines
+                .iter()
+                .map(|series| {
+                    let days_count = series.baseline_days;
+                    let min_days = BASELINE_MIN_DAYS;
+                    let median_ms = if days_count >= min_days {
+                        series.baseline_median_ms.filter(|v| v.is_finite())
+                    } else {
+                        None
+                    };
+                    CanonicalTrendHrvBaseline {
+                        device_id: series.device_id.clone(),
+                        method: series.method.clone(),
+                        source_label: series.source_label.clone(),
+                        median_ms,
+                        days_count,
+                        min_days,
+                        days_needed: min_days.saturating_sub(days_count),
+                    }
+                })
+                .collect();
+            through_hrv_baselines.sort_by(|a, b| {
+                a.device_id
+                    .cmp(&b.device_id)
+                    .then_with(|| a.method.cmp(&b.method))
+            });
+        }
+
+        if date < from {
+            continue;
+        }
 
         let readiness = if summary.readiness.status == ReadinessStatus::Ready {
             summary
@@ -2093,6 +2232,19 @@ pub fn build_canonical_trends(
         });
     }
 
+    let baselines = CanonicalTrendBaselines {
+        window_days: BASELINE_WINDOW_DAYS,
+        min_days: BASELINE_MIN_DAYS,
+        from: baseline_from,
+        through: baseline_through,
+        readiness: CanonicalTrendMetricBaseline::from_samples(&baseline_readiness_vals),
+        sleep_minutes: CanonicalTrendMetricBaseline::from_samples(&baseline_sleep_minutes_vals),
+        strain: CanonicalTrendMetricBaseline::from_samples(&baseline_strain_vals),
+        resting_bpm: through_rhr_baseline
+            .unwrap_or_else(|| CanonicalTrendMetricBaseline::from_raw(None, 0)),
+        hrv: through_hrv_baselines,
+    };
+
     Ok(CanonicalTrendsResponse {
         vault_revision,
         read_only_health: true,
@@ -2102,6 +2254,7 @@ pub fn build_canonical_trends(
         sleep_goal_hours,
         is_estimate: true,
         days,
+        baselines,
     })
 }
 
@@ -3010,7 +3163,7 @@ mod tests {
         let through = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let from_90 = through - Duration::days(89);
 
-        // 1. Empty vault returns 90 oldest-first all-null slots.
+        // 1. Empty vault returns 90 oldest-first all-null slots and empty baselines (days_count=0, days_needed=7).
         let empty = build_canonical_trends(&db, from_90, through, 0, 8.0).unwrap();
         assert_eq!(empty.from, from_90);
         assert_eq!(empty.through, through);
@@ -3019,6 +3172,22 @@ mod tests {
         assert_eq!(empty.days.len(), 90);
         assert_eq!(empty.days.first().unwrap().date, from_90);
         assert_eq!(empty.days.last().unwrap().date, through);
+        assert_eq!(empty.baselines.window_days, BASELINE_WINDOW_DAYS);
+        assert_eq!(empty.baselines.min_days, BASELINE_MIN_DAYS);
+        assert_eq!(empty.baselines.from, through - Duration::days(28));
+        assert_eq!(empty.baselines.through, through - Duration::days(1));
+        for metric in [
+            &empty.baselines.readiness,
+            &empty.baselines.sleep_minutes,
+            &empty.baselines.strain,
+            &empty.baselines.resting_bpm,
+        ] {
+            assert_eq!(metric.median, None);
+            assert_eq!(metric.days_count, 0);
+            assert_eq!(metric.min_days, 7);
+            assert_eq!(metric.days_needed, 7);
+        }
+        assert!(empty.baselines.hrv.is_empty());
         assert!(empty.days.iter().all(|d| {
             d.readiness.is_none()
                 && d.sleep_minutes.is_none()
@@ -3140,5 +3309,348 @@ mod tests {
                 && d.hrv.is_empty()
                 && d.resting_bpm.is_none()
         }));
+    }
+
+    #[test]
+    fn canonical_trends_baselines_exclude_through_enforce_min_7_days_and_separate_hrv() {
+        let key = MasterKey::from_bytes([0x68; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let through = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+
+        let seed_day = |db: &mut Database,
+                        day: NaiveDate,
+                        batch_tag: &str,
+                        rev: i64,
+                        sleep_min: i64,
+                        sdnn_a: f64,
+                        sdnn_b: Option<f64>,
+                        rmssd_c: f64,
+                        rhr_bpm: f64,
+                        steps: i64| {
+            let wake_ms = day
+                .and_hms_opt(7, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_millis();
+            let asleep_ms = sleep_min * 60_000;
+            let ds = day.format("%Y-%m-%d").to_string();
+            let mut hrv_samples = vec![
+                CanonicalHrvIngestItem {
+                    origin_record_id: format!("bl-hrv-a-{ds}"),
+                    device_id: Some("watch_ios_a".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Apple Watch A".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: ds.clone(),
+                    recorded_at_ms: wake_ms,
+                    value_ms: sdnn_a,
+                    source_revision: Some(rev),
+                    is_deleted: false,
+                },
+                CanonicalHrvIngestItem {
+                    origin_record_id: format!("bl-hrv-c-{ds}"),
+                    device_id: Some("fitbit_c".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Fitbit".to_string()),
+                    method: "rmssd".to_string(),
+                    recorded_date: ds.clone(),
+                    recorded_at_ms: wake_ms,
+                    value_ms: rmssd_c,
+                    source_revision: Some(rev),
+                    is_deleted: false,
+                },
+            ];
+            if let Some(val_b) = sdnn_b {
+                hrv_samples.push(CanonicalHrvIngestItem {
+                    origin_record_id: format!("bl-hrv-b-{ds}"),
+                    device_id: Some("watch_ios_b".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Apple Watch B".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: ds.clone(),
+                    recorded_at_ms: wake_ms,
+                    value_ms: val_b,
+                    source_revision: Some(rev),
+                    is_deleted: false,
+                });
+            }
+            ingest_canonical_health_batch(
+                db,
+                "ios",
+                "iphone_bl",
+                &CanonicalHealthIngestRequest {
+                    batch_id: Some(format!("bl-health-{batch_tag}-{ds}")),
+                    sleep_sessions: vec![CanonicalSleepIngestItem {
+                        origin_record_id: format!("bl-sleep-{ds}"),
+                        device_id: Some("watch_ios_a".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Apple Watch A".to_string()),
+                        start_ms: wake_ms - asleep_ms,
+                        end_ms: wake_ms,
+                        asleep_duration_ms: asleep_ms,
+                        in_bed_duration_ms: Some(asleep_ms + 30 * 60_000),
+                        stages: vec![],
+                        source_revision: Some(rev),
+                        is_deleted: false,
+                    }],
+                    hrv_samples,
+                    rhr_samples: vec![CanonicalRhrIngestItem {
+                        origin_record_id: format!("bl-rhr-{ds}"),
+                        device_id: Some("watch_ios_a".to_string()),
+                        device_kind: Some("watch_or_wearable".to_string()),
+                        originating_app: Some("Apple Watch A".to_string()),
+                        recorded_date: ds.clone(),
+                        recorded_at_ms: wake_ms,
+                        bpm: rhr_bpm,
+                        source_revision: Some(rev),
+                        is_deleted: false,
+                    }],
+                },
+            )
+            .unwrap();
+
+            // Seed daily steps directly into raw_activity_samples and sync dedupe engine.
+            let start_iso = format!("{ds}T10:00:00Z");
+            let end_iso = format!("{ds}T11:00:00Z");
+            db.conn()
+                .execute(
+                    "INSERT INTO raw_activity_samples (
+                        id, ecosystem, origin_record_id, device_id, device_tier, metric_type,
+                        start_time, end_time, start_zone_offset_sec, end_zone_offset_sec,
+                        int_value, real_value, recording_method, source_revision, is_deleted, ingested_at
+                     ) VALUES (?1, 'ios', ?2, 'watch_ios_a', 'watch', 'steps',
+                               ?3, ?4, 0, 0, ?5, NULL, 'automatically_recorded', ?6, 0, ?3)
+                     ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
+                        int_value = excluded.int_value,
+                        source_revision = excluded.source_revision",
+                    params![
+                        format!("act-steps-{ds}"),
+                        format!("bl-steps-{ds}"),
+                        start_iso,
+                        end_iso,
+                        steps,
+                        rev
+                    ],
+                )
+                .unwrap();
+            sync_vault_to_dedupe_engine(db).unwrap();
+        };
+
+        // Always seed `through` (today) first -> 0 prior days in [through - 28, through - 1].
+        seed_day(
+            &mut db,
+            through,
+            "init",
+            1,
+            480,
+            70.0,
+            Some(50.0),
+            90.0,
+            52.0,
+            10_000,
+        );
+        let t0 = build_canonical_trends(&db, through - Duration::days(6), through, 0, 8.0).unwrap();
+        assert_eq!(t0.baselines.readiness.median, None);
+        assert_eq!(t0.baselines.readiness.days_count, 0);
+        assert_eq!(t0.baselines.readiness.days_needed, 7);
+        assert_eq!(t0.baselines.sleep_minutes.median, None);
+        assert_eq!(t0.baselines.sleep_minutes.days_count, 0);
+        assert_eq!(t0.baselines.sleep_minutes.days_needed, 7);
+        assert_eq!(t0.baselines.strain.median, None);
+        assert_eq!(t0.baselines.strain.days_count, 0);
+        assert_eq!(t0.baselines.strain.days_needed, 7);
+        assert_eq!(t0.baselines.resting_bpm.median, None);
+        assert_eq!(t0.baselines.resting_bpm.days_count, 0);
+        assert_eq!(t0.baselines.resting_bpm.days_needed, 7);
+        assert_eq!(t0.baselines.hrv.len(), 3);
+        for h in &t0.baselines.hrv {
+            assert_eq!(h.median_ms, None);
+            assert_eq!(h.days_count, 0);
+            assert_eq!(h.min_days, 7);
+            assert_eq!(h.days_needed, 7);
+        }
+
+        // Seed 1, 2, ..., 6 prior days (through - 1 ..= through - 6):
+        // Even with 6 prior days + today = 7 total days, baseline MUST remain null with days_needed = 1!
+        for prior_offset in 1..=6 {
+            let d = through - Duration::days(prior_offset);
+            seed_day(
+                &mut db,
+                d,
+                "lt7",
+                1,
+                420 + prior_offset * 10, // 430..=480
+                50.0 + prior_offset as f64 * 2.0,
+                if prior_offset <= 2 { Some(40.0) } else { None },
+                70.0 + prior_offset as f64 * 3.0,
+                50.0 + prior_offset as f64,
+                5_000 + prior_offset * 1_000,
+            );
+            if matches!(prior_offset, 1 | 2 | 6) {
+                let count = prior_offset as usize;
+                let tr = build_canonical_trends(&db, through - Duration::days(6), through, 0, 8.0)
+                    .unwrap();
+                assert_eq!(tr.baselines.sleep_minutes.median, None);
+                assert_eq!(tr.baselines.sleep_minutes.days_count, count);
+                assert_eq!(tr.baselines.sleep_minutes.days_needed, 7 - count);
+                assert_eq!(tr.baselines.strain.median, None);
+                assert_eq!(tr.baselines.strain.days_count, count);
+                assert_eq!(tr.baselines.strain.days_needed, 7 - count);
+                assert_eq!(tr.baselines.resting_bpm.median, None);
+                assert_eq!(tr.baselines.resting_bpm.days_count, count);
+                assert_eq!(tr.baselines.resting_bpm.days_needed, 7 - count);
+                assert_eq!(tr.baselines.readiness.median, None);
+                assert_eq!(tr.baselines.readiness.days_count, 0);
+                assert_eq!(tr.baselines.readiness.days_needed, 7);
+                let hrv_a = tr
+                    .baselines
+                    .hrv
+                    .iter()
+                    .find(|h| h.device_id == "watch_ios_a" && h.method == "sdnn")
+                    .unwrap();
+                assert_eq!(hrv_a.median_ms, None);
+                assert_eq!(hrv_a.days_count, count);
+                assert_eq!(hrv_a.days_needed, 7 - count);
+            }
+        }
+
+        // Seed prior days 7..=14 so:
+        // - Sleep, Strain, RHR, (watch_ios_a, sdnn), (fitbit_c, rmssd) have 14 prior days in [through - 28, through - 1].
+        // - (watch_ios_b, sdnn) only has 2 prior days (MUST remain median_ms = None, days_count = 2, days_needed = 5!).
+        // - Prior days through - 7 ..= through - 1 each have >= 7 earlier days before THEM, so
+        //   Readiness has 7 prior Ready days in [through - 28, through - 1]!
+        for prior_offset in 7..=14 {
+            let d = through - Duration::days(prior_offset);
+            seed_day(&mut db, d, "ge7", 1, 450, 60.0, None, 82.0, 55.0, 8_000);
+        }
+        // Add a 45-minute afternoon nap on through - 1: MUST NOT inflate sleep baseline!
+        let nap_day = through - Duration::days(1);
+        let nap_start = nap_day
+            .and_hms_opt(14, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "iphone_bl",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("bl-nap".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "bl-nap-1".to_string(),
+                    device_id: Some("watch_ios_a".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Apple Watch A".to_string()),
+                    start_ms: nap_start,
+                    end_ms: nap_start + 45 * 60_000,
+                    asleep_duration_ms: 45 * 60_000,
+                    in_bed_duration_ms: Some(50 * 60_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![],
+                rhr_samples: vec![],
+            },
+        )
+        .unwrap();
+
+        let trends_90 =
+            build_canonical_trends(&db, through - Duration::days(89), through, 0, 8.0).unwrap();
+        let trends_7 =
+            build_canonical_trends(&db, through - Duration::days(6), through, 0, 8.0).unwrap();
+        let trends_1 = build_canonical_trends(&db, through, through, 0, 8.0).unwrap();
+        // Baselines are strictly anchored to `through` and invariant across `days=1/7/90`!
+        assert_eq!(trends_90.baselines, trends_7.baselines);
+        assert_eq!(trends_90.baselines, trends_1.baselines);
+
+        let feed_through = build_canonical_feed(&db, through, 0, 8.0).unwrap();
+
+        // Readiness: 7 prior Ready days (through - 7 ..= through - 1) -> non-null median!
+        assert_eq!(trends_90.baselines.readiness.days_count, 7);
+        assert_eq!(trends_90.baselines.readiness.days_needed, 0);
+        assert!(trends_90.baselines.readiness.median.is_some());
+
+        // Sleep: 14 prior nights: [430, 440, 450, 460, 470, 480] + 8x 450 => median = 450.0 (nap excluded!).
+        assert_eq!(
+            trends_90.baselines.sleep_minutes.days_count,
+            feed_through.health_summary.sleep.sleep_baseline_days
+        );
+        assert_eq!(trends_90.baselines.sleep_minutes.days_count, 14);
+        assert_eq!(trends_90.baselines.sleep_minutes.days_needed, 0);
+        assert!((trends_90.baselines.sleep_minutes.median.unwrap() - 450.0).abs() < 1e-9);
+
+        // Strain: 14 prior days: [6.0, 7.0, 8.0, 9.0, 10.0, 11.0] + 8x 8.0 => median = 8.0.
+        assert_eq!(trends_90.baselines.strain.days_count, 14);
+        assert_eq!(trends_90.baselines.strain.days_needed, 0);
+        assert!((trends_90.baselines.strain.median.unwrap() - 8.0).abs() < 1e-9);
+
+        // RHR: exact match to compute_health_summary / canonical feed.
+        assert_eq!(
+            trends_90.baselines.resting_bpm.days_count,
+            feed_through.health_summary.resting_hr.baseline_days
+        );
+        assert_eq!(
+            trends_90.baselines.resting_bpm.median,
+            feed_through.health_summary.resting_hr.baseline_median_bpm
+        );
+        assert_eq!(trends_90.baselines.resting_bpm.days_needed, 0);
+
+        // HRV: sorted by (device_id, method), strictly separated by device AND method!
+        assert_eq!(trends_90.baselines.hrv.len(), 3);
+        assert_eq!(trends_90.baselines.hrv[0].device_id, "fitbit_c");
+        assert_eq!(trends_90.baselines.hrv[0].method, "rmssd");
+        assert_eq!(trends_90.baselines.hrv[0].days_count, 14);
+        assert_eq!(trends_90.baselines.hrv[0].days_needed, 0);
+        assert_eq!(trends_90.baselines.hrv[1].device_id, "watch_ios_a");
+        assert_eq!(trends_90.baselines.hrv[1].method, "sdnn");
+        assert_eq!(trends_90.baselines.hrv[1].days_count, 14);
+        assert_eq!(trends_90.baselines.hrv[1].days_needed, 0);
+        assert_eq!(trends_90.baselines.hrv[2].device_id, "watch_ios_b");
+        assert_eq!(trends_90.baselines.hrv[2].method, "sdnn");
+        assert_eq!(trends_90.baselines.hrv[2].days_count, 2);
+        assert_eq!(trends_90.baselines.hrv[2].days_needed, 5);
+        assert_eq!(trends_90.baselines.hrv[2].median_ms, None);
+
+        // Every HRV baseline matches canonical feed's HrvSummary bit-for-bit!
+        for b in &trends_90.baselines.hrv {
+            let feed_series = feed_through
+                .health_summary
+                .hrv
+                .baselines
+                .iter()
+                .find(|s| s.device_id == b.device_id && s.method == b.method)
+                .unwrap();
+            assert_eq!(b.median_ms, feed_series.baseline_median_ms);
+            assert_eq!(b.days_count, feed_series.baseline_days);
+        }
+
+        // STRICT EXCLUSION OF `through` (today):
+        // Mutate EVERY metric on `through` to extreme values and verify `baselines` is 100% UNCHANGED!
+        let before_baselines = trends_90.baselines.clone();
+        seed_day(
+            &mut db,
+            through,
+            "mutated-today",
+            2,
+            195,         // 3h 15m (was 8h)
+            199.0,       // extreme SDNN A (was 70.0)
+            Some(188.0), // extreme SDNN B (was 50.0)
+            15.0,        // extreme RMSSD C (was 90.0)
+            95.0,        // extreme RHR (was 52.0)
+            65_000,      // extreme steps -> strain 65.0 (was 10.0)
+        );
+        let after =
+            build_canonical_trends(&db, through - Duration::days(89), through, 0, 8.0).unwrap();
+        assert_eq!(
+            after.baselines, before_baselines,
+            "mutating `through` (today) MUST NEVER change any 28-day baseline!"
+        );
+        // Confirm `through`'s day slot actually updated to the mutated values.
+        let mutated_today = after.days.last().unwrap();
+        assert_eq!(mutated_today.date, through);
+        assert_eq!(mutated_today.sleep_minutes, Some(195));
+        assert_eq!(mutated_today.resting_bpm, Some(95.0));
+        assert!((mutated_today.strain.unwrap() - 65.0).abs() < 1e-9);
     }
 }
