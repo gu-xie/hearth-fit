@@ -3,20 +3,30 @@ import PulseBridgeKit
 import Testing
 @testable import HearthFitCore
 
-private func delta(_ since: Int, _ revision: Int, workouts: String = "", tombstones: String = "") -> Data {
+private func delta(
+    _ since: Int,
+    _ revision: Int,
+    workouts: String = "",
+    reviews: String = "",
+    tombstones: String = ""
+) -> Data {
     Data("""
     {"since_revision":\(since),"current_revision":\(revision),"workouts":[\(workouts)],
-     "sets":[],"gyms":[],"preferences":[],"routines":[],"reviews":[],"triage_decisions":[],
+     "sets":[],"gyms":[],"preferences":[],"routines":[],"reviews":[\(reviews)],"triage_decisions":[],
      "tombstones":[\(tombstones)]}
     """.utf8)
 }
 
 private actor SyntheticVault: ReplicaVault {
-    let replies: [Int64: Data]
+    var replies: [Int64: Data]
+    var offline = false
     private(set) var cursors: [Int64] = []
     init(_ replies: [Int64: Data]) { self.replies = replies }
+    func setReplies(_ newReplies: [Int64: Data]) { replies = newReplies }
+    func disconnect(_ value: Bool) { offline = value }
     func trainingPull(sinceRevision: Int64) throws -> Data {
         cursors.append(sinceRevision)
+        if offline { throw ReplicaError.unavailable }
         guard let reply = replies[sinceRevision] else { throw ReplicaError.unavailable }
         return reply
     }
@@ -26,6 +36,7 @@ private actor FakeCloud: ReplicaStore {
     var version: ReplicaVersion?
     var competitor: ReplicaSnapshot?
     private(set) var reads = 0
+    private(set) var saves = 0
     var offline = false
     var failSave = false
 
@@ -52,6 +63,7 @@ private actor FakeCloud: ReplicaStore {
         let data = try JSONEncoder().encode(snapshot)
         version = ReplicaVersion(snapshot: try JSONDecoder().decode(ReplicaSnapshot.self, from: data),
                                  tag: UUID().uuidString)
+        saves += 1
     }
 }
 
@@ -88,19 +100,28 @@ struct PrivateReplicaTests {
 
     @Test func unavailableCloudAndInterruptedSaveReplayFromLastCommit() async {
         let cloud = FakeCloud()
-        let vault = SyntheticVault([0: delta(0, 1, workouts: row), 1: delta(1, 2, tombstones: marker)])
+        let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
         let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
         #expect(await sync.refresh() == .current(1))
+        #expect(!sync.needsReconnectRecheck)
+        await vault.setReplies([0: delta(0, 2, tombstones: marker), 1: delta(1, 2, tombstones: marker), 2: delta(2, 2)])
         await cloud.disconnect(true)
         #expect(await sync.refresh() == .deferred)
+        #expect(sync.needsReconnectRecheck)
         #expect(await sync.cached(atLeast: 0) == nil)
         await cloud.disconnect(false)
         await cloud.failNextWrite()
         #expect(await sync.refresh() == .deferred)
+        #expect(sync.needsReconnectRecheck)
         #expect(await sync.cached(atLeast: 0)?.revision == 1)
         #expect(await sync.refresh() == .current(2))
-        #expect(await vault.cursors == [0, 1, 1])
+        #expect(!sync.needsReconnectRecheck)
+        #expect(await vault.cursors == [0, 0, 0])
         #expect(await sync.cached(atLeast: 2)?.rows[key]?.revision == 2)
+        #expect(await sync.cached(atLeast: 2)?.rows[key]?.payload == nil)
+        // Once reconnect recheck succeeds, normal connected refresh resumes incremental pulls.
+        #expect(await sync.refresh() == .current(2))
+        #expect(await vault.cursors == [0, 0, 0, 2])
         let other = PrivateReplica(vaultID: UUID(), vault: vault, store: cloud, enabled: true)
         #expect(await other.cached(atLeast: 0) == nil)
         #expect(await other.refresh() == .deferred)
@@ -189,4 +210,274 @@ struct PrivateReplicaTests {
         }
         #expect(try await source.trainingPull(sinceRevision: 3) == data)
     }
+
+    // MARK: - Reconnect Recheck Prerequisites
+
+    @Test func reconnectRecheckDetectsSameRevisionDivergenceWhenIncrementalPullIsEmpty() async throws {
+        let cloud = FakeCloud()
+        let initialRow = #"{"id":"w","revision":2,"minutes":20}"#
+        let divergedRow = #"{"id":"w","revision":2,"minutes":35}"#
+        let vault = SyntheticVault([
+            0: delta(0, 2, workouts: initialRow),
+            2: delta(2, 2)
+        ])
+        let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        #expect(await sync.refresh() == .current(2))
+        let committedSnapshot = try #require(await cloud.version?.snapshot)
+
+        // Vault now has a different payload at the SAME revision 2; incremental pull since_revision=2 is empty.
+        await vault.setReplies([
+            0: delta(0, 2, workouts: divergedRow),
+            2: delta(2, 2)
+        ])
+        // Connected incremental refresh does not re-pull <= cursor.
+        #expect(await sync.refresh() == .current(2))
+        #expect(await vault.cursors == [0, 2])
+
+        // Reconnect recheck pulls from revision 0 and surfaces needsTriage without overwriting stored rows or cursor.
+        #expect(await sync.reconnect() == .needsTriage(key: key, revision: 2))
+        #expect(sync.needsReconnectRecheck)
+        #expect(await vault.cursors == [0, 2, 0])
+        #expect(await cloud.version?.snapshot == committedSnapshot)
+        #expect(await cloud.saves == 1)
+    }
+
+    @Test func reconnectRecheckReconcilesHigherRevisionTombstonesAndRetargetedReviews() async throws {
+        // 1. Stored row at rev 1 superseded by vault rev 2 on reconnect
+        do {
+            let cloud = FakeCloud()
+            let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+            let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+            #expect(await sync.refresh() == .current(1))
+
+            let updated = #"{"id":"w","revision":2,"minutes":45}"#
+            await vault.setReplies([0: delta(0, 2, workouts: updated), 2: delta(2, 2)])
+            sync.markReconnectPending()
+            #expect(sync.needsReconnectRecheck)
+            #expect(await sync.refresh() == .current(2))
+            #expect(!sync.needsReconnectRecheck)
+            let payload = try #require(await sync.cached(atLeast: 2)?.rows[key]?.payload)
+            #expect(String(decoding: payload, as: UTF8.self).contains("\"minutes\":45"))
+            #expect(await sync.refresh() == .current(2))
+            #expect(await vault.cursors == [0, 0, 2])
+        }
+
+        // 2. Stored row at rev 1 converted to tombstone at same revision 1 without retaining deleted payload
+        do {
+            let cloud = FakeCloud()
+            let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+            let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+            #expect(await sync.refresh() == .current(1))
+            #expect(await cloud.saves == 1)
+
+            let equalTombstone = #"{"entity_type":"workout","entity_id":"w","deleted_revision":1,"pre_delete_snapshot":{"notes":"private"}}"#
+            await vault.setReplies([0: delta(0, 1, tombstones: equalTombstone)])
+            #expect(await sync.reconnect() == .current(1))
+            #expect(!sync.needsReconnectRecheck)
+            let stored = try #require(await sync.cached(atLeast: 1)?.rows[key])
+            #expect(stored.revision == 1 && stored.payload == nil)
+            // Must have persisted the tombstone change even though cursor stayed at 1.
+            #expect(await cloud.saves == 2)
+        }
+
+        // 3. Stored native review dropped cleanly if vault retargets it to an imported workout at a higher revision
+        do {
+            let cloud = FakeCloud()
+            let nativeReview = #"{"review_id":"rev-1","revision":1,"target_kind":"training_workout","training_workout_id":"w"}"#
+            let vault = SyntheticVault([0: delta(0, 1, workouts: row, reviews: nativeReview)])
+            let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+            #expect(await sync.refresh() == .current(1))
+            #expect(await sync.cached(atLeast: 1)?.rows[.init(kind: .review, id: "rev-1")] != nil)
+
+            let retargeted = #"{"review_id":"rev-1","revision":2,"target_kind":"imported_workout","external_workout_id":"ext-1"}"#
+            await vault.setReplies([0: delta(0, 2, workouts: row, reviews: retargeted)])
+            #expect(await sync.reconnect() == .current(2))
+            #expect(await sync.cached(atLeast: 2)?.rows[.init(kind: .review, id: "rev-1")] == nil)
+        }
+
+        // 4. Stored row missing from authoritative vault surfaces needsTriage deterministically
+        do {
+            let cloud = FakeCloud()
+            let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+            let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+            #expect(await sync.refresh() == .current(1))
+            let before = await cloud.version?.snapshot
+
+            await vault.setReplies([0: delta(0, 1)])
+            #expect(await sync.reconnect() == .needsTriage(key: key, revision: 1))
+            #expect(await cloud.version?.snapshot == before)
+        }
+    }
+
+    @Test func cleanReconnectVerifiesStoredRowsClearsPendingFlagWithoutSpuriousTriageOrWrites() async {
+        let cloud = FakeCloud()
+        let vault = SyntheticVault([
+            0: delta(0, 1, workouts: row),
+            1: delta(1, 1)
+        ])
+        let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        #expect(await sync.refresh() == .current(1))
+        #expect(await cloud.saves == 1)
+        #expect(!sync.needsReconnectRecheck)
+
+        // Vault temporarily goes offline -> deferred sets reconnect-pending.
+        await vault.disconnect(true)
+        #expect(await sync.refresh() == .deferred)
+        #expect(sync.needsReconnectRecheck)
+
+        // Vault reconnects with matching stored row at revision 1.
+        await vault.disconnect(false)
+        #expect(await sync.refresh() == .current(1))
+        #expect(!sync.needsReconnectRecheck)
+        // Stored rows already matched vault -> zero redundant CloudKit saves!
+        #expect(await cloud.saves == 1)
+        // Next connected refresh uses incremental cursor 1.
+        #expect(await sync.refresh() == .current(1))
+        #expect(await vault.cursors == [0, 1, 0, 1])
+    }
+
+    @Test func disabledByDefaultBlocksReconnectAndTriageResolution() async {
+        let cloud = FakeCloud()
+        let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+        let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud)
+        sync.markReconnectPending()
+        #expect(!sync.needsReconnectRecheck)
+        #expect(await sync.reconnect() == .disabled)
+        #expect(await sync.refresh(recheckStoredRows: true) == .disabled)
+        #expect(await sync.resolveTriageWithVault() == .disabled)
+        #expect(await cloud.reads == 0)
+        #expect(await cloud.saves == 0)
+        #expect(await vault.cursors.isEmpty)
+    }
+
+    // MARK: - iOS Triage UI / HealthV5Store Wiring
+
+    @Test @MainActor func defaultHealthStoreKeepsReplicaOffWithZeroActivityAndZeroTriageItems() async {
+        let defaultStore = HealthV5Store()
+        #expect(defaultStore.privateReplica == nil)
+        #expect(defaultStore.snapshot.replicaTriageItems.isEmpty)
+        #expect(defaultStore.snapshot.openAlertCount == 0)
+        #expect(!defaultStore.snapshot.hasConflictAlert)
+        #expect(await defaultStore.refreshPrivateReplica() == .disabled)
+        #expect(await defaultStore.recheckPrivateReplicaOnReconnect() == .disabled)
+        defaultStore.applyReplicaStatus(.disabled)
+        #expect(defaultStore.snapshot.openAlertCount == 0)
+        #expect(defaultStore.replicaStatusNote == nil)
+
+        // Even with a disabled PrivateReplica attached, zero CloudKit/vault activity occurs.
+        let cloud = FakeCloud()
+        let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+        let disabledReplica = PrivateReplica(vaultID: id, vault: vault, store: cloud)
+        let storeWithDisabled = HealthV5Store(privateReplica: disabledReplica)
+        storeWithDisabled.markPrivateReplicaReconnectPending()
+        #expect(await storeWithDisabled.refreshPrivateReplica() == .disabled)
+        #expect(await storeWithDisabled.recheckPrivateReplicaOnReconnect() == .disabled)
+        #expect(await storeWithDisabled.confirmAuthoritativeVaultForReplica() == .disabled)
+        #expect(await cloud.reads == 0)
+        #expect(await vault.cursors.isEmpty)
+        #expect(storeWithDisabled.snapshot.openAlertCount == 0)
+    }
+
+    @Test @MainActor func needsTriageSurfacesInReviewQueueAndResolvesAuthoritatively() async throws {
+        let cloud = FakeCloud()
+        let secretRow = #"{"id":"w","revision":1,"minutes":20,"notes":"sensitive-payload-token"}"#
+        let divergedRow = #"{"id":"w","revision":1,"minutes":30,"notes":"updated-vault-secret"}"#
+        let vault = SyntheticVault([0: delta(0, 1, workouts: secretRow)])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        let store = HealthV5Store(privateReplica: replica)
+
+        #expect(await store.refreshPrivateReplica() == .current(1))
+        #expect(store.snapshot.openAlertCount == 0)
+
+        // Introduce a same-revision divergence at rev 1 and trigger reconnect recheck.
+        await vault.setReplies([0: delta(0, 1, workouts: divergedRow)])
+        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage(key: key, revision: 1))
+
+        // Triage queue surfaces the item, increments pending count, and sets conflict flag without leaking payloads.
+        #expect(store.snapshot.openAlertCount == 1)
+        #expect(store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.hasReplicaConflictAlert)
+        let item = try #require(store.snapshot.openReplicaTriageItems.first)
+        #expect(item.key == key)
+        #expect(item.revision == 1)
+        #expect(item.entityLabel == "Workout")
+        #expect(!item.isResolved)
+        #expect(item.summary.contains("revision 1"))
+        #expect(!item.summary.contains("sensitive-payload-token"))
+        #expect(!item.summary.contains("updated-vault-secret"))
+
+        let voiceOver = HealthV5Accessibility.replicaTriageItemLabel(
+            entityLabel: item.entityLabel,
+            entityID: item.key.id,
+            revision: item.revision,
+            isResolved: item.isResolved
+        )
+        #expect(voiceOver == "Private replica mismatch. Workout w at revision 1. Waiting for vault confirmation.")
+
+        // Re-running recheck while mismatch persists does not duplicate the triage alert.
+        #expect(await store.recheckReplicaTriageItem(itemID: item.id) == .needsTriage(key: key, revision: 1))
+        #expect(store.snapshot.openAlertCount == 1)
+        #expect(store.snapshot.replicaTriageItems.count == 1)
+
+        // Offline vault during resolution keeps item open and surfaces a non-sensitive note.
+        await vault.disconnect(true)
+        #expect(await store.confirmAuthoritativeVaultForReplica(itemID: item.id) == .deferred)
+        #expect(store.snapshot.openAlertCount == 1)
+        #expect(store.replicaStatusNote != nil)
+
+        // Reconnecting and confirming the authoritative Mac vault copy aligns CloudKit and clears triage.
+        await vault.disconnect(false)
+        #expect(await store.confirmAuthoritativeVaultForReplica(itemID: item.id) == .current(1))
+        #expect(store.snapshot.openAlertCount == 0)
+        #expect(!store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.openReplicaTriageItems.isEmpty)
+        #expect(store.snapshot.replicaTriageItems.first?.isResolved == true)
+        #expect(store.replicaStatusNote == nil)
+        #expect(!replica.needsReconnectRecheck)
+        let alignedPayload = try #require(await replica.cached(atLeast: 1)?.rows[key]?.payload)
+        #expect(String(decoding: alignedPayload, as: UTF8.self).contains("\"minutes\":30"))
+    }
+
+    @Test @MainActor func recheckClearsTriageCleanlyOnceVaultAdvancesRevision() async throws {
+        let cloud = FakeCloud()
+        let diverged = #"{"id":"w","revision":1,"minutes":30}"#
+        let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        let store = HealthV5Store(privateReplica: replica)
+
+        #expect(await store.refreshPrivateReplica() == .current(1))
+        await vault.setReplies([0: delta(0, 1, workouts: diverged)])
+        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage(key: key, revision: 1))
+        let item = try #require(store.snapshot.openReplicaTriageItems.first)
+        #expect(store.snapshot.openAlertCount == 1)
+
+        // Vault advances to revision 2 -> non-destructive Recheck resolves cleanly without forced overwrite.
+        let newer = #"{"id":"w","revision":2,"minutes":40}"#
+        await vault.setReplies([0: delta(0, 2, workouts: newer)])
+        #expect(await store.recheckReplicaTriageItem(itemID: item.id) == .current(2))
+        #expect(store.snapshot.openAlertCount == 0)
+        #expect(!store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.openReplicaTriageItems.isEmpty)
+        #expect(!replica.needsReconnectRecheck)
+        let payload = try #require(await replica.cached(atLeast: 2)?.rows[key]?.payload)
+        #expect(String(decoding: payload, as: UTF8.self).contains("\"minutes\":40"))
+    }
+
+    #if DEBUG
+    @Test @MainActor func debugLaunchSeedsReplicaTriageItemWithoutEnablingReplica() {
+        let store = HealthV5Store()
+        store.applyDebugLaunch([
+            "HearthFit",
+            "-healthv5-tab", "health",
+            "-healthv5-route", "triage",
+            "-healthv5-replica-triage", "workout:wk-42:7"
+        ])
+        #expect(store.privateReplica == nil)
+        #expect(store.activeHealthDetail == .triage)
+        #expect(store.snapshot.openAlertCount == 1)
+        #expect(store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.openReplicaTriageItems.first?.key == ReplicaSnapshot.Key(kind: .workout, id: "wk-42"))
+        #expect(store.snapshot.openReplicaTriageItems.first?.revision == 7)
+    }
+    #endif
 }

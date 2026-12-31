@@ -240,6 +240,30 @@ final class HealthV5DrilldownUITests: XCTestCase {
         XCTAssertTrue(keepLocal.waitForExistence(timeout: 4))
     }
 
+    // 5b. Private Replica Same-Revision Mismatch Triage Card
+    func testPrivateReplicaTriageItemSurfacesAndResolvesToAuthoritativeVault() {
+        continueAfterFailure = false
+        let app = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-route", "triage",
+            "-healthv5-replica-triage", "workout:wk-42:7"
+        ])
+
+        XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Private replica mismatch"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Workout · Revision 7"].exists)
+
+        let useVault = app.buttons["healthv5.triage.replica.useVault.replica-workout-wk-42-r7"]
+        for _ in 0..<3 where !useVault.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(useVault.waitForExistence(timeout: 4))
+        useVault.tap()
+
+        XCTAssertTrue(app.staticTexts["Aligned to vault"].waitForExistence(timeout: 4))
+    }
+
     // 6. Readiness Global Sleep Goal (6.0h-10.0h, 0.5h steps) + Sleep Detail Plain Language
     func testReadinessSleepGoalAndSleepPlainLanguage() {
         continueAfterFailure = false

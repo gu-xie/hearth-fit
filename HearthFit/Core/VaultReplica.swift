@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The only input is an authenticated, decrypted GET /api/v1/sync/training/pull.
 /// This port deliberately has no mutation or conflict-resolution operation.
@@ -14,6 +15,17 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             switch self {
             case .preference: "preferences"
             default: rawValue + "s"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .workout: "Workout"
+            case .set: "Logged set"
+            case .gym: "Gym profile"
+            case .routine: "Saved routine"
+            case .preference: "Training setting"
+            case .review: "Workout review"
             }
         }
     }
@@ -118,6 +130,66 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         return result
     }
 
+    /// Reconciles stored rows (at revisions `<= revision`) and any newer vault changes against
+    /// an authoritative full pull (`since_revision = 0`) on reconnect.
+    func reconciling(with data: Data) throws -> Self {
+        if revision == 0 && rows.isEmpty {
+            return try advancing(with: data)
+        }
+        typealias Object = [String: Any]
+        guard let pull = try JSONSerialization.jsonObject(with: data) as? Object,
+              pull["since_revision"] as? Int64 == 0,
+              let current = pull["current_revision"] as? Int64, current >= revision,
+              let deleted = pull["tombstones"] as? [Object],
+              let reviews = pull[Kind.review.collection] as? [Object] else { throw ReplicaError.invalid }
+
+        let authoritative = try ReplicaSnapshot(vaultID: vaultID).advancing(with: data)
+        var excludedReviewRevisions: [String: Int64] = [:]
+        for record in reviews where !Self.nativeReview(record) {
+            guard let id = record["review_id"] as? String, !id.isEmpty,
+                  let version = record["revision"] as? Int64, version > 0, version <= current
+            else { throw ReplicaError.invalid }
+            excludedReviewRevisions[id] = max(excludedReviewRevisions[id] ?? 0, version)
+        }
+        for marker in deleted where marker["entity_type"] as? String == Kind.review.rawValue {
+            let prior = marker["pre_delete_snapshot"] as? Object ?? [:]
+            guard !Self.nativeReview(prior) else { continue }
+            guard let id = marker["entity_id"] as? String, !id.isEmpty,
+                  let version = marker["deleted_revision"] as? Int64, version > 0, version <= current
+            else { throw ReplicaError.invalid }
+            excludedReviewRevisions[id] = max(excludedReviewRevisions[id] ?? 0, version)
+        }
+
+        let sortedKeys = rows.keys.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) }
+        for key in sortedKeys {
+            guard let old = rows[key] else { continue }
+            if let incoming = authoritative.rows[key] {
+                if incoming.revision > old.revision { continue }
+                if incoming.revision == old.revision {
+                    if old == incoming { continue }
+                    // A vault tombstone wins same-revision ties without retaining deleted payloads.
+                    if old.payload != nil && incoming.payload == nil { continue }
+                    throw ReplicaError.mismatch(key, old.revision)
+                }
+                throw ReplicaError.mismatch(key, old.revision)
+            }
+            if key.kind == .review, let excludedRev = excludedReviewRevisions[key.id] {
+                if excludedRev > old.revision { continue }
+                throw ReplicaError.mismatch(key, old.revision)
+            }
+            throw ReplicaError.mismatch(key, old.revision)
+        }
+        return authoritative
+    }
+
+    /// Explicit vault-authoritative replacement used only after the user confirms a triage item.
+    /// Still rejects rolled-back cursors, malformed batches, and intra-batch vault contradictions.
+    func replacingWithAuthoritative(_ data: Data) throws -> Self {
+        let authoritative = try ReplicaSnapshot(vaultID: vaultID).advancing(with: data)
+        guard authoritative.revision >= revision else { throw ReplicaError.invalid }
+        return authoritative
+    }
+
     private static func nativeReview(_ record: [String: Any]) -> Bool {
         guard record["target_kind"] as? String == "training_workout",
               let id = record["training_workout_id"] as? String, !id.isEmpty else { return false }
@@ -173,7 +245,7 @@ protocol ReplicaStore: Sendable {
 /// No dependencies on workout logging. A failed pass leaves the last committed
 /// cursor intact so the next refresh replays the same vault changes.
 struct PrivateReplica: Sendable {
-    enum Status: Equatable {
+    enum Status: Equatable, Sendable {
         case disabled, current(Int64), deferred
         case needsTriage(key: ReplicaSnapshot.Key, revision: Int64)
     }
@@ -181,30 +253,103 @@ struct PrivateReplica: Sendable {
     let vault: any ReplicaVault
     let store: any ReplicaStore
     var enabled = false
+    private let recheckPending = OSAllocatedUnfairLock(initialState: false)
 
-    func refresh() async -> Status {
+    init(vaultID: UUID, vault: any ReplicaVault, store: any ReplicaStore, enabled: Bool = false) {
+        self.vaultID = vaultID
+        self.vault = vault
+        self.store = store
+        self.enabled = enabled
+    }
+
+    var needsReconnectRecheck: Bool {
+        recheckPending.withLock { $0 }
+    }
+
+    /// Marks stored replica rows for authoritative re-verification on the next refresh
+    /// (for example after an offline period or vault reconnect). No-op when disabled.
+    func markReconnectPending() {
+        guard enabled else { return }
+        recheckPending.withLock { $0 = true }
+    }
+
+    /// Reconciles stored replica rows against an authoritative full vault pull (`since_revision = 0`).
+    func reconnect() async -> Status {
+        await refresh(recheckStoredRows: true)
+    }
+
+    func refresh(recheckStoredRows: Bool = false) async -> Status {
+        guard enabled else { return .disabled }
+        let shouldRecheck = recheckStoredRows || recheckPending.withLock { $0 }
+        for _ in 0..<3 {
+            do {
+                try Task.checkCancellation()
+                let version = try await store.read(vaultID: vaultID)
+                let base = version?.snapshot ?? ReplicaSnapshot(vaultID: vaultID)
+                guard base.vaultID == vaultID else {
+                    recheckPending.withLock { $0 = true }
+                    return .deferred
+                }
+                let next: ReplicaSnapshot
+                if shouldRecheck && (base.revision > 0 || !base.rows.isEmpty) {
+                    let data = try await vault.trainingPull(sinceRevision: 0)
+                    next = try base.reconciling(with: data)
+                } else {
+                    let data = try await vault.trainingPull(sinceRevision: base.revision)
+                    next = try base.advancing(with: data)
+                }
+                if next != base {
+                    try Task.checkCancellation()
+                    try await store.save(next, matching: version?.tag)
+                }
+                recheckPending.withLock { $0 = false }
+                return .current(next.revision)
+            } catch ReplicaError.mismatch(let key, let revision) {
+                recheckPending.withLock { $0 = true }
+                return .needsTriage(key: key, revision: revision)
+            } catch ReplicaError.changed {
+                continue // Another Apple device won the conditional write. Re-pull from its cursor.
+            } catch {
+                recheckPending.withLock { $0 = true }
+                return .deferred
+            }
+        }
+        recheckPending.withLock { $0 = true }
+        return .deferred
+    }
+
+    /// Explicit user-confirmed reconciliation after `needsTriage`: replaces stored replica rows
+    /// with the authoritative vault snapshot (`since_revision = 0`) without mutating the vault or LocalLog.
+    func resolveTriageWithVault() async -> Status {
         guard enabled else { return .disabled }
         for _ in 0..<3 {
             do {
                 try Task.checkCancellation()
                 let version = try await store.read(vaultID: vaultID)
                 let base = version?.snapshot ?? ReplicaSnapshot(vaultID: vaultID)
-                guard base.vaultID == vaultID else { return .deferred }
-                let data = try await vault.trainingPull(sinceRevision: base.revision)
-                let next = try base.advancing(with: data)
-                if next.revision != base.revision {
+                guard base.vaultID == vaultID else {
+                    recheckPending.withLock { $0 = true }
+                    return .deferred
+                }
+                let data = try await vault.trainingPull(sinceRevision: 0)
+                let next = try base.replacingWithAuthoritative(data)
+                if next != base {
                     try Task.checkCancellation()
                     try await store.save(next, matching: version?.tag)
                 }
+                recheckPending.withLock { $0 = false }
                 return .current(next.revision)
             } catch ReplicaError.mismatch(let key, let revision) {
+                recheckPending.withLock { $0 = true }
                 return .needsTriage(key: key, revision: revision)
             } catch ReplicaError.changed {
-                continue // Another Apple device won the conditional write. Re-pull from its cursor.
+                continue
             } catch {
+                recheckPending.withLock { $0 = true }
                 return .deferred
             }
         }
+        recheckPending.withLock { $0 = true }
         return .deferred
     }
 

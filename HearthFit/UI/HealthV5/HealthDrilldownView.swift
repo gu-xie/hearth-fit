@@ -832,7 +832,13 @@ struct HealthDrilldownView: View {
     }
 
     private var reviewQueueSubtitle: String {
-        if snapshot.hasConflictAlert {
+        if snapshot.hasOfflineWorkoutConflictAlert && snapshot.hasReplicaConflictAlert {
+            return "Device and replica conflicts waiting for review"
+        }
+        if snapshot.hasReplicaConflictAlert {
+            return "Private replica mismatch waiting for vault confirmation"
+        }
+        if snapshot.hasOfflineWorkoutConflictAlert {
             return "Offline device conflict waiting for your choice"
         }
         if snapshot.openAlertCount == 1 {

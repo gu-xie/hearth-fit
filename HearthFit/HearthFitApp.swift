@@ -290,6 +290,11 @@ struct RootView: View {
                 if !store.expireRestIfNeeded() { store.syncRestActivity() }
                 store.replanForHealth()
                 refreshHealth()
+                if healthV5.privateReplica?.enabled == true {
+                    Task { await healthV5.refreshPrivateReplica() }
+                }
+            } else {
+                healthV5.markPrivateReplicaReconnectPending()
             }
         }
         .onOpenURL { url in
