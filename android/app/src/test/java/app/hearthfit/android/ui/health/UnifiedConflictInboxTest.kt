@@ -55,6 +55,24 @@ class UnifiedConflictInboxTest {
         }
     }
 
+    private data class RealE2eePair(
+        val deviceId: String,
+        val phoneKeypair: E2eeKeypair,
+        val vaultKeypair: E2eeKeypair,
+        val vaultCodec: PulseBridgeE2eeV2Codec,
+    )
+
+    private fun newRealE2eePair(deviceId: String = "phone_alpha"): RealE2eePair {
+        val phoneKeypair = E2eeKeypair.generate()
+        val vaultKeypair = E2eeKeypair.generate()
+        return RealE2eePair(
+            deviceId = deviceId,
+            phoneKeypair = phoneKeypair,
+            vaultKeypair = vaultKeypair,
+            vaultCodec = PulseBridgeE2eeV2Codec(vaultKeypair, phoneKeypair.publicHex(), deviceId),
+        )
+    }
+
     private fun sealServerPayload(
         codec: LoopbackV2E2eeCodec,
         method: String,
@@ -119,6 +137,7 @@ class UnifiedConflictInboxTest {
     @Test
     fun refreshLoadsBothKindsAndResolvesEachViaItsOwnEndpoint() = runBlocking {
         val codec = LoopbackV2E2eeCodec("phone_alpha")
+        val syncE2ee = newRealE2eePair("phone_alpha")
         val observedRequests = mutableListOf<String>()
         var capturedCanonicalResolveBody: JsonObject? = null
         var capturedSyncResolveBody: String? = null
@@ -133,15 +152,19 @@ class UnifiedConflictInboxTest {
                 request.method == "GET" && request.url.encodedPath == "/api/v1/sync/conflicts" -> {
                     assertEquals("open", request.url.queryParameter("status"))
                     assertEquals("triage_decision", request.url.queryParameter("entity_type"))
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    val sealed = syncE2ee.vaultCodec.seal(
+                        "GET",
+                        "/api/v1/sync/conflicts",
+                        """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}""".encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
                 }
 
@@ -165,18 +188,29 @@ class UnifiedConflictInboxTest {
                 }
 
                 request.method == "POST" && request.url.encodedPath == "/api/v1/sync/conflicts/sync-conflict-1/resolve" -> {
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    assertTrue(request.body!!.contentType().toString().startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE))
                     val buffer = Buffer()
                     request.body!!.writeTo(buffer)
-                    capturedSyncResolveBody = buffer.readUtf8()
+                    val wireBytes = buffer.readByteArray()
+                    capturedSyncResolveBody = syncE2ee.vaultCodec.open(
+                        "POST",
+                        "/api/v1/sync/conflicts/sync-conflict-1/resolve",
+                        wireBytes,
+                    ).decodeToString()
+                    val sealed = syncE2ee.vaultCodec.seal(
+                        "POST",
+                        "/api/v1/sync/conflicts/sync-conflict-1/resolve",
+                        """{"ok":true,"conflict":${sampleSyncConflictJson.replace("\"open\"", "\"resolved_apply_incoming\"")}}"""
+                            .encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"ok":true,"conflict":${sampleSyncConflictJson.replace("\"open\"", "\"resolved_apply_incoming\"")}}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
                 }
 
@@ -223,7 +257,14 @@ class UnifiedConflictInboxTest {
         }.build()
 
         val base = "https://vault.invalid/".toHttpUrl()
-        val syncInbox = VaultConflictInbox(base, { "device-fixture-token" }, client)
+        val syncInbox = VaultConflictInbox(
+            base = base,
+            deviceToken = { "device-fixture-token" },
+            localKeypair = syncE2ee.phoneKeypair,
+            vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+            deviceId = syncE2ee.deviceId,
+            client = client,
+        )
         val canonicalTransport = HttpCanonicalTriageConflictTransport(
             base = base,
             deviceToken = { "device-fixture-token" },
@@ -291,22 +332,27 @@ class UnifiedConflictInboxTest {
     @Test
     fun failedResolveOnEitherKindRetainsBothDecisionsUntouched() = runBlocking {
         val codec = LoopbackV2E2eeCodec("phone_alpha")
+        val syncE2ee = newRealE2eePair("phone_alpha")
         var canonicalResolveAttempts = 0
 
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             when {
-                request.method == "GET" && request.url.encodedPath == "/api/v1/sync/conflicts" ->
+                request.method == "GET" && request.url.encodedPath == "/api/v1/sync/conflicts" -> {
+                    val sealed = syncE2ee.vaultCodec.seal(
+                        "GET",
+                        "/api/v1/sync/conflicts",
+                        """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}""".encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
+                }
 
                 request.method == "POST" && request.url.encodedPath == "/api/v1/sync/conflicts/sync-conflict-1/resolve" ->
                     Response.Builder()
@@ -371,7 +417,14 @@ class UnifiedConflictInboxTest {
 
         val base = "https://vault.invalid/".toHttpUrl()
         val unified = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox(base, { "device-fixture-token" }, client),
+            syncInbox = VaultConflictInbox(
+                base = base,
+                deviceToken = { "device-fixture-token" },
+                localKeypair = syncE2ee.phoneKeypair,
+                vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+                deviceId = syncE2ee.deviceId,
+                client = client,
+            ),
             canonicalTransport = HttpCanonicalTriageConflictTransport(base, { "device-fixture-token" }, codec, client),
         )
         unified.refresh()
@@ -523,20 +576,33 @@ class UnifiedConflictInboxTest {
         assertEquals(ConflictKind.CanonicalTriage, canonicalOnly.conflicts.value.single().kind)
 
         // 2. Sync-only inbox works cleanly without a #32 CanonicalTriage source
+        val syncE2ee = newRealE2eePair("phone_alpha")
         val syncClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("1", request.header("x-pulsebridge-e2ee"))
+            val sealed = syncE2ee.vaultCodec.seal(
+                "GET",
+                "/api/v1/sync/conflicts",
+                """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}""".encodeToByteArray(),
+            )
             Response.Builder()
-                .request(chain.request())
+                .request(request)
                 .protocol(Protocol.HTTP_1_1)
                 .code(200)
                 .message("OK")
-                .body(
-                    """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
-                        .toResponseBody("application/json".toMediaType()),
-                )
+                .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                 .build()
         }.build()
         val syncOnly = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox("https://vault.invalid/".toHttpUrl(), { "device-fixture-token" }, syncClient),
+            syncInbox = VaultConflictInbox(
+                base = "https://vault.invalid/".toHttpUrl(),
+                deviceToken = { "device-fixture-token" },
+                localKeypair = syncE2ee.phoneKeypair,
+                vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+                deviceId = syncE2ee.deviceId,
+                client = syncClient,
+            ),
         )
         syncOnly.refresh()
         assertEquals(1, syncOnly.conflicts.value.size)
@@ -544,7 +610,14 @@ class UnifiedConflictInboxTest {
 
         // 3. When both are configured and one fails during refresh, the other's open conflicts are still published
         val dualInbox = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox("https://vault.invalid/".toHttpUrl(), { "device-fixture-token" }, syncClient),
+            syncInbox = VaultConflictInbox(
+                base = "https://vault.invalid/".toHttpUrl(),
+                deviceToken = { "device-fixture-token" },
+                localKeypair = syncE2ee.phoneKeypair,
+                vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+                deviceId = syncE2ee.deviceId,
+                client = syncClient,
+            ),
             canonicalTransport = fakeCanonical,
         )
         dualInbox.refresh()
@@ -568,16 +641,22 @@ class UnifiedConflictInboxTest {
             sampleCanonicalConflictJson.replace("triage_conflict_202", sharedId),
         )
 
+        val syncE2ee = newRealE2eePair("phone_alpha")
         val syncClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("1", request.header("x-pulsebridge-e2ee"))
+            val sealed = syncE2ee.vaultCodec.seal(
+                "GET",
+                "/api/v1/sync/conflicts",
+                """{"open_count":2,"conflicts":[$syncWithSharedId,$syncWithSharedId]}""".encodeToByteArray(),
+            )
             Response.Builder()
-                .request(chain.request())
+                .request(request)
                 .protocol(Protocol.HTTP_1_1)
                 .code(200)
                 .message("OK")
-                .body(
-                    """{"open_count":2,"conflicts":[$syncWithSharedId,$syncWithSharedId]}"""
-                        .toResponseBody("application/json".toMediaType()),
-                )
+                .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                 .build()
         }.build()
 
@@ -594,7 +673,14 @@ class UnifiedConflictInboxTest {
         }
 
         val inbox = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox("https://vault.invalid/".toHttpUrl(), { "device-fixture-token" }, syncClient),
+            syncInbox = VaultConflictInbox(
+                base = "https://vault.invalid/".toHttpUrl(),
+                deviceToken = { "device-fixture-token" },
+                localKeypair = syncE2ee.phoneKeypair,
+                vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+                deviceId = syncE2ee.deviceId,
+                client = syncClient,
+            ),
             canonicalTransport = fakeCanonical,
         )
         inbox.refresh()
@@ -608,6 +694,7 @@ class UnifiedConflictInboxTest {
     @Test
     fun resolveFirstOnSyncAndSecondOnCanonicalUsesExactWireChoicesAndFiltersNonOpen() = runBlocking {
         val codec = LoopbackV2E2eeCodec("phone_beta")
+        val syncE2ee = newRealE2eePair("phone_beta")
         var capturedSyncBody: String? = null
         var capturedCanonicalBody: JsonObject? = null
 
@@ -618,17 +705,22 @@ class UnifiedConflictInboxTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             when {
-                request.method == "GET" && request.url.encodedPath == "/api/v1/sync/conflicts" ->
+                request.method == "GET" && request.url.encodedPath == "/api/v1/sync/conflicts" -> {
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    val sealed = syncE2ee.vaultCodec.seal(
+                        "GET",
+                        "/api/v1/sync/conflicts",
+                        """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}""".encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
+                }
 
                 request.method == "GET" && request.url.encodedPath == "/api/v1/sync/canonical/feed" -> {
                     val sealed = sealServerPayload(
@@ -648,18 +740,28 @@ class UnifiedConflictInboxTest {
                 }
 
                 request.method == "POST" && request.url.encodedPath == "/api/v1/sync/conflicts/sync-conflict-1/resolve" -> {
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    assertTrue(request.body!!.contentType().toString().startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE))
                     val buffer = Buffer()
                     request.body!!.writeTo(buffer)
-                    capturedSyncBody = buffer.readUtf8()
+                    capturedSyncBody = syncE2ee.vaultCodec.open(
+                        "POST",
+                        "/api/v1/sync/conflicts/sync-conflict-1/resolve",
+                        buffer.readByteArray(),
+                    ).decodeToString()
+                    val sealed = syncE2ee.vaultCodec.seal(
+                        "POST",
+                        "/api/v1/sync/conflicts/sync-conflict-1/resolve",
+                        """{"ok":true,"conflict":${sampleSyncConflictJson.replace("\"open\"", "\"resolved_keep_accepted\"")}}"""
+                            .encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"ok":true,"conflict":${sampleSyncConflictJson.replace("\"open\"", "\"resolved_keep_accepted\"")}}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
                 }
 
@@ -696,7 +798,14 @@ class UnifiedConflictInboxTest {
 
         val base = "https://vault.invalid/".toHttpUrl()
         val unified = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox(base, { "device-fixture-token" }, client),
+            syncInbox = VaultConflictInbox(
+                base = base,
+                deviceToken = { "device-fixture-token" },
+                localKeypair = syncE2ee.phoneKeypair,
+                vaultPublicKeyHex = syncE2ee.vaultKeypair.publicHex(),
+                deviceId = syncE2ee.deviceId,
+                client = client,
+            ),
             canonicalTransport = HttpCanonicalTriageConflictTransport(base, { "device-fixture-token" }, codec, client),
             mutationIdGenerator = { "resolve-second-1" },
         )
@@ -879,19 +988,23 @@ class UnifiedConflictInboxTest {
             observedRequests += "${request.method} ${request.url.encodedPath}?${request.url.encodedQuery.orEmpty()}"
 
             when {
-                // #24 VaultConflictInbox query (entity_type=triage_decision)
+                // #24 VaultConflictInbox query (entity_type=triage_decision, real v2 E2EE!)
                 request.method == "GET" &&
                     request.url.encodedPath == "/api/v1/sync/conflicts" &&
                     request.url.queryParameter("entity_type") == "triage_decision" -> {
+                    assertEquals("1", request.header("x-pulsebridge-e2ee"))
+                    val sealed = vaultSideCodec.seal(
+                        "GET",
+                        "/api/v1/sync/conflicts",
+                        """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}""".encodeToByteArray(),
+                    )
                     Response.Builder()
                         .request(request)
                         .protocol(Protocol.HTTP_1_1)
                         .code(200)
                         .message("OK")
-                        .body(
-                            """{"open_count":1,"conflicts":[$sampleSyncConflictJson]}"""
-                                .toResponseBody("application/json".toMediaType()),
-                        )
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
                         .build()
                 }
 
@@ -1019,7 +1132,14 @@ class UnifiedConflictInboxTest {
 
         val base = "https://vault.invalid/".toHttpUrl()
         val unified = UnifiedConflictInbox(
-            syncInbox = VaultConflictInbox(base, { "device-fixture-token" }, client),
+            syncInbox = VaultConflictInbox(
+                base = base,
+                deviceToken = { "device-fixture-token" },
+                localKeypair = phoneKeypair,
+                vaultPublicKeyHex = vaultKeypair.publicHex(),
+                deviceId = "phone_alpha",
+                client = client,
+            ),
             trainingTransport = HttpTrainingFieldConflictTransport(
                 base = base,
                 deviceToken = { "device-fixture-token" },

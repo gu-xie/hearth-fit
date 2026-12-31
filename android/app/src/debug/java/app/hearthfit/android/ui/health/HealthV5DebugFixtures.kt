@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -78,18 +79,35 @@ internal object HealthV5DebugFixtures {
               "status": "open"
             }
         """.trimIndent()
+        val deviceId = "debug-phone"
+        val phoneKeypair = E2eeKeypair.generate()
+        val vaultKeypair = E2eeKeypair.generate()
+        val vaultCodec = PulseBridgeE2eeV2Codec(
+            localKeypair = vaultKeypair,
+            peerPublicKeyHex = phoneKeypair.publicHex(),
+            deviceId = deviceId,
+        )
+        val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
         var currentStatus = "open"
         var resolveAttempts = 0
 
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val path = request.url.encodedPath
+            if (request.header("x-pulsebridge-e2ee") != "1") {
+                return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(400).message("E2EE required")
+                    .body("""{"error":"e2ee_required"}""".toResponseBody("application/json".toMediaType())).build()
+            }
             when {
                 request.method == "GET" && path == "/api/v1/sync/conflicts" -> {
                     val list = if (currentStatus == "open") "[$conflictJson]" else "[]"
                     val body = """{"open_count":${if (currentStatus == "open") 1 else 0},"conflicts":$list}"""
+                    val sealed = vaultCodec.seal("GET", path, body.encodeToByteArray())
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK").body(body.toResponseBody()).build()
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(sealed.toResponseBody(e2eeMediaType)).build()
                 }
                 request.method == "POST" && path == "/api/v1/sync/conflicts/vc-101/resolve" -> {
                     resolveAttempts++
@@ -99,12 +117,17 @@ internal object HealthV5DebugFixtures {
                     } else {
                         val buffer = Buffer()
                         request.body?.writeTo(buffer)
-                        val parsed = Json.parseToJsonElement(buffer.readUtf8()) as JsonObject
+                        val decrypted = vaultCodec.open("POST", path, buffer.readByteArray()).decodeToString()
+                        val parsed = Json.parseToJsonElement(decrypted) as JsonObject
                         val choice = parsed["choice"]?.jsonPrimitive?.content ?: "keep_accepted"
                         currentStatus = "resolved_$choice"
                         val updated = conflictJson.replace("\"status\": \"open\"", "\"status\": \"$currentStatus\"")
+                        val responsePlain = """{"ok":true,"conflict":$updated}"""
+                        val sealed = vaultCodec.seal("POST", path, responsePlain.encodeToByteArray())
                         Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                            .code(200).message("OK").body("""{"ok":true,"conflict":$updated}""".toResponseBody()).build()
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(sealed.toResponseBody(e2eeMediaType)).build()
                     }
                 }
                 else -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
@@ -115,6 +138,9 @@ internal object HealthV5DebugFixtures {
         return VaultConflictInbox(
             base = "https://vault.invalid/".toHttpUrl(),
             deviceToken = { "debug-device-token" },
+            localKeypair = phoneKeypair,
+            vaultPublicKeyHex = vaultKeypair.publicHex(),
+            deviceId = deviceId,
             client = client,
         )
     }
