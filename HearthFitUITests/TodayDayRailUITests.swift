@@ -1,0 +1,307 @@
+import XCTest
+
+@MainActor
+final class TodayDayRailUITests: XCTestCase {
+    private func launchV5(
+        state: String? = "normal",
+        route: String? = nil,
+        reminderPrompt: String? = nil,
+        extraArgs: [String] = [],
+        appearance: String = "dark"
+    ) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = appearance
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += ["-healthv5-skip-setup", "-healthv5-tab", "today"]
+        if let state {
+            app.launchArguments += ["-healthv5-state", state]
+        }
+        if let route {
+            app.launchArguments += ["-healthv5-route", route]
+        }
+        if let reminderPrompt {
+            app.launchArguments += ["-healthv5-reminder-prompt", reminderPrompt]
+        }
+        app.launchArguments += extraArgs
+        app.launch()
+        return app
+    }
+
+    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication, maxSwipes: Int = 8) {
+        for _ in 0..<maxSwipes where !element.exists || !element.isHittable {
+            app.swipeUp()
+        }
+    }
+
+    func testMorningDayRailAboveTheFoldPolish2AndPolish3() {
+        let app = launchV5(state: "normal", reminderPrompt: "show")
+
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        XCTAssertEqual(headline.label, "Good day to train hard")
+        XCTAssertFalse(app.staticTexts["Good day to push"].exists)
+
+        let whyBtn = app.buttons["today.wake.why"]
+        XCTAssertTrue(whyBtn.exists)
+        XCTAssertTrue(whyBtn.label.contains("Why 82?"))
+
+        // Both Wake and Planned Workout must be visible above the fold on 393x852!
+        let tabFrame = app.workoutTabFrame
+        let workoutTitle = app.buttons["today.workout.titleButton"]
+        XCTAssertTrue(workoutTitle.waitForExistence(timeout: 5))
+        XCTAssertLessThan(workoutTitle.frame.maxY, tabFrame.minY)
+
+        // Polish #3: On 393px screens, Customize stacks cleanly BELOW workout stats.
+        let stats = app.staticTexts["today.workout.stats"]
+        let customize = app.buttons["today.workout.customize"]
+        XCTAssertTrue(stats.exists)
+        XCTAssertTrue(customize.exists)
+        XCTAssertGreaterThanOrEqual(customize.frame.minY, stats.frame.maxY - 2.0)
+
+        // Polish #2: Reminder prompt sits AFTER Planned Workout, exact copy, no "Local only" / "No server push".
+        let reminderHeadline = app.staticTexts["today.reminder.headline"]
+        scrollTo(reminderHeadline, in: app, maxSwipes: 3)
+        XCTAssertTrue(reminderHeadline.waitForExistence(timeout: 5))
+        XCTAssertEqual(reminderHeadline.label, "Get a quiet nudge when your day is ready")
+        XCTAssertGreaterThanOrEqual(reminderHeadline.frame.minY, customize.frame.maxY - 4.0)
+
+        let forbiddenCopy = NSPredicate(format: "label CONTAINS[c] 'Local only' OR label CONTAINS[c] 'No server push'")
+        XCTAssertEqual(app.staticTexts.matching(forbiddenCopy).count, 0)
+
+        let time730 = app.buttons["today.reminder.time.7:30 AM"]
+        scrollTo(time730, in: app, maxSwipes: 2)
+        XCTAssertTrue(time730.waitForExistence(timeout: 4))
+        time730.tap()
+
+        let notNow = app.buttons["today.reminder.notNow"]
+        scrollTo(notNow, in: app, maxSwipes: 2)
+        notNow.tap()
+        XCTAssertFalse(reminderHeadline.waitForExistence(timeout: 2))
+    }
+
+    func testOneTapWorkoutControlsSplitModePinSwapPrefAndWarmups() {
+        let app = launchV5(state: "normal")
+
+        let customize = app.buttons["today.workout.customize"]
+        XCTAssertTrue(customize.waitForExistence(timeout: 8))
+        customize.tap()
+
+        // Wake folds to its headline when workout controls expand.
+        XCTAssertTrue(app.buttons["today.wake.folded"].waitForExistence(timeout: 5))
+
+        // 8 split pills + 3 mode pills + Mix
+        for split in ["Push", "Pull", "Legs", "Upper", "Lower", "Full Body", "Cardio", "Rest"] {
+            XCTAssertTrue(app.buttons["today.controls.split.\(split)"].exists, "Missing split \(split)")
+        }
+        for mode in ["Normal", "Quick", "Light"] {
+            XCTAssertTrue(app.buttons["today.controls.mode.\(mode)"].exists, "Missing mode \(mode)")
+        }
+        XCTAssertTrue(app.buttons["today.controls.mix"].exists)
+
+        // Heavy compound warm-up ramp auto-expanded with separate checkmarks from working sets.
+        let warmupToggle = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.warmupToggle.'")).firstMatch
+        scrollTo(warmupToggle, in: app, maxSwipes: 4)
+        XCTAssertTrue(warmupToggle.waitForExistence(timeout: 5))
+
+        let warmupCheck = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.warmupSet.'")).firstMatch
+        scrollTo(warmupCheck, in: app, maxSwipes: 3)
+        XCTAssertTrue(warmupCheck.exists)
+        warmupCheck.tap()
+        XCTAssertEqual(warmupCheck.value as? String, "Completed")
+
+        // Pin toggles to Pinned
+        let pinBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.pin.'")).firstMatch
+        if !pinBtn.isHittable { app.swipeDown() }
+        XCTAssertTrue(pinBtn.waitForExistence(timeout: 4))
+        pinBtn.tap()
+        XCTAssertTrue(pinBtn.isSelected)
+
+        // Swap -> Choose a replacement -> Undo
+        let swapBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.swap.'")).firstMatch
+        XCTAssertTrue(swapBtn.exists)
+        swapBtn.tap()
+        XCTAssertTrue(app.navigationBars["Choose a replacement"].waitForExistence(timeout: 5))
+        let replacement = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.swap.option.'")).firstMatch
+        XCTAssertTrue(replacement.waitForExistence(timeout: 4))
+        replacement.tap()
+
+        let undoSwap = app.buttons["today.toast.undoSwap"]
+        XCTAssertTrue(undoSwap.waitForExistence(timeout: 5))
+        undoSwap.tap()
+        XCTAssertFalse(undoSwap.waitForExistence(timeout: 2))
+
+        // Like / Avoid -> More often + reason -> Save
+        let prefBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.pref.'")).firstMatch
+        XCTAssertTrue(prefBtn.waitForExistence(timeout: 4))
+        prefBtn.tap()
+        XCTAssertTrue(app.staticTexts["How often should this exercise appear?"].waitForExistence(timeout: 5))
+        app.buttons["today.pref.choice.More often"].tap()
+        app.buttons["today.pref.reason.Joint discomfort"].tap()
+        app.buttons["today.pref.save"].tap()
+        XCTAssertTrue(app.staticTexts["Reason: Joint discomfort"].waitForExistence(timeout: 5))
+    }
+
+    func testLowReadinessLighterPlanAndUndo() {
+        let app = launchV5(state: "low")
+
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        XCTAssertEqual(headline.label, "Lighter day suggested")
+
+        let useLighter = app.buttons["today.lighter.use"]
+        scrollTo(useLighter, in: app, maxSwipes: 3)
+        XCTAssertTrue(useLighter.waitForExistence(timeout: 5))
+        useLighter.tap()
+
+        let inlineUndo = app.buttons["today.lighter.inlineUndo"]
+        XCTAssertTrue(inlineUndo.waitForExistence(timeout: 5))
+        inlineUndo.tap()
+        XCTAssertTrue(useLighter.waitForExistence(timeout: 5))
+    }
+
+    func testFirstWeekDay1Day4Day7AndNight7ReadyTransition() {
+        // Day 1: 0 of 7 nights, Polish #1 "Why no score yet?" (never "Why —?"), active workout ready.
+        let day1 = launchV5(state: "day1", reminderPrompt: "show")
+        XCTAssertTrue(day1.staticTexts["today.wake.headline"].waitForExistence(timeout: 8))
+        XCTAssertEqual(day1.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        let whyDay1 = day1.buttons["today.wake.why"]
+        XCTAssertTrue(whyDay1.exists)
+        XCTAssertTrue(whyDay1.label.contains("Why no score yet?"))
+        XCTAssertFalse(whyDay1.label.contains("Why —?"))
+        XCTAssertTrue(day1.staticTexts["today.wake.reason"].label.contains("Baseline in 7 nights"))
+        XCTAssertTrue(day1.buttons["today.workout.start"].exists)
+        day1.terminate()
+
+        // Day 4: 3 of 7 nights, real sleep logged.
+        let day4 = launchV5(state: "day4")
+        XCTAssertTrue(day4.staticTexts["today.wake.reason"].waitForExistence(timeout: 8))
+        XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("Baseline in 4 nights"))
+        XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("7h 35m"))
+        day4.terminate()
+
+        // Day 7 -> Night 7 Ready transition
+        let day7 = launchV5(state: "day7")
+        let simulateBtn = day7.buttons["today.wake.simulateNight7"]
+        XCTAssertTrue(simulateBtn.waitForExistence(timeout: 8))
+        simulateBtn.tap()
+        XCTAssertEqual(day7.staticTexts["today.wake.headline"].label, "Good day for steady training")
+        XCTAssertTrue(day7.otherElements["today.wake.baselineReadyBar"].exists)
+        XCTAssertTrue(day7.buttons["today.wake.why"].label.contains("Why 68?"))
+        XCTAssertTrue(day7.buttons["today.workout.titleButton"].label.contains("30-min Tempo Run"))
+    }
+
+    func testFiveEdgeDaysAndPolish4CollapsedAlerts() {
+        // 1. Rest day
+        let restApp = launchV5(state: "edge-rest")
+        XCTAssertTrue(restApp.staticTexts["today.wake.headline"].waitForExistence(timeout: 8))
+        XCTAssertEqual(restApp.staticTexts["today.wake.headline"].label, "Time to recover")
+        XCTAssertTrue(restApp.staticTexts["Rest Day"].exists)
+        XCTAssertTrue(restApp.buttons["today.rest.logAnyway"].exists)
+        restApp.terminate()
+
+        // 2. Two workouts
+        let twoApp = launchV5(state: "edge-two-workouts")
+        let combined = twoApp.staticTexts["today.secondWorkout.combinedLoad"]
+        scrollTo(combined, in: twoApp, maxSwipes: 4)
+        XCTAssertTrue(combined.waitForExistence(timeout: 6))
+        XCTAssertTrue(combined.label.contains("91.4"))
+        twoApp.terminate()
+
+        // 3. Missed workout
+        let missedApp = launchV5(state: "edge-missed")
+        let moveBtn = missedApp.buttons["today.missed.moveToTomorrow"]
+        scrollTo(moveBtn, in: missedApp, maxSwipes: 3)
+        XCTAssertTrue(moveBtn.waitForExistence(timeout: 6))
+        moveBtn.tap()
+        let undoMove = missedApp.buttons["today.missed.undoMove"]
+        XCTAssertTrue(undoMove.waitForExistence(timeout: 5))
+        undoMove.tap()
+        XCTAssertTrue(moveBtn.waitForExistence(timeout: 5))
+        missedApp.terminate()
+
+        // 4. Travel (TZ change, zero NaN)
+        let travelApp = launchV5(state: "edge-travel")
+        let banner = travelApp.otherElements["today.banner.travel"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 8))
+        let bedtimeSub = travelApp.staticTexts["today.bedtime.subtitle"]
+        scrollTo(bedtimeSub, in: travelApp, maxSwipes: 5)
+        XCTAssertTrue(bedtimeSub.waitForExistence(timeout: 5))
+        XCTAssertEqual(bedtimeSub.label, "Based on your wake time · adjusting to local clock")
+        let nanPred = NSPredicate(format: "label CONTAINS[c] 'NaN'")
+        XCTAssertEqual(travelApp.staticTexts.matching(nanPred).count, 0)
+        travelApp.terminate()
+
+        // 5. 3+ alerts collapsed + Polish #4 padded Review button + live decrement
+        let alertsApp = launchV5(state: "edge-alerts3")
+        let reviewToggle = alertsApp.buttons["today.alerts.reviewToggle"]
+        scrollTo(reviewToggle, in: alertsApp, maxSwipes: 4)
+        XCTAssertTrue(reviewToggle.waitForExistence(timeout: 6))
+        XCTAssertEqual(alertsApp.staticTexts["today.alerts.countTitle"].label, "3 things to review")
+        XCTAssertGreaterThanOrEqual(reviewToggle.frame.width, 72.0)
+        reviewToggle.tap()
+
+        let syncBtn = alertsApp.buttons["today.alert.sync.stale-fitbit"]
+        scrollTo(syncBtn, in: alertsApp, maxSwipes: 4)
+        XCTAssertTrue(syncBtn.waitForExistence(timeout: 5))
+        syncBtn.tap()
+        XCTAssertEqual(alertsApp.staticTexts["today.alerts.countTitle"].label, "2 things to review")
+    }
+
+    func testEveningModeZeroTapTomorrowAndBedtimeGoalSheet() {
+        let app = launchV5(state: "normal", route: "evening")
+
+        // Evening shows Wake folded, 9:10 PM NOW, Bedtime, and Tomorrow in 0 taps.
+        XCTAssertTrue(app.buttons["today.wake.folded"].waitForExistence(timeout: 8))
+        let bedtimeToken = app.buttons["today.bedtime.token"]
+        XCTAssertTrue(bedtimeToken.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["today.bedtime.subtitle"].label, "Based on your wake time")
+
+        let tomorrowCard = app.buttons["today.tomorrow.card"]
+        XCTAssertTrue(tomorrowCard.exists)
+        XCTAssertLessThan(tomorrowCard.frame.maxY, app.workoutTabFrame.minY)
+
+        // Tap bedtime token -> adjust goal +30 min -> bedtime updates live from 11:02 pm to 10:32 pm.
+        bedtimeToken.tap()
+        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "11:02 pm")
+        app.buttons["today.bedtimeSheet.plus30"].tap()
+        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.goalValue"].label, "8.5h")
+        XCTAssertEqual(app.staticTexts["today.bedtimeSheet.time"].label, "10:32 pm")
+        app.buttons["today.bedtimeSheet.done"].tap()
+        XCTAssertTrue(app.staticTexts["today.bedtime.goal"].label.contains("8.5h"))
+    }
+
+    func testEmptyStateHidesWhyButton() {
+        let app = launchV5(state: "empty")
+        XCTAssertTrue(app.staticTexts["today.wake.headline"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        XCTAssertFalse(app.buttons["today.wake.why"].exists)
+    }
+
+    func testAX3DynamicTypeZeroOverflowAndBottomClearance() {
+        let app = launchV5(
+            state: "normal",
+            reminderPrompt: "show",
+            extraArgs: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge"]
+        )
+
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+
+        let windowMaxX = app.windows.firstMatch.frame.maxX
+        for id in ["today.wake.headline", "today.workout.customize", "today.workout.start"] {
+            let el = app.descendants(matching: .any)[id].firstMatch
+            if el.exists {
+                XCTAssertLessThanOrEqual(el.frame.maxX, windowMaxX + 1.0, "\(id) overflowed horizontally at AX3")
+            }
+        }
+
+        // Scroll to bottom and verify Tomorrow card clears opaque tab bar by >= 16pt.
+        let tomorrowCard = app.buttons["today.tomorrow.card"]
+        scrollTo(tomorrowCard, in: app, maxSwipes: 10)
+        XCTAssertTrue(tomorrowCard.waitForExistence(timeout: 5))
+        app.swipeUp()
+        XCTAssertGreaterThanOrEqual(app.workoutTabFrame.minY - tomorrowCard.frame.maxY, 15.0)
+    }
+}

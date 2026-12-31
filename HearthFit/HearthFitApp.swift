@@ -239,7 +239,7 @@ struct RootView: View {
                         } else if let summary = store.completedSummarySession {
                             WorkoutSummarySheet(session: summary)
                         } else {
-                            WorkoutView(gym: gym)
+                            TodayV5ContainerView(gym: gym)
                         }
                     }
                     .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)

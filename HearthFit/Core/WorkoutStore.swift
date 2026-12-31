@@ -637,6 +637,23 @@ final class WorkoutStore {
         updateSuggestions()
     }
 
+    var canMixUnpinnedLifts: Bool {
+        guard log.active == nil, let planner, !exercises.isEmpty, held.count < exercises.count else {
+            return false
+        }
+        let fixed = keptSlots
+        var nextVariation = variation
+        for _ in planner.candidates {
+            nextVariation += 1
+            if planner.exercises(variation: nextVariation, keeping: fixed) != exercises {
+                return true
+            }
+        }
+        return exercises.contains { lift in
+            !held.contains(lift) && !planner.replacements(for: lift, in: exercises).isEmpty
+        }
+    }
+
     func replace(_ old: Exercise, with alternative: Exercise) {
         guard let index = exercises.firstIndex(of: old),
               planner?.replacements(for: old, in: exercises).contains(alternative) == true
