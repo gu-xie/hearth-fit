@@ -191,7 +191,7 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal }
+    private enum Tab { case today, week, muscles, journal, health }
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
@@ -199,6 +199,12 @@ struct RootView: View {
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.scenePhase) private var scene
+
+    private var healthBadgeText: String? {
+        if healthV5.snapshot.hasConflictAlert { return "!" }
+        if healthV5.snapshot.openAlertCount > 0 { return "\(healthV5.snapshot.openAlertCount)" }
+        return nil
+    }
 
     private var shouldConcealDetails: Bool {
         scene != .active && (liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
@@ -225,13 +231,27 @@ struct RootView: View {
                             WorkoutView(gym: gym)
                         }
                     }
+                    .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
                     WeekView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
                     MusclesView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
                     JournalView { tab = .today }
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
+                    HealthDrilldownView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
+                        .tabItem { Label("Health", systemImage: "waveform.path.ecg") }
+                        .badge(healthBadgeText)
+                        .tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)
@@ -272,6 +292,14 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
             tab = .today
         }
+        .onChange(of: healthV5.requestedTab, initial: true) {
+            applyRequestedTabIfNeeded()
+        }
+        .onChange(of: healthV5.showingPostWorkoutSummary, initial: true) {
+            if healthV5.showingPostWorkoutSummary && healthV5.requestedTab == nil {
+                tab = .health
+            }
+        }
         .onChange(of: shouldConcealDetails) {
             privacyShield.setVisible(shouldConcealDetails)
         }
@@ -283,6 +311,18 @@ struct RootView: View {
         )) { Button("OK") { store.message = nil } } message: {
             Text(store.message ?? "")
         }
+    }
+
+    private func applyRequestedTabIfNeeded() {
+        guard let requested = healthV5.requestedTab else { return }
+        switch requested {
+        case .today: tab = .today
+        case .week: tab = .week
+        case .muscles: tab = .muscles
+        case .journal: tab = .journal
+        case .health: tab = .health
+        }
+        healthV5.requestedTab = nil
     }
 
     private func refreshHealth() {
