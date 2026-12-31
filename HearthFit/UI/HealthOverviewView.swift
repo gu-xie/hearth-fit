@@ -731,7 +731,7 @@ struct HealthOverviewView: View {
                     )
                     if vitals.hrvRMSSD != nil {
                         let rmssdLabel = vitals.hrvRMSSDSource.map { "\($0) RMSSD · Separate" } ?? "RMSSD · Separate"
-                        HealthChip(text: rmssdLabel, tone: .neutral, compact: true)
+                        HealthChip(text: rmssdLabel, tone: .neutral, compact: true, allowTruncation: true)
                     }
                 }
                 .contentShape(Rectangle())
@@ -767,7 +767,7 @@ struct HealthOverviewView: View {
                         tint: HealthTheme.rhr
                     )
                     if vitals.rhrBPM != nil, let rhrSource = vitals.rhrSource, !rhrSource.isEmpty {
-                        HealthChip(text: "Overnight · \(rhrSource)", tone: .neutral, compact: true)
+                        HealthChip(text: "Overnight · \(rhrSource)", tone: .neutral, compact: true, allowTruncation: true)
                     }
                 }
                 .contentShape(Rectangle())

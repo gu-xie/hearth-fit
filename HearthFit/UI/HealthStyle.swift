@@ -218,11 +218,13 @@ struct HealthChip: View {
     let text: String
     var tone: HealthTone = .neutral
     var compact: Bool = false
+    var allowTruncation: Bool = false
 
     var body: some View {
-        Text(text)
+        let chip = Text(text)
             .font((compact ? Font.system(size: 10, weight: .semibold, design: .monospaced) : Font.caption2.monospaced().weight(.semibold)))
             .lineLimit(1)
+            .truncationMode(.tail)
             .foregroundStyle(tone.foreground)
             .padding(.horizontal, compact ? 7 : 8)
             .padding(.vertical, compact ? 3 : 4)
@@ -231,7 +233,11 @@ struct HealthChip: View {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .stroke(tone == .neutral ? HealthTheme.neutralBorder : tone.border, lineWidth: 1)
             }
-            .fixedSize(horizontal: true, vertical: false)
+        if allowTruncation {
+            chip
+        } else {
+            chip.fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 
