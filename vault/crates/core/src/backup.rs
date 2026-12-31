@@ -238,8 +238,10 @@ fn unique_staging_suffix() -> String {
 
 fn write_file_atomic(target: &Path, bytes: &[u8], secret_mode: bool) -> Result<()> {
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("creating parent dir {}", parent.display()))?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("creating parent dir {}", parent.display()))?;
+        }
     }
     let staged = target.with_file_name(format!(
         "{}.staging-{}",
@@ -296,9 +298,10 @@ pub fn create_encrypted_migration_backup(
             live_db_path.display()
         );
     }
-    let live_parent = live_db_path
-        .parent()
-        .context("live database path has no parent directory")?;
+    let live_parent = match live_db_path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(backup_dir)
         .with_context(|| format!("creating backup directory {}", backup_dir.display()))?;
 
@@ -439,9 +442,65 @@ pub fn create_encrypted_migration_backup(
         phone_snapshots: sealed_entries,
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest)?;
-    write_file_atomic(&canon_backup_dir.join(MANIFEST_FILENAME), &manifest_json, false)?;
+    write_file_atomic(
+        &canon_backup_dir.join(MANIFEST_FILENAME),
+        &manifest_json,
+        true,
+    )?;
 
     Ok(manifest)
+}
+
+/// Creates a verified, encrypted vault backup (`pulsebridge.db` + `backup_manifest.json` with
+/// `0600` permissions on Unix) for clean-vault restore.
+///
+/// Strictly excludes plaintext keys (`master.key`, `relay.token`) and refuses to write into the
+/// live database directory.
+pub fn create_encrypted_vault_backup(
+    live_db_path: &Path,
+    master_key: &MasterKey,
+    backup_dir: &Path,
+) -> Result<BackupManifest> {
+    create_encrypted_migration_backup(live_db_path, master_key, backup_dir, &[])
+}
+
+/// Restores an encrypted vault backup created by [`create_encrypted_vault_backup`] onto
+/// `target_db_path` (typically a brand-new clean vault directory).
+///
+/// Strictly fail-closed:
+/// - Refuses to overwrite an existing database at `target_db_path` unless `allow_overwrite` is
+///   `true`.
+/// - Validates `backup_manifest.json`, verifies the encrypted SQLCipher database SHA-256,
+///   master key, `PRAGMA integrity_check`, and per-table SHA-256 digests BEFORE creating or
+///   modifying `target_db_path`.
+/// - Verifies that the restored database opens cleanly with `master_key` and matches every
+///   table digest recorded in the manifest.
+pub fn restore_encrypted_vault_backup(
+    backup_dir: &Path,
+    target_db_path: &Path,
+    master_key: &MasterKey,
+    allow_overwrite: bool,
+) -> Result<RollbackReport> {
+    if !allow_overwrite && target_db_path.exists() {
+        bail!(
+            "target vault database already exists at {}; refusing to overwrite without allow_overwrite=true",
+            target_db_path.display()
+        );
+    }
+
+    let report = restore_encrypted_migration_backup(backup_dir, target_db_path, master_key, None)?;
+
+    // Double-check the restored database opens cleanly read-only with master_key and matches the
+    // manifest state without leaving extra sidecar files behind.
+    let verified_db = Database::open_file_readonly(target_db_path, master_key)
+        .context("verifying restored vault SQLCipher database opens cleanly with master key")?;
+    verify_sqlite_integrity(&verified_db)?;
+    let verified_state = capture_vault_state_snapshot(&verified_db)?;
+    if verified_state != report.restored_state {
+        bail!("restored vault database state changed during post-restore verification");
+    }
+
+    Ok(report)
 }
 
 /// Restores a previously created encrypted migration backup back to `live_db_path` and all phone
@@ -460,8 +519,8 @@ pub fn restore_encrypted_migration_backup(
     let manifest_path = backup_dir.join(MANIFEST_FILENAME);
     let manifest_raw = fs::read(&manifest_path)
         .with_context(|| format!("reading backup manifest {}", manifest_path.display()))?;
-    let manifest: BackupManifest = serde_json::from_slice(&manifest_raw)
-        .context("parsing backup_manifest.json")?;
+    let manifest: BackupManifest =
+        serde_json::from_slice(&manifest_raw).context("parsing backup_manifest.json")?;
     if manifest.format_version != BACKUP_FORMAT_VERSION {
         bail!(
             "unsupported backup manifest format_version: {}",

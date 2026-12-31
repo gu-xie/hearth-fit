@@ -221,16 +221,18 @@ internal interface CanonicalTriageConflictTransport {
 }
 
 /**
- * HTTPS-only device-authenticated transport for non-triage training-field conflicts
+ * HTTPS-only, mandatory v2 E2EE device-authenticated transport for non-triage training-field conflicts
  * (`/api/v1/sync/conflicts?status=open` and `/api/v1/sync/conflicts/{conflict_id}/resolve`).
  *
- * Filters out `entity_type == "triage_decision"` so there is zero overlap with `VaultConflictInbox`.
- * Supports optional sender-authenticated v2 E2EE (`PulseBridgeE2eeV2Codec`) for relayed traffic.
+ * Security invariants:
+ * - Filters out `entity_type == "triage_decision"` so there is zero overlap with `VaultConflictInbox`.
+ * - Fails closed on plaintext: ALWAYS sends `x-pulsebridge-e2ee: 1`, seals POST requests as
+ *   `application/vnd.pulsebridge.e2ee+json`, and rejects any non-E2EE GET/POST response.
  */
 internal class HttpTrainingFieldConflictTransport(
     base: HttpUrl,
     private val deviceToken: () -> String,
-    private val e2eeCodec: CanonicalE2eeCodec? = null,
+    private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
 ) : TrainingFieldConflictTransport {
     constructor(
@@ -251,6 +253,24 @@ internal class HttpTrainingFieldConflictTransport(
         client = client,
     )
 
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        keyStore: PhoneE2eeKeyStore,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            keyStore = keyStore,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
     init {
         require(base.isHttps) { "Training conflict endpoint must use HTTPS" }
     }
@@ -265,20 +285,15 @@ internal class HttpTrainingFieldConflictTransport(
         .build()
 
     private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
-    private val jsonMediaType = "application/json".toMediaType()
 
     override suspend fun fetchOpenConflicts(): List<TrainingFieldConflictWire> {
         val url = conflictsEndpoint.newBuilder()
             .addQueryParameter("status", "open")
             .build()
-        val builder = Request.Builder().url(url).get()
-        if (e2eeCodec != null) {
-            builder.header("x-pulsebridge-e2ee", "1")
-        }
-        val body = send(
+        val body = sendEncrypted(
             method = "GET",
             canonicalPath = SYNC_CONFLICTS_PATH,
-            request = builder,
+            request = Request.Builder().url(url).get(),
         )
         return unifiedConflictJson.decodeFromString<TrainingConflictListResponseWire>(body)
             .conflicts
@@ -301,15 +316,11 @@ internal class HttpTrainingFieldConflictTransport(
             .encodeToString(ResolveTrainingConflictRequestWire(choice = choice.wire))
             .encodeToByteArray()
 
-        val requestBody = if (e2eeCodec != null) {
-            e2eeCodec.seal("POST", canonicalPath, plaintext).toRequestBody(e2eeMediaType)
-        } else {
-            plaintext.toRequestBody(jsonMediaType)
-        }
-        val body = send(
+        val sealedBody = e2eeCodec.seal("POST", canonicalPath, plaintext)
+        val body = sendEncrypted(
             method = "POST",
             canonicalPath = canonicalPath,
-            request = Request.Builder().url(url).post(requestBody),
+            request = Request.Builder().url(url).post(sealedBody.toRequestBody(e2eeMediaType)),
         )
         val response = unifiedConflictJson.decodeFromString<ResolveTrainingConflictResponseWire>(body)
         val expectedStatus = "resolved_${choice.wire}"
@@ -323,7 +334,7 @@ internal class HttpTrainingFieldConflictTransport(
         return response
     }
 
-    private suspend fun send(
+    private suspend fun sendEncrypted(
         method: String,
         canonicalPath: String,
         request: Request.Builder,
@@ -331,11 +342,13 @@ internal class HttpTrainingFieldConflictTransport(
         val token = deviceToken().also {
             require(it.isNotBlank()) { "Device bearer token must not be blank" }
         }
-        request.header("Authorization", "Bearer $token")
-        if (e2eeCodec != null) {
-            request.header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-        }
-        http.newCall(request.build()).execute().use { response ->
+        val built = request
+            .header("Authorization", "Bearer $token")
+            .header("x-pulsebridge-e2ee", "1")
+            .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+            .build()
+
+        http.newCall(built).execute().use { response ->
             val rawBytes = response.body?.bytes()
                 ?: throw IOException("Missing training conflict response body")
             if (!response.isSuccessful) {
@@ -351,20 +364,12 @@ internal class HttpTrainingFieldConflictTransport(
                 )
             }
             val contentType = response.header("Content-Type").orEmpty()
-            val codec = e2eeCodec
-            if (codec != null) {
-                if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE)) {
-                    throw IOException(
-                        "Training conflict E2EE response must use $PULSEBRIDGE_E2EE_MEDIA_TYPE, got '$contentType'",
-                    )
-                }
-                codec.open(method, canonicalPath, rawBytes).decodeToString()
-            } else {
-                if (contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE)) {
-                    throw IOException("Received encrypted training conflict response without an E2EE codec")
-                }
-                rawBytes.decodeToString()
+            if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE)) {
+                throw IOException(
+                    "Training conflict E2EE response must use $PULSEBRIDGE_E2EE_MEDIA_TYPE, got '$contentType'",
+                )
             }
+            e2eeCodec.open(method, canonicalPath, rawBytes).decodeToString()
         }
     }
 }
@@ -396,6 +401,24 @@ internal class HttpCanonicalTriageConflictTransport(
         deviceToken = deviceToken,
         e2eeCodec = PulseBridgeE2eeV2Codec(
             localKeypair = localKeypair,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        keyStore: PhoneE2eeKeyStore,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            keyStore = keyStore,
             peerPublicKeyHex = vaultPublicKeyHex,
             deviceId = deviceId,
         ),

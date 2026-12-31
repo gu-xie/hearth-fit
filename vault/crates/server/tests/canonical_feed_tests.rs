@@ -1201,6 +1201,242 @@ async fn offline_triage_conflict_neither_decision_wins_and_both_phones_see_and_r
 }
 
 #[tokio::test]
+async fn canonical_feed_nap_only_day_returns_null_last_night_and_sleep_missing_with_local_tz() {
+    let key = MasterKey::from_bytes([0x65; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_nap_ios",
+        "ios",
+        "Synthetic iPhone Nap",
+        "Watch iOS Nap",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_nap_and",
+        "android",
+        "Synthetic Android Nap",
+        "Watch Android Nap",
+    )
+    .await;
+
+    let target = NaiveDate::from_ymd_opt(2026, 7, 15).unwrap();
+    let tz_offset_minutes: i32 = -360; // UTC-06:00
+    let local_ts = |d: NaiveDate, h: u32, m: u32, s: u32| -> i64 {
+        (d.and_hms_opt(h, m, s).unwrap() - Duration::minutes(i64::from(tz_offset_minutes)))
+            .and_utc()
+            .timestamp_millis()
+    };
+
+    // Seed valid 7-day HRV, RHR, and prior qualifying overnight sleep baselines + today's HRV/RHR.
+    let mut hrv_samples = Vec::new();
+    let mut rhr_samples = Vec::new();
+    let mut sleep_sessions = Vec::new();
+    for offset in 0..=7 {
+        let d = target - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let ts = local_ts(d, 6, 0, 0);
+        hrv_samples.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("nap-hrv-{offset}"),
+            device_id: Some("watch_ios_nap".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            value_ms: 60.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        rhr_samples.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("nap-rhr-{offset}"),
+            device_id: Some("watch_ios_nap".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            recorded_date: ds,
+            recorded_at_ms: ts,
+            bpm: 60.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        if offset >= 1 {
+            let end_ms = local_ts(d, 7, 0, 0);
+            sleep_sessions.push(CanonicalSleepIngestItem {
+                origin_record_id: format!("nap-prior-sleep-{offset}"),
+                device_id: Some("watch_ios_nap".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                start_ms: end_ms - 8 * 3_600_000,
+                end_ms,
+                asleep_duration_ms: 8 * 3_600_000,
+                in_bed_duration_ms: Some(8 * 3_600_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+    }
+
+    // Target day has ONLY two non-overlapping afternoon naps (neither qualifies as "Last night"):
+    // 1. 13:05..14:35 local (1.5h, both < 3h and ends after 13:00)
+    // 2. 15:00..19:00 local (4.0h >= 3h, but ends after 13:00)
+    let nap1_start = local_ts(target, 13, 5, 0);
+    let nap1_end = local_ts(target, 14, 35, 0);
+    let nap2_start = local_ts(target, 15, 0, 0);
+    let nap2_end = local_ts(target, 19, 0, 0);
+    sleep_sessions.push(CanonicalSleepIngestItem {
+        origin_record_id: "nap-today-short".to_string(),
+        device_id: Some("watch_ios_nap".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        start_ms: nap1_start,
+        end_ms: nap1_end,
+        asleep_duration_ms: 5_400_000,
+        in_bed_duration_ms: Some(5_400_000),
+        stages: vec![],
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    sleep_sessions.push(CanonicalSleepIngestItem {
+        origin_record_id: "nap-today-long".to_string(),
+        device_id: Some("watch_ios_nap".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        start_ms: nap2_start,
+        end_ms: nap2_end,
+        asleep_duration_ms: 4 * 3_600_000,
+        in_bed_duration_ms: Some(4 * 3_600_000),
+        stages: vec![],
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+
+    let (st_ing, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("nap-only-batch".to_string()),
+            sleep_sessions,
+            hrv_samples,
+            rhr_samples,
+        },
+    )
+    .await;
+    assert_eq!(st_ing, StatusCode::OK);
+
+    // 1. Both phones fetch E2EE canonical feed at tz_offset_minutes=-360 -> identical nap-only payload.
+    let query = format!("date=2026-07-15&tz_offset_minutes={tz_offset_minutes}");
+    let (_, feed_ios) = e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, &query).await;
+    let (_, feed_and) = e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, &query).await;
+    let json_ios = serde_json::to_value(&feed_ios).unwrap();
+    let json_and = serde_json::to_value(&feed_and).unwrap();
+    assert_eq!(json_ios, json_and);
+
+    assert!(json_ios["health_summary"]["sleep"]["last_night"].is_null());
+    assert!(json_ios["health_summary"]["readiness"]["score"].is_null());
+    assert!(feed_ios.health_summary.sleep.last_night.is_none());
+    assert_eq!(feed_ios.health_summary.sleep.naps.len(), 2);
+    assert_eq!(feed_ios.health_summary.sleep.sleep_baseline_days, 7);
+    assert_eq!(feed_ios.health_summary.readiness.score, None);
+    assert_eq!(
+        feed_ios.health_summary.readiness.status,
+        ReadinessStatus::NotEnoughData
+    );
+    assert_eq!(
+        feed_ios.health_summary.readiness.components.sleep_score,
+        None
+    );
+    assert_eq!(
+        feed_ios.health_summary.readiness_components.sleep_score,
+        None
+    );
+    assert_eq!(
+        feed_ios.health_summary.readiness.missing_reasons,
+        vec!["sleep_missing".to_string()]
+    );
+
+    // 2. Ingest a 6.0h session ending at exact 13:00:00 local (-06:00) == 19:00:00 UTC.
+    //    At tz_offset_minutes=-360 BOTH phones now see Ready readiness and keep the 2 naps separate;
+    //    at tz_offset_minutes=0 (UTC, where 19:00 > 13:00) it does NOT qualify!
+    let qual_end = local_ts(target, 13, 0, 0);
+    let (st_ing2, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("qual-local-1300-batch".to_string()),
+            sleep_sessions: vec![CanonicalSleepIngestItem {
+                origin_record_id: "overnight-local-1300".to_string(),
+                device_id: Some("watch_ios_nap".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                start_ms: qual_end - 6 * 3_600_000,
+                end_ms: qual_end,
+                asleep_duration_ms: 6 * 3_600_000,
+                in_bed_duration_ms: Some(6 * 3_600_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            hrv_samples: vec![],
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st_ing2, StatusCode::OK);
+
+    let (_, ready_ios) = e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, &query).await;
+    let (_, ready_and) = e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, &query).await;
+    assert_eq!(
+        serde_json::to_value(&ready_ios).unwrap(),
+        serde_json::to_value(&ready_and).unwrap()
+    );
+    assert_eq!(
+        ready_ios
+            .health_summary
+            .sleep
+            .last_night
+            .as_ref()
+            .unwrap()
+            .asleep_duration_ms,
+        6 * 3_600_000
+    );
+    assert_eq!(ready_ios.health_summary.sleep.naps.len(), 2);
+    assert_eq!(
+        ready_ios.health_summary.readiness.status,
+        ReadinessStatus::Ready
+    );
+    assert!((ready_ios.health_summary.readiness.score.unwrap() - 75.0).abs() < 1e-6);
+    assert_eq!(
+        ready_ios.health_summary.readiness_components.sleep_score,
+        Some(75)
+    );
+
+    let (_, utc_feed) = e2ee_get_canonical_feed(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "date=2026-07-15&tz_offset_minutes=0",
+    )
+    .await;
+    assert!(utc_feed.health_summary.sleep.last_night.is_none());
+    assert_eq!(
+        utc_feed.health_summary.readiness.missing_reasons,
+        vec!["sleep_missing".to_string()]
+    );
+}
+
+#[tokio::test]
 async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independently_for_both_phones(
 ) {
     let key = MasterKey::from_bytes([0x64; 32]);
