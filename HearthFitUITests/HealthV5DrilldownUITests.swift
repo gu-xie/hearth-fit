@@ -339,4 +339,103 @@ final class HealthV5DrilldownUITests: XCTestCase {
         postApp.swipeUp()
         assertNoHorizontalOverflow(in: postApp)
     }
+
+    // 8. Empty HRV & RHR details show stored reason or connection-specific one-liner (never only "No readings in this window")
+    func testEmptyVitalsDetailsShowStoredOrConnectionReasonInsteadOfEmptyChartCopy() {
+        continueAfterFailure = false
+
+        let buildingApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "building",
+            "-healthv5-route", "vitals"
+        ])
+        XCTAssertTrue(buildingApp.staticTexts["Overnight heart"].waitForExistence(timeout: 6))
+        XCTAssertEqual(buildingApp.staticTexts["healthv5.vitals.hrvEmptyReason"].label, "No readings yet.")
+        XCTAssertEqual(buildingApp.staticTexts["healthv5.vitals.rhrEmptyReason"].label, "Collecting overnight baseline")
+        XCTAssertFalse(buildingApp.staticTexts["No readings in this window"].exists)
+        buildingApp.terminate()
+
+        let unlinkedApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "empty",
+            "-healthv5-route", "vitals"
+        ])
+        XCTAssertTrue(unlinkedApp.staticTexts["Overnight heart"].waitForExistence(timeout: 6))
+        XCTAssertEqual(
+            unlinkedApp.staticTexts["healthv5.vitals.hrvEmptyReason"].label,
+            "Link your local vault to see overnight heart readings."
+        )
+        XCTAssertEqual(
+            unlinkedApp.staticTexts["healthv5.vitals.rhrEmptyReason"].label,
+            "Link your local vault to see overnight heart readings."
+        )
+        XCTAssertFalse(unlinkedApp.staticTexts["No readings in this window"].exists)
+        unlinkedApp.terminate()
+
+        let permissionApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "permission",
+            "-healthv5-route", "vitals"
+        ])
+        XCTAssertTrue(permissionApp.staticTexts["Overnight heart"].waitForExistence(timeout: 6))
+        XCTAssertEqual(
+            permissionApp.staticTexts["healthv5.vitals.hrvEmptyReason"].label,
+            "Turn on Apple Health read access to see overnight heart readings."
+        )
+        XCTAssertEqual(
+            permissionApp.staticTexts["healthv5.vitals.rhrEmptyReason"].label,
+            "Turn on Apple Health read access to see overnight heart readings."
+        )
+        XCTAssertFalse(permissionApp.staticTexts["No readings in this window"].exists)
+    }
+
+    // 9. Consistent labels across Overview and Details: Readiness "Today"; Sleep, HRV, and RHR "Last night"
+    func testHealthOverviewAndDetailLabelsAreConsistent() {
+        continueAfterFailure = false
+
+        let overviewApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "normal"
+        ])
+        XCTAssertTrue(overviewApp.staticTexts["Health"].waitForExistence(timeout: 6))
+        XCTAssertEqual(overviewApp.staticTexts["healthv5.readiness.header"].label, "Readiness · Today · Training estimate")
+        XCTAssertEqual(overviewApp.staticTexts["healthv5.sleep.header"].label, "Sleep · Last night")
+        XCTAssertEqual(overviewApp.staticTexts["healthv5.hrv.dateLabel"].label, "Last night")
+        XCTAssertEqual(overviewApp.staticTexts["healthv5.rhr.dateLabel"].label, "Last night")
+        overviewApp.terminate()
+
+        let readinessApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "normal",
+            "-healthv5-route", "readiness"
+        ])
+        XCTAssertTrue(readinessApp.staticTexts["Readiness"].waitForExistence(timeout: 6))
+        XCTAssertEqual(readinessApp.staticTexts["healthv5.detail.subtitle"].label, "Today · Training estimate")
+        readinessApp.terminate()
+
+        let sleepApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "normal",
+            "-healthv5-route", "sleep"
+        ])
+        XCTAssertTrue(sleepApp.staticTexts["Sleep"].waitForExistence(timeout: 6))
+        XCTAssertEqual(sleepApp.staticTexts["healthv5.detail.subtitle"].label, "Last night")
+        sleepApp.terminate()
+
+        let vitalsApp = launchApp(extraArgs: [
+            "-healthv5-skip-setup",
+            "-healthv5-tab", "health",
+            "-healthv5-state", "normal",
+            "-healthv5-route", "vitals"
+        ])
+        XCTAssertTrue(vitalsApp.staticTexts["Overnight heart"].waitForExistence(timeout: 6))
+        XCTAssertEqual(vitalsApp.staticTexts["healthv5.vitals.hrvDate"].label, "Last night")
+        XCTAssertEqual(vitalsApp.staticTexts["healthv5.vitals.rhrDate"].label, "Last night")
+    }
 }

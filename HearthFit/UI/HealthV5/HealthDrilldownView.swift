@@ -251,6 +251,14 @@ struct HealthDrilldownView: View {
         let score = snapshot.readiness.effectiveScore
         let band = snapshot.readinessBand
         let whyLabel = snapshot.readinessWhyButtonLabel
+        let dateLabel = score.map { _ in
+            HealthDetailReading.label(
+                for: healthV5.currentDate,
+                today: healthV5.currentDate,
+                isReadiness: true,
+                calendar: healthV5.calendar
+            )
+        }
 
         return HealthV5ChamferCard(
             borderColor: isSelected(.readiness) ? HealthV5Colors.accent : HealthV5Colors.separator,
@@ -258,9 +266,11 @@ struct HealthDrilldownView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Readiness · Training estimate")
+                    Text(HealthDetailLabels.readinessOverviewHeader(label: dateLabel))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("healthv5.readiness.header")
                 } trailing: {
                     WrapLayout(spacing: 6, lineSpacing: 6) {
                         HealthV5ReadinessBadge(band: band)
@@ -350,6 +360,14 @@ struct HealthDrilldownView: View {
     private var sleepCard: some View {
         let selection = snapshot.primarySleepSelection
         let primary = selection?.primary
+        let dateLabel = primary.map { _ in
+            HealthDetailReading.label(
+                for: healthV5.currentDate,
+                today: healthV5.currentDate,
+                isReadiness: false,
+                calendar: healthV5.calendar
+            )
+        }
         let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
             bedtime: snapshot.bedtime,
             primarySleep: primary
@@ -361,9 +379,11 @@ struct HealthDrilldownView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Sleep · Last night")
+                    Text(HealthDetailLabels.sleepOverviewHeader(label: dateLabel))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("healthv5.sleep.header")
                 } trailing: {
                     if snapshot.canExplain(.sleep) {
                         Button {
@@ -491,6 +511,20 @@ struct HealthDrilldownView: View {
                     }
                 }
 
+                if primarySeries?.todayMs != nil {
+                    Text(
+                        HealthDetailReading.label(
+                            for: healthV5.currentDate,
+                            today: healthV5.currentDate,
+                            isReadiness: false,
+                            calendar: healthV5.calendar
+                        )
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .accessibilityIdentifier("healthv5.hrv.dateLabel")
+                }
+
                 Text(primarySeries?.todayMs.map { "\($0) ms" } ?? "—")
                     .font(.title3.weight(.semibold).monospacedDigit())
                     .foregroundStyle(primarySeries?.todayMs != nil ? HealthV5Colors.hrvSDNN : HealthV5Colors.control)
@@ -574,6 +608,20 @@ struct HealthDrilldownView: View {
                         .accessibilityLabel("Why resting heart rate?")
                         .accessibilityIdentifier("healthv5.why.rhr")
                     }
+                }
+
+                if rhr.todayBpm != nil {
+                    Text(
+                        HealthDetailReading.label(
+                            for: healthV5.currentDate,
+                            today: healthV5.currentDate,
+                            isReadiness: false,
+                            calendar: healthV5.calendar
+                        )
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .accessibilityIdentifier("healthv5.rhr.dateLabel")
                 }
 
                 Text(rhr.todayBpm.map { "\($0) bpm" } ?? "—")

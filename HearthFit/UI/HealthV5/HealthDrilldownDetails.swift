@@ -110,6 +110,7 @@ private struct HealthV5DetailContainer<Content: View>: View {
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.detail.subtitle")
                     }
                 }
             } trailing: {
@@ -170,7 +171,7 @@ struct HealthReadinessDetailView: View {
 
         HealthV5DetailContainer(
             title: "Readiness",
-            subtitle: reading.map { "\($0.label) · Training estimate" } ?? "Training estimate · 28-day median",
+            subtitle: HealthDetailLabels.readinessDetailSubtitle(reading: reading),
             whyMetric: historical ? nil : .readiness,
             wide: wide,
             onOpenWhy: onOpenWhy,
@@ -369,7 +370,7 @@ struct HealthSleepDetailView: View {
 
         HealthV5DetailContainer(
             title: "Sleep",
-            subtitle: reading?.label ?? "Sleep and naps",
+            subtitle: HealthDetailLabels.sleepDetailSubtitle(reading: reading),
             whyMetric: reading?.historical == true ? nil : .sleep,
             wide: wide,
             onOpenWhy: onOpenWhy,
@@ -568,7 +569,12 @@ struct HealthVitalsDetailView: View {
         let rhr = healthV5.detailReading(\.rhrBpm, current: snapshot.rhr.todayBpm)
         let hasSDNN = !separated.sdnn.isEmpty || sdnnReading != nil
         let hasRMSSD = !separated.rmssd.isEmpty || rmssdReading != nil
-        let selectedMethod = chosenMethod ?? HealthDetailReading.preferredMethod(sdnn: sdnnReading, rmssd: rmssdReading)
+        let selectedMethod = chosenMethod ?? HealthDetailReading.preferredMethod(
+            sdnn: sdnnReading,
+            rmssd: rmssdReading,
+            hasSDNN: hasSDNN,
+            hasRMSSD: hasRMSSD
+        )
         let hrv = selectedMethod == .sdnn ? sdnnReading : rmssdReading
         let activeSeries = selectedMethod == .sdnn ? sdnn : rmssd
         let activeTrendSeries = selectedMethod == .sdnn ? window.hrvSDNN : window.hrvRMSSD
@@ -576,7 +582,7 @@ struct HealthVitalsDetailView: View {
         HealthV5DetailContainer(
             title: "Overnight heart",
             subtitle: "Heartbeat spacing (HRV) and resting heart rate",
-            whyMetric: .hrv,
+            whyMetric: hrv?.historical == true ? nil : .hrv,
             wide: wide,
             onOpenWhy: onOpenWhy,
             onDismiss: onDismiss
@@ -623,7 +629,7 @@ struct HealthVitalsDetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.secondary)
                     } trailing: {
-                        if snapshot.canExplain(.hrv) {
+                        if snapshot.canExplain(.hrv), hrv?.historical != true {
                             Button("Why?") {
                                 if let onOpenWhy { onOpenWhy(.hrv) } else { healthV5.openWhy(.hrv) }
                             }
@@ -634,7 +640,12 @@ struct HealthVitalsDetailView: View {
                         }
                     }
 
-                    if let hrv { Text(hrv.label).font(.caption) }
+                    if let hrv {
+                        Text(hrv.label)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .accessibilityIdentifier("healthv5.vitals.hrvDate")
+                    }
                     Text(hrv.map { "\($0.value) ms" } ?? "—")
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(
@@ -644,15 +655,23 @@ struct HealthVitalsDetailView: View {
                         )
                         .accessibilityIdentifier("healthv5.vitals.hrvValue")
 
-                    HealthV5TrendChart(
-                        series: activeTrendSeries,
-                        tint: selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
-                    )
+                    if hrv != nil {
+                        HealthV5TrendChart(
+                            series: activeTrendSeries,
+                            tint: selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
+                        )
 
-                    if let note = activeTrendSeries.summaryNote {
-                        Text(note)
+                        if let note = activeTrendSeries.summaryNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(HealthV5Colors.secondary)
+                        }
+                    } else {
+                        Text(snapshot.emptyHRVReason(for: selectedMethod))
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.vitals.hrvEmptyReason")
                     }
                 }
             }
@@ -666,7 +685,7 @@ struct HealthVitalsDetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.secondary)
                     } trailing: {
-                        if snapshot.canExplain(.rhr) {
+                        if snapshot.canExplain(.rhr), rhr?.historical != true {
                             Button("Why?") {
                                 if let onOpenWhy { onOpenWhy(.rhr) } else { healthV5.openWhy(.rhr) }
                             }
@@ -677,18 +696,31 @@ struct HealthVitalsDetailView: View {
                         }
                     }
 
-                    if let rhr { Text(rhr.label).font(.caption) }
+                    if let rhr {
+                        Text(rhr.label)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .accessibilityIdentifier("healthv5.vitals.rhrDate")
+                    }
                     Text(rhr.map { "\($0.value) bpm" } ?? "—")
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(rhr != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
                         .accessibilityIdentifier("healthv5.vitals.rhrValue")
 
-                    HealthV5TrendChart(series: window.rhrBpm, tint: HealthV5Colors.rhrPulse)
+                    if rhr != nil {
+                        HealthV5TrendChart(series: window.rhrBpm, tint: HealthV5Colors.rhrPulse)
 
-                    if let note = window.rhrBpm.summaryNote {
-                        Text(note)
+                        if let note = window.rhrBpm.summaryNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(HealthV5Colors.secondary)
+                        }
+                    } else {
+                        Text(snapshot.emptyRHRReason)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.vitals.rhrEmptyReason")
                     }
                 }
             }
