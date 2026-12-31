@@ -36,7 +36,7 @@ struct DuoTodaySplitView: View {
 
     private var hasCompletedWorkout: Bool {
         healthV5.snapshot.hasCompletedWorkoutForTodaySummary(
-            dayMode: healthV5.dayMode,
+            dayMode: healthV5.effectiveDayMode(),
             showingPostWorkoutSummary: healthV5.showingPostWorkoutSummary,
             hasLocalCompletedWorkout: store.lastCompletedWorkout != nil
         )
@@ -49,7 +49,7 @@ struct DuoTodaySplitView: View {
         if healthV5.showingBedtimeSheet {
             return .bedtime
         }
-        if healthV5.dayMode == .evening {
+        if healthV5.effectiveDayMode() == .evening && hasCompletedWorkout {
             return .tomorrowPreview
         }
         if healthV5.snapshot.hasConflictAlert || (!healthV5.snapshot.alerts.isEmpty && healthV5.snapshot.alerts.count < 3) {
@@ -171,7 +171,7 @@ struct DuoTodaySplitView: View {
             }
         }
         .onChange(of: healthV5.dayMode) { _, newMode in
-            if newMode == .evening {
+            if newMode == .evening && hasCompletedWorkout {
                 selectedInspector = .tomorrowPreview
             } else if selectedInspector == .tomorrowPreview {
                 selectedInspector = .workoutControls

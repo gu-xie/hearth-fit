@@ -37,8 +37,9 @@ final class DuoHealthV5UITests: XCTestCase {
     }
 
     func testDuoTodayDefaultsToDayRailSplitWithoutDebugFlagsAndHidesPostWorkoutCTA() throws {
-        // Launch cleanly with ZERO -healthv5-* debug flags.
-        let app = launchApp()
+        // Pin only the local clock (zero -healthv5-state / -healthv5-route / -healthv5-skip-setup args)
+        // so the default-launch test never flakes near 6 PM or midnight.
+        let app = launchApp(extraArgs: ["-healthv5-clock", "2026-06-15T20:30"])
 
         let windowWidth = app.windows.firstMatch.frame.width
         try XCTSkipUnless(windowWidth >= 720, "Duo wide test requires a >=720pt screen (got \(windowWidth)pt)")
@@ -55,6 +56,12 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertLessThanOrEqual(leading.frame.maxX, trailing.frame.minX + 2.0)
         XCTAssertTrue(app.staticTexts["today.title"].exists)
         XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 4))
+
+        // Clock-driven header date, evening dayMode, and suppressed morning reminder at night
+        let dateSubtitle = app.staticTexts["today.dateSubtitle"]
+        XCTAssertTrue(dateSubtitle.waitForExistence(timeout: 4))
+        XCTAssertEqual(dateSubtitle.label, "Monday, Jun 15 · Evening")
+        XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
 
         // 2. No completed workout -> post-workout CTA and Finished / Workout saved copy MUST NOT appear
         let forbiddenFinished = NSPredicate(format: "label CONTAINS[c] 'Finished'")
