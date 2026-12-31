@@ -9,6 +9,7 @@ struct HearthFitApp: App {
     @State private var healthV5: HealthV5Store
 
     init() {
+        Self.configureOpaqueTabBar()
         let store = WorkoutStore(
             file: Self.logFile,
             healthClient: Self.healthClient,
@@ -39,6 +40,16 @@ struct HearthFitApp: App {
             await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
         }
         RestNotificationDelegate.install()
+    }
+
+    private static func configureOpaqueTabBar() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(HealthV5Colors.tabBarBg)
+        appearance.shadowColor = UIColor(HealthV5Colors.separator)
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+        UITabBar.appearance().isTranslucent = false
     }
 
     private static var restAlertClient: (any RestAlertClient)? {
