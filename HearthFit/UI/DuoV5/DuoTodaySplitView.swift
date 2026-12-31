@@ -201,10 +201,11 @@ struct DuoTodaySplitView: View {
             )
         case .tomorrowPreview:
             VStack(alignment: .leading, spacing: 14) {
-                let dayName = healthV5.snapshot.railWorkout?.tomorrowPlan?.dayFullName ?? "Tomorrow"
+                let tomorrow = healthV5.snapshot.railWorkout?.tomorrowPlan ?? store.realTomorrowPlan
+                let dayName = tomorrow?.dayFullName ?? "Tomorrow"
                 trailingHeader(
                     eyebrow: "Tomorrow · \(dayName)",
-                    title: tomorrowHeaderTitle
+                    title: tomorrowHeaderTitle(for: tomorrow)
                 )
                 TodayTomorrowPreviewContent(wide: true)
             }
@@ -258,17 +259,37 @@ struct DuoTodaySplitView: View {
     }
 
     private var workoutControlsInspector: some View {
+        let dayOverride = store.activeDayPlanOverride
         let rail = healthV5.snapshot.railWorkout
-        let modeText = rail?.modeLabel ?? (store.split == .light ? "Light" : (store.minutes <= 20 ? "Quick" : "Normal"))
-        let titleText = rail?.title ?? store.split.shortTitle
+        let isRest = dayOverride == .rest || (dayOverride == nil && rail?.isRestDay == true)
+        let isCardio = dayOverride == .cardio
+        let modeText: String = {
+            if isRest { return "Rest" }
+            if isCardio { return "Cardio" }
+            if let rail { return rail.modeLabel }
+            return store.split == .light ? "Light" : (store.minutes <= 20 ? "Quick" : "Normal")
+        }()
         let statsSummary: String = {
+            if isRest {
+                return "Rest Day · Active recovery"
+            }
+            if isCardio {
+                return "Cardio"
+            }
             if let rail {
-                if rail.isRestDay {
-                    return "\(rail.title) · Active recovery"
-                }
                 return "\(rail.title) · \(rail.durationMinutes) min · \(rail.totalSets) sets · \(rail.volumeText)"
             }
-            return "\(titleText) · \(store.minutes) min"
+            guard let title = store.realPlanTitle else { return "—" }
+            let sets = store.plannedWorkingSetCount
+            let duration = store.timing?.estimatedMinutes
+            switch (duration, sets) {
+            case (let mins?, let count?) where mins > 0 && count > 0:
+                return "\(title) · \(mins) min · \(count) sets"
+            case (_, let count?) where count > 0:
+                return "\(title) · \(count) sets"
+            default:
+                return title
+            }
         }()
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -285,7 +306,7 @@ struct DuoTodaySplitView: View {
                 }
             )
 
-            if !(rail?.isRestDay ?? false) {
+            if !isRest && !isCardio {
                 Button {
                     withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                         selectedInspector = .postWorkoutSummary
@@ -304,9 +325,9 @@ struct DuoTodaySplitView: View {
         }
     }
 
-    private var tomorrowHeaderTitle: String {
-        guard let tomorrow = healthV5.snapshot.railWorkout?.tomorrowPlan else {
-            return "Tomorrow’s workout"
+    private func tomorrowHeaderTitle(for tomorrow: HealthV5TomorrowPlan?) -> String {
+        guard let tomorrow else {
+            return "—"
         }
         return "\(tomorrow.title) · \(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets"
     }
