@@ -40,6 +40,37 @@ final class TodayDayRailUITests: XCTestCase {
         }
     }
 
+    func testLaunchHasNoModalOnFirstRunAndReturningDayRail() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let id = UUID().uuidString
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = id
+        app.launch()
+        assertUnobstructed(app, anchor: app.textFields["profile.name"])
+        app.terminate()
+
+        for state in ["permission", "day1", "conflict", "empty"] {
+            let rail = launchV5(state: state, reminderPrompt: "show", clock: "2026-06-16T08:15", storeID: id)
+            let verdict = rail.staticTexts["today.wake.headline"]
+            assertUnobstructed(rail, anchor: verdict)
+            if state == "permission" || state == "empty" {
+                let prompt = rail.staticTexts[state == "permission" ? "Sleep and heartbeat access is off" : "Connect your Mac mini"]
+                XCTAssertTrue(prompt.waitForExistence(timeout: 3))
+                XCTAssertGreaterThan(prompt.frame.minY, verdict.frame.maxY)
+            }
+            rail.terminate()
+        }
+    }
+
+    private func assertUnobstructed(_ app: XCUIApplication, anchor: XCUIElement) {
+        XCTAssertTrue(anchor.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.sheets.firstMatch.waitForExistence(timeout: 1))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertFalse(app.dialogs.firstMatch.exists)
+        XCTAssertFalse(app.popovers.firstMatch.exists)
+        XCTAssertTrue(anchor.isHittable)
+    }
+
     func testMorningDayRailAboveTheFoldPolish2AndPolish3() {
         let app = launchV5(state: "normal", reminderPrompt: "show")
 
