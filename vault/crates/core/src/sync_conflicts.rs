@@ -717,39 +717,71 @@ pub fn validate_day_plan_kind(kind: &str) -> Result<()> {
     }
 }
 
-/// Reads the current serialized vault revision counter.
+/// Computes the highest revision recorded across all training tables, tombstones,
+/// conflict resolutions, and entity revision metadata. Used as defense-in-depth so
+/// pre-fix migrated rows can never exceed `current_revision` or collide with newly
+/// allocated revisions.
+fn max_training_revision_in_conn(conn: &rusqlite::Connection) -> Result<i64> {
+    let mut max_rev: i64 = 0;
+    for (table, col) in [
+        ("training_workouts", "revision"),
+        ("training_sets", "revision"),
+        ("training_routines", "revision"),
+        ("training_gyms", "revision"),
+        ("training_preferences", "revision"),
+        ("training_reviews", "revision"),
+        ("training_day_plan_overrides", "revision"),
+        ("triage_decision_log", "vault_revision"),
+        ("training_tombstones", "deleted_revision"),
+        ("sync_conflicts", "resolved_revision"),
+        ("training_entity_revisions", "current_revision"),
+    ] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get::<_, i64>(0).map(|n| n != 0),
+        )?;
+        if exists {
+            let table_max: i64 = conn.query_row(
+                &format!("SELECT COALESCE(MAX({col}), 0) FROM {table}"),
+                [],
+                |r| r.get(0),
+            )?;
+            max_rev = max_rev.max(table_max);
+        }
+    }
+    Ok(max_rev)
+}
+
+pub(crate) fn effective_vault_revision_conn(conn: &rusqlite::Connection) -> Result<i64> {
+    let state_rev: i64 = conn
+        .query_row(
+            "SELECT current_revision FROM vault_revision_state WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let max_table_rev = max_training_revision_in_conn(conn)?;
+    Ok(state_rev.max(max_table_rev))
+}
+
+/// Reads the current serialized vault revision counter, reconciled against the maximum
+/// revision present across training tables and tombstones so legacy pre-fix rows can
+/// never exceed `current_revision`.
 pub fn current_vault_revision(db: &Database) -> Result<i64> {
-    let rev: Option<i64> = db
-        .conn()
-        .query_row(
-            "SELECT current_revision FROM vault_revision_state WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(rev.unwrap_or(0))
+    effective_vault_revision_conn(db.conn())
 }
 
-fn current_vault_revision_tx(tx: &Transaction<'_>) -> Result<i64> {
-    let rev: Option<i64> = tx
-        .query_row(
-            "SELECT current_revision FROM vault_revision_state WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(rev.unwrap_or(0))
-}
-
-struct LazyBatchRevision {
+pub(crate) struct LazyBatchRevision {
     base_rev: i64,
     allocated: Option<i64>,
     now: String,
 }
 
 impl LazyBatchRevision {
-    fn new(tx: &Transaction<'_>, now: String) -> Result<Self> {
-        let base_rev = current_vault_revision_tx(tx)?;
+    pub(crate) fn new(tx: &Transaction<'_>, now: String) -> Result<Self> {
+        let base_rev = effective_vault_revision_conn(tx)?;
         Ok(Self {
             base_rev,
             allocated: None,
@@ -757,7 +789,7 @@ impl LazyBatchRevision {
         })
     }
 
-    fn allocate(&mut self, tx: &Transaction<'_>) -> Result<i64> {
+    pub(crate) fn allocate(&mut self, tx: &Transaction<'_>) -> Result<i64> {
         if let Some(rev) = self.allocated {
             return Ok(rev);
         }
@@ -774,7 +806,7 @@ impl LazyBatchRevision {
         Ok(next)
     }
 
-    fn current(&self) -> i64 {
+    pub(crate) fn current(&self) -> i64 {
         self.allocated.unwrap_or(self.base_rev)
     }
 }

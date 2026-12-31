@@ -1451,3 +1451,61 @@ fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
     assert_eq!(final_pull.day_plan_overrides[0].kind, "rest");
     assert!(final_pull.tombstones.is_empty());
 }
+
+#[test]
+fn pull_and_push_reconcile_prefixed_legacy_rows_exceeding_vault_revision_state() {
+    let mut db = open_test_db();
+
+    // Simulate a pre-fix legacy DB where an imported override has revision = 1 while
+    // vault_revision_state.current_revision was left at 0.
+    db.conn()
+        .execute(
+            "INSERT INTO training_day_plan_overrides (
+                date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+             ) VALUES ('2026-06-25', 'cardio', 'ios', 'legacy-ios', 1, 0, '2026-06-25T08:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+    // Defense-in-depth: pull_training_delta must report current_revision >= max(row.revision)
+    // so clients never observe record.revision > current_revision.
+    let pull0 = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(pull0.current_revision, 1);
+    assert_eq!(pull0.day_plan_overrides.len(), 1);
+    assert_eq!(pull0.day_plan_overrides[0].revision, 1);
+
+    // Stale client at base_revision = 0 must trigger a conflict (not silently overwrite)
+    // and allocate monotonic revision 2.
+    let stale_push = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "legacy-reconcile-stale".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "m-legacy-stale".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-25".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(stale_push.vault_revision, 2);
+    assert_eq!(
+        stale_push.outcomes[0].status,
+        MutationOutcomeStatus::Conflicted
+    );
+    assert_eq!(stale_push.conflicts.len(), 1);
+    assert_eq!(
+        stale_push.conflicts[0].conflict_kind,
+        ConflictKind::ConcurrentFieldEdit
+    );
+    assert_eq!(stale_push.conflicts[0].accepted_value, json!("cardio"));
+    assert_eq!(stale_push.conflicts[0].incoming_value, json!("rest"));
+}

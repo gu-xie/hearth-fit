@@ -11,6 +11,11 @@ use pulsebridge_core::migration::{
     deterministic_legacy_set_id, imported_review_lookup_key, migrate_vault_and_hearthfit_snapshots,
     ExplicitWorkoutLink, MigrationInput, PhoneTrainingExport, APPLE_REFERENCE_EPOCH_SECONDS,
 };
+use pulsebridge_core::sync_conflicts::{
+    current_vault_revision, pull_training_delta, push_training_batch, resolve_conflict,
+    ConflictKind, ConflictResolutionChoice, DayPlanOverrideUpsertPayload, MutationOutcomeStatus,
+    ResolveConflictRequest, TrainingMutationOp, TrainingSyncMutation, TrainingSyncPushRequest,
+};
 use pulsebridge_core::vault::EncryptedSqlVault;
 use hearth_dedupe::{Ecosystem as DedupeEcosystem, RecordKey};
 use serde_json::json;
@@ -1269,8 +1274,17 @@ fn v6_to_v7_day_plan_override_migration_and_rollback_preserves_exact_state() {
     assert_eq!(kind, "cardio");
     assert_eq!(platform, "ios");
     assert_eq!(device_id, "ios-test-phone-1");
-    assert_eq!(rev, 1);
+    // Pre-existing v6 training_preferences row had revision = 1, so monotonic global
+    // revision allocation assigns revision = 2 and advances vault_revision_state to 2.
+    assert_eq!(rev, 2);
+    assert_eq!(current_vault_revision(&db).unwrap(), 2);
     assert_eq!(is_deleted, 0);
+
+    let pull = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(pull.current_revision, 2);
+    assert_eq!(pull.day_plan_overrides.len(), 1);
+    assert_eq!(pull.day_plan_overrides[0].date, "2026-06-15");
+    assert_eq!(pull.day_plan_overrides[0].revision, 2);
 
     // SQLite CHECK constraints reject invalid kind or malformed date format.
     assert!(db
@@ -1314,4 +1328,411 @@ fn v6_to_v7_day_plan_override_migration_and_rollback_preserves_exact_state() {
             .contains_key("training_day_plan_overrides"),
         "rolled-back schema v6 database must not contain training_day_plan_overrides"
     );
+}
+
+#[test]
+fn legacy_reimport_preserves_deleted_overrides_and_tombstones() {
+    let key = MasterKey::from_bytes([0x68; 32]);
+    let mut db = Database::open_in_memory(&key).unwrap();
+
+    // 1. Fresh legacy import with a day-plan override, gym, workout, set, and preferences.
+    let mut ios_val: serde_json::Value = serde_json::from_str(&build_ios_training_json()).unwrap();
+    ios_val["dayPlanOverride"] = json!({
+        "date": "2026-06-15",
+        "kind": "cardio"
+    });
+    let initial_input = MigrationInput {
+        exports: vec![PhoneTrainingExport {
+            platform: "ios".to_string(),
+            device_id: "ios-test-phone-1".to_string(),
+            training_log_json: serde_json::to_string(&ios_val).unwrap(),
+            imported_reviews_json: None,
+            review_namespace: None,
+        }],
+        explicit_links: Vec::new(),
+    };
+
+    let rep1 = migrate_vault_and_hearthfit_snapshots(&mut db, &initial_input).unwrap();
+    assert_eq!(rep1.day_plan_overrides.inserted, 1);
+    assert_eq!(current_vault_revision(&db).unwrap(), 1);
+
+    let pull1 = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(pull1.current_revision, 1);
+    assert_eq!(pull1.day_plan_overrides.len(), 1);
+    assert_eq!(pull1.day_plan_overrides[0].revision, 1);
+    assert!(pull1.workouts.iter().all(|w| w.revision == 1));
+    assert!(pull1.sets.iter().all(|s| s.revision == 1));
+
+    // Idempotent re-run must not advance vault_revision_state.
+    let rep_noop = migrate_vault_and_hearthfit_snapshots(&mut db, &initial_input).unwrap();
+    assert_eq!(rep_noop.total_inserted(), 0);
+    assert_eq!(rep_noop.total_updated(), 0);
+    assert_eq!(current_vault_revision(&db).unwrap(), 1);
+
+    // 2. Delete:
+    //    - existing override 2026-06-15 (sets is_deleted = 1 + tombstone),
+    //    - never-inserted override 2026-06-16 (tombstone-only without table row),
+    //    - completed workout (cascades child sets + review tombstones),
+    //    - preference setting:defaultSplit.
+    let del_resp = push_training_batch(
+        &mut db,
+        "ios-test-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "del-before-reimport".to_string(),
+            client_sent_at: None,
+            mutations: vec![
+                TrainingSyncMutation {
+                    mutation_id: "m-del-dpo-15".to_string(),
+                    base_revision: 1,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::DeleteDayPlanOverride {
+                        date: "2026-06-15".to_string(),
+                    },
+                },
+                TrainingSyncMutation {
+                    mutation_id: "m-del-dpo-16".to_string(),
+                    base_revision: 1,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::DeleteDayPlanOverride {
+                        date: "2026-06-16".to_string(),
+                    },
+                },
+                TrainingSyncMutation {
+                    mutation_id: "m-del-workout".to_string(),
+                    base_revision: 1,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::DeleteWorkout {
+                        id: WORKOUT_IOS_COMPLETED_ID.to_string(),
+                    },
+                },
+                TrainingSyncMutation {
+                    mutation_id: "m-del-pref".to_string(),
+                    base_revision: 1,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::DeletePreference {
+                        scope: "setting".to_string(),
+                        pref_key: "defaultSplit".to_string(),
+                    },
+                },
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(del_resp.vault_revision, 2);
+
+    // Also simulate a row with is_deleted = 1 and NO training_tombstones row (2026-06-18).
+    db.conn()
+        .execute(
+            "INSERT INTO training_day_plan_overrides (
+                date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+             ) VALUES ('2026-06-18', 'rest', 'ios', 'ios-test-phone-1', 2, 1, '2026-06-18T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+    // 3. Re-run legacy import containing ALL deleted overrides/entities (no new rows):
+    //    must resurrect ZERO rows and must NOT advance vault_revision_state.
+    let mut export_16 = serde_json::from_str::<serde_json::Value>(&build_ios_training_json()).unwrap();
+    export_16["dayPlanOverride"] = json!({ "date": "2026-06-16", "kind": "rest" });
+    let mut export_18 = serde_json::from_str::<serde_json::Value>(&build_ios_training_json()).unwrap();
+    export_18["dayPlanOverride"] = json!({ "date": "2026-06-18", "kind": "cardio" });
+
+    let reimport_deleted_only = MigrationInput {
+        exports: vec![
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: serde_json::to_string(&ios_val).unwrap(),
+                imported_reviews_json: None,
+                review_namespace: None,
+            },
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: serde_json::to_string(&export_16).unwrap(),
+                imported_reviews_json: None,
+                review_namespace: None,
+            },
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: serde_json::to_string(&export_18).unwrap(),
+                imported_reviews_json: None,
+                review_namespace: None,
+            },
+        ],
+        explicit_links: Vec::new(),
+    };
+    let rep2 = migrate_vault_and_hearthfit_snapshots(&mut db, &reimport_deleted_only).unwrap();
+    assert_eq!(rep2.total_inserted(), 0);
+    assert_eq!(rep2.total_updated(), 0);
+    assert_eq!(rep2.day_plan_overrides.inserted, 0);
+    assert_eq!(rep2.day_plan_overrides.updated, 0);
+    assert_eq!(rep2.day_plan_overrides.unchanged, 3);
+    assert_eq!(rep2.workouts.inserted, 0);
+    assert_eq!(rep2.workouts.updated, 0);
+    assert_eq!(rep2.sets.inserted, 0);
+    assert_eq!(rep2.sets.updated, 0);
+    assert_eq!(current_vault_revision(&db).unwrap(), 2);
+
+    // 4. Re-run legacy import adding ONE brand-new override (2026-06-19 = rest) alongside
+    //    the deleted 2026-06-15 -> only 2026-06-19 is inserted at monotonic global rev 3.
+    let mut export_19 = serde_json::from_str::<serde_json::Value>(&build_ios_training_json()).unwrap();
+    export_19["dayPlanOverride"] = json!({ "date": "2026-06-19", "kind": "rest" });
+    let reimport_with_new = MigrationInput {
+        exports: vec![
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: serde_json::to_string(&ios_val).unwrap(),
+                imported_reviews_json: None,
+                review_namespace: None,
+            },
+            PhoneTrainingExport {
+                platform: "ios".to_string(),
+                device_id: "ios-test-phone-1".to_string(),
+                training_log_json: serde_json::to_string(&export_19).unwrap(),
+                imported_reviews_json: None,
+                review_namespace: None,
+            },
+        ],
+        explicit_links: Vec::new(),
+    };
+    let rep3 = migrate_vault_and_hearthfit_snapshots(&mut db, &reimport_with_new).unwrap();
+    assert_eq!(rep3.day_plan_overrides.inserted, 1);
+    assert_eq!(rep3.day_plan_overrides.updated, 0);
+    assert_eq!(rep3.day_plan_overrides.unchanged, 1);
+    assert_eq!(current_vault_revision(&db).unwrap(), 3);
+
+    // Incremental pull since rev 2 observes ONLY the new 2026-06-19 override at rev 3.
+    let inc_pull = pull_training_delta(&db, 2).unwrap();
+    assert_eq!(inc_pull.current_revision, 3);
+    assert_eq!(inc_pull.day_plan_overrides.len(), 1);
+    assert_eq!(inc_pull.day_plan_overrides[0].date, "2026-06-19");
+    assert_eq!(inc_pull.day_plan_overrides[0].kind, "rest");
+    assert_eq!(inc_pull.day_plan_overrides[0].revision, 3);
+
+    // Full pull since rev 0 confirms deleted overrides, workout, sets, and preference stayed deleted.
+    let full_pull = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(full_pull.day_plan_overrides.len(), 1);
+    assert_eq!(full_pull.day_plan_overrides[0].date, "2026-06-19");
+    assert!(!full_pull
+        .workouts
+        .iter()
+        .any(|w| w.id == WORKOUT_IOS_COMPLETED_ID));
+    assert!(!full_pull
+        .sets
+        .iter()
+        .any(|s| s.workout_id == WORKOUT_IOS_COMPLETED_ID));
+    assert!(!full_pull
+        .preferences
+        .iter()
+        .any(|p| p.scope == "setting" && p.pref_key == "defaultSplit"));
+    assert!(full_pull
+        .tombstones
+        .iter()
+        .any(|t| t.entity_type == "day_plan_override" && t.entity_id == "2026-06-15"));
+    assert!(full_pull
+        .tombstones
+        .iter()
+        .any(|t| t.entity_type == "day_plan_override" && t.entity_id == "2026-06-16"));
+
+    // Verify 2026-06-15 and 2026-06-18 remained is_deleted = 1 in SQLite.
+    for date in ["2026-06-15", "2026-06-18"] {
+        let is_deleted: i64 = db
+            .conn()
+            .query_row(
+                "SELECT is_deleted FROM training_day_plan_overrides WHERE date = ?1",
+                [date],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(is_deleted, 1, "date {date} must stay soft-deleted");
+    }
+}
+
+#[test]
+fn legacy_import_after_sync_assigns_monotonic_global_revisions_and_detects_conflicts() {
+    let key = MasterKey::from_bytes([0x69; 32]);
+    let mut db = Database::open_in_memory(&key).unwrap();
+
+    // 1. Advance vault_revision_state to rev 2 via live sync pushes.
+    let p1 = push_training_batch(
+        &mut db,
+        "ios-live-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "sync-pre-import-1".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "m-pre-1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-07-01".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(p1.vault_revision, 1);
+
+    let p2 = push_training_batch(
+        &mut db,
+        "android-live-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "sync-pre-import-2".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "m-pre-2".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-07-01".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(p2.vault_revision, 2);
+
+    // 2. Run legacy import introducing a new override (2026-07-02 = cardio), workouts, sets,
+    //    gyms, routines, preferences, AND updating 2026-07-01 -> cardio.
+    let mut snap_a: serde_json::Value = serde_json::from_str(&build_ios_training_json()).unwrap();
+    snap_a["dayPlanOverride"] = json!({ "date": "2026-07-02", "kind": "cardio" });
+    let mut snap_b: serde_json::Value = serde_json::from_str(&build_ios_training_json()).unwrap();
+    snap_b["dayPlanOverride"] = json!({ "date": "2026-07-01", "kind": "cardio" });
+
+    let import_rep = migrate_vault_and_hearthfit_snapshots(
+        &mut db,
+        &MigrationInput {
+            exports: vec![
+                PhoneTrainingExport {
+                    platform: "ios".to_string(),
+                    device_id: "ios-legacy".to_string(),
+                    training_log_json: serde_json::to_string(&snap_a).unwrap(),
+                    imported_reviews_json: None,
+                    review_namespace: None,
+                },
+                PhoneTrainingExport {
+                    platform: "android".to_string(),
+                    device_id: "android-legacy".to_string(),
+                    training_log_json: serde_json::to_string(&snap_b).unwrap(),
+                    imported_reviews_json: None,
+                    review_namespace: None,
+                },
+            ],
+            explicit_links: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(import_rep.day_plan_overrides.inserted, 1);
+    assert_eq!(import_rep.day_plan_overrides.updated, 1);
+    assert_eq!(current_vault_revision(&db).unwrap(), 3);
+
+    // 3. Incremental pull since rev 2 MUST observe ALL newly imported and updated rows at rev 3.
+    let delta = pull_training_delta(&db, 2).unwrap();
+    assert_eq!(delta.current_revision, 3);
+    assert_eq!(delta.day_plan_overrides.len(), 2);
+    assert!(delta.day_plan_overrides.iter().all(|o| o.revision == 3));
+    assert!(!delta.workouts.is_empty());
+    assert!(delta.workouts.iter().all(|w| w.revision == 3));
+    assert!(!delta.sets.is_empty());
+    assert!(delta.sets.iter().all(|s| s.revision == 3));
+    assert!(!delta.gyms.is_empty());
+    assert!(delta.gyms.iter().all(|g| g.revision == 3));
+
+    // 4. Stale client (base_revision = 2, unaware of rev 3 import) pushing a conflicting edit
+    //    on EITHER the newly imported 2026-07-02 OR the migration-updated 2026-07-01 MUST
+    //    trigger ConcurrentFieldEdit conflict instead of silently overwriting.
+    let stale_push = push_training_batch(
+        &mut db,
+        "android-live-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "stale-after-import".to_string(),
+            client_sent_at: None,
+            mutations: vec![
+                TrainingSyncMutation {
+                    mutation_id: "m-stale-02".to_string(),
+                    base_revision: 2,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                        date: "2026-07-02".to_string(),
+                        day_plan_kind: "rest".to_string(),
+                    }),
+                },
+                TrainingSyncMutation {
+                    mutation_id: "m-stale-01".to_string(),
+                    base_revision: 2,
+                    has_user_edit: true,
+                    changed_fields: None,
+                    op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                        date: "2026-07-01".to_string(),
+                        day_plan_kind: "rest".to_string(),
+                    }),
+                },
+            ],
+        },
+    )
+    .unwrap();
+    assert_eq!(stale_push.conflicts.len(), 2);
+    assert!(stale_push
+        .outcomes
+        .iter()
+        .all(|o| o.status == MutationOutcomeStatus::Conflicted));
+    assert!(stale_push
+        .conflicts
+        .iter()
+        .all(|c| c.conflict_kind == ConflictKind::ConcurrentFieldEdit));
+
+    // Resolve one conflict and confirm synced client at current_revision can subsequently update cleanly.
+    let res = resolve_conflict(
+        &mut db,
+        &stale_push.conflicts[0].conflict_id,
+        "ios-live-1",
+        "ios",
+        &ResolveConflictRequest {
+            choice: ConflictResolutionChoice::KeepAccepted,
+            custom_value: None,
+        },
+    )
+    .unwrap();
+    let rev_after_res = res.vault_revision;
+    let fresh_push = push_training_batch(
+        &mut db,
+        "ios-live-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "fresh-after-import".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "m-fresh-02".to_string(),
+                base_revision: rev_after_res,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-07-02".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fresh_push.outcomes[0].status,
+        MutationOutcomeStatus::Applied
+    );
+    assert!(fresh_push.conflicts.is_empty());
 }
