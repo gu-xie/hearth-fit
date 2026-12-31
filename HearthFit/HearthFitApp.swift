@@ -339,7 +339,10 @@ struct RootView: View {
         }
         .sensoryFeedback(.success, trigger: restCompleted)
         .task {
-            await trainingSync.syncNow(trigger: .launch)
+            let synced = await trainingSync.syncNow(trigger: .launch)
+            if !synced && trainingSync.isConfigured {
+                await trainingSync.refreshTrendsNow()
+            }
         }
         .onChange(of: scene, initial: true) {
             privacyShield.setVisible(shouldConcealDetails)
@@ -355,6 +358,12 @@ struct RootView: View {
                 replicaConnectivity.setAppActive(false)
                 trainingSync.handleScenePhaseInactive()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            trainingSync.handleDayChangeIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            trainingSync.handleDayChangeIfNeeded(force: true)
         }
         .onChange(of: healthV5.privateReplica?.enabled == true) { _, enabled in
             replicaConnectivity.attach(to: healthV5)

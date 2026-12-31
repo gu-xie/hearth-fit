@@ -953,24 +953,73 @@ struct HealthTrendsDetailView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("healthv5.trends.rangePicker")
             } trailing: {
-                Text("Shaded = usual range")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
+                if window.readiness.usualRange != nil
+                    || window.sleepHours.usualRange != nil
+                    || window.activityLoad.usualRange != nil
+                    || window.hrvSDNN.usualRange != nil
+                    || window.hrvRMSSD.usualRange != nil
+                    || window.rhrBpm.usualRange != nil
+                {
+                    Text("Shaded = usual range")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                }
             }
 
             if !window.hasAnyData {
+                let emptyState = healthV5.trendsEmptyState
                 HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("No trend history yet")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.text)
-                        Text("7D, 30D, and 90D trends appear once your local vault shares historical windows.")
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(emptyState.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.text)
+                                .accessibilityIdentifier("healthv5.trends.emptyTitle")
+                            if emptyState.isLoading {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                        Text(emptyState.detail)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.trends.emptyReason")
+                        if emptyState.canRetry, let refresh = healthV5.onRefreshTrends {
+                            HealthV5CompactActionButton(title: "Retry", emphasis: .secondary) {
+                                Task { await refresh() }
+                            }
+                            .accessibilityIdentifier("healthv5.trends.retry")
+                        }
                     }
                 }
             } else {
+                if case .failed(let message) = healthV5.trendsLoadState {
+                    HealthV5ChamferCard(borderColor: HealthV5Colors.cautionBorder, background: HealthV5Colors.cautionSubtle, padding: 12) {
+                        HealthV5AdaptiveRow(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Showing saved trends")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HealthV5Colors.caution)
+                                Text(message.isEmpty ? "Vault is offline right now." : message)
+                                    .font(.caption)
+                                    .foregroundStyle(HealthV5Colors.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } trailing: {
+                            if let refresh = healthV5.onRefreshTrends {
+                                Button("Retry") {
+                                    Task { await refresh() }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("healthv5.trends.retryBanner")
+                            }
+                        }
+                    }
+                }
+
                 trendCard(
                     title: "Readiness",
                     series: window.readiness,
@@ -1040,6 +1089,11 @@ struct HealthTrendsDetailView: View {
                     .font(.caption)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .task {
+            if healthV5.shouldUseVaultTrends, healthV5.trendsLoadState == .idle {
+                await healthV5.onRefreshTrends?()
             }
         }
     }

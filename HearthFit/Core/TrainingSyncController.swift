@@ -337,6 +337,8 @@ final class TrainingSyncController {
     private weak var healthV5: HealthV5Store?
     private var coordinator: TrainingSyncCoordinator?
     private var conflictInbox: VaultConflictInbox?
+    private var activeTrendsClient: (any VaultTrendsFetching)?
+    private let trendsClientFactory: ((SyncCredentials) -> any VaultTrendsFetching)?
     private let queueStore: TrainingSyncQueueStore
     private let pathMonitor: any ReplicaPathMonitoring
     private let credentialsProvider: (() -> SyncCredentials?)?
@@ -350,10 +352,15 @@ final class TrainingSyncController {
     private(set) var lastSyncError: String?
     private(set) var queueFailure: TrainingSyncQueueError?
     private(set) var syncPassCount: Int = 0
+    private(set) var trendsRefreshCount: Int = 0
     private(set) var lastTrigger: TrainingSyncTrigger?
 
     var isFailedClosed: Bool {
         queueFailure != nil || (coordinator?.isFailedClosed ?? false)
+    }
+
+    var hasTrendsClient: Bool {
+        activeTrendsClient != nil
     }
 
     private var isAppActive = false
@@ -363,6 +370,8 @@ final class TrainingSyncController {
     private var inFlightTask: Task<Void, Never>?
     private var pendingFollowUpTrigger: TrainingSyncTrigger?
     private var localDebounceTask: Task<Void, Never>?
+    private var trendsRefreshTask: Task<Bool, Never>?
+    private var pendingTrendsRefresh = false
     private var monitorContinuation: AsyncStream<ReplicaNetworkReachability>.Continuation?
     private var monitorTask: Task<Void, Never>?
 
@@ -371,6 +380,8 @@ final class TrainingSyncController {
         healthV5: HealthV5Store,
         vault: (any TrainingSyncVault)? = nil,
         conflictInbox: VaultConflictInbox? = nil,
+        trendsClient: (any VaultTrendsFetching)? = nil,
+        trendsClientFactory: ((SyncCredentials) -> any VaultTrendsFetching)? = nil,
         credentials: SyncCredentials? = nil,
         credentialsProvider: (() -> SyncCredentials?)? = nil,
         queueStore: TrainingSyncQueueStore? = nil,
@@ -380,6 +391,7 @@ final class TrainingSyncController {
     ) {
         self.store = store
         self.healthV5 = healthV5
+        self.trendsClientFactory = trendsClientFactory
         self.queueStore = queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL)
         self.pathMonitor = pathMonitor
         self.credentialsProvider = credentialsProvider
@@ -395,6 +407,12 @@ final class TrainingSyncController {
                 decision: decision
             )
         }
+        healthV5.onRefreshTrends = { [weak self] in
+            _ = await self?.refreshTrendsNow()
+        }
+        healthV5.onSleepGoalChanged = { [weak self] _ in
+            self?.triggerTrendsRefresh()
+        }
         if let existingTriage = store.log.triageDecisions, !existingTriage.isEmpty {
             healthV5.applySyncedTriageDecisions(existingTriage)
         }
@@ -402,6 +420,13 @@ final class TrainingSyncController {
         let resolvedCredentials = credentials ?? credentialsProvider?()
         let resolvedVault: (any TrainingSyncVault)? = vault ?? resolvedCredentials.map { PairedReplicaVault(credentials: $0) }
         let resolvedInbox: VaultConflictInbox? = conflictInbox ?? resolvedCredentials.map { VaultConflictInbox(credentials: $0) }
+        let resolvedTrendsClient = Self.resolveTrendsClient(
+            explicitClient: trendsClient,
+            factory: trendsClientFactory,
+            credentials: resolvedCredentials,
+            hasCustomVault: vault != nil,
+            shouldUseVaultTrends: healthV5.shouldUseVaultTrends
+        )
 
         if let resolvedVault {
             let fingerprint = resolvedCredentials.map(Self.fingerprint(for:))
@@ -410,12 +435,33 @@ final class TrainingSyncController {
                 healthV5: healthV5,
                 vault: resolvedVault,
                 conflictInbox: resolvedInbox,
+                trendsClient: resolvedTrendsClient,
                 vaultFingerprint: fingerprint,
                 reseedForNewPairing: false
             )
         } else {
             attachUnpairedRecorder(store: store, healthV5: healthV5)
         }
+    }
+
+    private static func resolveTrendsClient(
+        explicitClient: (any VaultTrendsFetching)?,
+        factory: ((SyncCredentials) -> any VaultTrendsFetching)?,
+        credentials: SyncCredentials?,
+        hasCustomVault: Bool,
+        shouldUseVaultTrends: Bool
+    ) -> (any VaultTrendsFetching)? {
+        guard shouldUseVaultTrends else { return nil }
+        if let explicitClient { return explicitClient }
+        guard let credentials else { return nil }
+        if let factory { return factory(credentials) }
+        // When a unit test injects a custom mock `TrainingSyncVault` without a trends client/factory,
+        // avoid opening live sockets against placeholder test URLs; production always leaves `vault == nil`.
+        guard !hasCustomVault else { return nil }
+        return HealthV5TrendsWiring.makeTrendsClient(
+            credentials: credentials,
+            isDebugFixtureActive: false
+        )
     }
 
     private static func fingerprint(for credentials: SyncCredentials) -> String {
@@ -427,6 +473,7 @@ final class TrainingSyncController {
         healthV5: HealthV5Store,
         vault: any TrainingSyncVault,
         conflictInbox: VaultConflictInbox?,
+        trendsClient: (any VaultTrendsFetching)?,
         vaultFingerprint: String?,
         reseedForNewPairing: Bool
     ) {
@@ -440,9 +487,13 @@ final class TrainingSyncController {
         )
         self.coordinator = coord
         self.conflictInbox = conflictInbox
+        self.activeTrendsClient = trendsClient
         self.activeFingerprint = vaultFingerprint
         self.isConfigured = true
         self.lastSyncedRevision = coord.lastPulledRevision
+        if healthV5.shouldUseVaultTrends, trendsClient != nil, healthV5.trendsLoadState == .unpaired {
+            healthV5.trendsLoadState = .idle
+        }
 
         coord.onOpenConflictsUpdated = { [weak healthV5] conflicts in
             healthV5?.applyVaultSyncConflicts(conflicts)
@@ -481,8 +532,13 @@ final class TrainingSyncController {
     private func attachUnpairedRecorder(store: WorkoutStore, healthV5: HealthV5Store) {
         self.coordinator = nil
         self.conflictInbox = nil
+        self.activeTrendsClient = nil
         self.activeFingerprint = nil
         self.isConfigured = false
+
+        if healthV5.shouldUseVaultTrends {
+            healthV5.clearVaultTrendsForUnpair()
+        }
 
         switch queueStore.loadChecked() {
         case .empty, .loaded:
@@ -536,26 +592,45 @@ final class TrainingSyncController {
         credentials: SyncCredentials,
         vault: (any TrainingSyncVault)? = nil,
         conflictInbox: VaultConflictInbox? = nil,
+        trendsClient: (any VaultTrendsFetching)? = nil,
         triggerSync: Bool = true
     ) {
         guard let store, let healthV5 else { return }
         let newFingerprint = Self.fingerprint(for: credentials)
-        if isConfigured && activeFingerprint == newFingerprint && vault == nil {
+        if isConfigured && activeFingerprint == newFingerprint && vault == nil && trendsClient == nil {
             return
         }
+
+        let switchedVault = activeFingerprint != nil && activeFingerprint != newFingerprint
 
         localDebounceTask?.cancel()
         localDebounceTask = nil
         inFlightTask?.cancel()
         inFlightTask = nil
+        trendsRefreshTask?.cancel()
+        trendsRefreshTask = nil
+        pendingTrendsRefresh = false
+
+        if switchedVault && healthV5.shouldUseVaultTrends {
+            healthV5.trendsRepository = EmptyHealthV5TrendsRepository()
+            healthV5.resetTrendsRefreshTracking()
+        }
 
         let resolvedVault = vault ?? PairedReplicaVault(credentials: credentials)
         let resolvedInbox = conflictInbox ?? VaultConflictInbox(credentials: credentials)
+        let resolvedTrendsClient = Self.resolveTrendsClient(
+            explicitClient: trendsClient,
+            factory: trendsClientFactory,
+            credentials: credentials,
+            hasCustomVault: vault != nil,
+            shouldUseVaultTrends: healthV5.shouldUseVaultTrends
+        )
         attachPairedCoordinator(
             store: store,
             healthV5: healthV5,
             vault: resolvedVault,
             conflictInbox: resolvedInbox,
+            trendsClient: resolvedTrendsClient,
             vaultFingerprint: newFingerprint,
             reseedForNewPairing: true
         )
@@ -577,6 +652,7 @@ final class TrainingSyncController {
         } else {
             coordinator = nil
             conflictInbox = nil
+            activeTrendsClient = nil
             activeFingerprint = nil
             isConfigured = false
         }
@@ -681,11 +757,27 @@ final class TrainingSyncController {
         refreshCredentialsIfNeeded()
         guard isConfigured else { return }
         startMonitorIfNeeded()
+        if isFailedClosed {
+            // Read-only health trends remain available even if local training queue is failed-closed.
+            triggerTrendsRefresh()
+            return
+        }
         if needsReconnectSync && lastReachability != .unsatisfied {
             needsReconnectSync = false
             triggerSync(.reconnect)
         } else {
             triggerSync(.foreground)
+        }
+    }
+
+    func handleDayChangeIfNeeded(at date: Date? = nil, force: Bool = false) {
+        refreshCredentialsIfNeeded()
+        guard isConfigured, activeTrendsClient != nil, let healthV5, healthV5.shouldUseVaultTrends else {
+            return
+        }
+        let dayKey = healthV5.currentDayKey(at: date)
+        if force || healthV5.lastTrendsRefreshDayKey != dayKey {
+            triggerTrendsRefresh()
         }
     }
 
@@ -717,6 +809,9 @@ final class TrainingSyncController {
         localDebounceTask = nil
         inFlightTask?.cancel()
         inFlightTask = nil
+        trendsRefreshTask?.cancel()
+        trendsRefreshTask = nil
+        pendingTrendsRefresh = false
         monitorTask?.cancel()
         monitorTask = nil
         monitorContinuation?.finish()
@@ -724,6 +819,116 @@ final class TrainingSyncController {
         if isMonitorStarted {
             pathMonitor.stop()
             isMonitorStarted = false
+        }
+    }
+
+    /// Fire-and-forget coalesced 90-day Vault trends refresh for SwiftUI lifecycle hooks.
+    func triggerTrendsRefresh() {
+        guard isConfigured, activeTrendsClient != nil, let healthV5, healthV5.shouldUseVaultTrends else {
+            return
+        }
+        if trendsRefreshTask != nil {
+            pendingTrendsRefresh = true
+            return
+        }
+        trendsRefreshTask = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.runTrendsRefreshLoop()
+        }
+    }
+
+    /// Awaits completion of a coalesced single-flight 90-day Vault trends refresh.
+    /// Returns `true` if the Vault returned a valid E2EE trends response and updated `HealthV5Store`.
+    @discardableResult
+    func refreshTrendsNow() async -> Bool {
+        refreshCredentialsIfNeeded()
+        guard isConfigured, activeTrendsClient != nil, let healthV5, healthV5.shouldUseVaultTrends else {
+            return false
+        }
+        if let existing = trendsRefreshTask {
+            pendingTrendsRefresh = true
+            let first = await existing.value
+            if let followUp = trendsRefreshTask {
+                return await followUp.value
+            }
+            return first
+        }
+        let task = Task { @MainActor [weak self] () -> Bool in
+            guard let self else { return false }
+            return await self.runTrendsRefreshLoop()
+        }
+        trendsRefreshTask = task
+        return await task.value
+    }
+
+    func waitForInFlightTrendsRefresh() async {
+        _ = await trendsRefreshTask?.value
+    }
+
+    private func runTrendsRefreshLoop() async -> Bool {
+        var lastResult = false
+        defer {
+            trendsRefreshTask = nil
+            pendingTrendsRefresh = false
+        }
+
+        var shouldRun = true
+        while shouldRun && !Task.isCancelled {
+            pendingTrendsRefresh = false
+            lastResult = await executeSingleTrendsRefresh()
+            shouldRun = pendingTrendsRefresh && isConfigured && activeTrendsClient != nil
+        }
+        return lastResult
+    }
+
+    private func executeSingleTrendsRefresh() async -> Bool {
+        guard isConfigured,
+              let client = activeTrendsClient,
+              let healthV5,
+              healthV5.shouldUseVaultTrends
+        else {
+            return false
+        }
+        let startFingerprint = activeFingerprint
+        let targetDate = healthV5.currentDate
+        let calendar = healthV5.calendar
+        let sleepGoalHours = healthV5.snapshot.bedtime.sleepGoal.hours
+
+        if !(healthV5.trendsRepository is VaultBackedHealthV5TrendsRepository) {
+            healthV5.trendsLoadState = .loading
+        }
+
+        do {
+            let response = try await client.fetchTrends(
+                through: targetDate,
+                days: 90,
+                calendar: calendar,
+                sleepGoalHours: sleepGoalHours
+            )
+            guard !Task.isCancelled,
+                  isConfigured,
+                  activeFingerprint == startFingerprint,
+                  healthV5.shouldUseVaultTrends
+            else {
+                return false
+            }
+            let repository = VaultBackedHealthV5TrendsRepository(
+                response: response,
+                calendar: calendar
+            )
+            healthV5.applyVaultTrends(repository, at: targetDate)
+            trendsRefreshCount += 1
+            return true
+        } catch {
+            guard !Task.isCancelled,
+                  isConfigured,
+                  activeFingerprint == startFingerprint,
+                  healthV5.shouldUseVaultTrends
+            else {
+                return false
+            }
+            healthV5.markVaultTrendsFailed(error.localizedDescription)
+            return false
         }
     }
 
@@ -844,14 +1049,32 @@ final class TrainingSyncController {
                 healthV5.snapshot.connection = .linked
                 healthV5.snapshot.statusLabel = "Synced"
             }
+            if Self.shouldRefreshTrends(for: trigger) {
+                _ = await refreshTrendsNow()
+            }
         } catch let queueError as TrainingSyncQueueError {
             recordQueueFailure(queueError)
+            if Self.shouldRefreshTrends(for: trigger) {
+                _ = await refreshTrendsNow()
+            }
         } catch {
             lastSyncError = error.localizedDescription
             healthV5?.applyTrainingSyncError(error.localizedDescription)
             if let healthV5, healthV5.snapshot.connection == .linked {
                 healthV5.snapshot.connection = .offline
             }
+            if Self.shouldRefreshTrends(for: trigger) {
+                _ = await refreshTrendsNow()
+            }
+        }
+    }
+
+    private static func shouldRefreshTrends(for trigger: TrainingSyncTrigger) -> Bool {
+        switch trigger {
+        case .launch, .foreground, .paired, .reconnect, .manual:
+            return true
+        case .localChange, .conflictResolved:
+            return false
         }
     }
 
