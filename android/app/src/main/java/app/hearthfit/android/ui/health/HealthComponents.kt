@@ -17,11 +17,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -47,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -160,19 +159,11 @@ internal fun DayRailStop(
         )
 
     if (highFontScale) {
-        // Single-column reflow for 200% font scale: slim rail gutter on left, time above content.
-        Row(
-            modifier = rootModifier.height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Canvas(
-                modifier = Modifier
-                    .width(16.dp)
-                    .fillMaxHeight()
-                    .clearAndSetSemantics {},
-            ) {
-                val centerX = size.width / 2f
+        // Single-column reflow for 200% font scale: slim rail gutter drawn behind content
+        // (avoids IntrinsicSize.Min so SubcomposeLayout descendants never crash).
+        Box(
+            modifier = rootModifier.drawBehind {
+                val centerX = 8.dp.toPx()
                 val nodeCenterY = 12.dp.toPx()
                 val radius = (HealthLayout.dayRailNodeSize / 2).toPx()
                 val stroke = HealthLayout.dayRailStrokeWidth.toPx()
@@ -217,12 +208,12 @@ internal fun DayRailStop(
                         style = Stroke(width = 2.dp.toPx()),
                     )
                 }
-            }
-
+            },
+        ) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(bottom = HealthLayout.space3),
+                    .fillMaxWidth()
+                    .padding(start = 16.dp + HealthLayout.space2, bottom = HealthLayout.space3),
                 verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             ) {
                 Text(
@@ -234,18 +225,63 @@ internal fun DayRailStop(
             }
         }
     } else {
-        // Default two-column Day Rail: left time + spine, right stop content.
+        // Default two-column Day Rail: left time + spine drawn via drawBehind (no IntrinsicSize.Min).
         Row(
-            modifier = rootModifier.height(IntrinsicSize.Min),
+            modifier = rootModifier.drawBehind {
+                val centerX = (HealthLayout.dayRailColumnWidth - 8.dp).toPx()
+                val nodeCenterY = 11.dp.toPx()
+                val radius = (HealthLayout.dayRailNodeSize / 2).toPx()
+                val stroke = HealthLayout.dayRailStrokeWidth.toPx()
+
+                if (showTopLine && nodeCenterY > radius) {
+                    drawLine(
+                        color = railColor,
+                        start = Offset(centerX, 0f),
+                        end = Offset(centerX, nodeCenterY - radius),
+                        strokeWidth = stroke,
+                    )
+                }
+                if (showBottomLine && size.height > nodeCenterY + radius) {
+                    drawLine(
+                        color = railColor,
+                        start = Offset(centerX, nodeCenterY + radius),
+                        end = Offset(centerX, size.height),
+                        strokeWidth = stroke,
+                    )
+                }
+                if (isActive) {
+                    drawCircle(
+                        color = resolvedNodeColor.copy(alpha = 0.22f),
+                        radius = radius + 3.dp.toPx(),
+                        center = Offset(centerX, nodeCenterY),
+                    )
+                    drawCircle(
+                        color = resolvedNodeColor,
+                        radius = radius,
+                        center = Offset(centerX, nodeCenterY),
+                    )
+                } else {
+                    drawCircle(
+                        color = canvasColor,
+                        radius = radius,
+                        center = Offset(centerX, nodeCenterY),
+                    )
+                    drawCircle(
+                        color = resolvedNodeColor,
+                        radius = radius,
+                        center = Offset(centerX, nodeCenterY),
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            },
             horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             verticalAlignment = Alignment.Top,
         ) {
-            Row(
+            Box(
                 modifier = Modifier
                     .width(HealthLayout.dayRailColumnWidth)
-                    .fillMaxHeight(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.Top,
+                    .padding(end = 20.dp, top = 2.dp),
+                contentAlignment = Alignment.TopEnd,
             ) {
                 Text(
                     text = timeLabel,
@@ -256,62 +292,7 @@ internal fun DayRailStop(
                     textAlign = TextAlign.End,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(top = 2.dp),
                 )
-                Canvas(
-                    modifier = Modifier
-                        .width(16.dp)
-                        .fillMaxHeight()
-                        .clearAndSetSemantics {},
-                ) {
-                    val centerX = size.width / 2f
-                    val nodeCenterY = 11.dp.toPx()
-                    val radius = (HealthLayout.dayRailNodeSize / 2).toPx()
-                    val stroke = HealthLayout.dayRailStrokeWidth.toPx()
-
-                    if (showTopLine && nodeCenterY > radius) {
-                        drawLine(
-                            color = railColor,
-                            start = Offset(centerX, 0f),
-                            end = Offset(centerX, nodeCenterY - radius),
-                            strokeWidth = stroke,
-                        )
-                    }
-                    if (showBottomLine && size.height > nodeCenterY + radius) {
-                        drawLine(
-                            color = railColor,
-                            start = Offset(centerX, nodeCenterY + radius),
-                            end = Offset(centerX, size.height),
-                            strokeWidth = stroke,
-                        )
-                    }
-                    if (isActive) {
-                        drawCircle(
-                            color = resolvedNodeColor.copy(alpha = 0.22f),
-                            radius = radius + 3.dp.toPx(),
-                            center = Offset(centerX, nodeCenterY),
-                        )
-                        drawCircle(
-                            color = resolvedNodeColor,
-                            radius = radius,
-                            center = Offset(centerX, nodeCenterY),
-                        )
-                    } else {
-                        drawCircle(
-                            color = canvasColor,
-                            radius = radius,
-                            center = Offset(centerX, nodeCenterY),
-                        )
-                        drawCircle(
-                            color = resolvedNodeColor,
-                            radius = radius,
-                            center = Offset(centerX, nodeCenterY),
-                            style = Stroke(width = 2.dp.toPx()),
-                        )
-                    }
-                }
             }
 
             Column(
