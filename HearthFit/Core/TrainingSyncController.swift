@@ -354,6 +354,7 @@ final class TrainingSyncController {
     private(set) var syncPassCount: Int = 0
     private(set) var trendsRefreshCount: Int = 0
     private(set) var lastTrigger: TrainingSyncTrigger?
+    var onDeviceRevoked: (@MainActor () -> Void)?
 
     var isFailedClosed: Bool {
         queueFailure != nil || (coordinator?.isFailedClosed ?? false)
@@ -1057,6 +1058,11 @@ final class TrainingSyncController {
             if Self.shouldRefreshTrends(for: trigger) {
                 _ = await refreshTrendsNow()
             }
+        } catch SyncClientError.deviceRevoked {
+            lastSyncError = "This phone was revoked on your Mac vault. Sign in and request approval to pair again."
+            healthV5?.applyTrainingSyncError(lastSyncError)
+            unpair()
+            onDeviceRevoked?()
         } catch {
             lastSyncError = error.localizedDescription
             healthV5?.applyTrainingSyncError(error.localizedDescription)

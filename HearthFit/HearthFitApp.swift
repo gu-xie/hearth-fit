@@ -9,6 +9,7 @@ struct HearthFitApp: App {
     @State private var healthV5: HealthV5Store
     @State private var healthImport: AppleHealthImport
     @State private var trainingSync: TrainingSyncController
+    @State private var accountVault: AccountVaultController
 
     init() {
         Self.configureOpaqueTabBar()
@@ -45,6 +46,17 @@ struct HearthFitApp: App {
         #else
         let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #endif
+        #if DEBUG
+        let credentialsStore = Self.vaultCredentialsStore
+        let trainingSync = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            credentials: VaultCredentialsStore.resolveActiveCredentials(store: credentialsStore),
+            credentialsProvider: { VaultCredentialsStore.resolveActiveCredentials(store: credentialsStore) },
+            queueStore: TrainingSyncQueueStore.forLogURL(logFile.url)
+        )
+        #else
+        let credentialsStore = VaultCredentialsStore()
         let trainingSync = TrainingSyncController(
             store: store,
             healthV5: healthV5,
@@ -52,10 +64,22 @@ struct HearthFitApp: App {
             credentialsProvider: { VaultCredentialsStore.resolveActiveCredentials() },
             queueStore: TrainingSyncQueueStore.forLogURL(logFile.url)
         )
+        #endif
+        let deviceName = UIDevice.current.name
+        let accountVault = AccountVaultController(
+            controlPlane: AccountControlPlaneClient(baseURL: AccountControlPlaneConfig.resolveBaseURL()),
+            sessionStore: Self.accountSessionStore,
+            credentialsStore: credentialsStore,
+            identityStore: Self.deviceIdentityStore,
+            webAuthLauncher: ASWebAuthenticationSessionLauncher(),
+            trainingSync: trainingSync,
+            deviceDisplayNameProvider: { deviceName }
+        )
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)
         _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync))
         _trainingSync = State(initialValue: trainingSync)
+        _accountVault = State(initialValue: accountVault)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -128,6 +152,36 @@ struct HearthFitApp: App {
         return .standard
     }
 
+    private static var accountSessionStore: KeychainAccountSessionStore {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
+           let key = UUID(uuidString: value) {
+            return KeychainAccountSessionStore(service: "app.hearthfit.uitest.\(key.uuidString).account")
+        }
+        #endif
+        return KeychainAccountSessionStore()
+    }
+
+    private static var vaultCredentialsStore: VaultCredentialsStore {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
+           let key = UUID(uuidString: value) {
+            return VaultCredentialsStore(service: "app.hearthfit.uitest.\(key.uuidString).vault")
+        }
+        #endif
+        return VaultCredentialsStore()
+    }
+
+    private static var deviceIdentityStore: KeychainDeviceIdentityStore {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
+           let key = UUID(uuidString: value) {
+            return KeychainDeviceIdentityStore(service: "app.hearthfit.uitest.\(key.uuidString).identity")
+        }
+        #endif
+        return KeychainDeviceIdentityStore()
+    }
+
     private static var logFile: LocalLog {
         #if DEBUG
         if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
@@ -174,6 +228,7 @@ struct HearthFitApp: App {
             .environment(healthV5)
             .environment(trainingSync)
             .environment(healthImport)
+            .environment(accountVault)
             #if DEBUG
             .preferredColorScheme(Self.testAppearance)
             #endif
@@ -271,6 +326,7 @@ struct RootView: View {
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(AppleHealthImport.self) private var healthImport
     @Environment(TrainingSyncController.self) private var trainingSync
+    @Environment(AccountVaultController.self) private var accountVault
     @Environment(\.scenePhase) private var scene
 
     private func tabBadge(for destination: Tab) -> DuoTabBadge {
@@ -281,7 +337,7 @@ struct RootView: View {
     }
 
     private var shouldConcealDetails: Bool {
-        scene != .active && (healthImport.enabled || trainingSync.isConfigured || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
+        scene != .active && (healthImport.enabled || trainingSync.isConfigured || accountVault.isSignedIn || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
     }
 
     var body: some View {

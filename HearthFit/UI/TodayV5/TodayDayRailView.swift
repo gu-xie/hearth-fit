@@ -84,6 +84,7 @@ struct TodayDayRailView: View {
     @State private var containerWidth: CGFloat = 393
     @State private var missedBackupTomorrow: HealthV5TomorrowPlan? = nil
     @State private var showingCardioRecordNotice = false
+    @State private var accountSheetMode: AccountConnectionSheetMode? = nil
     @State private var notificationScheduler = MorningNotificationScheduler(
         client: UserNotificationMorningClient()
     )
@@ -205,6 +206,9 @@ struct TodayDayRailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(HealthV5Copy.cardioRecordNotice)
+        }
+        .sheet(item: $accountSheetMode) { mode in
+            AccountVaultSheet(initialMode: mode)
         }
     }
 
@@ -344,19 +348,49 @@ struct TodayDayRailView: View {
                 background: HealthV5Colors.surface,
                 padding: 12
             ) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(HealthV5Copy.notLinkedStatus)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(HealthV5Colors.accent)
-                    Text("Connect your Mac mini")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.text)
-                    Text("Reads Apple Watch and workout history locally. No subscription, no deleted originals.")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(HealthV5Copy.notLinkedStatus)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(HealthV5Colors.accent)
+                        Text("Connect your Mac mini")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.text)
+                        Text("Reads Apple Watch and workout history locally. No subscription, no deleted originals.")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    WrapLayout(spacing: 8, lineSpacing: 8) {
+                        Button {
+                            accountSheetMode = .automaticAutoSignIn
+                        } label: {
+                            Label("Sign in with Google", systemImage: "person.badge.key.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Brand.onAccent)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(Brand.accent, in: Plate(cut: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("today.banner.signInWithGoogle")
+
+                        Button {
+                            accountSheetMode = .manual
+                        } label: {
+                            Label("Pair with code", systemImage: "qrcode")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(HealthV5Colors.raised, in: Plate(cut: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("today.banner.manualPair")
+                    }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("today.banner.empty")
         }
     }

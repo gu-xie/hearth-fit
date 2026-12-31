@@ -4,10 +4,12 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(AppleHealthImport.self) private var healthImport
+    @Environment(AccountVaultController.self) private var accountVault
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
+    @State private var openAccountVault = false
     @State private var pendingDays: Int?
     @State private var importing = false
     @State private var pendingImport: PendingImport?
@@ -100,6 +102,39 @@ struct SettingsView: View {
                         ? "Regular sessions start with a heavy barbell lift when your gym, exclusions and time allow."
                         : "Barbell anchor is off — plans order lifts by preferences and muscle recovery."
                     Text("\(store.log.effectiveGoal.summary). \((store.log.variability ?? .balanced).summary). \(anchorNote)")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
+                    NavigationLink {
+                        AccountVaultView()
+                    } label: {
+                        HStack(spacing: 11) {
+                            Label("Account & Mac Vault", systemImage: "person.badge.key")
+                            Spacer()
+                            Text(accountVault.settingsSummary)
+                                .font(.footnote)
+                                .foregroundStyle(Brand.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("settingsAccountVault")
+                    if !accountVault.isSignedIn {
+                        Button {
+                            openAccountVault = true
+                            Task { _ = await accountVault.signInWithGoogle() }
+                        } label: {
+                            Label("Sign in with Google", systemImage: "arrow.up.forward.app")
+                                .frame(minHeight: 44)
+                        }
+                        .disabled(accountVault.isBusy)
+                        .accessibilityIdentifier("settingsSignInWithGoogle")
+                    }
+                } header: {
+                    Text("Account & sync").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Sign in with Google to find your linked Mac vault automatically, or pair manually with a code. Offline workout logging always works without signing in.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -244,6 +279,7 @@ struct SettingsView: View {
                     }
                     if store.resetAllLocalData() {
                         healthImport.resetLocalData()
+                        accountVault.clearLocalCredentialsForAppReset()
                         dismiss()
                     }
                 }
@@ -255,6 +291,9 @@ struct SettingsView: View {
             .formSurface()
             .navigationTitle("Training settings")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $openAccountVault) {
+                AccountVaultView()
+            }
             .toolbarBackground(Brand.canvas, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar { Button("Done") { dismiss() } }
