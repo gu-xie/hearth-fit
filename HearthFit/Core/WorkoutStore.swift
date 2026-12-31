@@ -536,8 +536,12 @@ final class WorkoutStore {
             including: recoveryActivities
         )
         let tomorrowExercises = tomorrowPlanner.exercises()
-        guard !tomorrowExercises.isEmpty else { return nil }
-        let lifts: [PlannedLift] = tomorrowExercises.compactMap { lift in
+        return Self.buildTomorrowPlan(
+            exercises: tomorrowExercises,
+            split: tomorrowSplit,
+            date: tomorrowDate,
+            minutes: log.minutes
+        ) { lift in
             let suggestion = log.suggestion(for: lift, in: gym, light: tomorrowSplit == .light, at: tomorrowDate)
             let load = suggestion?.load ?? gym.range(for: lift)?.minimum
             return try? PlannedLift.build(
@@ -551,9 +555,24 @@ final class WorkoutStore {
                 heroWarmup: Planner.usesDumbbellHeroWarmup(lift, in: tomorrowExercises, split: tomorrowSplit)
             )
         }
+    }
+
+    static func buildTomorrowPlan(
+        exercises tomorrowExercises: [Exercise],
+        split tomorrowSplit: Split,
+        date tomorrowDate: Date,
+        minutes: Int,
+        liftBuilder: (Exercise) -> PlannedLift?
+    ) -> HealthV5TomorrowPlan? {
+        guard !tomorrowExercises.isEmpty else { return nil }
+        let builtLifts = tomorrowExercises.map(liftBuilder)
+        let lifts = builtLifts.compactMap { $0 }
         guard !lifts.isEmpty else { return nil }
-        let totalSets = lifts.reduce(0) { $0 + $1.workingSets }
-        let estimatedMinutes = WorkoutTiming(lifts: lifts, minutes: log.minutes).estimatedMinutes
+        // Never return an undercounted set total if any planned lift failed to build.
+        let totalSets: Int? = lifts.count == tomorrowExercises.count
+            ? lifts.reduce(0) { $0 + $1.workingSets }
+            : nil
+        let estimatedMinutes = WorkoutTiming(lifts: lifts, minutes: minutes).estimatedMinutes
         let opening = lifts[0]
         let working = opening.sets.filter { !$0.isWarmup }
         let repsList = working.map(\.reps)
@@ -1225,6 +1244,7 @@ final class WorkoutStore {
     }
 
     func start() {
+        guard activeDayPlanOverride != .cardio else { return }
         if let lighterSwap, !Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()), canReplanForHealth {
             expireLighterPlan()
             return

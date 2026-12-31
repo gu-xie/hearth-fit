@@ -106,6 +106,14 @@ struct TodayDayRailView: View {
         snapshot.readinessBand == .building && snapshot.readiness.effectiveScore == nil
     }
 
+    private var isEffectiveRestDay: Bool {
+        snapshot.isEffectiveRestDay(dayPlanOverride: store.activeDayPlanOverride)
+    }
+
+    private var effectiveWakeHeadline: String {
+        snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride)
+    }
+
     private var dateSubtitle: String {
         if isFirstWeekBuilding {
             let dayNumber = min(max(snapshot.readiness.recordedNights + 1, 1), 7)
@@ -371,7 +379,7 @@ struct TodayDayRailView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel(HealthV5Accessibility.wakeStopLabel(
                 wakeTimeText: snapshot.wakeTimeText,
-                verdict: snapshot.wakeHeadline,
+                verdict: effectiveWakeHeadline,
                 score: snapshot.readiness.effectiveScore,
                 band: snapshot.readinessBand,
                 reasonText: wakeReason
@@ -393,7 +401,7 @@ struct TodayDayRailView: View {
             HealthV5ChamferCard(cut: 8, padding: 12) {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(snapshot.wakeHeadline)
+                        Text(effectiveWakeHeadline)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(HealthV5Colors.text)
                             .fixedSize(horizontal: false, vertical: true)
@@ -433,7 +441,7 @@ struct TodayDayRailView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(snapshot.wakeHeadline)
+                    Text(effectiveWakeHeadline)
                         .font(.title2.weight(.bold))
                         .tracking(-0.4)
                         .foregroundStyle(HealthV5Colors.text)
@@ -546,7 +554,7 @@ struct TodayDayRailView: View {
             }
             return "\(subtitle) · \(HealthV5Copy.waitingForFirstNight)"
         }
-        if snapshot.isScheduledDayOff {
+        if isEffectiveRestDay {
             if let summary = snapshot.readiness.reasonSummary, !summary.isEmpty {
                 return "Scheduled day off · \(summary.lowercased())"
             }
@@ -575,7 +583,7 @@ struct TodayDayRailView: View {
         let isTwoWorkouts = rail.secondWorkout != nil
         let isCompleted = isEvening || isTwoWorkouts
 
-        if (snapshot.isScheduledDayOff || rail.isRestDay) && !healthV5.workoutExpandedOnRail {
+        if isEffectiveRestDay && !healthV5.workoutExpandedOnRail {
             restDayStop(rail)
         } else if rail.isMissed {
             missedWorkoutStop(rail)
@@ -883,12 +891,18 @@ struct TodayDayRailView: View {
     private func plannedWorkoutStop(_ rail: HealthV5RailWorkoutSummary) -> some View {
         let clock = TodayBedtimeFormatter.splitClock(rail.timeText)
         let isExpanded = !wide && healthV5.workoutExpandedOnRail
-        let showLighterOffer = snapshot.lighterSwap.isEligible(readinessBand: snapshot.readinessBand)
-            && !snapshot.lighterSwap.isApplied
-            && store.log.active == nil
-        let showLighterActive = snapshot.lighterSwap.isApplied
         let isUserCardio = store.activeDayPlanOverride == .cardio
         let isCardio = isUserCardio || rail.modeLabel.lowercased() == "cardio"
+        let showLighterOffer = !isCardio
+            && !rail.isRestDay
+            && store.activeDayPlanOverride == nil
+            && snapshot.lighterSwap.isEligible(readinessBand: snapshot.readinessBand)
+            && !snapshot.lighterSwap.isApplied
+            && store.log.active == nil
+        let showLighterActive = !isCardio
+            && !rail.isRestDay
+            && store.activeDayPlanOverride == nil
+            && snapshot.lighterSwap.isApplied
         let hasFixtureRail = snapshot.railWorkout != nil && store.activeDayPlanOverride == nil
         let hasRealPlanMetrics = hasFixtureRail || store.plannedWorkingSetCount != nil
         let displayDurationMinutes: Int = {
@@ -1056,7 +1070,11 @@ struct TodayDayRailView: View {
                                 .accessibilityIdentifier("today.workout.start")
 
                                 Button("Log workout") {
-                                    onOpenFullWorkout()
+                                    if isCardio {
+                                        showingCardioRecordNotice = true
+                                    } else {
+                                        onOpenFullWorkout()
+                                    }
                                 }
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(HealthV5Colors.secondary)
@@ -1178,7 +1196,7 @@ struct TodayDayRailView: View {
                 .fixedSize(horizontal: false, vertical: true)
             WrapLayout(spacing: 10, lineSpacing: 8) {
                 HealthV5CompactActionButton(title: "Use lighter plan", emphasis: .caution) {
-                    if healthV5.applyLighterPlanSwap() {
+                    if healthV5.applyLighterPlanSwap(dayPlanOverride: store.activeDayPlanOverride) {
                         let score = snapshot.readiness.effectiveScore
                         if store.canUseLighterPlan(readiness: score, day: store.coachDate) {
                             _ = store.useLighterPlan(readiness: score, day: store.coachDate)
@@ -1745,7 +1763,7 @@ struct TodayDayRailView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.secondary)
                 } trailing: {
-                    Text("\(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets")
+                    Text(tomorrow.formattedMetricsSummary)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(HealthV5Colors.secondary)
                 }
@@ -1765,7 +1783,7 @@ struct TodayDayRailView: View {
                                 .accessibilityHidden(true)
 
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("\(tomorrow.title) · \(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets")
+                                Text("\(tomorrow.title) · \(tomorrow.formattedMetricsSummary)")
                                     .font(.headline.weight(.bold))
                                     .foregroundStyle(HealthV5Colors.text)
                                     .fixedSize(horizontal: false, vertical: true)

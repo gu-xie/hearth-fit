@@ -19,7 +19,9 @@ struct WorkoutView: View {
     @State private var spotlightPlayback: MovementPlaybackState?
     @State private var spotlightPreviewPlayback: MovementPlaybackState?
     @State private var previewFromSpotlight = false
+    @State private var showingCardioRecordNotice = false
     let gym: Gym
+    var onBackToDayRail: (() -> Void)? = nil
 
     private var method: TrainingMethod { store.log.method }
     private var oneOff: Bool { store.isReplay || store.split.method == nil }
@@ -158,7 +160,13 @@ struct WorkoutView: View {
                     .accessibilityLabel("Preview routine")
                     .accessibilityIdentifier("previewRoutine")
                     Button {
-                        if store.needsWeights { sheet = .weights } else { store.start() }
+                        if store.activeDayPlanOverride == .cardio {
+                            showingCardioRecordNotice = true
+                        } else if store.needsWeights {
+                            sheet = .weights
+                        } else {
+                            store.start()
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Text(store.needsWeights ? "Review weights" : "Start workout")
@@ -243,7 +251,7 @@ struct WorkoutView: View {
                 routine: routine,
                 initialPlayback: previewFromSpotlight ? spotlightPreviewPlayback : nil,
                 firstLift: firstLift(in: routine),
-                onStart: store.needsWeights ? nil : { store.start() },
+                onStart: (store.needsWeights || store.activeDayPlanOverride == .cardio) ? nil : { store.start() },
                 onClose: { state in
                     if previewFromSpotlight {
                         spotlightPreviewPlayback = nil
@@ -267,6 +275,11 @@ struct WorkoutView: View {
         }
         .onChange(of: store.split) { rating = false }
         .onDisappear { updateDraftSheet(false) }
+        .alert("Cardio", isPresented: $showingCardioRecordNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Record it on your watch or Peloton — it'll merge here")
+        }
     }
 
     private func firstLift(in routine: MovementRoutine) -> Exercise? {
@@ -294,6 +307,16 @@ struct WorkoutView: View {
 
     private var header: some View {
         HStack(spacing: 4) {
+            if let onBackToDayRail {
+                Button(action: onBackToDayRail) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Back to Today")
+                .accessibilityIdentifier("today.fullWorkout.back")
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HearthSignature(scale: 0.77)
                 if let name = store.log.strengthProfile?.preferredName {

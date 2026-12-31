@@ -613,7 +613,7 @@ struct HealthV5Tests {
         #expect(store.snapshot == .empty)
         #expect(store.snapshot.connection == .notLinked)
         #expect(store.snapshot.statusLabel == "Not linked")
-        #expect(!store.usesDayRailOnToday)
+        #expect(store.usesDayRailOnToday)
         #expect(store.snapshot.readiness.effectiveScore == nil)
         #expect(store.snapshot.readiness.usualRange == nil)
         #expect(store.snapshot.readiness.usualMedian == nil)
@@ -743,6 +743,20 @@ struct HealthV5Tests {
 
         let rest = HealthV5DebugFixtures.snapshot(for: .edgeRest)
         #expect(rest.wakeHeadline == "Time to recover")
+        #expect(rest.effectiveWakeHeadline(dayPlanOverride: nil) == "Time to recover")
+
+        // Selecting Rest overrides any readiness band (High, Building, Empty) to "Time to recover"
+        let normal = HealthV5DebugFixtures.snapshot(for: .normal)
+        #expect(normal.effectiveWakeHeadline(dayPlanOverride: nil) == "Good day to train hard")
+        #expect(normal.effectiveWakeHeadline(dayPlanOverride: .rest) == "Time to recover")
+        #expect(normal.effectiveWakeHeadline(dayPlanOverride: .cardio) == "Good day to train hard")
+
+        #expect(day1.effectiveWakeHeadline(dayPlanOverride: nil) == "Follow your usual plan")
+        #expect(day1.effectiveWakeHeadline(dayPlanOverride: .rest) == "Time to recover")
+        #expect(day1.readiness.effectiveScore == nil)
+
+        #expect(HealthV5Snapshot.empty.effectiveWakeHeadline(dayPlanOverride: .rest) == "Time to recover")
+        #expect(HealthV5Snapshot.empty.readiness.effectiveScore == nil)
 
         let twoWorkouts = HealthV5DebugFixtures.snapshot(for: .edgeTwoWorkouts)
         #expect(twoWorkouts.activityLoad.totalLoad == 91.4)

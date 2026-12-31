@@ -655,13 +655,16 @@ struct TodayWorkoutControlsView: View {
         withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion, duration: HealthV5Motion.microDuration)) {
             if let split = choice.storeSplit {
                 store.switchTo(split)
+                healthV5.snapshot.isScheduledDayOff = false
                 if activeMode == .light { activeMode = .normal }
                 syncRailSummary(title: store.realPlanTitle ?? split.rawValue, mode: activeMode.rawValue, isRest: false)
             } else if choice == .rest {
                 _ = store.selectDayPlan(.rest)
+                healthV5.snapshot.lighterSwap.isApplied = false
                 syncRailSummary(title: "Rest Day", mode: "Active recovery", isRest: true)
             } else if choice == .cardio {
                 _ = store.selectDayPlan(.cardio)
+                healthV5.snapshot.lighterSwap.isApplied = false
                 syncRailSummary(title: "Cardio", mode: "Cardio", isRest: false)
             }
         }

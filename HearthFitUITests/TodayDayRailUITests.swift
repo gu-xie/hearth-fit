@@ -357,8 +357,8 @@ final class TodayDayRailUITests: XCTestCase {
 
     func testReleaseModeReminderPromptAndRealPlanWithoutForcedSuffixOrFakeSets() {
         let storeID = UUID().uuidString
-        // Launch Day Rail WITHOUT -healthv5-state or -healthv5-reminder-prompt (uses real WorkoutStore plan & default first-morning reminder!)
-        let app = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+        // Launch Day Rail WITHOUT -healthv5-state, -healthv5-route, or -healthv5-reminder-prompt!
+        let app = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
 
         // 1. Real plan title has no forced " A" suffix, and Tomorrow derives from real rotation
         let titleBtn = app.buttons["today.workout.titleButton"]
@@ -381,7 +381,7 @@ final class TodayDayRailUITests: XCTestCase {
 
         // 4. Dismissing ("Not now") persists across relaunch
         app.terminate()
-        let app2 = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+        let app2 = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
         let notNow = app2.buttons["today.reminder.notNow"]
         scrollTo(notNow, in: app2, maxSwipes: 4)
         XCTAssertTrue(notNow.waitForExistence(timeout: 5))
@@ -389,8 +389,127 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertFalse(app2.staticTexts["today.reminder.headline"].waitForExistence(timeout: 2))
 
         app2.terminate()
-        let app3 = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+        let app3 = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
         XCTAssertTrue(app3.buttons["today.workout.titleButton"].waitForExistence(timeout: 8))
         XCTAssertFalse(app3.staticTexts["today.reminder.headline"].exists)
+    }
+
+    func testDefaultLaunchAfterSetupLandsDirectlyOnDayRailWithoutAnyHealthV5Args() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = "dark"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        // Complete real onboarding setup with ZERO -healthv5-* launch flags.
+        app.finishSetup("Full gym", days: 3, requireReview: false, openFullView: false)
+
+        // Lands directly on Today Day Rail by default.
+        XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["today.wake.headline"].exists)
+        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        let titleBtn = app.buttons["today.workout.titleButton"]
+        XCTAssertTrue(titleBtn.exists)
+        XCTAssertEqual(titleBtn.label, "Push")
+
+        // Full view > opens WorkoutView and Back returns to Day Rail.
+        let fullView = app.buttons["today.workout.fullView"]
+        XCTAssertTrue(fullView.exists)
+        fullView.tap()
+        XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["start"].exists)
+        let back = app.buttons["today.fullWorkout.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(titleBtn.waitForExistence(timeout: 6))
+    }
+
+    func testSelectingRestImmediatelyUpdatesWakeHeadlineAndVoiceOverToTimeToRecover() {
+        let storeID = UUID().uuidString
+        let app = launchV5(state: "normal", storeID: storeID)
+
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        XCTAssertEqual(headline.label, "Good day to train hard")
+
+        // Select Rest via Customize -> folded wake card immediately reflects "Time to recover"
+        app.buttons["today.workout.customize"].tap()
+        app.buttons["today.controls.split.Rest"].tap()
+
+        let foldedWake = app.buttons["today.wake.folded"]
+        XCTAssertTrue(foldedWake.waitForExistence(timeout: 5))
+        XCTAssertTrue(foldedWake.label.contains("Time to recover"), "Expected folded wake to show Time to recover, got: \(foldedWake.label)")
+
+        // Expand wake card -> headline & VoiceOver wake stop label both say "Time to recover"
+        foldedWake.tap()
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+        XCTAssertEqual(headline.label, "Time to recover")
+        let wakeStop = app.otherElements["today.stop.wake"]
+        XCTAssertTrue(wakeStop.exists)
+        XCTAssertTrue(wakeStop.label.contains("Time to recover"), "VoiceOver wake stop label was: \(wakeStop.label)")
+
+        // Persists across relaunch; switching back to Push restores training headline
+        app.terminate()
+        let relaunched = launchV5(state: "normal", storeID: storeID)
+        XCTAssertTrue(relaunched.staticTexts["today.wake.headline"].waitForExistence(timeout: 8))
+        XCTAssertEqual(relaunched.staticTexts["today.wake.headline"].label, "Time to recover")
+        relaunched.buttons["today.rest.logAnyway"].tap()
+        relaunched.buttons["today.controls.split.Push"].tap()
+        relaunched.buttons["today.wake.folded"].tap()
+        XCTAssertEqual(relaunched.staticTexts["today.wake.headline"].label, "Good day to train hard")
+        relaunched.terminate()
+
+        // Also on building / unscored day: Rest sets headline to "Time to recover" while keeping readiness unscored
+        let buildingApp = launchV5(state: "day1")
+        XCTAssertTrue(buildingApp.staticTexts["today.wake.headline"].waitForExistence(timeout: 8))
+        XCTAssertEqual(buildingApp.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        buildingApp.buttons["today.workout.customize"].tap()
+        buildingApp.buttons["today.controls.split.Rest"].tap()
+        buildingApp.buttons["today.wake.folded"].tap()
+        XCTAssertEqual(buildingApp.staticTexts["today.wake.headline"].label, "Time to recover")
+        let unscoredPred = NSPredicate(format: "label CONTAINS 'Readiness —'")
+        XCTAssertGreaterThan(buildingApp.staticTexts.matching(unscoredPred).count, 0)
+        XCTAssertTrue(buildingApp.otherElements["today.wake.gauge"].label.contains("Score unavailable"))
+    }
+
+    func testCardioHidesLighterPlanOfferAndBlocksLogWorkoutAndFullViewStart() {
+        let app = launchV5(state: "low")
+
+        // Low readiness starts with "Use lighter plan" offered on a strength day
+        let useLighter = app.buttons["today.lighter.use"]
+        scrollTo(useLighter, in: app, maxSwipes: 3)
+        XCTAssertTrue(useLighter.waitForExistence(timeout: 6))
+
+        // Switch to Cardio -> "Use lighter plan" MUST disappear
+        let customize = app.buttons["today.workout.customize"]
+        if !customize.isHittable { app.swipeDown() }
+        customize.tap()
+        app.buttons["today.controls.split.Cardio"].tap()
+        customize.tap()
+
+        XCTAssertFalse(app.buttons["today.lighter.use"].exists)
+        XCTAssertFalse(app.otherElements["today.lighter.offer"].exists)
+
+        // Tapping "Log workout" on Cardio day shows watch/Peloton merge alert & never opens/starts strength workout
+        let logWorkout = app.buttons["today.workout.logWorkout"]
+        XCTAssertTrue(logWorkout.waitForExistence(timeout: 5))
+        logWorkout.tap()
+        let logAlert = app.alerts["Cardio"]
+        XCTAssertTrue(logAlert.waitForExistence(timeout: 5))
+        XCTAssertTrue(logAlert.staticTexts["Record it on your watch or Peloton — it'll merge here"].exists)
+        logAlert.buttons["OK"].tap()
+        XCTAssertFalse(app.buttons["logSet"].exists)
+
+        // Opening Full view on Cardio day and tapping Start ALSO shows merge alert & never starts a strength session
+        app.buttons["today.workout.fullView"].tap()
+        let fullStart = app.buttons["start"]
+        XCTAssertTrue(fullStart.waitForExistence(timeout: 6))
+        fullStart.tap()
+        let fullAlert = app.alerts["Cardio"]
+        XCTAssertTrue(fullAlert.waitForExistence(timeout: 5))
+        XCTAssertTrue(fullAlert.staticTexts["Record it on your watch or Peloton — it'll merge here"].exists)
+        fullAlert.buttons["OK"].tap()
+        XCTAssertFalse(app.buttons["logSet"].exists)
     }
 }

@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Entry container for the `.today` tab when no workout is active.
-/// Preserves `WorkoutView(gym: gym)` directly whenever `healthV5.usesDayRailOnToday == false`
-/// so all unlinked fresh installs and existing workout-generation UI tests run unmodified.
+/// Launches directly onto the Today Day Rail by default, with `Full view >`
+/// opening `WorkoutView(gym:)` inside the Today tab whenever the user wants full editing.
 struct TodayV5ContainerView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
@@ -32,6 +32,8 @@ struct TodayV5ContainerView: View {
         Group {
             if !healthV5.usesDayRailOnToday {
                 WorkoutView(gym: gym)
+            } else if showingFullWorkout {
+                WorkoutView(gym: gym, onBackToDayRail: { showingFullWorkout = false })
             } else {
                 ZStack(alignment: .bottom) {
                     ScrollView {
@@ -53,19 +55,6 @@ struct TodayV5ContainerView: View {
                     .background(HealthV5Colors.canvas.ignoresSafeArea())
 
                     toastOverlay
-                }
-                .fullScreenCover(isPresented: $showingFullWorkout) {
-                    NavigationStack {
-                        WorkoutView(gym: gym)
-                            .toolbar {
-                                ToolbarItem(placement: .topBarLeading) {
-                                    Button("Today") {
-                                        showingFullWorkout = false
-                                    }
-                                    .accessibilityIdentifier("today.fullWorkout.back")
-                                }
-                            }
-                    }
                 }
                 .sheet(isPresented: Binding(
                     get: { healthV5.showingBedtimeSheet },
@@ -124,6 +113,11 @@ struct TodayV5ContainerView: View {
                 .onChange(of: healthV5.toast?.id) { _, newID in
                     scheduleToastAutoDismiss(isHealthToast: newID != nil)
                 }
+            }
+        }
+        .onChange(of: store.isReplay, initial: true) { _, isReplay in
+            if isReplay {
+                showingFullWorkout = true
             }
         }
     }
@@ -362,7 +356,7 @@ struct TodayTomorrowPreviewContent: View {
                     Text(tomorrow.title)
                         .font(.title2.weight(.bold))
                         .foregroundStyle(HealthV5Colors.text)
-                    Text("\(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets")
+                    Text(tomorrow.formattedMetricsSummary)
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(HealthV5Colors.secondary)
                 }

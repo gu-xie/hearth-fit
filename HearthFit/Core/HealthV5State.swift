@@ -291,10 +291,11 @@ enum HealthV5Accessibility {
         dayName: String,
         planName: String,
         durationMinutes: Int,
-        totalSets: Int,
+        totalSets: Int?,
         openingSummary: String
     ) -> String {
-        "Tomorrow stop, \(dayName). \(planName), \(durationMinutes) minutes, \(totalSets) sets. Opens with \(openingSummary)."
+        let setsText = totalSets.map { "\($0) sets" } ?? "sets unavailable"
+        return "Tomorrow stop, \(dayName). \(planName), \(durationMinutes) minutes, \(setsText). Opens with \(openingSummary)."
     }
 }
 
@@ -1108,8 +1109,16 @@ struct HealthV5TomorrowPlan: Equatable, Sendable {
     let dayFullName: String
     let title: String
     let durationMinutes: Int
-    let totalSets: Int
+    let totalSets: Int?
     let openingSummary: String
+
+    var formattedSetCount: String {
+        totalSets.map { "\($0) sets" } ?? "—"
+    }
+
+    var formattedMetricsSummary: String {
+        "\(durationMinutes) min · \(formattedSetCount)"
+    }
 }
 
 struct HealthV5RailWorkoutSummary: Equatable, Sendable {
@@ -1181,6 +1190,20 @@ struct HealthV5Snapshot: Equatable, Sendable {
 
     var wakeHeadline: String {
         HealthV5Verdict.headline(band: readinessBand, isScheduledDayOff: isScheduledDayOff)
+    }
+
+    func isEffectiveRestDay(dayPlanOverride: DayPlanKind?) -> Bool {
+        if let dayPlanOverride {
+            return dayPlanOverride == .rest
+        }
+        return isScheduledDayOff || (railWorkout?.isRestDay == true)
+    }
+
+    func effectiveWakeHeadline(dayPlanOverride: DayPlanKind?) -> String {
+        HealthV5Verdict.headline(
+            band: readinessBand,
+            isScheduledDayOff: isEffectiveRestDay(dayPlanOverride: dayPlanOverride)
+        )
     }
 
     var primarySleepSelection: HealthV5SleepSelection? {
@@ -1317,7 +1340,7 @@ final class HealthV5Store {
     init(
         snapshot: HealthV5Snapshot = .empty,
         trendsRepository: any HealthV5TrendsRepository = EmptyHealthV5TrendsRepository(),
-        usesDayRailOnToday: Bool = false,
+        usesDayRailOnToday: Bool = true,
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
@@ -1377,8 +1400,11 @@ final class HealthV5Store {
     }
 
     @discardableResult
-    func applyLighterPlanSwap() -> Bool {
-        guard snapshot.lighterSwap.isEligible(readinessBand: snapshot.readinessBand),
+    func applyLighterPlanSwap(dayPlanOverride: DayPlanKind? = nil) -> Bool {
+        guard dayPlanOverride == nil,
+              !snapshot.isEffectiveRestDay(dayPlanOverride: dayPlanOverride),
+              snapshot.railWorkout?.modeLabel.lowercased() != "cardio",
+              snapshot.lighterSwap.isEligible(readinessBand: snapshot.readinessBand),
               !snapshot.lighterSwap.isApplied else {
             return false
         }
@@ -1478,7 +1504,7 @@ final class HealthV5Store {
                 dayFullName: tomorrow.dayFullName,
                 title: rail.title,
                 durationMinutes: rail.durationMinutes,
-                totalSets: rail.totalSets,
+                totalSets: rail.totalSets > 0 ? rail.totalSets : nil,
                 openingSummary: tomorrow.openingSummary
             )
         }
