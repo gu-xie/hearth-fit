@@ -165,7 +165,7 @@ fn seed_comprehensive_v5_db(master_key: &MasterKey) -> Database {
                 source_revision, is_deleted, updated_at
              ) VALUES (
                 'sl_srv_1', 'ios', 'hk-srv-sleep-1', 'watch_srv_ios', 'watch_or_wearable', 'Synthetic Health',
-                1798588800000, 1798614000000, 24000000, 25200000, ?1, 1, 0, ?2
+                1798588800000, 1798614000000, 24000000, 25200000, ?1, 3, 0, ?2
              )",
             params![stages, now],
         )
@@ -175,12 +175,12 @@ fn seed_comprehensive_v5_db(master_key: &MasterKey) -> Database {
         .execute(
             "INSERT INTO raw_hrv_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
+                method, recorded_date, recorded_at_ms, value_ms, source_revision, is_deleted, updated_at
              ) VALUES
                 ('hrv_srv_sdnn', 'ios', 'hk-srv-hrv-1', 'watch_srv_ios', 'watch_or_wearable', 'Synthetic Health',
-                 'sdnn', '2026-12-30', 1798614600000, 64.2, 0, ?1),
+                 'sdnn', '2026-12-30', 1798614600000, 64.2, 4, 0, ?1),
                 ('hrv_srv_rmssd', 'android', 'hc-srv-hrv-1', 'watch_srv_and', 'watch_or_wearable', 'Synthetic Tracker',
-                 'rmssd', '2026-12-30', 1798614900000, 52.8, 0, ?1)",
+                 'rmssd', '2026-12-30', 1798614900000, 52.8, 2, 0, ?1)",
             [now],
         )
         .unwrap();
@@ -189,11 +189,22 @@ fn seed_comprehensive_v5_db(master_key: &MasterKey) -> Database {
         .execute(
             "INSERT INTO raw_rhr_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
+                recorded_date, recorded_at_ms, bpm, source_revision, is_deleted, updated_at
              ) VALUES (
                 'rhr_srv_1', 'ios', 'hk-srv-rhr-1', 'watch_srv_ios', 'watch_or_wearable', 'Synthetic Health',
-                '2026-12-30', 1798615200000, 51.0, 0, ?1
+                '2026-12-30', 1798615200000, 51.0, 5, 0, ?1
              )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO health_sample_tombstones (
+                ecosystem, entity_type, origin_record_id, revision, deleted_at
+             ) VALUES
+                ('ios', 'sleep', 'hk-srv-sleep-del-1', 2, ?1),
+                ('android', 'hrv', 'hc-srv-hrv-del-1', 3, ?1)",
             [now],
         )
         .unwrap();
@@ -625,8 +636,14 @@ async fn export_full_requires_owner_auth_rejects_device_token_returns_no_store_a
     assert_eq!(exported.raw_activity_samples.len(), 2);
     assert_eq!(exported.raw_hr_samples.len(), 1);
     assert_eq!(exported.raw_sleep_sessions.len(), 1);
+    assert_eq!(exported.raw_sleep_sessions[0].source_revision, 3);
     assert_eq!(exported.raw_hrv_samples.len(), 2);
+    assert!(exported
+        .raw_hrv_samples
+        .iter()
+        .any(|s| s.origin_record_id == "hk-srv-hrv-1" && s.source_revision == 4));
     assert_eq!(exported.raw_rhr_samples.len(), 1);
+    assert_eq!(exported.raw_rhr_samples[0].source_revision, 5);
 
     assert_eq!(exported.training_gyms.len(), 1);
     assert_eq!(exported.training_routines.len(), 1);
@@ -642,6 +659,8 @@ async fn export_full_requires_owner_auth_rejects_device_token_returns_no_store_a
     assert_eq!(exported.manual_unpair_rules.len(), 1);
     assert_eq!(exported.comparison_reports.len(), 1);
     assert_eq!(exported.tombstones.len(), 1);
+    assert_eq!(exported.health_sample_tombstones.len(), 2);
+    assert_eq!(exported.counts.get("health_sample_tombstones"), Some(&2));
     assert_eq!(exported.canonical_triage_decisions.len(), 1);
     assert_eq!(exported.canonical_triage_conflicts.len(), 1);
     assert_eq!(exported.triage_decision_log.len(), 1);

@@ -15,44 +15,49 @@ All responses send `Cache-Control: no-store`. Health payloads and credentials ar
 2. Phone submits `{ code, device_id, ecosystem, display_name, device_pubkey_x25519 }` to `POST /api/v1/devices/pair/complete`.
 3. Vault verifies the hashed code (single-use, constant-time), mints a 256-bit bearer token (storing only its SHA-256 hash), binds `(device_id, ecosystem, device_pubkey_x25519)` server-side, and returns `{ device_token, vault_pubkey_x25519 }`.
 
-### 1.2 E2EE Sync Envelope (Phone Agents ↔ Mac Vault)
-Phone sync endpoints accept either direct JSON over localhost/LAN or an authenticated **E2EE Envelope** (`Content-Type: application/vnd.pulsebridge.e2ee+json`):
+### 1.2 Authenticated v2 E2EE Sync Envelope (Phone Agents ↔ Mac Vault)
+Phone sync endpoints over the Cloudflare relay—and **all** canonical phone feed endpoints (`/api/v1/sync/canonical/*`) on every transport—require a sender-authenticated **v2 E2EE Envelope** (`Content-Type: application/vnd.pulsebridge.e2ee+json`):
 ```json
 {
-  "version": 1,
+  "version": 2,
   "device_id": "iphone_duo",
   "ephemeral_pubkey_b64": "...",
   "nonce_b64": "...",
   "ciphertext_b64": "..."
 }
 ```
-- Key agreement: `X25519(ephemeral_priv, vault_pub)` → `HKDF-SHA256(info = "pulsebridge-e2ee-v1:" + device_id + ":" + endpoint)` → 32-byte key.
-- Cipher: `XChaCha20-Poly1305` with 24-byte random nonce and AAD = `device_id|method|path`.
-- Responses are symmetrically encrypted back to the phone's `X25519` public key. Cloudflare `VaultRelayDO` sees only authenticated ciphertext.
+- Key agreement (Noise-IK dual-DH): `IKM = X25519(ephemeral_priv, recipient_pub) || X25519(sender_static_priv, recipient_pub)` → `HKDF-SHA256(info = "pulsebridge-e2ee-v2:" + device_id + ":" + method + ":" + path)` → 32-byte key.
+- Cipher: `XChaCha20-Poly1305` with 24-byte random nonce and AAD = `device_id|method|path|sender_pubkey_hex`.
+- Responses are symmetrically sealed back to the enrolled phone's verified `X25519` public key. Neither a compromised relay nor a stolen Bearer token can decrypt payloads or forge envelopes without the sender's static X25519 key. Cloudflare `VaultRelayDO` sees only authenticated ciphertext.
 
 ---
 
-## 2. Crash-Safe Phone Sync Endpoints
+## 2. Read-Only Health & Training Phone Sync Endpoints
 
-Every phone request requires `Authorization: Bearer <device_token>`. The server resolves `(device_id, ecosystem)` exclusively from the token and rejects contradictory body fields (`403`).
+Every phone request requires `Authorization: Bearer <device_token>`. The server resolves `(device_id, ecosystem)` exclusively from the token and rejects contradictory body fields (`403`). Phones operate in **read-only health mode**: they ingest opt-in health observations into the Mac mini Vault and perform **zero writes, updates, or deletions** in Apple Health or Health Connect.
 
 ### 2.1 `POST /api/v1/sync/push`
 Idempotent by `batch_id` and `(ecosystem, origin_record_id)`:
-- Accepts `batch_id`, `pushed_at`, `activity_samples[]`, `hr_samples[]`, `workouts[]`, and `deletions[]` (with explicit provenance hints when known).
-- Runs ingestion, interval reconciliation, dual-workout pairing, and `sync_targets`/`sync_outbox` emission in **one serialized SQLite transaction**.
-- Returns `{ batch_id, accepted_samples, accepted_workouts, processed_deletions, newly_paired, needs_review_count, has_outbound_changes }`.
+- Accepts `batch_id`, `pushed_at`, `activity_samples[]`, `hr_samples[]`, `workouts[]` (including `originating_app` and `device_kind`), and `deletions[]` (with explicit provenance hints when known).
+- Runs read-only ingestion, legacy mirror collapse (`collapsed_mirrors`), `hearth-dedupe` / interval reconciliation, and canonical state updates in **one serialized SQLite transaction**. Emits zero outbound `sync_outbox` operations (`has_outbound_changes` is always `false`).
+- Returns `{ batch_id, duplicate_batch, accepted_samples, accepted_workouts, processed_deletions, collapsed_mirrors, active_pairs, needs_review_count, has_outbound_changes }`.
 
 ### 2.2 `POST /api/v1/workouts/{origin_record_id}/route`
-Stage-2 Android foreground GPS route attachment:
+Stage-2 Android foreground GPS route attachment (Vault-only under read-only cutover):
 - Validates against `tombstones` (rejects with `409 workout_deleted` if the workout was deleted) and `route_revision` (rejects stale revisions with `409 stale_route`).
-- Stores route stream, increments `route_revision`, emits a **route-only** component update (`component_kind = "route"`) so iOS attaches `HKWorkoutRoute` without replacing the parent `HKWorkout`, and invalidates cached `comparison_reports`.
+- Stores the route stream in the Vault, increments `route_revision`, invalidates cached `comparison_reports`, and emits zero outbound iOS/HealthKit write operations (`emitted_route_outbox_seq: null`).
 
-### 2.3 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152`
-- Reads immutable entries from `sync_outbox` where `target_ecosystem = device.ecosystem AND seq > after_seq`, bounded by both item count and serialized byte budget.
-- Returns `{ next_seq, has_more, operations: [{ seq, target_id, op_kind, entity_type, canonical_id, desired_revision, component_ids, payload }] }`.
+### 2.3 Training Log & Sync Conflict Endpoints (`/api/v1/sync/training/*` & `/api/v1/sync/conflicts*`)
+- `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews) with per-field conflict detection.
+- `GET /api/v1/sync/training/pull` — Delta pull of training entities and tombstones since a Vault revision.
+- `GET /api/v1/sync/conflicts` & `POST /api/v1/sync/conflicts/{conflict_id}/resolve` — Inspect and explicitly resolve field-level or delete/update training sync conflicts.
 
-### 2.4 `POST /api/v1/sync/ack`
-Revision-checked acknowledgement:
+### 2.4 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152` (Disabled by Read-Only Cutover)
+- Retained for backward compatibility with older phone clients.
+- Because outbound health writes are permanently disabled (`outbound_health_writes = "disabled"`), this endpoint always returns `{ next_seq: after_seq, has_more: false, operations: [] }` regardless of any legacy rows in `sync_outbox` (which are marked `acked_at = 'blocked:readonly_cutover'`).
+
+### 2.5 `POST /api/v1/sync/ack` (No-Op Under Read-Only Cutover)
+- Retained for backward compatibility with older phone clients sending legacy ACKs:
 ```json
 {
   "acks": [
@@ -68,37 +73,116 @@ Revision-checked acknowledgement:
   ]
 }
 ```
-Stale ACKs (`applied_revision < target.desired_revision`) are acknowledged safely without regressing `sync_targets`.
+- Safely ignores all incoming legacy/stale ACKs (`{ applied: 0, ignored_stale: acks.length }`) without mutating `sync_targets`, `mirror_components`, or `sync_outbox`.
 
 ---
 
-## 3. Unified Web Dashboard & Vault Control Endpoints
+## 3. End-to-End Encrypted Canonical Phone Feed (`/api/v1/sync/canonical/*`)
 
-- `GET /api/v1/healthz` — Vault liveness, version, SQLCipher size, relay latency, and Keychain status.
+The canonical phone feed delivers the Vault's unified deduplicated workouts, local health summaries, triage queue, and conflict state directly to enrolled iOS and Android phones.
+
+### 3.1 Mandatory E2EE & Relay Isolation Rules
+- **Phone sync path only:** All `/api/v1/sync/canonical/*` routes live strictly under the phone E2EE sync path (`isPhoneSyncRoute` in `vault/cloud/src/index.ts` and the device-authenticated router in `vault/crates/server`).
+- **Never routed through the Cloudflare dashboard path:**
+  - Any attempt to reach `/api/v1/canonical*` or `/api/v1/dashboard/canonical*` is blocked at the Cloudflare relay edge with `403 dashboard_path_forbidden` (even if `DASHBOARD_ACCESS_TOKEN` is configured and presented).
+  - Any request to `/api/v1/sync/canonical/*` carrying `x-pulsebridge-owner-token` or reusing `DASHBOARD_ACCESS_TOKEN` as Bearer auth is rejected with `403 dashboard_path_forbidden`.
+  - Requests lacking a device `Authorization: Bearer <device_token>` header fail closed with `401 device_auth_required`.
+- **Mandatory v2 E2EE on every request and response:**
+  - `POST` requests to `/api/v1/sync/canonical/*` without `Content-Type: application/vnd.pulsebridge.e2ee+json` are rejected with `415 e2ee_required` at both the Cloudflare relay edge and the Vault.
+  - All responses from `/api/v1/sync/canonical/*` are sealed as v2 authenticated E2EE envelopes to the caller's enrolled `X25519` public key (failing closed if no verified public key is enrolled).
+
+### 3.2 `GET /api/v1/sync/canonical/feed`
+Returns an E2EE-encrypted canonical snapshot/delta for the authenticated phone:
+- **Canonical workouts:** Multi-source deduplicated workouts produced by `hearth-dedupe` (any number of distinct sources when every pair matches within the 15-minute window, fixed richness score and tie-breakers), preserving full source attribution without deleting raw records.
+- **Local health summaries (all labeled `is_estimate: true`):**
+  - **Readiness** (`health_summary.readiness`): sleep (main overnight session only), HRV, resting HR weighted estimate against preceding 28-day baselines requiring at least `7` valid prior baseline days for every component (`hrv_baseline_days`, `rhr_baseline_days`, and `sleep_baseline_days`); returns `null` + `not_enough_data` when any component lacks today's reading or `< 7` prior baseline days.
+  - **Precomputed Readiness Components** (`health_summary.readiness_components`): nested directly under `health_summary` (zero payload duplication) for phone readiness cards and cross-platform parity:
+    ```json
+    {
+      "hrv_scores": [
+        {
+          "device_id": "watch_ios_1",
+          "method": "sdnn",
+          "score": 85,
+          "raw_score": 85.0,
+          "baseline_days": 28,
+          "baseline_ms": 60.0,
+          "last_night_ms": 66.0
+        }
+      ],
+      "resting_score": 85,
+      "resting_raw_score": 85.0,
+      "resting_baseline_days": 28,
+      "resting_source_device_id": "watch_ios_1",
+      "sleep_score": 90,
+      "sleep_raw_score": 90.0,
+      "sleep_baseline_days": 7,
+      "is_estimate": true
+    }
+    ```
+    - `hrv_scores`: Computed independently for every `(device_id, method)` series with both a current-day reading and at least `7` valid baseline days in the preceding 28 days (`score` = rounded `0..=100` clamped `75 + 100 * (last_night_ms - baseline_ms) / baseline_ms`; `raw_score` = clamped floating-point score). Strictly separated by `(device_id, method)` with normalized lowercase `method` (e.g. `rmssd`, `sdnn`) and sorted deterministically by `(device_id, method)`. Series with `< 7` baseline days are never emitted.
+    - `resting_score` / `resting_raw_score`: Rounded `0..=100` integer and clamped floating-point resting HR component score (`75 - 200 * (last_night - baseline) / baseline`) emitted independently only when the selected RHR source has both a current-day reading and at least `7` valid baseline days in the preceding 28 days; otherwise `null` (with `resting_baseline_days` and `resting_source_device_id` still reported honestly).
+    - `sleep_score` / `sleep_raw_score`: Rounded `0..=100` integer and clamped floating-point sleep component score (`100 * min(hours_asleep / sleep_goal_hours, 1.0)`) computed strictly from the single main overnight sleep session and emitted only when both today's main overnight sleep duration is present and `sleep_baseline_days >= 7` (valid main overnight sleep days in `[target_date - 28, target_date - 1]`); otherwise `null` (with `sleep_baseline_days` always reported honestly).
+    - `is_estimate`: Always `true`.
+  - **Sleep** (`health_summary.sleep`): `last_night` holds the single main overnight sleep session (longest asleep duration on the wake date, never summing naps), `sleep_baseline_days` reports valid prior baseline days in the preceding 28 days, `naps` (`sleep.naps`) preserves separate non-main daytime nap sessions on `target_date` without adding them to `last_night` or readiness sleep, efficiency is computed only when both asleep and in-bed exist and `in_bed > 0`, plus stages and 7-day history.
+  - **Strain & daily activity** (`health_summary.strain`, `health_summary.daily_activity`):
+    - Workout load uses active minutes from `raw_workouts.active_duration_sec` (excluding pause time, falling back to canonical elapsed duration only when no `raw_workouts` active duration exists, such as pure local Hearth Fit sessions).
+    - `strain.workout_load` reports canonical workout load sum (when workouts exist, else `null`).
+    - `strain.daily_load` (`workout_load + steps / 1000`) is returned only when daily steps are present; when steps are missing, `daily_load` is `null`, `strain.missing_reason` is `"Steps missing"`, and `workout_load` + workout `contributors` are still returned alone.
+    - `strain.seven_day_average` is the mean of valid `daily_load` values over the previous 7 days `[target_date - 7, target_date - 1]`, excluding `target_date` (today).
+    - Watch-first deduplicated steps, distance, active energy, plus `may_include_duplicates` flag when unresolved triage items exist.
+  - **Honest missingness & HRV separation:** Missing metrics are returned as `null`, never `0`; HRV baselines and `readiness_components.hrv_scores` are tracked and returned strictly per `(device_id, method)` (e.g. `rmssd` vs. `sdnn` are never combined).
+- **Triage queue & open conflicts:** Unresolved ambiguous workout overlaps plus any open `canonical_triage_conflicts` showing both competing offline proposals to both phones.
+
+### 3.3 `POST /api/v1/sync/canonical/triage`
+Mandatory v2 E2EE request + response for non-destructive triage decisions (`base_revision`, `mutation_id`, decision proposal):
+- **Idempotent:** Replaying the same `mutation_id` returns the previously recorded outcome via `canonical_triage_mutations`.
+- **Offline conflict handling:** If two phones submit conflicting triage decisions offline against the same `base_revision`, **neither decision wins automatically**. The Vault reverts the tentative state back to unresolved triage, records an open entry in `canonical_triage_conflicts` containing both proposals, and exposes the conflict to both phones until explicitly resolved. Original raw workouts are never deleted.
+
+### 3.4 `POST /api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve`
+Mandatory v2 E2EE request + response to explicitly resolve an open offline triage conflict (choosing one of the competing proposals, keeping unresolved, or applying an explicit decision). Updates `canonical_triage_decisions`, marks the conflict resolved in `canonical_triage_conflicts`, and advances the Vault revision so all phones converge on the resolved canonical view.
+
+### 3.5 `POST /api/v1/sync/canonical/health`
+Mandatory v2 E2EE request + response for read-only ingest of opt-in phone health metrics into Schema v6 tables:
+- Accepts sleep sessions (`raw_sleep_sessions`), HRV samples with explicit measurement method and device provenance (`raw_hrv_samples`), and resting heart rate samples (`raw_rhr_samples`), each carrying optional `source_revision` (defaults to `1`) and `is_deleted`.
+- **Revision & tombstone enforcement:**
+  - Delayed stale uploads (`incoming_revision < existing_revision`) do not overwrite newer active rows and increment `ignored_stale`.
+  - Deletions (`is_deleted: true`) record durable tombstones in `health_sample_tombstones` (and in `hearth-dedupe` for sleep), including delete-before-ingest, and soft-delete any existing row.
+  - Any subsequent non-deleted upload for a tombstoned `(ecosystem, entity_type, origin_record_id)` is blocked (never resurrected, even at higher `source_revision`) and increments `blocked_tombstoned`.
+- Returns `{ vault_revision, read_only_health, accepted_sleep, accepted_hrv, accepted_rhr, ignored_stale, blocked_tombstoned }`.
+- Missing optional fields remain `null` and are never coerced to zero.
+
+---
+
+## 4. Unified Web Dashboard & Vault Control Endpoints
+
+Owner-authenticated (`DASHBOARD_ACCESS_TOKEN` on the Cloudflare edge when remote, plus Vault owner token). **Never serves the `/api/v1/sync/canonical/*` phone feed.**
+
+- `GET /api/v1/healthz` — Vault liveness, version, SQLCipher size, relay latency, Keychain status, and read-only cutover counters (`outbound_health_writes: "disabled"`, `outbox_pending: 0`, `blocked_legacy_outbox_ops`, `preserved_mirror_components`).
 - `GET /api/v1/overview?date=YYYY-MM-DD` — Unified daily totals (steps, distance, active kcal + partial-coverage scope), watch-first timeline segments, device health cards, and recent workouts.
 - `GET /api/v1/triage` — Workout ledger with counts (`needs_review`, `paired`, `queued`, `gps_pending`, `synced`).
-- `POST /api/v1/triage/{id}/decision` — `{ decision: "keep_separate" | "pair" | "undo", partner_workout_id? }` (non-destructive, updates `sync_targets`/`sync_outbox` transactionally).
+- `POST /api/v1/triage/{id}/decision` — `{ decision: "keep_separate" | "pair" | "undo", partner_workout_id? }` (non-destructive, updates Vault pairing and canonical triage state transactionally without queuing outbound OS health writes).
 - `GET /api/v1/comparisons` & `GET /api/v1/comparisons/{pair_id}` — Cached deterministic comparison report (scorecard, 1 Hz HR series + lag/bias/MAE/coverage, dual GPS tracks + drift, per-km splits).
-- `POST /api/v1/comparisons/{pair_id}/unpair` & `/restore` — Unpairs dual-recorded workout, queues cross-sync cleanly, and supports Undo before external writes complete.
-- `GET /api/v1/audit?date=YYYY-MM-DD&window=walk|sprint|afternoon&metric=steps|hr|distance|energy` — Multi-lane reconciliation timeline, policy history, destination coverage/export decisions, and minute-by-minute side-by-side comparison rows.
+- `POST /api/v1/comparisons/{pair_id}/unpair` & `/restore` — Unpairs dual-recorded workout non-destructively inside the Vault (zero outbound writes to Apple Health or Health Connect) and supports Undo.
+- `GET /api/v1/audit?date=YYYY-MM-DD&window=walk|sprint|afternoon&metric=steps|hr|distance|energy` — Multi-lane reconciliation timeline, policy history, coverage audit decisions, and minute-by-minute side-by-side comparison rows.
 - `GET /api/v1/policy` & `POST /api/v1/policy` — Reads immutable `policy_versions` history; appends a new version (`Policy vN`) on primary-watch switch without rewriting history.
 - `GET /api/v1/devices`, `POST /api/v1/devices/{id}/revoke`, `POST /api/v1/vault/pause` — Device lifecycle & sync pause controls.
-- `GET /api/v1/diagnostics` — Sanitized operational audit log (zero secrets or raw coordinates).
+- `GET /api/v1/diagnostics` — Sanitized operational audit log (zero secrets or raw coordinates) plus read-only cutover status (`outbound_health_writes`, `outbox_pending`, `blocked_legacy_outbox_ops`, `preserved_mirror_components`).
 - `GET /api/v1/events` — Server-Sent Events stream (`sync_completed`, `triage_updated`, `policy_updated`, `relay_status`).
 - `POST /api/v1/export/full` — User-initiated full vault export (owner-authenticated local/admin only, explicit and separate from training-only exports). Requires owner auth, returns `Cache-Control: no-store`, and writes a counts-only audit event with zero health values or GPS coordinates.
 
-### 3.1 Full Vault Export Scope & Credential Exclusion
+### 4.1 Full Vault Export Scope & Credential Exclusion
 Both `POST /api/v1/export/full` and the local CLI `pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` (atomic JSON created with `0600` permissions before writing plaintext; refuses to overwrite an existing export unless `--force` is passed) emit all vault data types:
 - Canonical workouts, reconciled passive intervals, and reconciled sleep sessions.
-- Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, and RHR.
+- Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, and RHR (including Schema v6 `source_revision` fields).
 - Hearth Fit gyms, routines, workouts, sets, exercise preferences, reviews, and workout links.
-- Dedupe engine state, triage items/decisions/conflicts, sync conflicts, mirror maps, policy history, tombstones, and `training_tombstones`.
+- Dedupe engine state, triage items/decisions/conflicts, sync conflicts, mirror maps, policy history, tombstones, `training_tombstones`, and `health_sample_tombstones`.
 
 Plaintext exports strictly omit `secrets`, `api_token_hash`, `e2ee_public_key_hex`, `pairing_sessions`, `owner_token`, and `master_key`.
 
 ---
 
-## 4. Local Encrypted Backup & Clean-Vault Restore (CLI)
+## 5. Local Encrypted Backup & Clean-Vault Restore (CLI)
 
 - `pulsebridge-vault backup --out DIR [--data-dir PATH] [--json]` — Produces a verified encrypted SQLCipher backup (`pulsebridge.db`, `backup_manifest.json` with SHA-256 database and per-table digests, and optional `vault.json`), strictly excluding plaintext keys (`master.key`, `relay.token`).
-- `pulsebridge-vault restore --backup-dir DIR [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` — Verifies manifest integrity, SQLCipher key, `PRAGMA integrity_check`, and per-table digests before restoring onto a clean vault directory (refuses to overwrite an existing database unless `--force` is specified), reproducing identical canonical workouts, health records, training logs, reviews, conflicts, and policy history.
+- `pulsebridge-vault restore --backup-dir DIR [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` — Verifies manifest integrity, SQLCipher key, `PRAGMA integrity_check`, and per-table digests before restoring onto a clean vault directory (refuses to overwrite an existing database or stored master key unless `--force` is specified), reproducing identical canonical workouts, health records, training logs, reviews, conflicts, and policy history.

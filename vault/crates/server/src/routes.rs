@@ -1,3 +1,4 @@
+use crate::canonical_feed_routes::device_routes as canonical_device_routes;
 use crate::state::AppState;
 use crate::training_sync_routes::{
     apply_reconcile_triage_if_workouts_exist, device_routes as training_device_routes,
@@ -91,13 +92,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/healthz", get(healthz))
         .route("/api/v1/devices/pair/complete", post(pair_complete));
 
-    // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay)
+    // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay;
+    //    canonical feed/triage/health routes enforce mandatory v2 E2EE everywhere and reject dashboard auth)
     let sync_routes = Router::new()
         .route("/api/v1/sync/push", post(sync_push))
         .route("/api/v1/sync/pull", get(sync_pull))
         .route("/api/v1/sync/ack", post(sync_ack))
         .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
-        .merge(training_device_routes());
+        .merge(training_device_routes())
+        .merge(canonical_device_routes());
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()
