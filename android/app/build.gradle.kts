@@ -109,6 +109,7 @@ dependencies {
 
     implementation("androidx.health.connect:connect-client:1.1.0-alpha11")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.crypto.tink:tink-android:1.15.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

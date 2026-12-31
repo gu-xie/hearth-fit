@@ -1,8 +1,15 @@
 pub mod backup;
+pub mod canonical_triage;
 pub mod db;
 pub mod dedupe_bridge;
 pub mod e2ee;
+pub mod health_summary;
 pub mod migration;
 pub mod sync_conflicts;
 pub mod types;
 pub mod vault;
+
+pub use health_summary::{
+    compute_hrv_component_score, compute_readiness_score, compute_rhr_component_score,
+    compute_sleep_component_score, VaultHrvComponentScore, VaultReadinessComponents,
+};

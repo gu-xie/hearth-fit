@@ -1,0 +1,423 @@
+package app.hearthfit.android.ui.health
+
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import app.hearthfit.android.ui.theme.Brand
+import app.hearthfit.android.ui.theme.HearthColors
+import app.hearthfit.android.ui.theme.TabularFontFeatureSettings
+
+/**
+ * Semantic status tone shared by pills, chips, plates, and banners across Health v5.
+ */
+internal enum class HealthTone {
+    Neutral,
+    Info,
+    Success,
+    Caution,
+    Danger,
+}
+
+/**
+ * Color-blind-safe readiness band pairing shape + text + color.
+ * Never communicates readiness state by color alone.
+ */
+internal enum class ReadinessBand(
+    val glyph: String,
+    val label: String,
+) {
+    High("▲", "High"),
+    Steady("●", "Steady"),
+    Lower("▼", "Lower"),
+    Building("○", "Building"),
+    NoScore("○", "No score");
+
+    val badgeText: String get() = "$glyph $label"
+}
+
+@Immutable
+internal data class ReadinessColors(
+    val foreground: Color,
+    val surface: Color,
+    val border: Color,
+)
+
+@Immutable
+internal data class ToneColors(
+    val foreground: Color,
+    val surface: Color,
+    val border: Color,
+)
+
+/**
+ * Chronological Day Rail spine, live Now indicator, bedtime token, and moment tint tokens.
+ */
+@Immutable
+internal data class DayRailColors(
+    val rail: Color,
+    val node: Color,
+    val nodeMuted: Color,
+    val now: Color,
+    val nowLine: Color,
+    val nowHalo: Color,
+    val bedtimeTokenBg: Color,
+    val bedtimeTokenBorder: Color,
+    val bedtimeTokenFg: Color,
+    val morningTint: Color,
+    val morningWarm: Color,
+    val eveningTint: Color,
+)
+
+/**
+ * Labeled horizontal readiness scale / usual range bar tokens (zero circular gauges).
+ */
+@Immutable
+internal data class ReadinessScaleColors(
+    val track: Color,
+    val trackBorder: Color,
+    val usualRangeFill: Color,
+    val usualRangeBorder: Color,
+    val tick: Color,
+    val tickMajor: Color,
+    val usualMidpoint: Color,
+    val cursorGlow: Color,
+    val cursorRing: Color,
+)
+
+/**
+ * Raw additive daily activity load tokens (Lifting / Cardio / Steps).
+ */
+@Immutable
+internal data class DailyActivityLoadColors(
+    val lifting: Color,
+    val cardio: Color,
+    val steps: Color,
+    val total: Color,
+    val averageMarker: Color,
+    val track: Color,
+)
+
+/**
+ * Heart & trend colors keeping Apple Watch (SDNN) and Fitbit (RMSSD) strictly separate.
+ */
+@Immutable
+internal data class HeartColors(
+    val appleHeartbeatSpacing: Color,
+    val fitbitHeartbeatSpacing: Color,
+    val restingPulse: Color,
+    val usualRangeBand: Color,
+    val usualRangeStroke: Color,
+)
+
+/**
+ * Overnight sleep stage colors (WCAG 2.1 AA verified in both Dark and Light themes).
+ */
+@Immutable
+internal data class SleepColors(
+    val deep: Color,
+    val rem: Color,
+    val core: Color,
+    val awake: Color,
+)
+
+/**
+ * Blue Steel + Day Rail + Labeled Readiness Scale + Daily Activity Load + Heart + Sleep +
+ * Material 3 surface/navigation tokens synced verbatim with Health v5 `tokens.json`
+ * for both Dark and Light themes.
+ */
+@Immutable
+internal class HealthColors(val brand: HearthColors) {
+    private val dark = brand.isDark
+    private fun tone(darkColor: Long, lightColor: Long) = Color(if (dark) darkColor else lightColor)
+
+    // ---- Subtle Interactive & Elevation Surfaces ----
+    val surfaceHover = tone(0xFF1B2738, 0xFFF7FAFD)
+    val raisedHover = tone(0xFF28374E, 0xFFD8E5F3)
+    val scrim = if (dark) Color(0xFF04080F).copy(alpha = 0.68f) else Color(0xFF101925).copy(alpha = 0.48f)
+
+    // ---- Day Rail Spine, Live Now Line & Bedtime Token ----
+    val dayRail = DayRailColors(
+        rail = tone(0xFF2C3E56, 0xFFC5D3E2),
+        node = brand.accent,
+        nodeMuted = tone(0xFF5C728E, 0xFF7C90A6),
+        now = brand.accent,
+        nowLine = brand.accent.copy(alpha = if (dark) 0.42f else 0.36f),
+        nowHalo = brand.accent.copy(alpha = if (dark) 0.16f else 0.14f),
+        bedtimeTokenBg = brand.pull.copy(alpha = if (dark) 0.14f else 0.10f),
+        bedtimeTokenBorder = brand.pull.copy(alpha = if (dark) 0.42f else 0.34f),
+        bedtimeTokenFg = tone(0xFFD7C8FF, 0xFF543D9E),
+        morningTint = brand.accent.copy(alpha = if (dark) 0.08f else 0.07f),
+        morningWarm = brand.caution.copy(alpha = if (dark) 0.08f else 0.07f),
+        eveningTint = brand.pull.copy(alpha = if (dark) 0.10f else 0.08f),
+    )
+
+    // ---- Labeled Readiness Scale / Usual Range Bar ----
+    val scale = ReadinessScaleColors(
+        track = tone(0xFF1B2738, 0xFFE4EDF7),
+        trackBorder = tone(0xFF2C3D54, 0xFFC4D4E5),
+        usualRangeFill = brand.accent.copy(alpha = if (dark) 0.17f else 0.14f),
+        usualRangeBorder = brand.accent.copy(alpha = if (dark) 0.42f else 0.36f),
+        tick = tone(0xFF445974, 0xFFAFC1D4),
+        tickMajor = tone(0xFF687F9C, 0xFF7B91A8),
+        usualMidpoint = tone(0xFFF4F8FF, 0xFF101925),
+        cursorGlow = brand.accent.copy(alpha = if (dark) 0.24f else 0.18f),
+        cursorRing = tone(0xFF0B111B, 0xFFFFFFFF),
+    )
+
+    // ---- Sleep Stages ----
+    val sleep = SleepColors(
+        deep = tone(0xFF5B8EF4, 0xFF1D4ED8),
+        rem = brand.pull,
+        core = brand.accent,
+        awake = brand.legs,
+    )
+
+    // ---- Readiness Bands (lower is calm amber, never alarm red) ----
+    private fun readiness(color: Color, fill: Float, stroke: Float) =
+        ReadinessColors(color, color.copy(alpha = fill), color.copy(alpha = stroke))
+
+    val high = readiness(brand.success, if (dark) 0.12f else 0.09f, if (dark) 0.30f else 0.26f)
+    val moderate = readiness(brand.accent, if (dark) 0.12f else 0.09f, if (dark) 0.32f else 0.26f)
+    val low = readiness(brand.caution, if (dark) 0.12f else 0.09f, if (dark) 0.34f else 0.28f)
+    val unavailable = readiness(brand.control, if (dark) 0.14f else 0.11f, if (dark) 0.30f else 0.28f)
+
+    val steady: ReadinessColors get() = moderate
+    val lower: ReadinessColors get() = low
+
+    fun readinessColors(band: ReadinessBand): ReadinessColors = when (band) {
+        ReadinessBand.High -> high
+        ReadinessBand.Steady -> steady
+        ReadinessBand.Lower -> lower
+        ReadinessBand.Building -> unavailable
+        ReadinessBand.NoScore -> unavailable
+    }
+
+    // ---- First-Week 7-Night Blocks & Travel Tokens ----
+    val nightFilled = brand.accent
+    val nightEmpty = tone(0xFF1B2738, 0xFFE4EDF7)
+    val nightEmptyBorder = tone(0xFF3A4E68, 0xFF9CB2C9)
+    val travelBg = brand.accent.copy(alpha = if (dark) 0.12f else 0.09f)
+    val travelBorder = brand.accent.copy(alpha = if (dark) 0.36f else 0.30f)
+
+    // ---- Status / Pill / Banner Tones ----
+    val neutral = ToneColors(
+        foreground = brand.secondary,
+        surface = brand.control.copy(alpha = if (dark) 0.14f else 0.11f),
+        border = brand.control.copy(alpha = if (dark) 0.30f else 0.28f),
+    )
+    val info = ToneColors(
+        foreground = brand.accent,
+        surface = brand.accent.copy(alpha = if (dark) 0.12f else 0.09f),
+        border = brand.accent.copy(alpha = if (dark) 0.32f else 0.28f),
+    )
+    val successTone = ToneColors(
+        foreground = brand.success,
+        surface = brand.success.copy(alpha = if (dark) 0.12f else 0.09f),
+        border = brand.success.copy(alpha = if (dark) 0.30f else 0.26f),
+    )
+    val cautionTone = ToneColors(
+        foreground = brand.caution,
+        surface = brand.caution.copy(alpha = if (dark) 0.12f else 0.09f),
+        border = brand.caution.copy(alpha = if (dark) 0.34f else 0.28f),
+    )
+    val dangerTone = ToneColors(
+        foreground = brand.danger,
+        surface = brand.danger.copy(alpha = if (dark) 0.12f else 0.09f),
+        border = brand.danger.copy(alpha = if (dark) 0.32f else 0.26f),
+    )
+    val onCaution = Color(0xFF141008)
+
+    fun toneColors(tone: HealthTone): ToneColors = when (tone) {
+        HealthTone.Neutral -> neutral
+        HealthTone.Info -> info
+        HealthTone.Success -> successTone
+        HealthTone.Caution -> cautionTone
+        HealthTone.Danger -> dangerTone
+    }
+
+    // ---- Daily Activity Load (Lifting / Cardio / Steps) ----
+    val dailyActivityLoad = DailyActivityLoadColors(
+        lifting = brand.accent,
+        cardio = brand.pull,
+        steps = brand.success,
+        total = brand.accent,
+        averageMarker = brand.text,
+        track = tone(0xFF1E2C3E, 0xFFDCE6F1),
+    )
+
+    // ---- Heart & Trend Bands (SDNN and RMSSD kept strictly separate) ----
+    val heart = HeartColors(
+        appleHeartbeatSpacing = brand.success,
+        fitbitHeartbeatSpacing = brand.accent,
+        restingPulse = brand.pull,
+        usualRangeBand = brand.accent.copy(alpha = if (dark) 0.12f else 0.10f),
+        usualRangeStroke = brand.accent.copy(alpha = if (dark) 0.28f else 0.26f),
+    )
+
+    // ---- Material 3 Surface & Navigation Tokens (100% Opaque Chrome) ----
+    val m3SurfaceContainerLow = tone(0xFF121B28, 0xFFEBF1F8)
+    val m3SurfaceContainer = tone(0xFF172233, 0xFFE3ECF6)
+    val m3SurfaceContainerHigh = tone(0xFF1E2C41, 0xFFD9E5F2)
+    val m3PrimaryContainer = tone(0xFF163956, 0xFFCEE5FC)
+    val m3OnPrimaryContainer = tone(0xFFC6ECFF, 0xFF063A6D)
+    val m3SecondaryContainer = tone(0xFF223247, 0xFFDCE7F3)
+    val m3OnSecondaryContainer = tone(0xFFD5E4F7, 0xFF1C3147)
+    val m3OutlineVariant = tone(0xFF32445C, 0xFFBACAE0)
+    val tabBarBg = tone(0xFF0B111B, 0xFFF0F4F8)
+    val m3NavBg = tone(0xFF121B28, 0xFFE6EDF6)
+    val m3PillBg = brand.accent.copy(alpha = if (dark) 0.20f else 0.15f)
+    val m3PillFg = brand.accent
+
+    // ---- Convenience Flat Aliases ----
+    val sleepDeep: Color get() = sleep.deep
+    val sleepRem: Color get() = sleep.rem
+    val sleepCore: Color get() = sleep.core
+    val sleepAwake: Color get() = sleep.awake
+    val strainStrength: Color get() = dailyActivityLoad.lifting
+    val strainCardio: Color get() = dailyActivityLoad.cardio
+    val strainSteps: Color get() = dailyActivityLoad.steps
+    val strainLoad: Color get() = dailyActivityLoad.total
+    val strainBaseline: Color get() = dailyActivityLoad.averageMarker
+    val strainTrack: Color get() = dailyActivityLoad.track
+    val hrvSdnn: Color get() = heart.appleHeartbeatSpacing
+    val hrvRmssd: Color get() = heart.fitbitHeartbeatSpacing
+    val rhr: Color get() = heart.restingPulse
+    val baselineBand: Color get() = heart.usualRangeBand
+    val baselineBandStroke: Color get() = heart.usualRangeStroke
+    val navigation: Color get() = m3NavBg
+    val indicator: Color get() = m3PillBg
+}
+
+@Composable
+internal fun rememberHealthColors(): HealthColors {
+    val brand = Brand.colors
+    return remember(brand) { HealthColors(brand) }
+}
+
+/**
+ * Health v5 typography scale synced verbatim with `tokens.json`.
+ * Maintains a readable floor of >= 12sp everywhere and tabular numerals on numeric metrics.
+ */
+internal object HealthType {
+    private fun style(
+        size: Int,
+        line: Int,
+        tracking: Float = 0f,
+        metric: Boolean = false,
+        weight: FontWeight = FontWeight.SemiBold,
+        family: FontFamily = FontFamily.SansSerif,
+    ) = TextStyle(
+        fontFamily = family,
+        fontSize = size.sp,
+        lineHeight = line.sp,
+        letterSpacing = tracking.em,
+        fontWeight = weight,
+        fontFeatureSettings = if (metric) TabularFontFeatureSettings else null,
+    )
+
+    val heroMetric = style(40, 44, -0.03f, metric = true, weight = FontWeight.SemiBold)
+    val verdict = style(30, 35, -0.03f, weight = FontWeight.Bold)
+    val pageTitle = style(24, 30, -0.02f, weight = FontWeight.SemiBold)
+    val metricLg = style(24, 29, -0.02f, metric = true, weight = FontWeight.SemiBold)
+    val metricMd = style(19, 24, -0.015f, metric = true, weight = FontWeight.SemiBold)
+    val sectionHeading = style(16, 22, -0.01f, weight = FontWeight.SemiBold)
+    val body = style(14, 20, weight = FontWeight.Normal)
+    val bodyTabular = style(14, 20, metric = true, weight = FontWeight.Normal)
+    val sub = style(13, 19, weight = FontWeight.Normal)
+    val subTabular = style(13, 19, metric = true, weight = FontWeight.Normal)
+    val caption = style(12, 17, weight = FontWeight.Normal)
+    val captionTabular = style(12, 17, metric = true, weight = FontWeight.Normal)
+    val indexLabel = style(12, 16, 0.01f, weight = FontWeight.SemiBold)
+    val badgeLabel = style(12, 16, 0.01f, metric = true, weight = FontWeight.SemiBold)
+    val monoLabel = style(12, 16, 0.02f, metric = true, weight = FontWeight.SemiBold, family = FontFamily.Monospace)
+}
+
+internal object HealthLayout {
+    // 4/8dp spacing scale
+    val space1 = 4.dp
+    val space2 = 8.dp
+    val space3 = 12.dp
+    val space4 = 16.dp
+    val space5 = 20.dp
+    val space6 = 24.dp
+    val space8 = 32.dp
+    val space10 = 40.dp
+    val space12 = 48.dp
+
+    // Signature opposing chamfers (xs/sm/md/lg = 5/7/8/9dp)
+    val chamferXs = 5.dp
+    val chamferSm = 7.dp
+    val chamferMd = 8.dp
+    val chamferLg = 9.dp
+    val smallCut = chamferSm
+    val panelCut = chamferMd
+    val actionCut = chamferLg
+
+    // Corner radii
+    val radiusXs = 4.dp
+    val radiusSm = 8.dp
+    val radiusMd = 12.dp
+    val radiusLg = 16.dp
+    val radiusXl = 24.dp
+    val pill = CircleShape
+
+    // Borders & dividers
+    val hairline = 1.dp
+
+    // Touch targets, Material 3 bottom bar & guaranteed bottom clearance (>=16dp, 20dp target)
+    val minTouchTarget = 48.dp
+    val indicatorWidth = 54.dp
+    val indicatorHeight = 28.dp
+    val pixelNavBarHeight = 70.dp
+    val pixelSafeBottom = 18.dp
+    val minBottomClearance = 16.dp
+    val targetBottomClearance = 20.dp
+    val scrollBottomClearance = targetBottomClearance
+
+    // Responsive & accessibility scaling breakpoints
+    val narrowStackBreakpoint = 396.dp
+    const val highFontScaleThreshold = 1.5f
+    val dayRailColumnWidth = 56.dp
+    val dayRailNodeSize = 10.dp
+    val dayRailStrokeWidth = 1.5.dp
+
+    // Wide / Duo split layout constants
+    val duoBreakpoint = 720.dp
+    val duoMaxWidth = 1180.dp
+    val duoLeadingFraction = 0.45f
+    val duoTrailingFraction = 0.55f
+    val duoDividerWidth = 0.7.dp
+}
+
+/**
+ * Motion budget capped strictly under 200ms (`micro=120`, `standard=180`, `max=195`, `reducedMotion=0`).
+ */
+internal object HealthMotion {
+    const val micro = 120
+    const val standard = 180
+    const val max = 195
+    const val reducedMotion = 0
+
+    // Backward-compatible aliases
+    const val quick = micro
+    const val maximum = max
+
+    val standardEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+    fun durationMillis(reduced: Boolean, duration: Int = standard): Int =
+        if (reduced) reducedMotion else duration.coerceIn(0, max)
+
+    fun <T> transition(reduced: Boolean, duration: Int = standard): TweenSpec<T> =
+        tween(durationMillis(reduced, duration), easing = standardEasing)
+}

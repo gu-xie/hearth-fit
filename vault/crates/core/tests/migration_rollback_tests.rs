@@ -1068,23 +1068,24 @@ fn v2_to_v5_migration_populates_hearth_dedupe_canonical_workouts_is_idempotent_a
     let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
     let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
     assert_eq!(report1.from_schema_version, 2);
-    assert_eq!(report1.to_schema_version, 5);
-    assert_eq!(db.schema_version().unwrap(), 5);
+    assert_eq!(report1.to_schema_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(db.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
 
-    // Verify all Schema v5 tables exist.
+    // Verify all Schema v5/v6 tables exist.
     let v5_snap1 = capture_vault_state_snapshot(&db).unwrap();
     for table in [
         "dedupe_engine_state",
         "raw_sleep_sessions",
         "raw_hrv_samples",
         "raw_rhr_samples",
+        "health_sample_tombstones",
         "canonical_triage_decisions",
         "canonical_triage_conflicts",
         "canonical_triage_mutations",
     ] {
         assert!(
             v5_snap1.tables.contains_key(table),
-            "expected v5 table '{table}' to exist after migration"
+            "expected v5/v6 table '{table}' to exist after migration"
         );
     }
 
