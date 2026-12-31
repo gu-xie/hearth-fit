@@ -62,6 +62,24 @@ internal class VaultConflictInbox(
         client = client,
     )
 
+    constructor(
+        base: HttpUrl,
+        deviceToken: () -> String,
+        keyStore: PhoneE2eeKeyStore,
+        vaultPublicKeyHex: String,
+        deviceId: String,
+        client: OkHttpClient = OkHttpClient(),
+    ) : this(
+        base = base,
+        deviceToken = deviceToken,
+        e2eeCodec = PulseBridgeE2eeV2Codec(
+            keyStore = keyStore,
+            peerPublicKeyHex = vaultPublicKeyHex,
+            deviceId = deviceId,
+        ),
+        client = client,
+    )
+
     init { require(base.isHttps) }
     private val http = client.newBuilder()
         .followRedirects(false)

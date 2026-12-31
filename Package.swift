@@ -6,8 +6,9 @@ import PackageDescription
 let package = Package(
     name: "HearthFitCore",
     platforms: [.iOS(.v17), .macOS(.v14)],
+    dependencies: [.package(path: "vault/bridges/ios/PulseBridgeKit")],
     targets: [
-        .target(name: "HearthFitCore", path: "HearthFit/Core"),
+        .target(name: "HearthFitCore", dependencies: ["PulseBridgeKit"], path: "HearthFit/Core"),
         .testTarget(name: "HearthFitCoreTests", dependencies: ["HearthFitCore"])
     ]
 )
