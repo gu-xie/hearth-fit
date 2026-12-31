@@ -132,7 +132,7 @@ class MorningReminderRescheduleTest {
     }
 
     @Test
-    fun manifestDeclaresBootPermissionAndMorningReminderBootReceiver() {
+    fun manifestDeclaresBootPermissionAndNonExportedMorningReminderBootReceiver() {
         val manifestFile = listOf(
             File("src/main/AndroidManifest.xml"),
             File("android/app/src/main/AndroidManifest.xml"),
@@ -145,5 +145,18 @@ class MorningReminderRescheduleTest {
         assertTrue(xml.contains("""android:name="android.intent.action.MY_PACKAGE_REPLACED""""))
         assertTrue(xml.contains("""android:name="android.intent.action.TIMEZONE_CHANGED""""))
         assertTrue(xml.contains("""android:name="android.intent.action.TIME_SET""""))
+
+        val receiverStartTag = Regex("""<receiver\b[^>]*\.platform\.MorningReminderBootReceiver[^>]*>""")
+            .find(xml)
+            ?.value
+            ?: error("MorningReminderBootReceiver <receiver> declaration not found in AndroidManifest.xml")
+        assertTrue(
+            "Expected MorningReminderBootReceiver to declare android:exported=\"false\", got: $receiverStartTag",
+            receiverStartTag.contains("""android:exported="false""""),
+        )
+        assertFalse(
+            "MorningReminderBootReceiver must NOT be exported: $receiverStartTag",
+            receiverStartTag.contains("""android:exported="true""""),
+        )
     }
 }
