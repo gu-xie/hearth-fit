@@ -19,8 +19,11 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -43,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,9 +61,30 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
+import app.hearthfit.android.ui.health.BedtimeGoalSheet
+import app.hearthfit.android.ui.health.DayPhase
+import app.hearthfit.android.ui.health.EffortReviewBottomSheet
+import app.hearthfit.android.ui.health.HealthColors
+import app.hearthfit.android.ui.health.HealthLayout
+import app.hearthfit.android.ui.health.HealthPage
+import app.hearthfit.android.ui.health.HealthSession
+import app.hearthfit.android.ui.health.HealthType
+import app.hearthfit.android.ui.health.HealthV5Copy
+import app.hearthfit.android.ui.health.HealthV5Screen
+import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.VaultChoice
+import app.hearthfit.android.ui.health.VaultConflict
+import app.hearthfit.android.ui.health.VaultConflictInbox
+import app.hearthfit.android.ui.health.VaultHealthRepository
+import app.hearthfit.android.ui.health.WhyBottomSheet
+import app.hearthfit.android.ui.health.formatVaultConflictChoice
+import app.hearthfit.android.ui.health.reviewWorkout
+import app.hearthfit.android.ui.health.trends90
 import app.hearthfit.android.ui.journal.JournalView
 import app.hearthfit.android.ui.motion.MovementLibrary
 import app.hearthfit.android.ui.motion.RoutinePreviewSheet
@@ -89,7 +114,7 @@ import java.time.Duration
 import java.time.Instant
 
 @Composable
-fun RootView(
+internal fun RootView(
     store: WorkoutStore,
     liveAccess: LiveAccess,
     onRequestHealthPermissions: (Boolean, (Boolean) -> Unit) -> Unit = { _, onResult -> onResult(false) },
@@ -99,7 +124,16 @@ fun RootView(
     onPickImportJson: ((ByteArray) -> Unit) -> Unit = {},
     onShareText: (String, String) -> Unit = { _, _ -> },
     openTodaySignal: Int = 0,
+    openTodayMorningSignal: Int = 0,
+    launchSignal: Int = 0,
+    launchTab: AppTab = AppTab.Today,
     openHealthSettingsSignal: Int = 0,
+    healthSession: HealthSession? = null,
+    useApplicationHealthSession: Boolean = true,
+    trendRepository: VaultHealthRepository? = null,
+    conflictInbox: VaultConflictInbox? = null,
+    initialHealthUi: HealthV5UiState? = null,
+    healthLaunchSignal: Int = 0,
     onSecureWindowChange: (Boolean) -> Unit = {},
 ) {
     rememberStoreRevision(store)
@@ -112,7 +146,16 @@ fun RootView(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
-    var selectedTab by rememberSaveable { mutableStateOf(AppTab.Today) }
+    val effectiveHealthSession = remember(healthSession, useApplicationHealthSession, initialHealthUi, context) {
+        when {
+            healthSession != null -> healthSession
+            !useApplicationHealthSession || initialHealthUi != null -> null
+            else -> (context.applicationContext as? HearthFitApplication)?.healthSession
+        }
+    }
+
+    var selectedTab by rememberSaveable { mutableStateOf(launchTab) }
+    var healthUi by remember { mutableStateOf(initialHealthUi ?: HealthV5UiState()) }
     var guideRequest by remember { mutableStateOf<GuideRequest?>(null) }
     var liveCoachRequest by remember { mutableStateOf<LiveCoachRequest?>(null) }
     var showSettings by remember { mutableStateOf(false) }
@@ -140,8 +183,22 @@ fun RootView(
         if (!store.expireRestIfNeeded()) {
             store.syncRestActivity()
         }
+        store.expireLighterPlan()
         store.replanForHealth()
         refreshHealthIfEnabled()
+        conflictInbox?.let { inbox ->
+            scope.launch {
+                runCatching { inbox.refresh() }
+                    .onSuccess {
+                        healthUi = healthUi.copy(vaultConflicts = inbox.conflicts.value)
+                    }
+                    .onFailure { error ->
+                        healthUi = healthUi.copy(
+                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                        )
+                    }
+            }
+        }
     }
 
     LaunchedEffect(hasSensitiveData) {
@@ -154,9 +211,178 @@ fun RootView(
         }
     }
 
+    LaunchedEffect(openTodayMorningSignal) {
+        if (openTodayMorningSignal > 0) {
+            selectedTab = AppTab.Today
+            healthUi = healthUi.copy(
+                dayPhase = DayPhase.Morning,
+                showPostWorkoutSummary = false,
+            )
+        }
+    }
+
+    LaunchedEffect(launchSignal, healthLaunchSignal) {
+        if (launchSignal > 0) {
+            selectedTab = launchTab
+            if (launchTab == AppTab.Health && initialHealthUi == null && healthLaunchSignal == 0) {
+                healthUi = healthUi.copy(
+                    showTrends = false,
+                    activeWhyTopic = null,
+                    core = healthUi.core.home(),
+                )
+            }
+        }
+        if (healthLaunchSignal > 0 && initialHealthUi != null) {
+            healthUi = initialHealthUi
+        }
+    }
+
     LaunchedEffect(openHealthSettingsSignal) {
         if (openHealthSettingsSignal > 0) {
             showHealthSettings = true
+        }
+    }
+
+    // Load persisted #26 Health decisions when bound to HealthSession.
+    LaunchedEffect(effectiveHealthSession, initialHealthUi) {
+        if (initialHealthUi != null || effectiveHealthSession == null) return@LaunchedEffect
+        runCatching { effectiveHealthSession.state() }
+            .onSuccess { loaded ->
+                healthUi = healthUi.copy(core = loaded, sessionLoadError = null)
+            }
+            .onFailure { error ->
+                healthUi = healthUi.copy(
+                    sessionLoadError = error.message ?: "Couldn't load saved Health decisions.",
+                )
+            }
+    }
+
+    // Load 90-day trends strictly from a bound VaultHealthRepository (never fabricated in release).
+    LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal) {
+        val repo = trendRepository ?: return@LaunchedEffect
+        if (healthUi.trendPoints.isNotEmpty()) return@LaunchedEffect
+        healthUi = healthUi.copy(trendLoading = true, trendError = null)
+        runCatching { repo.trends90(healthUi.scoreDate) }
+            .onSuccess { points ->
+                healthUi = healthUi.copy(
+                    trendPoints = points,
+                    trendLoading = false,
+                    trendError = null,
+                )
+            }
+            .onFailure { error ->
+                healthUi = healthUi.copy(
+                    trendLoading = false,
+                    trendError = error.message ?: "Couldn't load vault trends.",
+                )
+            }
+    }
+
+    // Observe #24 VaultConflictInbox open conflicts and refresh on bind.
+    LaunchedEffect(conflictInbox) {
+        val inbox = conflictInbox ?: return@LaunchedEffect
+        launch {
+            inbox.conflicts.collect { openConflicts ->
+                healthUi = healthUi.copy(vaultConflicts = openConflicts)
+            }
+        }
+        runCatching { inbox.refresh() }
+            .onFailure { error ->
+                healthUi = healthUi.copy(
+                    conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                )
+            }
+    }
+
+    val onUiChange: (HealthV5UiState) -> Unit = { nextUi ->
+        healthUi = nextUi.copy(
+            core = healthUi.core,
+            vaultConflicts = healthUi.vaultConflicts,
+            sessionLoadError = healthUi.sessionLoadError,
+            resolvingConflictId = healthUi.resolvingConflictId,
+            conflictError = healthUi.conflictError,
+            trendPoints = healthUi.trendPoints,
+            trendLoading = healthUi.trendLoading,
+            trendError = healthUi.trendError,
+        )
+    }
+
+    val onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = { transform ->
+        if (healthUi.sessionLoadError == null) {
+            val session = effectiveHealthSession
+            if (session != null) {
+                scope.launch {
+                    runCatching { session.update(transform) }
+                        .onSuccess { updated ->
+                            healthUi = healthUi.copy(core = updated, sessionLoadError = null)
+                        }
+                        .onFailure { error ->
+                            healthUi = healthUi.withToast(
+                                error.message ?: "Couldn't save Health decision.",
+                            )
+                        }
+                }
+            } else {
+                healthUi = healthUi.copy(core = transform(healthUi.core))
+            }
+        }
+    }
+
+    val onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { conflict, choice ->
+        val inbox = conflictInbox
+        if (inbox == null) {
+            healthUi = healthUi.copy(conflictError = "Vault conflict inbox is not connected.")
+        } else {
+            scope.launch {
+                healthUi = healthUi.copy(
+                    resolvingConflictId = conflict.id,
+                    conflictError = null,
+                )
+                runCatching { inbox.resolve(conflict, choice) }
+                    .onSuccess {
+                        val chosenLabel = when (choice) {
+                            VaultChoice.KeepAccepted ->
+                                "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
+                            VaultChoice.ApplyIncoming ->
+                                "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
+                        }
+                        healthUi = healthUi.copy(
+                            vaultConflicts = inbox.conflicts.value,
+                            resolvingConflictId = null,
+                            conflictError = null,
+                            toastMessage = "Resolved conflict ($chosenLabel)",
+                        )
+                    }
+                    .onFailure { error ->
+                        runCatching { inbox.refresh() }
+                        healthUi = healthUi.copy(
+                            vaultConflicts = inbox.conflicts.value,
+                            resolvingConflictId = null,
+                            conflictError = error.message
+                                ?: "Couldn't resolve conflict. Both decisions remain preserved.",
+                        )
+                    }
+            }
+        }
+    }
+
+    val onRefreshConflicts: () -> Unit = {
+        val inbox = conflictInbox
+        if (inbox != null) {
+            scope.launch {
+                runCatching { inbox.refresh() }
+                    .onSuccess {
+                        healthUi = healthUi.copy(
+                            vaultConflicts = inbox.conflicts.value,
+                            conflictError = null,
+                        )
+                    }
+                    .onFailure { error ->
+                        healthUi = healthUi.copy(
+                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                        )
+                    }
+            }
         }
     }
 
@@ -307,7 +533,10 @@ fun RootView(
                         bottomBar = {
                             HearthBottomBar(
                                 selectedTab = selectedTab,
+                                unresolved = healthUi.totalOpenAlerts,
                                 onSelectTab = { selectedTab = it },
+                                hasUnresolvedConflict = healthUi.hasAnyConflict,
+                                badgeText = healthUi.badgeText,
                             )
                         },
                     ) { innerPadding ->
@@ -324,7 +553,23 @@ fun RootView(
                                     when {
                                         activeSession != null -> ActiveWorkoutView(session = activeSession)
                                         summarySession != null -> WorkoutSummarySheet(session = summarySession)
-                                        else -> WorkoutView(gym = gym)
+                                        else -> WorkoutView(
+                                            gym = gym,
+                                            healthUi = healthUi,
+                                            onUiChange = onUiChange,
+                                            onCoreChange = onCoreChange,
+                                            onResolveVaultConflict = onResolveVaultConflict,
+                                            onOpenBodyDetails = {
+                                                onCoreChange { it.home() }
+                                                onUiChange(healthUi.closeTrends())
+                                                selectedTab = AppTab.Health
+                                            },
+                                            onOpenReviewQueue = {
+                                                onCoreChange { it.navigate(HealthPage.Inbox) }
+                                                onUiChange(healthUi.closeTrends())
+                                                selectedTab = AppTab.Health
+                                            },
+                                        )
                                     }
                                 }
 
@@ -335,7 +580,60 @@ fun RootView(
                                 AppTab.Journal -> JournalView(
                                     onOpenToday = { selectedTab = AppTab.Today },
                                 )
+
+                                AppTab.Health -> HealthV5Screen(
+                                    state = healthUi,
+                                    onUiChange = onUiChange,
+                                    onCoreChange = onCoreChange,
+                                    onPermissions = { showHealthSettings = true },
+                                    onResolveVaultConflict = onResolveVaultConflict,
+                                    onRefreshConflicts = onRefreshConflicts,
+                                )
                             }
+                        }
+                    }
+
+                    // Shared v5 modal sheets accessible from Today Day Rail
+                    if (selectedTab == AppTab.Today) {
+                        if (healthUi.showBedtimeSheet) {
+                            BedtimeGoalSheet(
+                                state = healthUi,
+                                onDismiss = { onUiChange(healthUi.dismissBedtimeSheet()) },
+                                onSetSleepGoalMinutes = { minutes ->
+                                    onCoreChange { it.setGoal(minutes) }
+                                    val updatedBedtime = HealthV5Copy.computeBedtimeLabel(
+                                        wakeMinuteOfDay = healthUi.wakeMinuteOfDay,
+                                        sleepGoalMinutes = minutes,
+                                        tzShiftHours = healthUi.travelNotice?.offsetHours ?: 0,
+                                    )
+                                    onUiChange(
+                                        healthUi.dismissBedtimeSheet()
+                                            .copy(bedtimeTimeLabel = updatedBedtime)
+                                            .withToast("Sleep goal updated"),
+                                    )
+                                },
+                            )
+                        }
+                        healthUi.activeWhyTopic?.let { topic ->
+                            WhyBottomSheet(
+                                state = healthUi,
+                                topic = topic,
+                                onDismiss = { onUiChange(healthUi.dismissWhy()) },
+                            )
+                        }
+                        healthUi.effortReviewWorkout?.let { workout ->
+                            EffortReviewBottomSheet(
+                                state = healthUi,
+                                workout = workout,
+                                onDismiss = { onUiChange(healthUi.dismissEffortReview()) },
+                                onSaveEffort = { ids, effort ->
+                                    onCoreChange { it.reviewWorkout(ids, effort) }
+                                    onUiChange(
+                                        healthUi.dismissEffortReview()
+                                            .withToast("${workout.title} effort saved ($effort/10)"),
+                                    )
+                                },
+                            )
                         }
                     }
                 }
@@ -469,14 +767,33 @@ private fun FullScreenSheetContainer(
 }
 
 @Composable
-private fun HearthBottomBar(
+internal fun HearthBottomBar(
     selectedTab: AppTab,
+    unresolved: Int = 0,
     onSelectTab: (AppTab) -> Unit,
+    hasUnresolvedConflict: Boolean = false,
+    badgeText: String? = when {
+        hasUnresolvedConflict -> "!"
+        unresolved > 0 -> unresolved.toString()
+        else -> null
+    },
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val brand = Brand.colors
+    val colors = remember(brand) { HealthColors(brand) }
+    val badgeContainer = if (hasUnresolvedConflict) Brand.danger else Brand.caution
+    val badgeContent = when {
+        hasUnresolvedConflict -> Brand.onAccent
+        brand.isDark -> colors.onCaution
+        else -> Brand.onAccent
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.m3NavBg),
+    ) {
         Rule()
         NavigationBar(
-            containerColor = Brand.surface,
+            containerColor = colors.m3NavBg,
             contentColor = Brand.text,
             tonalElevation = 0.dp,
         ) {
@@ -486,10 +803,37 @@ private fun HearthBottomBar(
                     selected = isSelected,
                     onClick = { onSelectTab(tab) },
                     icon = {
-                        Icon(
-                            imageVector = tab.iconVector(),
-                            contentDescription = null,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(HealthLayout.indicatorWidth, HealthLayout.indicatorHeight)
+                                .background(
+                                    if (isSelected) colors.m3PillBg else Color.Transparent,
+                                    HealthLayout.pill,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (tab == AppTab.Health && !badgeText.isNullOrBlank()) {
+                                        Badge(
+                                            containerColor = badgeContainer,
+                                            contentColor = badgeContent,
+                                            modifier = Modifier.testTag("tab.health.badge"),
+                                        ) {
+                                            Text(
+                                                text = badgeText,
+                                                style = HealthType.badgeLabel.copy(fontWeight = FontWeight.Bold),
+                                            )
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = tab.iconVector(),
+                                    contentDescription = null,
+                                )
+                            }
+                        }
                     },
                     label = {
                         Text(
@@ -501,9 +845,9 @@ private fun HearthBottomBar(
                         )
                     },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Brand.accent,
-                        selectedTextColor = Brand.accent,
-                        indicatorColor = Brand.accent.copy(alpha = 0.14f),
+                        selectedIconColor = colors.m3PillFg,
+                        selectedTextColor = colors.m3PillFg,
+                        indicatorColor = Color.Transparent,
                         unselectedIconColor = Brand.secondary,
                         unselectedTextColor = Brand.secondary,
                     ),
@@ -519,6 +863,7 @@ private fun AppTab.iconVector(): ImageVector = when (this) {
     AppTab.Week -> Icons.Rounded.CalendarMonth
     AppTab.Muscles -> Icons.Rounded.AccessibilityNew
     AppTab.Journal -> Icons.AutoMirrored.Rounded.MenuBook
+    AppTab.Health -> Icons.Rounded.Favorite
 }
 
 private fun AppTab.testTag(): String = when (this) {
@@ -526,6 +871,7 @@ private fun AppTab.testTag(): String = when (this) {
     AppTab.Week -> "tab.week"
     AppTab.Muscles -> "tab.muscles"
     AppTab.Journal -> "tab.journal"
+    AppTab.Health -> "tab.health"
 }
 
 @Composable

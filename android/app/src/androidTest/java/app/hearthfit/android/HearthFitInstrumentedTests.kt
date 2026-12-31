@@ -6,16 +6,23 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasParent
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
@@ -23,6 +30,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -376,6 +384,447 @@ class HearthFitInstrumentedTests {
         }
     }
 
+    /**
+     * Health v5: Above-the-fold Morning Day Rail, Polish #2 reminder copy (zero "Local only" /
+     * "No server push"), and First-Morning Reminder positioned strictly AFTER Planned Workout.
+     */
+    @Test
+    fun testV5MorningDayRailAndReminderOrder() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "first_morning_reminder",
+        ).use {
+            waitForTag("today.title").assertIsDisplayed()
+            waitForTagWithText("today.wakeVerdict", "Good day to train hard").assertIsDisplayed()
+            waitForTag("today.readinessBadge").assertIsDisplayed()
+            waitForText("High", substring = true).assertIsDisplayed()
+            waitForText("Usual 68–84", substring = true).assertIsDisplayed()
+
+            scrollAndAssertDisplayed(waitForTag("today.workoutCard"))
+            waitForTag("today.customizeWorkout").assertIsDisplayed()
+
+            val reminderNode = scrollAndAssertDisplayed(waitForTag("today.reminderPrompt"))
+            // Compare both bounds at the same scroll position!
+            val workoutBottom = waitForTag("today.workoutCard").fetchSemanticsNode().boundsInRoot.bottom
+            val reminderTop = reminderNode.fetchSemanticsNode().boundsInRoot.top
+            assertTrue(
+                "Expected First-Morning Reminder ($reminderTop) strictly AFTER Planned Workout ($workoutBottom)",
+                reminderTop >= workoutBottom - 1f,
+            )
+            waitForText("Get a quiet nudge when your day is ready", substring = true)
+                .assertIsDisplayed()
+            assertNoText("Local only", ignoreCase = true)
+            assertNoText("No server push", ignoreCase = true)
+        }
+    }
+
+    /**
+     * Health v5: 1-tap expanded old-Today Workout Controls (`Customize`): split switching,
+     * heavy-compound warm-up ramp, Pin, Swap + Undo, and Like / Avoid with reasons.
+     */
+    @Test
+    fun testV5ExpandedWorkoutControlsPinSwapPreferenceWarmup() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "normal",
+        ).use {
+            tapTag("today.customizeWorkout")
+
+            // Split switching
+            scrollAndAssertDisplayed(waitForTag("today.split.Pull"))
+            tapTag("today.split.Pull")
+            tapTag("today.split.Push")
+
+            // Heavy-compound warm-up ramp visible for Bench press
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+            scrollAndAssertDisplayed(waitForTag("today.warmup.benchPress"))
+
+            // Pin / Unpin
+            val pinTag = "today.hold.benchPress"
+            scrollAndAssertDisplayed(waitForTag(pinTag))
+                .assertContentDescriptionEquals("Hold Bench press")
+            tapTag(pinTag)
+            waitForTag(pinTag).assertContentDescriptionEquals("Release Bench press")
+            tapTag(pinTag)
+            waitForTag(pinTag).assertContentDescriptionEquals("Hold Bench press")
+
+            // Swap + Undo
+            tapTag("today.swap.benchPress")
+            val choices = composeRule.onAllNodes(SemanticsMatcher("Swap replacement") {
+                it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("replace.") == true
+            })
+            composeRule.waitUntil(DEFAULT_TIMEOUT_MS) {
+                choices.fetchSemanticsNodes().isNotEmpty()
+            }
+            choices.onFirst().performClick()
+            scrollAndAssertDisplayed(waitForTag("today.undoLineupChange"))
+            tapTag("today.undoLineupChange")
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+
+            // Like / Avoid with reason
+            tapTag("today.preference.benchPress")
+            scrollAndAssertDisplayed(waitForTag("today.prefOption.less"))
+            tapTag("today.prefOption.less")
+            waitForText("Joint discomfort", substring = true).performClick()
+            tapTag("today.prefSave")
+            waitUntilTagGone("today.prefSave")
+        }
+    }
+
+    /**
+     * Health v5: First Week onboarding (Day 1, Day 4 with Polish #1 "Why no score yet?" and NEVER
+     * "Why —?"), plus Day 7 immediate "Baseline ready" transition.
+     */
+    @Test
+    fun testV5FirstWeekOnboardingAndDay7Ready() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "day1",
+        ).use {
+            waitForTagWithText("today.wakeVerdict", "Follow your usual plan").assertIsDisplayed()
+            waitForText("0 of 7 nights", substring = true).assertIsDisplayed()
+            waitForTagWithText("today.whyReadiness", "Why no score yet?").assertIsDisplayed()
+            assertNoText("Why —?")
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "day4",
+        ).use {
+            waitForTagWithText("today.wakeVerdict", "Follow your usual plan").assertIsDisplayed()
+            waitForText("3 of 7 nights", substring = true).assertIsDisplayed()
+            waitForTagWithText("today.whyReadiness", "Why no score yet?").assertIsDisplayed()
+            assertNoText("Why —?")
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "day7_ready",
+        ).use {
+            waitForText("Baseline ready", substring = true).assertIsDisplayed()
+            waitForText("68", substring = true).assertIsDisplayed()
+            assertNoText("Why —?")
+        }
+    }
+
+    /**
+     * Health v5: All 5 Edge Days (Rest Day, Two Workouts, Missed Workout, Travel, 3+ Collapsed
+     * Alerts with Polish #4 Review button expansion).
+     */
+    @Test
+    fun testV5AllFiveEdgeDaysAndCollapsedAlerts() {
+        // 1. Rest Day
+        launchApp(seedGym = true, tab = "today", healthScenario = "rest").use {
+            waitForTagWithText("today.wakeVerdict", "Time to recover").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.restDayCard"))
+            waitForText("Rest Day", substring = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.logWorkoutAnyway"))
+        }
+
+        // 2. Two Workouts
+        launchApp(seedGym = true, tab = "today", healthScenario = "two_workouts").use {
+            scrollAndAssertDisplayed(waitForTag("today.completedWorkoutCard"))
+            scrollAndAssertDisplayed(waitForTag("today.secondWorkoutCard"))
+            waitForText("Evening Tempo Run", substring = true).assertIsDisplayed()
+        }
+
+        // 3. Missed Workout
+        launchApp(seedGym = true, tab = "today", healthScenario = "missed").use {
+            scrollAndAssertDisplayed(waitForTag("today.missedWorkoutCard"))
+            waitForText("Skipped · No problem", substring = true).assertIsDisplayed()
+            tapTag("today.moveToTomorrow")
+            scrollAndAssertDisplayed(waitForTag("today.undoMoveToTomorrow"))
+        }
+
+        // 4. Travel (zero NaN)
+        launchApp(seedGym = true, tab = "today", healthScenario = "travel").use {
+            waitForTag("today.travelBanner").assertIsDisplayed()
+            waitForText("Time zone changed · +7h · London", substring = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.bedtimeCard"))
+            waitForText("Based on your wake time · adjusting to local clock", substring = true)
+                .assertIsDisplayed()
+            assertNoText("NaN")
+        }
+
+        // 5. 3+ Alerts collapsed (Polish #4) -> expands inline alerts
+        launchApp(seedGym = true, tab = "today", healthScenario = "alerts3").use {
+            scrollAndAssertDisplayed(waitForTag("today.collapsedAlerts"))
+            waitForText("3 things to review", substring = true).assertIsDisplayed()
+            tapTag("today.alertsReviewButton")
+            scrollAndAssertDisplayed(waitForTag("today.vaultConflict.vc-101"))
+            scrollAndAssertDisplayed(waitForTag("today.staleAlert.stale-fitbit"))
+        }
+    }
+
+    /**
+     * Health v5: Evening Mode (9:10 PM NOW divider above 11:02 pm Bedtime + Tomorrow preview)
+     * and BedtimeGoalSheet (6.0h–10.0h in 0.5h steps).
+     */
+    @Test
+    fun testV5EveningModeAndBedtimeGoalSheet() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "evening",
+        ).use {
+            scrollAndAssertDisplayed(waitForTag("today.nowDivider"))
+            waitForText("9:10", substring = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.bedtimeCard"))
+            waitForText("11:02 pm", substring = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.tomorrowCard"))
+            waitForText("Tomorrow", substring = true).assertIsDisplayed()
+
+            tapTag("today.bedtimePill")
+            waitForTag("health.bedtimeSheet").assertIsDisplayed()
+            waitForTagWithText("health.bedtimeSheet.goalValue", "8.0h", substring = false)
+                .assertIsDisplayed()
+            tapTag("health.bedtimeSheet.plus")
+            waitForTagWithText("health.bedtimeSheet.goalValue", "8.5h", substring = false)
+                .assertIsDisplayed()
+            tapTag("health.bedtimeSheet.reset")
+            waitForTagWithText("health.bedtimeSheet.goalValue", "8.0h", substring = false)
+                .assertIsDisplayed()
+            tapTag("health.bedtimeSheet.save")
+            waitUntilTagGone("health.bedtimeSheet")
+        }
+    }
+
+    /**
+     * Health v5: Post-Workout Summary ("How hard did it feel?" 1-10 live load update, collapsed
+     * "Why this source?", and "Undo merge (keep separate)").
+     */
+    @Test
+    fun testV5PostWorkoutSummaryEffortAndUndoMerge() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "post_workout",
+            postWorkout = true,
+        ).use {
+            waitForTag("postWorkout.savedCard").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("postWorkout.effortCard"))
+            waitForText("How hard did it feel?", substring = true).assertIsDisplayed()
+
+            tapTag("postWorkout.effort.8")
+            waitForTagWithText("postWorkout.effortValue", "8/10").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("postWorkout.dailyLoadFormula"))
+            waitForText("122.6", substring = true).assertIsDisplayed()
+
+            scrollAndAssertDisplayed(waitForTag("postWorkout.combinedSourceCard"))
+            tapTag("postWorkout.whyThisSource")
+            waitForText("pts", substring = true, ignoreCase = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("postWorkout.undoMerge"))
+            tapTag("postWorkout.undoMerge")
+            waitForText("Recordings kept separate", substring = true).assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Health v5: Health Body & Recovery Drill-Down (zero duplicated Today Workout/Morning Call),
+     * empty/unconnected correctness rules, Normal Health drill-down + 90D trends, and Offline
+     * Conflict preservation + resolution.
+     */
+    @Test
+    fun testV5HealthDrillDownEmptyNormalAndConflict() {
+        // Empty / unconnected launch
+        launchApp(seedGym = true, tab = "health").use {
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+            waitForTag("health.emptyCard").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("today.workoutCard").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("today.wakeCard").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("today.callCard").assertCountEquals(0)
+
+            waitForTag("health.readinessValue", useUnmergedTree = true).assertTextEquals("—")
+            waitForTag("health.readinessReason", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onAllNodesWithTag("health.whyReadiness").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whySleep").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyStrain").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyHrv").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("health.whyRhr").assertCountEquals(0)
+            assertNoText("58")
+            assertNoText("66")
+            assertNoText("53")
+            assertNoText("Apple Watch Ultra 3", ignoreCase = true)
+            assertNoText("Fitbit Air", ignoreCase = true)
+            assertNoText("collapsed", ignoreCase = true)
+
+            scrollAndAssertDisplayed(waitForTag("health.trendsCard"))
+            waitForText("No vault trend history yet", substring = true).assertIsDisplayed()
+            assertNoText("synced from vault", ignoreCase = true)
+            tapTag("health.trendsCard")
+            waitForTag("health.trends.empty").assertIsDisplayed()
+            assertNoText("synced from vault", ignoreCase = true)
+        }
+
+        // Normal Health Body & Recovery Drill-Down + 90D Trends
+        launchApp(seedGym = true, tab = "health", healthScenario = "normal").use {
+            waitForTagWithText("health.title", "Health").assertIsDisplayed()
+            composeRule.onAllNodesWithTag("today.workoutCard").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("today.wakeCard").assertCountEquals(0)
+            waitForTag("health.readinessValue", useUnmergedTree = true).assertTextEquals("82")
+            waitForText("Usual 68–84", substring = true).assertIsDisplayed()
+
+            scrollAndAssertDisplayed(waitForTag("health.sleepCard"))
+            waitForText("Using Ultra 3 because it recorded detailed sleep stages", substring = true)
+                .assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("health.vitalsCard"))
+            waitForText("Fitbit", substring = true).assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("health.rhrCard"))
+            scrollAndAssertDisplayed(waitForTag("health.strainCard"))
+            waitForText("91.4", substring = true).assertIsDisplayed()
+
+            scrollAndAssertDisplayed(waitForTag("health.trendsCard"))
+            tapTag("health.trendsCard")
+            tapTag("health.trends.window.90D")
+            waitForTag("health.trends.provenance").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("health.trends.hrvNonMerge"))
+        }
+
+        // Offline Conflict Inbox
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "conflict",
+            healthPage = "inbox",
+        ).use {
+            waitForHealthBadgeText("!").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.vc-101"))
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.keepAccepted.vc-101"))
+            scrollAndAssertDisplayed(waitForTag("health.vaultConflict.applyIncoming.vc-101"))
+            tapTag("health.vaultConflict.keepAccepted.vc-101")
+            waitUntilTagGone("health.vaultConflict.vc-101")
+
+            scrollAndAssertDisplayed(waitForTag("health.conflict.card"))
+            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.iphone"))
+            scrollAndAssertDisplayed(waitForTag("health.conflict.choose.pixel"))
+            tapTag("health.conflict.choose.pixel")
+            waitUntilTagGone("health.conflict.card")
+            waitForTag("health.toast.undo").assertIsDisplayed()
+        }
+    }
+
+    /**
+     * Health v5: Today Low Readiness (41) non-binding "Lighter day suggested" -> "Use lighter
+     * plan" -> one-tap "Undo" restores original Push plan.
+     */
+    @Test
+    fun testV5TodayLowReadinessLighterPlanAndUndo() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "low",
+        ).use {
+            waitForTagWithText("today.wakeVerdict", "Lighter day suggested").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.callCard"))
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+
+            tapTag("today.useLighterPlan")
+            waitForTag("today.undoLighterPlan").assertIsDisplayed()
+
+            tapTag("today.undoLighterPlan")
+            waitForTag("today.useLighterPlan").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
+        }
+    }
+
+    /**
+     * Health v5: Exact §5 TalkBack / accessibility contentDescriptions across Readiness gauge,
+     * Wake stop, Now divider, Reminder stop, Collapsed alerts stop, Bedtime stop, Tomorrow stop,
+     * and Travel banner.
+     */
+    @Test
+    fun testV5TalkBackSemantics() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "first_morning_reminder",
+        ).use {
+            waitForTag("today.readinessGauge").assertContentDescriptionEquals(
+                "Readiness gauge: 82 out of 100, High, within your usual range of 68 to 84.",
+            )
+            waitForContentDescriptionContains("Wake stop at 7:02 AM. Good day to train hard. Readiness 82, High.")
+            waitForContentDescriptionEquals("Current time 7:45 AM")
+            waitForContentDescriptionEquals("Morning reminder prompt. Optional local reminder at 7:00 AM.")
+            waitForContentDescriptionEquals(
+                "Bedtime stop tonight at 11:02 pm. Based on your wake time. Sleep goal 8.0h.",
+            )
+            waitForContentDescriptionEquals(
+                "Tomorrow stop, Thursday. Pull A, 48 minutes, 9 sets. Opens with Weighted Pull-Ups 3×6.",
+            )
+        }
+
+        launchApp(seedGym = true, tab = "today", healthScenario = "alerts3").use {
+            waitForContentDescriptionEquals(
+                "PM review stop. 3 things to review. Collapsed. Activate Review to inspect items.",
+            )
+        }
+
+        launchApp(seedGym = true, tab = "today", healthScenario = "travel").use {
+            waitForTag("today.travelBanner").assertContentDescriptionEquals(
+                "Travel notice: Time zone changed, plus 7 hours, London. Wake and bedtime are adjusting to local clock.",
+            )
+        }
+    }
+
+    /**
+     * Health v5: Android 200% font scale (`extra_font_scale = 2.0f`) renders Today Morning and
+     * Health Drill-Down with zero horizontal clipping/overflow and all key controls accessible.
+     */
+    @Test
+    fun testV5Android200FontScaleNoHorizontalOverflow() {
+        launchApp(
+            seedGym = true,
+            tab = "today",
+            healthScenario = "normal",
+            fontScale = 2.0f,
+        ).use {
+            val rootRight = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.right
+            listOf(
+                "today.title",
+                "today.wakeCard",
+                "today.workoutCard",
+                "today.customizeWorkout",
+                "today.startWorkout",
+            ).forEach { tag ->
+                val node = scrollAndAssertDisplayed(waitForTag(tag))
+                val bounds = node.fetchSemanticsNode().boundsInRoot
+                assertTrue(
+                    "Expected $tag right (${bounds.right}) <= root right ($rootRight) at 200% font scale",
+                    bounds.right <= rootRight + 2f,
+                )
+            }
+        }
+
+        launchApp(
+            seedGym = true,
+            tab = "health",
+            healthScenario = "normal",
+            fontScale = 2.0f,
+        ).use {
+            val rootRight = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.right
+            listOf(
+                "health.title",
+                "health.readinessCard",
+                "health.sleepCard",
+                "health.vitalsCard",
+                "health.rhrCard",
+                "health.strainCard",
+            ).forEach { tag ->
+                val node = scrollAndAssertDisplayed(waitForTag(tag))
+                val bounds = node.fetchSemanticsNode().boundsInRoot
+                assertTrue(
+                    "Expected $tag right (${bounds.right}) <= root right ($rootRight) at 200% font scale",
+                    bounds.right <= rootRight + 2f,
+                )
+            }
+        }
+    }
+
     private fun finishSetup(gym: String) {
         waitForText("Your training profile").assertIsDisplayed()
         waitForTag("profile.name")
@@ -396,6 +845,12 @@ class HearthFitInstrumentedTests {
         healthMode: String? = null,
         appearance: String? = null,
         liveActivityMode: String = "disabled",
+        seedGym: Boolean = false,
+        tab: String? = null,
+        healthScenario: String? = null,
+        healthPage: String? = null,
+        postWorkout: Boolean = false,
+        fontScale: Float? = null,
     ): ActivityScenario<MainActivity> {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -407,8 +862,77 @@ class HearthFitInstrumentedTests {
             if (appearance != null) {
                 putExtra(HearthFitApplication.EXTRA_TEST_APPEARANCE, appearance)
             }
+            if (seedGym) {
+                putExtra(EXTRA_SEED_GYM, true)
+            }
+            if (tab != null) {
+                putExtra(EXTRA_TAB, tab)
+            }
+            if (healthScenario != null) {
+                putExtra(EXTRA_HEALTH_SCENARIO, healthScenario)
+            }
+            if (healthPage != null) {
+                putExtra(EXTRA_HEALTH_PAGE, healthPage)
+            }
+            if (postWorkout) {
+                putExtra(EXTRA_POST_WORKOUT, true)
+            }
+            if (fontScale != null) {
+                putExtra(MainActivity.EXTRA_FONT_SCALE, fontScale)
+            }
         }
         return ActivityScenario.launch(intent)
+    }
+
+    private fun assertNoText(text: String, ignoreCase: Boolean = false) {
+        composeRule
+            .onAllNodesWithText(text = text, substring = true, ignoreCase = ignoreCase)
+            .assertCountEquals(0)
+    }
+
+    private fun waitForHealthBadgeText(
+        expected: String,
+        timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    ): SemanticsNodeInteraction {
+        val matcher = hasParent(hasTestTag("tab.health.badge")) and hasText(expected)
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            if (!composeRule.mainClock.autoAdvance) {
+                composeRule.mainClock.advanceTimeByFrame()
+            }
+            composeRule
+                .onAllNodes(matcher, useUnmergedTree = true)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .isNotEmpty()
+        }
+        return composeRule.onNode(matcher, useUnmergedTree = true)
+    }
+
+    private fun waitForContentDescriptionEquals(
+        expected: String,
+        timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    ): SemanticsNodeInteraction {
+        val matcher = hasContentDescription(expected, substring = false)
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            composeRule
+                .onAllNodes(matcher, useUnmergedTree = false)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .isNotEmpty()
+        }
+        return composeRule.onAllNodes(matcher, useUnmergedTree = false).onFirst()
+    }
+
+    private fun waitForContentDescriptionContains(
+        expected: String,
+        timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
+    ): SemanticsNodeInteraction {
+        val matcher = hasContentDescription(expected, substring = true)
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            composeRule
+                .onAllNodes(matcher, useUnmergedTree = false)
+                .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .isNotEmpty()
+        }
+        return composeRule.onAllNodes(matcher, useUnmergedTree = false).onFirst()
     }
 
     private fun advanceFramesIfManual(millis: Long = 350L) {
@@ -528,5 +1052,10 @@ class HearthFitInstrumentedTests {
 
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 10_000L
+        const val EXTRA_SEED_GYM = "extra_seed_gym"
+        const val EXTRA_TAB = "extra_tab"
+        const val EXTRA_HEALTH_SCENARIO = "extra_health_scenario"
+        const val EXTRA_HEALTH_PAGE = "extra_health_page"
+        const val EXTRA_POST_WORKOUT = "extra_post_workout"
     }
 }

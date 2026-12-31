@@ -96,6 +96,10 @@ import app.hearthfit.android.ui.LocalLiveAccess
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.components.RatingControls
 import app.hearthfit.android.ui.components.description
+import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.VaultChoice
+import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.motion.MovementThumbnail
 import app.hearthfit.android.ui.setup.reason
 import app.hearthfit.android.ui.theme.Brand
@@ -161,7 +165,15 @@ private sealed class WorkoutSheet {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WorkoutView(gym: Gym) {
+internal fun WorkoutView(
+    gym: Gym,
+    healthUi: HealthV5UiState = HealthV5UiState(),
+    onUiChange: (HealthV5UiState) -> Unit = {},
+    onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = {},
+    onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
+    onOpenBodyDetails: () -> Unit = {},
+    onOpenReviewQueue: () -> Unit = {},
+) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     val liveAccess = LocalLiveAccess.current
@@ -175,6 +187,7 @@ fun WorkoutView(gym: Gym) {
     val haptics = LocalHapticFeedback.current
 
     var sheet by remember { mutableStateOf<WorkoutSheet?>(null) }
+    var showFullWorkoutView by remember { mutableStateOf(false) }
     var draftSheetLocked by remember { mutableStateOf(false) }
     var editingPlan by remember { mutableStateOf(false) }
     var pendingDay by remember { mutableStateOf<DayChange?>(null) }
@@ -296,12 +309,61 @@ fun WorkoutView(gym: Gym) {
         else -> null
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brand.canvas),
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
+    if (!showFullWorkoutView) {
+        TodayDayRail(
+            gym = gym,
+            store = store,
+            snapshot = snapshot,
+            liveConfigured = liveConfigured,
+            healthUi = healthUi,
+            onUiChange = onUiChange,
+            onCoreChange = onCoreChange,
+            onResolveVaultConflict = onResolveVaultConflict,
+            onOpenBodyDetails = onOpenBodyDetails,
+            onOpenReviewQueue = onOpenReviewQueue,
+            onOpenFullWorkoutView = { showFullWorkoutView = true },
+            onOpenGuide = { focus -> openGuide(focus) },
+            onOpenRoutines = { sheet = WorkoutSheet.Routines },
+            onOpenWeights = { sheet = WorkoutSheet.Weights },
+            onOpenEquipment = { sheet = WorkoutSheet.EquipmentEditor },
+            onOpenExerciseDetail = { lift, swap ->
+                spotlight = lift
+                sheet = WorkoutSheet.ExerciseDetail(lift, swap = swap)
+            },
+            onStartWorkout = {
+                if (store.needsWeights) {
+                    sheet = WorkoutSheet.Weights
+                } else {
+                    store.start()
+                }
+            },
+        )
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brand.canvas),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = { showFullWorkoutView = false },
+                    modifier = Modifier.testTag("today.backToDayRail"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = null,
+                        tint = Brand.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text("Day Rail", color = Brand.accent, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Box(modifier = Modifier.weight(1f)) {
             DuoSplitPane(
                 spacing = 8.dp,
                 leadingFraction = 0.45f,
@@ -831,8 +893,10 @@ fun WorkoutView(gym: Gym) {
             )
         }
 
-        // Fixed Undo banner
-        store.lineupChangeLabel?.let { label ->
+        // Fixed Undo banner (handles both lighter-plan swap and regular lineup changes)
+        val canUndoLighter = store.canUndoLighterPlan
+        val fixedUndoLabel = if (canUndoLighter) "Using lighter plan for today" else store.lineupChangeLabel
+        fixedUndoLabel?.let { label ->
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -857,7 +921,13 @@ fun WorkoutView(gym: Gym) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        onClick = { store.undoLineupChange() },
+                        onClick = {
+                            if (canUndoLighter) {
+                                store.undoLighterPlan()
+                            } else {
+                                store.undoLineupChange()
+                            }
+                        },
                         modifier = Modifier.testTag("today.undoLineupChange"),
                     ) {
                         Text("Undo", color = Brand.accent, fontWeight = FontWeight.SemiBold)
@@ -941,7 +1011,7 @@ fun WorkoutView(gym: Gym) {
                     modifier = Modifier
                         .widthIn(max = 720.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                        .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp),
                 ) {
                     if (largeType) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -961,6 +1031,7 @@ fun WorkoutView(gym: Gym) {
                 }
             }
         }
+    }
     }
 
     // Confirm draft replacement when switching days
