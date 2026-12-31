@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "permanent_checks": [
+    {
+      "id": "rc-perm-pr94-recompute",
+      "source": "PR #94 (#87)",
+      "name": "Upgrade calorie & source recomputation (Fitbit 50m / 2.01 mi / ~615 kcal Total)",
+      "platforms": "iOS, Duo, Android",
+      "description": "After updating over an older build, a workout imported earlier with a small active-calories slice and ~615 kcal total over 50 min, 2.01 mi from a Fitbit-origin source gets recomputed on the next sync with no manual re-import, user edits survive, calories show ~615 kcal labeled Total (within 5%), source shows 'Fitbit' (not package/bundle ID), and HR zones 1-5 are present."
+    },
+    {
+      "id": "rc-perm-pr94-readset",
+      "source": "PR #94 (#87 / #68)",
+      "name": "Health permission read set matches vault/contracts/health-read-set.json",
+      "platforms": "iOS, Duo, Android",
+      "description": "The read set shown and requested at Health permission time matches vault/contracts/health-read-set.json on both platforms (26 Android Health Connect read permissions, 33 iOS Apple Health read types, 0 write/share types, foreground-only routes)."
+    },
+    {
+      "id": "rc-perm-91-strain-sum",
+      "source": "#91 (Today timeline — active once #91 lands)",
+      "name": "Past-feed items sum to the Strain ring",
+      "platforms": "iOS, Duo (folded/unfolded), Android",
+      "description": "Every past-feed item on Today contributes to and sums to the Strain ring within 1 point (matching §11 strain)."
+    },
+    {
+      "id": "rc-perm-91-ring-drilldown",
+      "source": "#91 (Today timeline — active once #91 lands)",
+      "name": "Tapping a ring opens the latest completed reading",
+      "platforms": "iOS, Duo (folded/unfolded), Android",
+      "description": "Tapping the Recovery, Strain, or Sleep ring in the Today three-ring header opens the corresponding latest completed Health reading in one tap."
+    },
+    {
+      "id": "rc-perm-91-header-collapse",
+      "source": "#91 (Today timeline — active once #91 lands)",
+      "name": "Today header collapses at 42 px of scroll",
+      "platforms": "iOS, Duo (folded/unfolded), Android",
+      "description": "Scrolling the Today timeline collapses the three-ring scorecard header cleanly at the 42 px scroll threshold."
+    },
+    {
+      "id": "rc-perm-91-verdict-fold",
+      "source": "#91 (Today timeline — active once #91 lands)",
+      "name": "Verdict stays above the fold on iPhone 18 Pro and Duo (folded & unfolded)",
+      "platforms": "iPhone 18 Pro, iPhone Duo (folded & unfolded), Android",
+      "description": "At initial launch/opening position with zero scrolling, the three-ring scorecard and 'Now' verdict stay completely above the fold on iPhone 18 Pro and iPhone Duo (both folded and unfolded)."
+    }
+  ],
+  "regression_flows": [
+    {
+      "id": "reg-pairing",
+      "name": "Pairing (manual QR/code + Google discovery on staging)",
+      "platforms": "Mac Test Vault, iOS, Duo, Android"
+    },
+    {
+      "id": "reg-sync",
+      "name": "Encrypted sync (E2EE v2 training + health, dedupe, revocation)",
+      "platforms": "Mac Test Vault, iOS, Duo, Android"
+    },
+    {
+      "id": "reg-today",
+      "name": "Today (Day Rail, verdict, quick set logging, no launch modal)",
+      "platforms": "iOS, Duo (folded/unfolded), Android"
+    },
+    {
+      "id": "reg-week",
+      "name": "Week / Journey / Journal & activity view",
+      "platforms": "iOS, Duo (folded/unfolded), Android"
+    },
+    {
+      "id": "reg-workouts",
+      "name": "Workouts (active session, sets, rest timer, cardio detail)",
+      "platforms": "iOS, Duo (folded/unfolded), Android"
+    },
+    {
+      "id": "reg-settings",
+      "name": "Settings (Account & Mac Vault, Health permissions, backup/export)",
+      "platforms": "iOS, Duo, Android, Mac Test Vault"
+    },
+    {
+      "id": "reg-themes",
+      "name": "Both themes (Dark & Light / System appearance)",
+      "platforms": "iOS, Duo, Android, Mac Test Vault, Web"
+    },
+    {
+      "id": "reg-google-signin",
+      "name": "Real Google Sign-In lifecycle (link, matching code, approve, sync, revoke, sign out)",
+      "platforms": "Web (staging), Mac Test Vault, iOS, Duo, Android"
+    }
+  ]
+}

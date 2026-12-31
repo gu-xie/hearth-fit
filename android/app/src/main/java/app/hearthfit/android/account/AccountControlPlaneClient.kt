@@ -42,8 +42,28 @@ internal class AccountApiException(
  * - Disables automatic HTTP redirects on API calls so bearer tokens are never forwarded off-origin.
  * - Never sends or logs health data, phone private keys, or raw sync device tokens.
  */
+internal object AccountControlPlaneConfig {
+    fun resolveDefaultBaseUrl(
+        overrideRaw: String? = null,
+        buildConfigUrl: String = BuildConfig.ACCOUNT_CONTROL_PLANE_URL,
+        isDebug: Boolean = BuildConfig.DEBUG,
+    ): HttpUrl {
+        if (isDebug) {
+            val candidate = overrideRaw?.trim()?.takeIf { it.isNotEmpty() }
+                ?: buildConfigUrl.trim().takeIf { it.isNotEmpty() }
+            if (candidate != null) {
+                val parsed = runCatching { candidate.toHttpUrl() }.getOrNull()
+                if (parsed != null && parsed.isHttps) {
+                    return parsed
+                }
+            }
+        }
+        return DEFAULT_ACCOUNT_CONTROL_PLANE_URL.toHttpUrl()
+    }
+}
+
 internal class AccountControlPlaneClient(
-    baseUrl: HttpUrl = DEFAULT_ACCOUNT_CONTROL_PLANE_URL.toHttpUrl(),
+    baseUrl: HttpUrl = AccountControlPlaneConfig.resolveDefaultBaseUrl(),
     client: OkHttpClient = OkHttpClient(),
     allowDebugLoopbackHttp: Boolean = false,
 ) {

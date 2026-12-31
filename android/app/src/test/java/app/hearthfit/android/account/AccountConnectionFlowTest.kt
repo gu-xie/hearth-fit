@@ -983,4 +983,40 @@ class AccountConnectionFlowTest {
         h.manager.waitForDiscoveryRetry()
         assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalDenied)
     }
+
+    @Test
+    fun accountControlPlaneConfigHonorsHttpsOverrideOnlyInDebugBuilds() {
+        assertEquals(
+            "https://staging-app.hearthfit.app/",
+            AccountControlPlaneConfig.resolveDefaultBaseUrl(
+                overrideRaw = "https://staging-app.hearthfit.app",
+                buildConfigUrl = DEFAULT_ACCOUNT_CONTROL_PLANE_URL,
+                isDebug = true,
+            ).toString(),
+        )
+        assertEquals(
+            "https://staging-app.hearthfit.app/",
+            AccountControlPlaneConfig.resolveDefaultBaseUrl(
+                overrideRaw = null,
+                buildConfigUrl = "https://staging-app.hearthfit.app",
+                isDebug = true,
+            ).toString(),
+        )
+        assertEquals(
+            "https://app.hearthfit.app/",
+            AccountControlPlaneConfig.resolveDefaultBaseUrl(
+                overrideRaw = "http://insecure.example.com",
+                buildConfigUrl = "http://insecure.example.com",
+                isDebug = true,
+            ).toString(),
+        )
+        assertEquals(
+            "https://app.hearthfit.app/",
+            AccountControlPlaneConfig.resolveDefaultBaseUrl(
+                overrideRaw = "https://staging-app.hearthfit.app",
+                buildConfigUrl = "https://staging-app.hearthfit.app",
+                isDebug = false,
+            ).toString(),
+        )
+    }
 }

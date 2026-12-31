@@ -14,6 +14,11 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val stagingAccountUrlProp = (project.findProperty("hearth.accountControlPlaneUrl") as String?)
+    ?.trim()
+    ?.takeIf { it.startsWith("https://") }
+    ?: "https://app.hearthfit.app"
+
 android {
     namespace = "app.hearthfit.android"
     compileSdk = 35
@@ -46,6 +51,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("String", "ACCOUNT_CONTROL_PLANE_URL", "\"https://app.hearthfit.app\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -54,6 +60,11 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            buildConfigField(
+                "String",
+                "ACCOUNT_CONTROL_PLANE_URL",
+                "\"${stagingAccountUrlProp.replace("\"", "")}\""
+            )
         }
     }
 

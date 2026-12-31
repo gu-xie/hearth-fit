@@ -31,6 +31,28 @@
     "head_sampling_rate": 0.1
   },
   "env": {
+    "staging": {
+      "name": "hearth-fit-account-staging",
+      "workers_dev": false,
+      "routes": [
+        {
+          "pattern": "staging-app.hearthfit.app",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "PUBLIC_URL": "https://staging-app.hearthfit.app",
+        "SESSION_TTL_DAYS": "14"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "hearth-fit-account-staging-db",
+          "database_id": "73007900-e23e-4161-84ca-5958d8819e4b",
+          "migrations_dir": "migrations"
+        }
+      ]
+    },
     "production": {
       "workers_dev": false,
       "routes": [
