@@ -263,9 +263,18 @@ internal object HealthV5Copy {
     fun tomorrowStopA11yLabel(
         dayName: String,
         tomorrowName: String,
-        durationMin: Int,
-        totalSets: Int,
+        durationMin: Int?,
+        totalSets: Int?,
         openingSummary: String,
-    ): String =
-        "Tomorrow stop, $dayName. $tomorrowName, $durationMin minutes, $totalSets sets. Opens with $openingSummary."
+    ): String {
+        val statsPart = buildList {
+            durationMin?.let { add("$it minutes") }
+            totalSets?.let { add("$it sets") }
+        }.joinToString(", ")
+        val statsClause = if (statsPart.isNotEmpty()) ", $statsPart" else ""
+        val openingClause = openingSummary.trim().takeIf { it.isNotEmpty() }
+            ?.let { " Opens with $it." }
+            .orEmpty()
+        return "Tomorrow stop, $dayName. $tomorrowName$statsClause.$openingClause"
+    }
 }

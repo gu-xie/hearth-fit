@@ -13,6 +13,18 @@ import kotlin.math.min
 internal val VALID_WORKOUT_MINUTES: Set<Int> = setOf(20, 30, 45, 60)
 
 @Serializable
+enum class DayPlanKind {
+    cardio,
+    rest,
+}
+
+@Serializable
+data class DayPlanOverride(
+    val date: String,
+    val kind: DayPlanKind,
+)
+
+@Serializable
 data class TrainingLog(
     val version: Int = 1,
     val gyms: List<Gym> = Gym.starters,
@@ -52,6 +64,8 @@ data class TrainingLog(
     val coachPriority: CoachPriority? = null,
     val stationNotes: List<StationNote>? = null,
     @Serializable(with = UuidSerializer::class) val temporaryGymReturnID: UUID? = null,
+    // Optional per-date non-strength day plan override (Cardio / Rest) persisted & synced in TrainingLog.
+    val dayPlanOverride: DayPlanOverride? = null,
     @Serializable(with = SwiftMapSerializer::class)
     val weeklyGoal: Map<TrainingGroup, Int> = mapOf(
         TrainingGroup.push to 12,

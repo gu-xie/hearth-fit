@@ -27,6 +27,7 @@ data class WorkoutStoreSnapshot(
     val suggestions: Map<Exercise, WeightSuggestion>,
     val lineupChangeLabel: String?,
     val message: String?,
+    val dayPlanOverride: DayPlanKind? = null,
 )
 
 /**
@@ -142,6 +143,7 @@ class WorkoutStore(
         suggestions = suggestions,
         lineupChangeLabel = previousLineup?.label,
         message = _message,
+        dayPlanOverride = activeDayPlanOverride,
     )
 
     private fun bumpRevision() {
@@ -683,6 +685,25 @@ class WorkoutStore(
     private var lighterSwap: LighterSwap? = null
     private fun today() = now().atZone(ZoneId.systemDefault()).toLocalDate()
 
+    val activeDayPlanOverride: DayPlanKind?
+        get() = log.dayPlanOverride?.takeIf { it.date == today().toString() }?.kind
+
+    fun selectDayPlan(kind: DayPlanKind): Boolean {
+        if (loadFailed || log.active != null) return false
+        val override = DayPlanOverride(date = today().toString(), kind = kind)
+        if (!save { it.copy(dayPlanOverride = override) }) return false
+        lighterSwap = null
+        bumpRevision()
+        return true
+    }
+
+    fun clearDayPlanOverride(): Boolean {
+        if (log.dayPlanOverride == null) return true
+        if (!save { it.copy(dayPlanOverride = null) }) return false
+        bumpRevision()
+        return true
+    }
+
     fun canUseLighterPlan(readiness: Int?, day: LocalDate): Boolean =
         readiness in 0..54 && day == today() && followsRotation && canReplanForHealth &&
             !loadFailed && completedSummarySessionID == null && split != Split.light && exercises.isNotEmpty()
@@ -727,6 +748,9 @@ class WorkoutStore(
     }
 
     fun switchTo(value: Split) {
+        if (log.dayPlanOverride != null && log.active == null && !loadFailed) {
+            save { it.copy(dayPlanOverride = null) }
+        }
         lighterSwap = null
         completedSummarySessionID = null
         followsRotation = false
