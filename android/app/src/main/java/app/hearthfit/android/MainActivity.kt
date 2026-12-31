@@ -6,7 +6,6 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -179,6 +178,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Suppress only the system's task thumbnail. Foreground captures stay available.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
 
         bindPlatformRequesters()
         handleLaunchIntent(intent)
@@ -249,7 +252,6 @@ class MainActivity : ComponentActivity() {
                             },
                             initialHealthUi = if (useDebugHealth) debugHealthBundle?.uiState else null,
                             healthLaunchSignal = healthLaunchSignal,
-                            onSecureWindowChange = ::applySecureWindowFlag,
                         )
                     }
                 }
@@ -491,14 +493,6 @@ class MainActivity : ComponentActivity() {
             "health" -> AppTab.Health
             else -> null
         }
-
-    private fun applySecureWindowFlag(secure: Boolean) {
-        if (secure) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
 
     companion object {
         const val EXTRA_OPEN_ACTIVE_WORKOUT = "extra_open_active_workout"

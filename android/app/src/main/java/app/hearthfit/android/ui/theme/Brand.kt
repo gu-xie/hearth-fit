@@ -308,7 +308,6 @@ fun HearthFitTheme(
 }
 
 val LocalPrivacyConcealed = compositionLocalOf { false }
-val LocalPrivacySecureFlag = compositionLocalOf { false }
 
 @Composable
 fun PrivacyShieldContent(
@@ -342,48 +341,35 @@ fun PrivacyShieldContent(
     }
 }
 
-/**
- * Mirrors Activity-level `FLAG_SECURE` and background privacy shielding inside
- * separate Compose `Dialog` windows so sensitive content cannot leak in Recents
- * or screen captures.
- */
+/** Cover separate dialog windows only while the host is paused. */
 @Composable
 fun DialogPrivacyHost(
     fullScreen: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val secureFlag = LocalPrivacySecureFlag.current
     val concealed = LocalPrivacyConcealed.current
     val view = LocalView.current
 
-    SideEffect {
+    if (fullScreen) SideEffect {
         val window = generateSequence(view.parent) { it.parent }
             .filterIsInstance<DialogWindowProvider>()
             .firstOrNull()
             ?.window
         if (window != null) {
-            if (fullScreen) {
-                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-                window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
-                window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    val params = window.attributes
-                    params.layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                    window.attributes = params
-                }
-                window.setLayout(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                )
-                window.setDimAmount(0f)
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val params = window.attributes
+                params.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                window.attributes = params
             }
-            val hasFlag = (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            if (secureFlag && !hasFlag) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            } else if (!secureFlag && hasFlag) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            }
+            window.setLayout(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            window.setDimAmount(0f)
         }
     }
 

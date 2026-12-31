@@ -110,7 +110,6 @@ import app.hearthfit.android.ui.setup.WelcomeView
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.DialogPrivacyHost
 import app.hearthfit.android.ui.theme.LocalPrivacyConcealed
-import app.hearthfit.android.ui.theme.LocalPrivacySecureFlag
 import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PrivacyShieldContent
 import app.hearthfit.android.ui.theme.Rule
@@ -418,13 +417,10 @@ internal fun RootView(
     trainingSyncController: AndroidTrainingSyncController? = null,
     initialHealthUi: HealthV5UiState? = null,
     healthLaunchSignal: Int = 0,
-    onSecureWindowChange: (Boolean) -> Unit = {},
     clock: Clock = Clock.systemDefaultZone(),
 ) {
     rememberStoreRevision(store)
 
-    val liveConfigured by liveAccess.configuredFlow.collectAsState()
-    val healthState by store.health.state.collectAsState()
 
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -465,13 +461,8 @@ internal fun RootView(
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val isForeground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
-    val hasSensitiveData = liveConfigured ||
-        store.log.health?.importWorkouts == true ||
-        healthState.workouts.isNotEmpty() ||
-        liveCoachRequest != null ||
-        showLiveSettings
-
-    val shouldConcealDetails = !isForeground && hasSensitiveData
+    // Also cover older Android versions without the Recents-only API.
+    val shouldConcealDetails = !isForeground
 
     fun refreshHealthIfEnabled() {
         if (store.loadFailed || store.log.health?.importWorkouts != true) return
@@ -506,10 +497,6 @@ internal fun RootView(
                     }
             }
         }
-    }
-
-    LaunchedEffect(hasSensitiveData) {
-        onSecureWindowChange(hasSensitiveData)
     }
 
     // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
@@ -1007,7 +994,6 @@ internal fun RootView(
         LocalLiveAccess provides liveAccess,
         LocalAppActions provides actions,
         LocalPrivacyConcealed provides shouldConcealDetails,
-        LocalPrivacySecureFlag provides hasSensitiveData,
     ) {
         Box(
             modifier = Modifier
