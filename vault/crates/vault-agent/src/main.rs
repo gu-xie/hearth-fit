@@ -5,7 +5,7 @@ use pulsebridge_core::backup::{
     create_encrypted_migration_backup, restore_encrypted_migration_backup, PhoneSnapshotSpec,
 };
 use pulsebridge_core::db::Database;
-use pulsebridge_core::export::write_full_vault_export;
+use pulsebridge_core::export::write_full_vault_export_with_options;
 use pulsebridge_core::migration::{
     migrate_vault_and_hearthfit_snapshots, MigrationInput, PhoneTrainingExport,
 };
@@ -26,7 +26,7 @@ USAGE:
   pulsebridge-vault export-recovery-key [--data-dir PATH]
   pulsebridge-vault backup --out DIR [--data-dir PATH] [--json]
   pulsebridge-vault restore --backup-dir DIR [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]
-  pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--json]
+  pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]
   pulsebridge-vault migrate --backup-dir DIR [--data-dir PATH] [--ios-training FILE] [--ios-reviews FILE] [--ios-review-namespace UUID] [--ios-device-id ID] [--android-training FILE] [--android-reviews FILE] [--android-review-namespace UUID] [--android-device-id ID] [--skip-backup] [--json]
   pulsebridge-vault rollback --backup-dir DIR [--data-dir PATH] [--json]
   pulsebridge-vault --smoke-test",
@@ -367,7 +367,7 @@ fn cmd_export(paths: &VaultPaths, opts: &Opts) -> Result<()> {
     };
     let db = Database::open_file_up_to_version(&paths.db_path, &master_key, 0)
         .context("opening SQLCipher vault database for full export")?;
-    let exported = write_full_vault_export(&db, out_file)?;
+    let exported = write_full_vault_export_with_options(&db, out_file, opts.force)?;
 
     // Print counts-only summary — never emit health values, workout titles, or GPS coordinates.
     if opts.json_output {

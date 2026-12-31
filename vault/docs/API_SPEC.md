@@ -88,7 +88,7 @@ Stale ACKs (`applied_revision < target.desired_revision`) are acknowledged safel
 - `POST /api/v1/export/full` — User-initiated full vault export (owner-authenticated local/admin only, explicit and separate from training-only exports). Requires owner auth, returns `Cache-Control: no-store`, and writes a counts-only audit event with zero health values or GPS coordinates.
 
 ### 3.1 Full Vault Export Scope & Credential Exclusion
-Both `POST /api/v1/export/full` and the local CLI `pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--json]` (atomic `0600` JSON) emit all vault data types:
+Both `POST /api/v1/export/full` and the local CLI `pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` (atomic JSON created with `0600` permissions before writing plaintext; refuses to overwrite an existing export unless `--force` is passed) emit all vault data types:
 - Canonical workouts, reconciled passive intervals, and reconciled sleep sessions.
 - Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, and RHR.
 - Hearth Fit gyms, routines, workouts, sets, exercise preferences, reviews, and workout links.

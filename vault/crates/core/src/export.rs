@@ -6,7 +6,7 @@
 
 use crate::db::Database;
 use crate::dedupe_bridge::{get_canonical_revision, load_dedupe_engine};
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use hearth_dedupe::{
     CanonicalSleepEntry, CanonicalWorkout, EngineStateSnapshot, OrphanedReview,
@@ -18,7 +18,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 
 pub const FULL_EXPORT_FORMAT_VERSION: u32 = 1;
@@ -692,10 +693,47 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     })
 }
 
-/// Exports the full vault as pretty-printed JSON atomically to `out_path` (temp file in the same
-/// parent directory + `0600` permissions on Unix + `fs::rename`), creating parent directories if
-/// needed.
+fn create_restricted_staging_file(path: &Path) -> Result<fs::File> {
+    let mut open_opts = OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+    open_opts
+        .open(path)
+        .with_context(|| format!("creating 0600 staging export file {}", path.display()))
+}
+
+/// Exports the full vault as pretty-printed JSON atomically to `out_path` without overwriting an
+/// existing file. Use [`write_full_vault_export_with_options`] with `allow_overwrite = true` to
+/// explicitly confirm replacing an existing export file.
 pub fn write_full_vault_export(db: &Database, out_path: &Path) -> Result<FullVaultExport> {
+    write_full_vault_export_with_options(db, out_path, false)
+}
+
+/// Exports the full vault as pretty-printed JSON atomically to `out_path`.
+///
+/// Security & safety invariants:
+/// - Refuses to overwrite an existing file (or symlink) at `out_path` unless `allow_overwrite` is
+///   `true`.
+/// - Creates the staging file with `0600` permissions on Unix (`OpenOptionsExt::mode(0o600)` +
+///   `create_new(true)`) *before* writing any plaintext bytes.
+/// - Commits atomically via `hard_link` + unlink when `allow_overwrite` is `false` (preventing
+///   TOCTOU silent overwrites) or `rename` when `allow_overwrite` is `true`.
+pub fn write_full_vault_export_with_options(
+    db: &Database,
+    out_path: &Path,
+    allow_overwrite: bool,
+) -> Result<FullVaultExport> {
+    if !allow_overwrite && fs::symlink_metadata(out_path).is_ok() {
+        bail!(
+            "export destination already exists at {}; refusing to overwrite without explicit confirmation (--force)",
+            out_path.display()
+        );
+    }
+
     let export = export_full_vault(db)?;
     let mut bytes = serde_json::to_vec_pretty(&export)
         .context("serializing full vault export to pretty JSON")?;
@@ -718,16 +756,38 @@ pub fn write_full_vault_export(db: &Database, out_path: &Path) -> Result<FullVau
     ));
 
     let write_res = (|| -> Result<()> {
-        fs::write(&staged, &bytes)
+        let mut file = create_restricted_staging_file(&staged)?;
+        file.write_all(&bytes)
             .with_context(|| format!("writing staging export file {}", staged.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("setting 0600 permissions on {}", staged.display()))?;
+        file.sync_all()
+            .with_context(|| format!("syncing staging export file {}", staged.display()))?;
+        drop(file);
+
+        if allow_overwrite {
+            fs::rename(&staged, out_path).with_context(|| {
+                format!("atomically committing export to {}", out_path.display())
+            })?;
+        } else {
+            match fs::hard_link(&staged, out_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    bail!(
+                        "export destination already exists at {}; refusing to overwrite without explicit confirmation (--force)",
+                        out_path.display()
+                    );
+                }
+                Err(err) => {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "atomically committing export to {} without overwriting",
+                            out_path.display()
+                        )
+                    });
+                }
+            }
+            fs::remove_file(&staged)
+                .with_context(|| format!("cleaning up staging export file {}", staged.display()))?;
         }
-        fs::rename(&staged, out_path)
-            .with_context(|| format!("atomically committing export to {}", out_path.display()))?;
         Ok(())
     })();
 
@@ -1552,4 +1612,46 @@ fn query_sync_conflicts(conn: &Connection) -> Result<Vec<ExportSyncConflict>> {
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("querying sync_conflicts for full export")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_restricted_staging_file_sets_0600_before_writing_plaintext() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged_path = tmp.path().join("export.json.staging-test");
+
+        let mut file = create_restricted_staging_file(&staged_path)
+            .expect("create restricted 0600 staging file");
+
+        // Immediately after creation — before any plaintext byte is written — the file must be
+        // empty and already restricted to owner read/write (0600) on Unix.
+        let meta_before_write = fs::metadata(&staged_path).unwrap();
+        assert_eq!(meta_before_write.len(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = meta_before_write.permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "staging export file must be created with 0600 permissions before writing plaintext"
+            );
+        }
+
+        // Creating again at the same path must fail closed (O_EXCL / create_new).
+        assert!(create_restricted_staging_file(&staged_path).is_err());
+
+        file.write_all(b"{\"synthetic\":true}\n").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode_after = fs::metadata(&staged_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode_after, 0o600);
+        }
+    }
 }

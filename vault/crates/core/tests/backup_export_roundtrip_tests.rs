@@ -12,8 +12,8 @@ use pulsebridge_core::dedupe_bridge::{
     sync_vault_to_dedupe_engine, SqlCipherDedupeStore,
 };
 use pulsebridge_core::export::{
-    export_full_vault, write_full_vault_export, FullVaultExport, FULL_EXPORT_FORMAT_VERSION,
-    FULL_EXPORT_KIND,
+    export_full_vault, write_full_vault_export, write_full_vault_export_with_options,
+    FullVaultExport, FULL_EXPORT_FORMAT_VERSION, FULL_EXPORT_KIND,
 };
 use pulsebridge_core::vault::EncryptedSqlVault;
 use rusqlite::params;
@@ -1051,4 +1051,64 @@ fn tampered_backup_db_manifest_or_wrong_key_fails_closed_without_creating_or_alt
             .is_err()
     );
     assert_eq!(fs::read(&existing_target).unwrap(), sentinel_bytes);
+}
+
+#[test]
+fn write_full_vault_export_sets_0600_and_refuses_silent_overwrite_until_confirmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("live").join("pulsebridge.db");
+    let export_path = tmp.path().join("exports").join("vault_export.json");
+    let master_key = MasterKey::from_bytes([0x4B; 32]);
+
+    seed_comprehensive_v5_vault(&db_path, &master_key);
+    let db = Database::open_file(&db_path, &master_key).unwrap();
+
+    // 1. Fresh write succeeds with 0600 permissions on Unix.
+    let first = write_full_vault_export(&db, &export_path).expect("initial full export");
+    assert_eq!(first.format_version, FULL_EXPORT_FORMAT_VERSION);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // 2. Replace contents with a sentinel and verify default `write_full_vault_export` refuses to
+    //    silently overwrite the existing file (leaving sentinel untouched and no staging files).
+    let sentinel = b"PREEXISTING_EXPORT_MUST_NOT_BE_CLOBBERED\n";
+    fs::write(&export_path, sentinel).unwrap();
+
+    let err = write_full_vault_export(&db, &export_path)
+        .expect_err("must refuse silent overwrite of existing export");
+    assert!(
+        err.to_string().contains("already exists"),
+        "unexpected overwrite refusal message: {err}"
+    );
+    assert_eq!(fs::read(&export_path).unwrap(), sentinel);
+
+    let err_explicit_false = write_full_vault_export_with_options(&db, &export_path, false)
+        .expect_err("allow_overwrite=false must refuse overwrite");
+    assert!(err_explicit_false.to_string().contains("already exists"));
+    assert_eq!(fs::read(&export_path).unwrap(), sentinel);
+
+    // 3. Explicit confirmation (`allow_overwrite = true`) overwrites atomically with 0600 perms.
+    let overwritten = write_full_vault_export_with_options(&db, &export_path, true)
+        .expect("explicit overwrite should succeed");
+    assert_eq!(overwritten.export_kind, FULL_EXPORT_KIND);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let parsed: FullVaultExport =
+        serde_json::from_str(&fs::read_to_string(&export_path).unwrap()).unwrap();
+    assert_eq!(parsed, overwritten);
+
+    // No stray staging files left in the export directory.
+    let entries: Vec<_> = fs::read_dir(export_path.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["vault_export.json".to_string()]);
 }

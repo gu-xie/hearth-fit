@@ -946,3 +946,148 @@ fn cli_export_backup_restore_clean_vault_roundtrip_is_identical_and_excludes_sec
     assert_eq!(export1.triage_decision_log.len(), 1);
     assert_eq!(export1.sync_conflicts.len(), 1);
 }
+
+#[test]
+fn cli_export_refuses_overwrite_without_force_and_restore_protects_existing_master_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src_vault");
+    let backup_dir = tmp.path().join("backup");
+    let key_only_dir = tmp.path().join("key_only_vault");
+    let export_path = tmp.path().join("exports").join("export.json");
+    let recovery_key_file = tmp.path().join("recovery.key");
+
+    let master_key = MasterKey::from_bytes([0x7E; 32]);
+    let other_stored_key = MasterKey::from_bytes([0x8F; 32]);
+    seed_comprehensive_v5_vault_dir(&src_dir, &master_key);
+    fs::write(&recovery_key_file, format!("{}\n", master_key.to_hex())).unwrap();
+
+    // 1. Export to an existing file without `--force` MUST fail and keep the existing file intact.
+    fs::create_dir_all(export_path.parent().unwrap()).unwrap();
+    let existing_sentinel = b"EXISTING_EXPORT_SENTINEL_CONTENT\n";
+    fs::write(&export_path, existing_sentinel).unwrap();
+
+    let no_force_export = Command::new(vault_bin())
+        .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+        .args([
+            "export",
+            "--data-dir",
+            src_dir.to_str().unwrap(),
+            "--out",
+            export_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!no_force_export.status.success());
+    assert_eq!(fs::read(&export_path).unwrap(), existing_sentinel);
+
+    // Export with `--force` succeeds and enforces 0600 permissions on Unix.
+    let force_export = Command::new(vault_bin())
+        .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+        .args([
+            "export",
+            "--data-dir",
+            src_dir.to_str().unwrap(),
+            "--out",
+            export_path.to_str().unwrap(),
+            "--force",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        force_export.status.success(),
+        "forced export failed: stderr={}",
+        String::from_utf8_lossy(&force_export.stderr)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&export_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let parsed: FullVaultExport =
+        serde_json::from_str(&fs::read_to_string(&export_path).unwrap()).unwrap();
+    assert_eq!(parsed.format_version, FULL_EXPORT_FORMAT_VERSION);
+
+    // 2. Create encrypted backup, then test recovery-key restore onto a directory that has an
+    //    existing `master.key` (and no `pulsebridge.db`).
+    let bak_out = Command::new(vault_bin())
+        .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+        .args([
+            "backup",
+            "--data-dir",
+            src_dir.to_str().unwrap(),
+            "--out",
+            backup_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(bak_out.status.success());
+
+    fs::create_dir_all(&key_only_dir).unwrap();
+    fs::write(key_only_dir.join("master.key"), other_stored_key.to_hex()).unwrap();
+
+    // Without `--force`, recovery-key restore MUST fail without overwriting `master.key` or
+    // creating `pulsebridge.db`.
+    let no_force_restore = Command::new(vault_bin())
+        .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+        .args([
+            "restore",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+            "--data-dir",
+            key_only_dir.to_str().unwrap(),
+            "--recovery-key-file",
+            recovery_key_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!no_force_restore.status.success());
+    assert_eq!(
+        fs::read_to_string(key_only_dir.join("master.key"))
+            .unwrap()
+            .trim(),
+        other_stored_key.to_hex()
+    );
+    assert!(!key_only_dir.join("pulsebridge.db").exists());
+
+    // With `--force`, recovery-key restore succeeds, updates `master.key` with 0600 permissions,
+    // and restores the verified encrypted database.
+    let force_restore = Command::new(vault_bin())
+        .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+        .args([
+            "restore",
+            "--backup-dir",
+            backup_dir.to_str().unwrap(),
+            "--data-dir",
+            key_only_dir.to_str().unwrap(),
+            "--recovery-key-file",
+            recovery_key_file.to_str().unwrap(),
+            "--force",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        force_restore.status.success(),
+        "forced restore onto key-only dir failed: stderr={}",
+        String::from_utf8_lossy(&force_restore.stderr)
+    );
+    assert!(key_only_dir.join("pulsebridge.db").exists());
+    assert_eq!(
+        fs::read_to_string(key_only_dir.join("master.key"))
+            .unwrap()
+            .trim(),
+        master_key.to_hex()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(key_only_dir.join("master.key"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
