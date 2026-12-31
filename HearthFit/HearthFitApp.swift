@@ -6,6 +6,7 @@ import UIKit
 struct HearthFitApp: App {
     @State private var store: WorkoutStore
     @State private var liveAccess = LiveAccess()
+    @State private var healthV5: HealthV5Store
 
     init() {
         let store = WorkoutStore(
@@ -14,7 +15,23 @@ struct HearthFitApp: App {
             restActivityClient: Self.restActivityClient,
             restAlertClient: Self.restAlertClient
         )
+        #if DEBUG
+        if HealthV5DebugLaunch.shouldSkipSetup(), store.log.gym == nil {
+            store.save { log in
+                var setup = TrainingSetup(log: log)
+                setup.days = 3
+                setup.minutes = 45
+                setup.gym = Gym(name: "Home Gym", equipment: Set(Equipment.allCases), unit: .lb)
+                try setup.apply(to: &log)
+            }
+        }
+        #endif
+        let healthV5 = HealthV5Store()
+        #if DEBUG
+        healthV5.applyDebugLaunch()
+        #endif
         _store = State(initialValue: store)
+        _healthV5 = State(initialValue: healthV5)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -72,6 +89,9 @@ struct HearthFitApp: App {
            let key = UUID(uuidString: value) {
             return LocalLog(url: URL.applicationSupportDirectory.appending(path: "UITests/\(key).json"))
         }
+        if HealthV5DebugLaunch.shouldSkipSetup() {
+            return LocalLog(url: FileManager.default.temporaryDirectory.appending(path: "healthv5-debug-\(UUID().uuidString).json"))
+        }
         #endif
         return .application
     }
@@ -80,7 +100,8 @@ struct HearthFitApp: App {
     // Exercise both appearances without changing the simulator's system settings.
     private static var testAppearance: ColorScheme? {
         let environment = ProcessInfo.processInfo.environment
-        guard let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil else { return nil }
+        let hasTestStore = environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)) != nil
+        guard hasTestStore || HealthV5DebugLaunch.hasAnyHealthV5Arg() else { return nil }
         switch environment["HEARTH_TEST_APPEARANCE"] {
         case "light": return .light
         case "dark": return .dark
@@ -91,13 +112,24 @@ struct HearthFitApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .tint(Brand.accent)
-                .environment(store)
-                .environment(liveAccess)
+            Group {
                 #if DEBUG
-                .preferredColorScheme(Self.testAppearance)
+                if let previewMode = HealthV5DebugLaunch.previewMode() {
+                    HealthV5DebugPreviewHost(mode: previewMode)
+                } else {
+                    RootView()
+                }
+                #else
+                RootView()
                 #endif
+            }
+            .tint(Brand.accent)
+            .environment(store)
+            .environment(liveAccess)
+            .environment(healthV5)
+            #if DEBUG
+            .preferredColorScheme(Self.testAppearance)
+            #endif
         }
     }
 }
@@ -165,6 +197,7 @@ struct RootView: View {
     @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
+    @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.scenePhase) private var scene
 
     private var shouldConcealDetails: Bool {
@@ -229,7 +262,12 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
-            if url.scheme == "hearthfit" { tab = .today }
+            if MorningNotificationPayload.isMorningDeepLink(url) {
+                healthV5.openTodayMorning()
+                tab = .today
+            } else if url.scheme == "hearthfit" {
+                tab = .today
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
             tab = .today

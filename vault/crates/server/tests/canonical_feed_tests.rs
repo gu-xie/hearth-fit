@@ -1,0 +1,1826 @@
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{Duration, NaiveDate};
+use hearth_dedupe::{
+    Ecosystem as DedupeEcosystem, RecordKey, SleepStageKind, SleepStageSegment, TriageAction,
+    TriageStatus,
+};
+use http_body_util::BodyExt;
+use pulsebridge_core::canonical_triage::{
+    CanonicalFeedResponse, CanonicalHealthIngestRequest, CanonicalHealthIngestResponse,
+    CanonicalHrvIngestItem, CanonicalRhrIngestItem, CanonicalSleepIngestItem,
+    CanonicalTriageConflictStatus, CanonicalTriageResolutionChoice, CanonicalTriageSubmitOutcome,
+    CanonicalTriageSubmitRequest, CanonicalTriageSubmitResponse,
+    ResolveCanonicalTriageConflictRequest, ResolveCanonicalTriageConflictResponse,
+};
+use pulsebridge_core::db::{Database, MasterKey};
+use pulsebridge_core::e2ee::{
+    open_authenticated_envelope, seal_authenticated_envelope, seal_envelope, sha256_hex,
+    E2eeEnvelope, E2eeKeypair,
+};
+use pulsebridge_core::health_summary::{
+    ReadinessStatus, HRV_METHOD_RMSSD, HRV_METHOD_SDNN, REASON_HRV_BASELINE_INSUFFICIENT,
+    REASON_HRV_MISSING, REASON_RHR_BASELINE_INSUFFICIENT, REASON_RHR_MISSING,
+    REASON_SLEEP_BASELINE_INSUFFICIENT, REASON_SLEEP_MISSING,
+};
+use pulsebridge_core::types::{DeviceTier, MetricType, RouteStatus};
+use pulsebridge_core::{VaultHrvComponentScore, VaultReadinessComponents};
+use pulsebridge_reconcile::engine::{PushActivitySample, PushBatchRequest, PushWorkout};
+use pulsebridge_server::{build_router, AppState};
+use rusqlite::params;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use tower::ServiceExt;
+
+const E2EE_CT: &str = "application/vnd.pulsebridge.e2ee+json";
+
+struct EnrolledPhone {
+    device_id: String,
+    token: String,
+    keypair: E2eeKeypair,
+}
+
+async fn read_json_value(resp: axum::response::Response) -> serde_json::Value {
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn enroll_phone(
+    app: &axum::Router,
+    owner_token: &str,
+    device_id: &str,
+    ecosystem: &str,
+    display_name: &str,
+    watch_name: &str,
+) -> (EnrolledPhone, String) {
+    let init_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/devices/pair/init")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "device_name_hint": display_name }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(init_resp.status(), StatusCode::OK);
+    let init_json = read_json_value(init_resp).await;
+    let code = init_json["code"].as_str().unwrap().to_string();
+    let vault_pub = init_json["vault_pubkey_x25519"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let keypair = E2eeKeypair::generate();
+    let comp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/devices/pair/complete")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "code": code,
+                        "device_id": device_id,
+                        "ecosystem": ecosystem,
+                        "display_name": display_name,
+                        "watch_name": watch_name,
+                        "device_pubkey_x25519": keypair.public_hex(),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(comp_resp.status(), StatusCode::OK);
+    let comp_json = read_json_value(comp_resp).await;
+    let token = comp_json["device_token"].as_str().unwrap().to_string();
+
+    (
+        EnrolledPhone {
+            device_id: device_id.to_string(),
+            token,
+            keypair,
+        },
+        vault_pub,
+    )
+}
+
+async fn e2ee_post<Req: Serialize, Resp: DeserializeOwned>(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    path: &str,
+    payload: &Req,
+) -> (StatusCode, Resp) {
+    let env = seal_authenticated_envelope(
+        &phone.keypair,
+        vault_pub,
+        &phone.device_id,
+        "POST",
+        path,
+        &serde_json::to_vec(payload).unwrap(),
+    )
+    .unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header(header::CONTENT_TYPE, E2EE_CT)
+                .header("x-pulsebridge-relayed", "1")
+                .body(Body::from(serde_json::to_string(&env).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        ct.starts_with(E2EE_CT),
+        "expected E2EE content-type on {path}, got '{ct}' (status {status})"
+    );
+    let resp_env: E2eeEnvelope = serde_json::from_value(read_json_value(resp).await).unwrap();
+    assert_eq!(resp_env.version, 2);
+    let plain =
+        open_authenticated_envelope(&phone.keypair, vault_pub, "POST", path, &resp_env).unwrap();
+    let parsed: Resp = serde_json::from_slice(&plain).unwrap();
+    (status, parsed)
+}
+
+async fn e2ee_get_canonical_feed_raw(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    query: &str,
+) -> (E2eeEnvelope, serde_json::Value) {
+    let uri = if query.is_empty() {
+        "/api/v1/sync/canonical/feed".to_string()
+    } else {
+        format!("/api/v1/sync/canonical/feed?{query}")
+    };
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let ct = resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        ct.starts_with(E2EE_CT),
+        "GET /api/v1/sync/canonical/feed MUST always return E2EE v2, got '{ct}'"
+    );
+    let env: E2eeEnvelope = serde_json::from_value(read_json_value(resp).await).unwrap();
+    assert_eq!(env.version, 2);
+    let plain = open_authenticated_envelope(
+        &phone.keypair,
+        vault_pub,
+        "GET",
+        "/api/v1/sync/canonical/feed",
+        &env,
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    (env, val)
+}
+
+async fn e2ee_get_canonical_feed(
+    app: &axum::Router,
+    phone: &EnrolledPhone,
+    vault_pub: &str,
+    query: &str,
+) -> (E2eeEnvelope, CanonicalFeedResponse) {
+    let (env, val) = e2ee_get_canonical_feed_raw(app, phone, vault_pub, query).await;
+    let feed: CanonicalFeedResponse = serde_json::from_value(val).unwrap();
+    (env, feed)
+}
+
+fn day_ts_ms(date: NaiveDate, hour: u32) -> i64 {
+    date.and_hms_opt(hour, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis()
+}
+
+#[tokio::test]
+async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and_triage() {
+    let key = MasterKey::from_bytes([0x61; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO policy_versions (primary_watch_id, effective_from, created_at, note)
+             VALUES ('watch_ios_1', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'Primary watch')",
+            [],
+        )
+        .unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let db_handle = state.db.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_ios_1",
+        "ios",
+        "Synthetic iPhone",
+        "Watch iOS",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_and_1",
+        "android",
+        "Synthetic Android",
+        "Watch Android",
+    )
+    .await;
+
+    let target = NaiveDate::from_ymd_opt(2026, 6, 29).unwrap();
+
+    // 1. Both phones push overlapping multi-source run + overlapping passive steps via E2EE /api/v1/sync/push.
+    let ios_push = PushBatchRequest {
+        batch_id: "ios-batch-1".to_string(),
+        pushed_at: "2026-06-29T18:00:00Z".to_string(),
+        activity_samples: vec![
+            PushActivitySample {
+                origin_record_id: "hk-steps-1".to_string(),
+                device_id: "watch_ios_1".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::Steps,
+                start_time: "2026-06-29T08:00:00Z".to_string(),
+                end_time: "2026-06-29T09:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: Some(6_000),
+                real_value: None,
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+            PushActivitySample {
+                origin_record_id: "hk-dist-1".to_string(),
+                device_id: "watch_ios_1".to_string(),
+                device_tier: DeviceTier::Watch,
+                metric_type: MetricType::DistanceWalkRunM,
+                start_time: "2026-06-29T08:00:00Z".to_string(),
+                end_time: "2026-06-29T09:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                tz_name: None,
+                int_value: None,
+                real_value: Some(8_000.0),
+                recording_method: "automatically_recorded".to_string(),
+                source_revision: 1,
+            },
+        ],
+        workouts: vec![PushWorkout {
+            origin_record_id: "hk-run-1".to_string(),
+            device_id: "watch_ios_1".to_string(),
+            originating_app: Some("Workout App".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            raw_activity_type: "running".to_string(),
+            is_indoor: false,
+            title: "Morning Run".to_string(),
+            start_time: "2026-06-29T07:00:00Z".to_string(),
+            end_time: "2026-06-29T07:45:00Z".to_string(),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            elapsed_duration_sec: 2700,
+            active_duration_sec: 2700,
+            reported_distance_m: Some(8_000.0),
+            gps_distance_m: None,
+            active_calories_kcal: Some(540.0),
+            total_calories_kcal: Some(610.0),
+            avg_hr_bpm: Some(152.0),
+            max_hr_bpm: Some(171.0),
+            elevation_gain_m: Some(60.0),
+            route_status: RouteStatus::Complete,
+            route_revision: 1,
+            source_revision: 1,
+            hr_samples: vec![],
+            gps_points: vec![],
+            pause_intervals: vec![],
+        }],
+        deletions: vec![],
+    };
+    let (s1, _): (StatusCode, serde_json::Value) =
+        e2ee_post(&app, &phone_ios, &vault_pub, "/api/v1/sync/push", &ios_push).await;
+    assert_eq!(s1, StatusCode::OK);
+
+    let and_push = PushBatchRequest {
+        batch_id: "and-batch-1".to_string(),
+        pushed_at: "2026-06-29T18:01:00Z".to_string(),
+        activity_samples: vec![PushActivitySample {
+            origin_record_id: "hc-steps-1".to_string(),
+            device_id: "watch_and_1".to_string(),
+            device_tier: DeviceTier::Watch,
+            metric_type: MetricType::Steps,
+            start_time: "2026-06-29T08:00:00Z".to_string(),
+            end_time: "2026-06-29T09:00:00Z".to_string(),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            tz_name: None,
+            int_value: Some(5_900),
+            real_value: None,
+            recording_method: "automatically_recorded".to_string(),
+            source_revision: 1,
+        }],
+        workouts: vec![PushWorkout {
+            origin_record_id: "hc-run-1".to_string(),
+            device_id: "watch_and_1".to_string(),
+            originating_app: Some("Tracker App".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            raw_activity_type: "EXERCISE_TYPE_RUNNING".to_string(),
+            is_indoor: false,
+            title: "Morning Run".to_string(),
+            start_time: "2026-06-29T07:02:00Z".to_string(),
+            end_time: "2026-06-29T07:47:00Z".to_string(),
+            start_zone_offset_sec: 0,
+            end_zone_offset_sec: 0,
+            elapsed_duration_sec: 2700,
+            active_duration_sec: 2700,
+            reported_distance_m: Some(8_050.0),
+            gps_distance_m: None,
+            active_calories_kcal: None,
+            total_calories_kcal: Some(590.0),
+            avg_hr_bpm: Some(150.0),
+            max_hr_bpm: Some(168.0),
+            elevation_gain_m: None,
+            route_status: RouteStatus::None,
+            route_revision: 0,
+            source_revision: 1,
+            hr_samples: vec![],
+            gps_points: vec![],
+            pause_intervals: vec![],
+        }],
+        deletions: vec![],
+    };
+    let (s2, _): (StatusCode, serde_json::Value) =
+        e2ee_post(&app, &phone_and, &vault_pub, "/api/v1/sync/push", &and_push).await;
+    assert_eq!(s2, StatusCode::OK);
+
+    // 2. Both phones ingest read-only sleep, HRV (SDNN on iOS watch, RMSSD on Android watch — Criterion 30),
+    //    and RHR across 28 baseline days + target day via mandatory E2EE POST /api/v1/sync/canonical/health!
+    let mut ios_hrv = Vec::new();
+    let mut ios_rhr = Vec::new();
+    let mut and_hrv = Vec::new();
+    for offset in 0..=28 {
+        let d = target - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let ts = day_ts_ms(d, 6);
+        ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("hk-hrv-{offset}"),
+            device_id: Some("watch_ios_1".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            value_ms: if offset == 0 { 66.0 } else { 60.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        ios_rhr.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("hk-rhr-{offset}"),
+            device_id: Some("watch_ios_1".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            bpm: if offset == 0 { 57.0 } else { 60.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("hc-hrv-{offset}"),
+            device_id: Some("watch_and_1".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Tracker".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: ds,
+            recorded_at_ms: ts,
+            value_ms: 88.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+
+    // Seed target day's sleep + 7 prior baseline days so sleep meets the 7-day minimum for Ready readiness.
+    let mut ios_sleep = Vec::new();
+    for offset in 0..=7 {
+        let d = target - Duration::days(offset);
+        let sleep_start = day_ts_ms(d - Duration::days(1), 22);
+        let sleep_end = sleep_start + 8 * 3_600_000;
+        ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: if offset == 0 {
+                "hk-sleep-today".to_string()
+            } else {
+                format!("hk-sleep-prior-{offset}")
+            },
+            device_id: Some("watch_ios_1".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            start_ms: sleep_start,
+            end_ms: sleep_end,
+            asleep_duration_ms: 25_920_000, // 7.2h -> sleep score 90.0
+            in_bed_duration_ms: Some(28_800_000), // 8.0h -> efficiency 0.90
+            stages: vec![
+                SleepStageSegment {
+                    start_ms: sleep_start,
+                    end_ms: sleep_start + 7_200_000,
+                    stage: SleepStageKind::Deep,
+                },
+                SleepStageSegment {
+                    start_ms: sleep_start + 7_200_000,
+                    end_ms: sleep_end,
+                    stage: SleepStageKind::Core,
+                },
+            ],
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+    let ios_health_req = CanonicalHealthIngestRequest {
+        batch_id: Some("ios-health-1".to_string()),
+        sleep_sessions: ios_sleep,
+        hrv_samples: ios_hrv,
+        rhr_samples: ios_rhr,
+    };
+    let (sh1, h_resp_1): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &ios_health_req,
+    )
+    .await;
+    assert_eq!(sh1, StatusCode::OK);
+    assert!(h_resp_1.read_only_health);
+    assert_eq!(h_resp_1.accepted_sleep, 8);
+    assert_eq!(h_resp_1.accepted_hrv, 29);
+    assert_eq!(h_resp_1.accepted_rhr, 29);
+    assert_eq!(h_resp_1.ignored_stale, 0);
+    assert_eq!(h_resp_1.blocked_tombstoned, 0);
+
+    let and_health_req = CanonicalHealthIngestRequest {
+        batch_id: Some("and-health-1".to_string()),
+        sleep_sessions: vec![],
+        hrv_samples: and_hrv,
+        rhr_samples: vec![],
+    };
+    let (sh2, h_resp_2): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &and_health_req,
+    )
+    .await;
+    assert_eq!(sh2, StatusCode::OK);
+    assert!(h_resp_2.read_only_health);
+    assert_eq!(h_resp_2.accepted_hrv, 29);
+
+    // 3. Both phones fetch GET /api/v1/sync/canonical/feed -> decrypt with their own keypairs.
+    let (env_ios, feed_ios) =
+        e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, "date=2026-06-29").await;
+    let (env_and, feed_and) =
+        e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, "date=2026-06-29").await;
+
+    // Cross-phone decryption MUST fail (each envelope is encrypted for its own enrolled device!).
+    assert!(open_authenticated_envelope(
+        &phone_and.keypair,
+        &vault_pub,
+        "GET",
+        "/api/v1/sync/canonical/feed",
+        &env_ios,
+    )
+    .is_err());
+    assert!(open_authenticated_envelope(
+        &phone_ios.keypair,
+        &vault_pub,
+        "GET",
+        "/api/v1/sync/canonical/feed",
+        &env_and,
+    )
+    .is_err());
+
+    // Decrypted canonical payloads MUST be identical for both phones!
+    assert_eq!(
+        serde_json::to_value(&feed_ios).unwrap(),
+        serde_json::to_value(&feed_and).unwrap()
+    );
+    assert!(feed_ios.read_only_health);
+    assert_eq!(feed_ios.canonical_workouts.len(), 1);
+    assert_eq!(feed_ios.canonical_workouts[0].source_keys.len(), 2);
+
+    // Verify Criterion 28 & 30 health summary inside canonical feed:
+    // HRV: watch_ios_1 (sdnn) = 66 vs baseline 60 => 85.0
+    // RHR: watch_ios_1 = 57 vs baseline 60 => 85.0
+    // Sleep: 7.2h / 8.0h => 90.0
+    // Readiness = 0.4*85 + 0.3*85 + 0.3*90 = 86.5
+    assert_eq!(
+        feed_ios.health_summary.readiness.status,
+        ReadinessStatus::Ready
+    );
+    assert!(feed_ios.health_summary.readiness.is_estimate);
+    assert!(
+        (feed_ios.health_summary.readiness.score.unwrap() - 86.5).abs() < 1e-6,
+        "unexpected readiness: {:?}",
+        feed_ios.health_summary.readiness.score
+    );
+    // Criterion 30: two strictly separate HRV baselines (sdnn on watch_ios_1 vs rmssd on watch_and_1)
+    assert_eq!(feed_ios.health_summary.hrv.baselines.len(), 2);
+    let sdnn_b = feed_ios
+        .health_summary
+        .hrv
+        .baselines
+        .iter()
+        .find(|b| b.method == "sdnn" && b.device_id == "watch_ios_1")
+        .unwrap();
+    let rmssd_b = feed_ios
+        .health_summary
+        .hrv
+        .baselines
+        .iter()
+        .find(|b| b.method == "rmssd" && b.device_id == "watch_and_1")
+        .unwrap();
+    assert!((sdnn_b.baseline_median_ms.unwrap() - 60.0).abs() < 1e-6);
+    assert!((rmssd_b.baseline_median_ms.unwrap() - 88.0).abs() < 1e-6);
+
+    // Precomputed VaultReadinessComponents delivered identically to both phones:
+    // HRV scores are separated strictly per (device_id, method) and sorted by (device_id, method).
+    let rc_ios: &VaultReadinessComponents = &feed_ios.health_summary.readiness_components;
+    let rc_and: &VaultReadinessComponents = &feed_and.health_summary.readiness_components;
+    assert_eq!(rc_ios, rc_and);
+    assert!(rc_ios.is_estimate);
+    assert_eq!(rc_ios.resting_score, Some(85));
+    assert!((rc_ios.resting_raw_score.unwrap() - 85.0).abs() < 1e-6);
+    assert_eq!(rc_ios.resting_baseline_days, 28);
+    assert_eq!(
+        rc_ios.resting_source_device_id.as_deref(),
+        Some("watch_ios_1")
+    );
+    assert_eq!(rc_ios.sleep_score, Some(90));
+    assert!((rc_ios.sleep_raw_score.unwrap() - 90.0).abs() < 1e-6);
+    assert_eq!(rc_ios.hrv_scores.len(), 2);
+    assert_eq!(
+        rc_ios.hrv_scores[0],
+        VaultHrvComponentScore {
+            device_id: "watch_and_1".to_string(),
+            method: HRV_METHOD_RMSSD.to_string(),
+            score: 75,
+            raw_score: 75.0,
+            baseline_days: 28,
+            baseline_ms: 88.0,
+            last_night_ms: 88.0,
+        }
+    );
+    assert_eq!(
+        rc_ios.hrv_scores[1],
+        VaultHrvComponentScore {
+            device_id: "watch_ios_1".to_string(),
+            method: HRV_METHOD_SDNN.to_string(),
+            score: 85,
+            raw_score: 85.0,
+            baseline_days: 28,
+            baseline_ms: 60.0,
+            last_night_ms: 66.0,
+        }
+    );
+
+    // Daily activity: watch_ios_1 won overlapping steps (6000, NOT 11900!)
+    assert_eq!(feed_ios.health_summary.daily_activity.steps, Some(6_000));
+    assert!(
+        !feed_ios
+            .health_summary
+            .daily_activity
+            .may_include_duplicates
+    );
+    // Strain: 45m * 5/5 + 6000/1000 = 51.0
+    assert!((feed_ios.health_summary.strain.daily_load.unwrap() - 51.0).abs() < 1e-6);
+
+    // Verify 0 outbound health writes (`sync_outbox` remains completely empty).
+    let outbox_count: i64 = db_handle
+        .lock()
+        .unwrap()
+        .conn()
+        .query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(outbox_count, 0);
+}
+
+#[tokio::test]
+async fn canonical_feed_enforces_mandatory_e2ee_rejects_dashboard_owner_auth_revoked_and_missing_pubkey(
+) {
+    let key = MasterKey::from_bytes([0x62; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let db_handle = state.db.clone();
+    let app = build_router(state);
+
+    let (phone, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_sec_1",
+        "ios",
+        "Security Test Phone",
+        "Watch",
+    )
+    .await;
+
+    // 1. Reject x-pulsebridge-owner-token even alongside a valid device Bearer token!
+    let owner_hdr_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/sync/canonical/feed")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header("x-pulsebridge-owner-token", &owner_tok)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_hdr_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(owner_hdr_resp).await["code"],
+        "dashboard_path_forbidden"
+    );
+
+    // 2. Reject owner token passed as Authorization: Bearer!
+    let owner_bearer_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/sync/canonical/feed")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_bearer_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(owner_bearer_resp).await["code"],
+        "dashboard_path_forbidden"
+    );
+
+    // 3. Reject plaintext POST on LAN (no relay header!) with 415 e2ee_required.
+    let plain_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sync/canonical/health")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"sleep_sessions":[],"hrv_samples":[],"rhr_samples":[]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain_post.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(read_json_value(plain_post).await["code"], "e2ee_required");
+
+    // 4. Reject v1 unauthenticated envelope (v2 sender-authenticated E2EE is mandatory).
+    let v1_env = seal_envelope(
+        &vault_pub,
+        &phone.device_id,
+        "POST",
+        "/api/v1/sync/canonical/health",
+        b"{}",
+    )
+    .unwrap();
+    let v1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sync/canonical/health")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header(header::CONTENT_TYPE, E2EE_CT)
+                .body(Body::from(serde_json::to_string(&v1_env).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v1_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(read_json_value(v1_resp).await["code"], "e2ee_v2_required");
+
+    // 5. Reject forged v2 envelope signed by a rogue keypair.
+    let rogue_kp = E2eeKeypair::generate();
+    let forged_env = seal_authenticated_envelope(
+        &rogue_kp,
+        &vault_pub,
+        &phone.device_id,
+        "POST",
+        "/api/v1/sync/canonical/health",
+        b"{}",
+    )
+    .unwrap();
+    let forged_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sync/canonical/health")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .header(header::CONTENT_TYPE, E2EE_CT)
+                .body(Body::from(serde_json::to_string(&forged_env).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forged_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        read_json_value(forged_resp).await["code"],
+        "e2ee_decrypt_failed"
+    );
+
+    // 6. Fail closed (403 missing_device_pubkey) if an enrolled device has no X25519 pubkey!
+    let no_key_token = "tok_no_pubkey_device";
+    {
+        let db = db_handle.lock().unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO devices (id, ecosystem, device_tier, display_name, api_token_hash, e2ee_public_key_hex, created_at)
+                 VALUES ('dev_no_key', 'ios', 'phone', 'Legacy No-Key Phone', ?1, NULL, '2026-06-29T00:00:00Z')",
+                params![sha256_hex(no_key_token.as_bytes())],
+            )
+            .unwrap();
+    }
+    let no_key_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/sync/canonical/feed")
+                .header(header::AUTHORIZATION, format!("Bearer {no_key_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_key_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(no_key_resp).await["code"],
+        "missing_device_pubkey"
+    );
+
+    // 7. Revoked device is rejected with 403 device_revoked.
+    let revoke_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/v1/devices/{}/revoke", phone.device_id))
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoke_resp.status(), StatusCode::OK);
+
+    let revoked_feed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/sync/canonical/feed")
+                .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked_feed.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        read_json_value(revoked_feed).await["code"],
+        "device_revoked"
+    );
+
+    // 8. Canonical feed is NEVER mounted on owner/dashboard paths.
+    let dash_path_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/canonical/feed")
+                .header(header::AUTHORIZATION, format!("Bearer {owner_tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dash_path_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn offline_triage_conflict_neither_decision_wins_and_both_phones_see_and_resolve_it() {
+    let key = MasterKey::from_bytes([0x63; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let db_handle = state.db.clone();
+    let app = build_router(state);
+
+    let (phone_a, vault_pub) =
+        enroll_phone(&app, &owner_tok, "phone_a_ios", "ios", "Phone A", "Watch A").await;
+    let (phone_b, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_b_and",
+        "android",
+        "Phone B",
+        "Watch B",
+    )
+    .await;
+
+    // Seed two NeedsReview pairs (start times 20 minutes apart > 15m auto window, >50% overlap):
+    // Pair 1: Morning Run (will experience concurrent offline triage conflict)
+    // Pair 2: Evening Ride (unrelated decision that MUST survive surgical Undo of Pair 1!)
+    let ios_push = PushBatchRequest {
+        batch_id: "triage-ios-1".to_string(),
+        pushed_at: "2026-06-29T20:00:00Z".to_string(),
+        activity_samples: vec![],
+        workouts: vec![
+            PushWorkout {
+                origin_record_id: "hk-triage-run-1".to_string(),
+                device_id: "watch_a".to_string(),
+                originating_app: Some("Workout App".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                raw_activity_type: "running".to_string(),
+                is_indoor: false,
+                title: "Morning Run".to_string(),
+                start_time: "2026-06-29T07:00:00Z".to_string(),
+                end_time: "2026-06-29T08:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                elapsed_duration_sec: 3600,
+                active_duration_sec: 3600,
+                reported_distance_m: Some(10_000.0),
+                gps_distance_m: None,
+                active_calories_kcal: Some(640.0),
+                total_calories_kcal: Some(710.0),
+                avg_hr_bpm: Some(152.0),
+                max_hr_bpm: Some(170.0),
+                elevation_gain_m: None,
+                route_status: RouteStatus::None,
+                route_revision: 0,
+                source_revision: 1,
+                hr_samples: vec![],
+                gps_points: vec![],
+                pause_intervals: vec![],
+            },
+            PushWorkout {
+                origin_record_id: "hk-triage-ride-2".to_string(),
+                device_id: "watch_a".to_string(),
+                originating_app: Some("Workout App".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                raw_activity_type: "cycling".to_string(),
+                is_indoor: false,
+                title: "Evening Ride".to_string(),
+                start_time: "2026-06-29T17:00:00Z".to_string(),
+                end_time: "2026-06-29T18:00:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                elapsed_duration_sec: 3600,
+                active_duration_sec: 3600,
+                reported_distance_m: Some(25_000.0),
+                gps_distance_m: None,
+                active_calories_kcal: Some(700.0),
+                total_calories_kcal: Some(760.0),
+                avg_hr_bpm: Some(140.0),
+                max_hr_bpm: Some(160.0),
+                elevation_gain_m: None,
+                route_status: RouteStatus::None,
+                route_revision: 0,
+                source_revision: 1,
+                hr_samples: vec![],
+                gps_points: vec![],
+                pause_intervals: vec![],
+            },
+        ],
+        deletions: vec![],
+    };
+    let (sp1, _): (StatusCode, serde_json::Value) =
+        e2ee_post(&app, &phone_a, &vault_pub, "/api/v1/sync/push", &ios_push).await;
+    assert_eq!(sp1, StatusCode::OK);
+
+    let and_push = PushBatchRequest {
+        batch_id: "triage-and-1".to_string(),
+        pushed_at: "2026-06-29T20:01:00Z".to_string(),
+        activity_samples: vec![],
+        workouts: vec![
+            PushWorkout {
+                origin_record_id: "hc-triage-run-1".to_string(),
+                device_id: "watch_b".to_string(),
+                originating_app: Some("Tracker App".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                raw_activity_type: "EXERCISE_TYPE_RUNNING".to_string(),
+                is_indoor: false,
+                title: "Morning Run".to_string(),
+                start_time: "2026-06-29T07:20:00Z".to_string(),
+                end_time: "2026-06-29T08:20:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                elapsed_duration_sec: 3600,
+                active_duration_sec: 3600,
+                reported_distance_m: Some(9_900.0),
+                gps_distance_m: None,
+                active_calories_kcal: Some(620.0),
+                total_calories_kcal: Some(690.0),
+                avg_hr_bpm: Some(150.0),
+                max_hr_bpm: Some(168.0),
+                elevation_gain_m: None,
+                route_status: RouteStatus::None,
+                route_revision: 0,
+                source_revision: 1,
+                hr_samples: vec![],
+                gps_points: vec![],
+                pause_intervals: vec![],
+            },
+            PushWorkout {
+                origin_record_id: "hc-triage-ride-2".to_string(),
+                device_id: "watch_b".to_string(),
+                originating_app: Some("Tracker App".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                raw_activity_type: "EXERCISE_TYPE_BIKING".to_string(),
+                is_indoor: false,
+                title: "Evening Ride".to_string(),
+                start_time: "2026-06-29T17:20:00Z".to_string(),
+                end_time: "2026-06-29T18:20:00Z".to_string(),
+                start_zone_offset_sec: 0,
+                end_zone_offset_sec: 0,
+                elapsed_duration_sec: 3600,
+                active_duration_sec: 3600,
+                reported_distance_m: Some(24_800.0),
+                gps_distance_m: None,
+                active_calories_kcal: Some(690.0),
+                total_calories_kcal: Some(750.0),
+                avg_hr_bpm: Some(138.0),
+                max_hr_bpm: Some(158.0),
+                elevation_gain_m: None,
+                route_status: RouteStatus::None,
+                route_revision: 0,
+                source_revision: 1,
+                hr_samples: vec![],
+                gps_points: vec![],
+                pause_intervals: vec![],
+            },
+        ],
+        deletions: vec![],
+    };
+    let (sp2, _): (StatusCode, serde_json::Value) =
+        e2ee_post(&app, &phone_b, &vault_pub, "/api/v1/sync/push", &and_push).await;
+    assert_eq!(sp2, StatusCode::OK);
+
+    // Both phones sync at `base_rev`: 4 separate workouts, 2 unresolved triage items.
+    let (_, initial_feed_a) =
+        e2ee_get_canonical_feed(&app, &phone_a, &vault_pub, "date=2026-06-29").await;
+    let (_, initial_feed_b) =
+        e2ee_get_canonical_feed(&app, &phone_b, &vault_pub, "date=2026-06-29").await;
+    assert_eq!(initial_feed_a.vault_revision, initial_feed_b.vault_revision);
+    assert_eq!(initial_feed_a.canonical_workouts.len(), 4);
+    assert_eq!(
+        initial_feed_a
+            .triage_items
+            .iter()
+            .filter(|t| t.status == TriageStatus::Unresolved)
+            .count(),
+        2
+    );
+    assert!(
+        initial_feed_a
+            .health_summary
+            .daily_activity
+            .may_include_duplicates
+    );
+    let base_rev = initial_feed_a.vault_revision;
+
+    let k_run_ios = RecordKey::new(DedupeEcosystem::AppleHealth, "hk-triage-run-1");
+    let k_run_and = RecordKey::new(DedupeEcosystem::HealthConnect, "hc-triage-run-1");
+    let k_ride_ios = RecordKey::new(DedupeEcosystem::AppleHealth, "hk-triage-ride-2");
+    let k_ride_and = RecordKey::new(DedupeEcosystem::HealthConnect, "hc-triage-ride-2");
+
+    // Phone A (offline at base_rev) submits Merge on Pair 1 -> tentatively applied.
+    let (st_a1, resp_a1): (StatusCode, CanonicalTriageSubmitResponse) = e2ee_post(
+        &app,
+        &phone_a,
+        &vault_pub,
+        "/api/v1/sync/canonical/triage",
+        &CanonicalTriageSubmitRequest {
+            mutation_id: "phone-a-merge-run".to_string(),
+            base_revision: base_rev,
+            action: TriageAction::Merge {
+                keys: vec![k_run_ios.clone(), k_run_and.clone()],
+                manual_primary: None,
+            },
+            decided_at: Some("2026-06-29T20:10:00Z".to_string()),
+        },
+    )
+    .await;
+    assert_eq!(st_a1, StatusCode::OK);
+    assert_eq!(resp_a1.outcome, CanonicalTriageSubmitOutcome::Applied);
+
+    // Phone A also merges unrelated Pair 2!
+    let (st_a2, resp_a2): (StatusCode, CanonicalTriageSubmitResponse) = e2ee_post(
+        &app,
+        &phone_a,
+        &vault_pub,
+        "/api/v1/sync/canonical/triage",
+        &CanonicalTriageSubmitRequest {
+            mutation_id: "phone-a-merge-ride".to_string(),
+            base_revision: resp_a1.vault_revision,
+            action: TriageAction::Merge {
+                keys: vec![k_ride_ios.clone(), k_ride_and.clone()],
+                manual_primary: None,
+            },
+            decided_at: Some("2026-06-29T20:11:00Z".to_string()),
+        },
+    )
+    .await;
+    assert_eq!(st_a2, StatusCode::OK);
+    assert_eq!(resp_a2.outcome, CanonicalTriageSubmitOutcome::Applied);
+
+    // Phone B (offline at base_rev!) submits KeepSeparate on Pair 1!
+    let (st_b1, resp_b1): (StatusCode, CanonicalTriageSubmitResponse) = e2ee_post(
+        &app,
+        &phone_b,
+        &vault_pub,
+        "/api/v1/sync/canonical/triage",
+        &CanonicalTriageSubmitRequest {
+            mutation_id: "phone-b-keep-separate-run".to_string(),
+            base_revision: base_rev,
+            action: TriageAction::KeepSeparate {
+                keys: vec![k_run_ios.clone(), k_run_and.clone()],
+            },
+            decided_at: Some("2026-06-29T20:12:00Z".to_string()),
+        },
+    )
+    .await;
+    assert_eq!(st_b1, StatusCode::OK);
+    assert_eq!(
+        resp_b1.outcome,
+        CanonicalTriageSubmitOutcome::ConflictDetected
+    );
+    let conflict = resp_b1.conflict.expect("open conflict must be returned");
+    assert_eq!(conflict.status, CanonicalTriageConflictStatus::Open);
+    assert_eq!(conflict.proposal_a.device_id, "phone_a_ios");
+    assert_eq!(conflict.proposal_b.device_id, "phone_b_and");
+
+    // Verify NEITHER decision won automatically, and BOTH phones receive identical E2EE feeds
+    // showing Pair 1 separate & unresolved in triage, Pair 2 still merged, and the open conflict!
+    let (_, conflict_feed_a) =
+        e2ee_get_canonical_feed(&app, &phone_a, &vault_pub, "date=2026-06-29").await;
+    let (_, conflict_feed_b) =
+        e2ee_get_canonical_feed(&app, &phone_b, &vault_pub, "date=2026-06-29").await;
+    assert_eq!(
+        serde_json::to_value(&conflict_feed_a).unwrap(),
+        serde_json::to_value(&conflict_feed_b).unwrap()
+    );
+    assert_eq!(conflict_feed_a.canonical_workouts.len(), 3);
+    assert_eq!(conflict_feed_a.triage_conflicts.len(), 1);
+    assert_eq!(
+        conflict_feed_a.triage_conflicts[0].status,
+        CanonicalTriageConflictStatus::Open
+    );
+    let unresolved_now: Vec<_> = conflict_feed_a
+        .triage_items
+        .iter()
+        .filter(|t| t.status == TriageStatus::Unresolved)
+        .collect();
+    assert_eq!(unresolved_now.len(), 1);
+    assert!(unresolved_now[0].record_keys.contains(&k_run_ios));
+    assert!(unresolved_now[0].record_keys.contains(&k_run_and));
+
+    // Explicitly resolve on Phone B with `apply_second` (`KeepSeparate`).
+    let resolve_path = format!(
+        "/api/v1/sync/canonical/triage/conflicts/{}/resolve",
+        conflict.conflict_id
+    );
+    let (st_res, res_resp): (StatusCode, ResolveCanonicalTriageConflictResponse) = e2ee_post(
+        &app,
+        &phone_b,
+        &vault_pub,
+        &resolve_path,
+        &ResolveCanonicalTriageConflictRequest {
+            mutation_id: Some("resolve-b-1".to_string()),
+            choice: CanonicalTriageResolutionChoice::ApplySecond,
+            decided_at: Some("2026-06-29T20:15:00Z".to_string()),
+        },
+    )
+    .await;
+    assert_eq!(st_res, StatusCode::OK);
+    assert_eq!(
+        res_resp.conflict.status,
+        CanonicalTriageConflictStatus::ResolvedSecond
+    );
+
+    // Both phones now see identical settled state: Pair 1 explicitly kept separate (0 unresolved triage),
+    // Pair 2 still merged, conflict resolved_second, original records untouched, 0 outbound writes!
+    let (_, final_feed_a) =
+        e2ee_get_canonical_feed(&app, &phone_a, &vault_pub, "date=2026-06-29").await;
+    let (_, final_feed_b) =
+        e2ee_get_canonical_feed(&app, &phone_b, &vault_pub, "date=2026-06-29").await;
+    assert_eq!(
+        serde_json::to_value(&final_feed_a).unwrap(),
+        serde_json::to_value(&final_feed_b).unwrap()
+    );
+    assert_eq!(final_feed_a.canonical_workouts.len(), 3);
+    assert_eq!(
+        final_feed_a
+            .triage_items
+            .iter()
+            .filter(|t| t.status == TriageStatus::Unresolved)
+            .count(),
+        0
+    );
+    assert!(
+        !final_feed_a
+            .health_summary
+            .daily_activity
+            .may_include_duplicates
+    );
+    assert_eq!(
+        final_feed_a.triage_conflicts[0].status,
+        CanonicalTriageConflictStatus::ResolvedSecond
+    );
+
+    let (raw_count, outbox_count): (i64, i64) = {
+        let db = db_handle.lock().unwrap();
+        let raw = db
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM raw_workouts WHERE is_deleted = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let outbox = db
+            .conn()
+            .query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))
+            .unwrap();
+        (raw, outbox)
+    };
+    assert_eq!(raw_count, 4);
+    assert_eq!(outbox_count, 0);
+}
+
+#[tokio::test]
+async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independently_for_both_phones(
+) {
+    let key = MasterKey::from_bytes([0x64; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_rc_ios",
+        "ios",
+        "Synthetic iPhone RC",
+        "Watch iOS RC",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_rc_and",
+        "android",
+        "Synthetic Android RC",
+        "Watch Android RC",
+    )
+    .await;
+
+    let target = NaiveDate::from_ymd_opt(2026, 7, 20).unwrap();
+
+    // iOS watch ingests:
+    // - 7 baseline days + today of SDNN -> eligible! (60 ms baseline, 66 ms today -> 85)
+    // - 6 baseline days + today of RHR  -> ineligible (< 7 days) -> resting_score MUST be None!
+    let mut ios_hrv = Vec::new();
+    let mut ios_rhr = Vec::new();
+    for offset in 0..=7 {
+        let d = target - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let ts = day_ts_ms(d, 6);
+        ios_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rc-ios-sdnn-{offset}"),
+            device_id: Some("watch_ios_rc".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            method: "SDNN".to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            value_ms: if offset == 0 { 66.0 } else { 60.0 },
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        if offset <= 6 {
+            ios_rhr.push(CanonicalRhrIngestItem {
+                origin_record_id: format!("rc-ios-rhr-{offset}"),
+                device_id: Some("watch_ios_rc".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                recorded_date: ds,
+                recorded_at_ms: ts,
+                bpm: if offset == 0 { 57.0 } else { 60.0 },
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+    }
+
+    let (sh1, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rc-ios-health".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: ios_hrv,
+            rhr_samples: ios_rhr,
+        },
+    )
+    .await;
+    assert_eq!(sh1, StatusCode::OK);
+
+    // Android watch ingests only 6 baseline days + today of RMSSD -> MUST NOT appear in hrv_scores!
+    let mut and_hrv = Vec::new();
+    for offset in 0..=6 {
+        let d = target - Duration::days(offset);
+        and_hrv.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("rc-and-rmssd-{offset}"),
+            device_id: Some("watch_and_rc".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Tracker".to_string()),
+            method: HRV_METHOD_RMSSD.to_string(),
+            recorded_date: d.format("%Y-%m-%d").to_string(),
+            recorded_at_ms: day_ts_ms(d, 6),
+            value_ms: 82.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+    let (sh2, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("rc-and-health".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: and_hrv,
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(sh2, StatusCode::OK);
+
+    let (_, feed_ios) =
+        e2ee_get_canonical_feed(&app, &phone_ios, &vault_pub, "date=2026-07-20").await;
+    let (_, feed_and) =
+        e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, "date=2026-07-20").await;
+    assert_eq!(
+        feed_ios.health_summary.readiness_components,
+        feed_and.health_summary.readiness_components
+    );
+
+    let rc = &feed_ios.health_summary.readiness_components;
+    assert!(rc.is_estimate);
+    assert_eq!(rc.hrv_scores.len(), 1);
+    assert_eq!(rc.hrv_scores[0].device_id, "watch_ios_rc");
+    assert_eq!(rc.hrv_scores[0].method, "sdnn");
+    assert_eq!(rc.hrv_scores[0].score, 85);
+    assert_eq!(rc.hrv_scores[0].baseline_days, 7);
+    assert_eq!(rc.resting_score, None);
+    assert_eq!(rc.resting_raw_score, None);
+    assert_eq!(rc.resting_baseline_days, 6);
+    assert_eq!(rc.resting_source_device_id.as_deref(), Some("watch_ios_rc"));
+    assert_eq!(rc.sleep_score, None);
+    assert_eq!(rc.sleep_raw_score, None);
+    assert_eq!(
+        feed_ios.health_summary.readiness.status,
+        ReadinessStatus::NotEnoughData
+    );
+    assert_eq!(feed_ios.health_summary.readiness.score, None);
+    assert_eq!(
+        feed_ios.health_summary.readiness.missing_reasons,
+        vec![
+            REASON_SLEEP_MISSING.to_string(),
+            REASON_HRV_BASELINE_INSUFFICIENT.to_string(),
+            REASON_RHR_BASELINE_INSUFFICIENT.to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn canonical_feed_sleep_goal_validation_in_bed_only_and_wire_contract() {
+    let key = MasterKey::from_bytes([0x65; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO policy_versions (primary_watch_id, effective_from, created_at, note)
+             VALUES ('watch_c28_ios', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'Primary watch')",
+            [],
+        )
+        .unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_tok = state.owner_token.clone();
+    let app = build_router(state);
+
+    let (phone_ios, vault_pub) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_c28_ios",
+        "ios",
+        "Synthetic iOS C28",
+        "Watch C28 iOS",
+    )
+    .await;
+    let (phone_and, _) = enroll_phone(
+        &app,
+        &owner_tok,
+        "phone_c28_and",
+        "android",
+        "Synthetic Android C28",
+        "Watch C28 Android",
+    )
+    .await;
+
+    // 1. Invalid sleep_goal_hours (0 and -2) MUST return 400 invalid_sleep_goal
+    for bad_q in [
+        "date=2026-08-25&sleep_goal_hours=0",
+        "date=2026-08-25&sleep_goal_hours=-2",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/api/v1/sync/canonical/feed?{bad_q}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", phone_ios.token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = read_json_value(resp).await;
+        assert_eq!(body["code"], "invalid_sleep_goal");
+    }
+
+    let target = NaiveDate::from_ymd_opt(2026, 8, 25).unwrap();
+    let sleep_start = day_ts_ms(target - Duration::days(1), 22);
+
+    // 2. Seed HRV/RHR baselines on exact [day-28..=day-22] (7 days) + day-29 extreme outlier,
+    //    6 prior sleep days on [day-27..=day-22] + excluded day-29 sleep,
+    //    AND an in-bed-only sleep record on target (asleep_duration_ms == 0, in_bed_duration_ms == 8h).
+    let mut sleep_sessions = Vec::new();
+    let mut hrv_samples = Vec::new();
+    let mut rhr_samples = Vec::new();
+    for offset in 22..=28 {
+        let d = target - Duration::days(offset);
+        let ds = d.format("%Y-%m-%d").to_string();
+        let ts = day_ts_ms(d, 6);
+        if offset <= 27 {
+            let s = day_ts_ms(d - Duration::days(1), 22);
+            sleep_sessions.push(CanonicalSleepIngestItem {
+                origin_record_id: format!("c28-sleep-prior-{offset}"),
+                device_id: Some("watch_c28_ios".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Watch".to_string()),
+                start_ms: s,
+                end_ms: s + 8 * 3_600_000,
+                asleep_duration_ms: 7 * 3_600_000,
+                in_bed_duration_ms: Some(8 * 3_600_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            });
+        }
+        hrv_samples.push(CanonicalHrvIngestItem {
+            origin_record_id: format!("c28-hrv-{offset}"),
+            device_id: Some("watch_c28_ios".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            method: HRV_METHOD_SDNN.to_string(),
+            recorded_date: ds.clone(),
+            recorded_at_ms: ts,
+            value_ms: 50.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+        rhr_samples.push(CanonicalRhrIngestItem {
+            origin_record_id: format!("c28-rhr-{offset}"),
+            device_id: Some("watch_c28_ios".to_string()),
+            device_kind: Some("watch_or_wearable".to_string()),
+            originating_app: Some("Health".to_string()),
+            recorded_date: ds,
+            recorded_at_ms: ts,
+            bpm: 60.0,
+            source_revision: Some(1),
+            is_deleted: false,
+        });
+    }
+    // day-29 extreme outliers (MUST be excluded from sleep, HRV, and RHR baselines!)
+    let d29 = target - Duration::days(29);
+    let s29 = day_ts_ms(d29 - Duration::days(1), 22);
+    sleep_sessions.push(CanonicalSleepIngestItem {
+        origin_record_id: "c28-sleep-d29".to_string(),
+        device_id: Some("watch_c28_ios".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Watch".to_string()),
+        start_ms: s29,
+        end_ms: s29 + 8 * 3_600_000,
+        asleep_duration_ms: 7 * 3_600_000,
+        in_bed_duration_ms: Some(8 * 3_600_000),
+        stages: vec![],
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    hrv_samples.push(CanonicalHrvIngestItem {
+        origin_record_id: "c28-hrv-d29".to_string(),
+        device_id: Some("watch_c28_ios".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        method: HRV_METHOD_SDNN.to_string(),
+        recorded_date: d29.format("%Y-%m-%d").to_string(),
+        recorded_at_ms: day_ts_ms(d29, 6),
+        value_ms: 999.0,
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    rhr_samples.push(CanonicalRhrIngestItem {
+        origin_record_id: "c28-rhr-d29".to_string(),
+        device_id: Some("watch_c28_ios".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        recorded_date: d29.format("%Y-%m-%d").to_string(),
+        recorded_at_ms: day_ts_ms(d29, 6),
+        bpm: 220.0,
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    // Today readings: HRV 55.0 ms (score 85.0), RHR 57.0 bpm (score 85.0)
+    // plus an earlier today sample check on a separate date to test today-outlier exclusion below.
+    hrv_samples.push(CanonicalHrvIngestItem {
+        origin_record_id: "c28-hrv-today".to_string(),
+        device_id: Some("watch_c28_ios".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        method: HRV_METHOD_SDNN.to_string(),
+        recorded_date: target.format("%Y-%m-%d").to_string(),
+        recorded_at_ms: day_ts_ms(target, 6),
+        value_ms: 55.0,
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    rhr_samples.push(CanonicalRhrIngestItem {
+        origin_record_id: "c28-rhr-today".to_string(),
+        device_id: Some("watch_c28_ios".to_string()),
+        device_kind: Some("watch_or_wearable".to_string()),
+        originating_app: Some("Health".to_string()),
+        recorded_date: target.format("%Y-%m-%d").to_string(),
+        recorded_at_ms: day_ts_ms(target, 6),
+        bpm: 57.0,
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+    sleep_sessions.push(CanonicalSleepIngestItem {
+        origin_record_id: "c28-sleep-inbed-only".to_string(),
+        device_id: Some("phone_c28_ios".to_string()),
+        device_kind: Some("phone".to_string()),
+        originating_app: Some("Health".to_string()),
+        start_ms: sleep_start,
+        end_ms: sleep_start + 8 * 3_600_000,
+        asleep_duration_ms: 0,
+        in_bed_duration_ms: Some(8 * 3_600_000),
+        stages: vec![],
+        source_revision: Some(1),
+        is_deleted: false,
+    });
+
+    let (st_inbed, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("c28-inbed-batch".to_string()),
+            sleep_sessions,
+            hrv_samples,
+            rhr_samples,
+        },
+    )
+    .await;
+    assert_eq!(st_inbed, StatusCode::OK);
+
+    // In-bed-only sleep MUST produce sleep_missing (never fabricated 8h asleep!) and verify wire JSON keys.
+    let (_, raw_inbed_ios) = e2ee_get_canonical_feed_raw(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "date=2026-08-25&sleep_goal_hours=7.5",
+    )
+    .await;
+    let (_, raw_inbed_and) = e2ee_get_canonical_feed_raw(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "date=2026-08-25&sleep_goal_hours=7.5",
+    )
+    .await;
+    assert_eq!(
+        raw_inbed_ios["health_summary"],
+        raw_inbed_and["health_summary"]
+    );
+
+    let hs_inbed = &raw_inbed_ios["health_summary"];
+    assert_eq!(hs_inbed["date"], "2026-08-25");
+    assert_eq!(hs_inbed["readiness"]["status"], "not_enough_data");
+    assert!(hs_inbed["readiness"]["score"].is_null());
+    assert_eq!(
+        hs_inbed["readiness"]["missing_reasons"],
+        serde_json::json!([REASON_SLEEP_MISSING])
+    );
+    assert!(hs_inbed["readiness"]["components"]["sleep_score"].is_null());
+    assert_eq!(hs_inbed["readiness"]["components"]["hrv_score"], 85.0);
+    assert_eq!(hs_inbed["readiness"]["components"]["rhr_score"], 85.0);
+    assert_eq!(hs_inbed["readiness"]["inputs"]["sleep_goal_hours"], 7.5);
+    assert_eq!(hs_inbed["readiness"]["inputs"]["sleep_baseline_days"], 6);
+    assert_eq!(
+        hs_inbed["readiness"]["inputs"]["hrv_device_id"],
+        "watch_c28_ios"
+    );
+    assert_eq!(hs_inbed["readiness"]["inputs"]["hrv_method"], "sdnn");
+    assert_eq!(hs_inbed["readiness"]["inputs"]["hrv_baseline_days"], 7);
+    assert_eq!(hs_inbed["readiness"]["inputs"]["rhr_baseline_days"], 7);
+    assert_eq!(hs_inbed["readiness"]["inputs"]["hrv_baseline_ms"], 50.0);
+    assert_eq!(hs_inbed["readiness"]["inputs"]["rhr_baseline_bpm"], 60.0);
+    assert!(hs_inbed["readiness_components"]["sleep_score"].is_null());
+    assert_eq!(hs_inbed["readiness_components"]["sleep_baseline_days"], 6);
+    assert_eq!(hs_inbed["readiness_components"]["resting_score"], 85);
+    assert_eq!(
+        hs_inbed["readiness_components"]["hrv_scores"][0]["score"],
+        85
+    );
+
+    // 3a. Ingest actual 6h asleep / 8h in-bed watch sleep on target, while only 6 prior sleep days
+    //     exist in [day-28..=day-1] (day-29 excluded!) -> MUST gate on sleep_baseline_insufficient!
+    let (st_sleep, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("c28-real-sleep".to_string()),
+            sleep_sessions: vec![CanonicalSleepIngestItem {
+                origin_record_id: "c28-sleep-watch".to_string(),
+                device_id: Some("watch_c28_ios".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Watch".to_string()),
+                start_ms: sleep_start,
+                end_ms: sleep_start + 8 * 3_600_000,
+                asleep_duration_ms: 6 * 3_600_000,
+                in_bed_duration_ms: Some(8 * 3_600_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            hrv_samples: vec![],
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st_sleep, StatusCode::OK);
+
+    let (_, raw_sleep_insuff) = e2ee_get_canonical_feed_raw(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "date=2026-08-25&sleep_goal_hours=7.5",
+    )
+    .await;
+    let hs_sleep_insuff = &raw_sleep_insuff["health_summary"];
+    assert_eq!(hs_sleep_insuff["readiness"]["status"], "not_enough_data");
+    assert!(hs_sleep_insuff["readiness"]["score"].is_null());
+    assert_eq!(
+        hs_sleep_insuff["readiness"]["missing_reasons"],
+        serde_json::json!([REASON_SLEEP_BASELINE_INSUFFICIENT])
+    );
+    assert_eq!(
+        hs_sleep_insuff["readiness"]["inputs"]["sleep_baseline_days"],
+        6
+    );
+    assert!(hs_sleep_insuff["readiness"]["components"]["sleep_score"].is_null());
+    assert!(hs_sleep_insuff["readiness_components"]["sleep_score"].is_null());
+
+    // 3b. Ingest the 7th prior sleep day on exact inclusive boundary day-28 -> now Ready!
+    //     With ?sleep_goal_hours=7.5: sleep_score = 100 * 6 / 7.5 = 80.0, HRV = 85.0, RHR = 85.0
+    //     -> readiness = 0.4*85 + 0.3*85 + 0.3*80 = 83.5.
+    let d28 = target - Duration::days(28);
+    let s28 = day_ts_ms(d28 - Duration::days(1), 22);
+    let (st_sleep_d28, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("c28-sleep-day28".to_string()),
+            sleep_sessions: vec![CanonicalSleepIngestItem {
+                origin_record_id: "c28-sleep-prior-28".to_string(),
+                device_id: Some("watch_c28_ios".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Watch".to_string()),
+                start_ms: s28,
+                end_ms: s28 + 8 * 3_600_000,
+                asleep_duration_ms: 7 * 3_600_000,
+                in_bed_duration_ms: Some(8 * 3_600_000),
+                stages: vec![],
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            hrv_samples: vec![],
+            rhr_samples: vec![],
+        },
+    )
+    .await;
+    assert_eq!(st_sleep_d28, StatusCode::OK);
+
+    let (_, raw_ready_ios) = e2ee_get_canonical_feed_raw(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "date=2026-08-25&sleep_goal_hours=7.5",
+    )
+    .await;
+    let (_, raw_ready_and) = e2ee_get_canonical_feed_raw(
+        &app,
+        &phone_and,
+        &vault_pub,
+        "date=2026-08-25&sleep_goal_hours=7.5",
+    )
+    .await;
+    assert_eq!(
+        raw_ready_ios["health_summary"],
+        raw_ready_and["health_summary"]
+    );
+
+    let hs_ready = &raw_ready_ios["health_summary"];
+    assert_eq!(hs_ready["date"], "2026-08-25");
+    assert_eq!(hs_ready["readiness"]["status"], "ready");
+    assert!((hs_ready["readiness"]["score"].as_f64().unwrap() - 83.5).abs() < 1e-9);
+    assert_eq!(
+        hs_ready["readiness"]["missing_reasons"],
+        serde_json::json!([])
+    );
+    assert!(
+        (hs_ready["readiness"]["components"]["sleep_score"]
+            .as_f64()
+            .unwrap()
+            - 80.0)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (hs_ready["readiness"]["components"]["hrv_score"]
+            .as_f64()
+            .unwrap()
+            - 85.0)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (hs_ready["readiness"]["components"]["rhr_score"]
+            .as_f64()
+            .unwrap()
+            - 85.0)
+            .abs()
+            < 1e-9
+    );
+    assert_eq!(hs_ready["readiness"]["inputs"]["sleep_goal_hours"], 7.5);
+    assert_eq!(hs_ready["readiness"]["inputs"]["sleep_baseline_days"], 7);
+    assert_eq!(hs_ready["readiness_components"]["sleep_score"], 80);
+    assert_eq!(hs_ready["readiness_components"]["sleep_baseline_days"], 7);
+    assert_eq!(hs_ready["readiness_components"]["resting_score"], 85);
+    assert_eq!(
+        hs_ready["readiness_components"]["hrv_scores"][0]["score"],
+        85
+    );
+
+    // 4. Query next day (2026-08-26): the old day-28 (2026-07-28) falls out to day-29,
+    //    AND 2026-08-26 itself has no today sleep/HRV/RHR, while 2026-08-25 becomes day-1 (still 7d
+    //    window!) -> missing_reasons == [sleep_missing, hrv_missing, rhr_missing].
+    //    Also ingest extreme today outliers (500ms HRV, 180bpm RHR) on 2026-08-26 and verify
+    //    baseline stays 50.0ms / 60.0bpm (today excluded from baseline!).
+    let target_next = NaiveDate::from_ymd_opt(2026, 8, 26).unwrap();
+    let (_, raw_missing_next) =
+        e2ee_get_canonical_feed_raw(&app, &phone_ios, &vault_pub, "date=2026-08-26").await;
+    assert_eq!(
+        raw_missing_next["health_summary"]["readiness"]["missing_reasons"],
+        serde_json::json!([REASON_SLEEP_MISSING, REASON_HRV_MISSING, REASON_RHR_MISSING,])
+    );
+
+    let (st_out, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
+        &app,
+        &phone_ios,
+        &vault_pub,
+        "/api/v1/sync/canonical/health",
+        &CanonicalHealthIngestRequest {
+            batch_id: Some("c28-today-outliers".to_string()),
+            sleep_sessions: vec![],
+            hrv_samples: vec![CanonicalHrvIngestItem {
+                origin_record_id: "c28-hrv-next-outlier".to_string(),
+                device_id: Some("watch_c28_ios".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                method: HRV_METHOD_SDNN.to_string(),
+                recorded_date: target_next.format("%Y-%m-%d").to_string(),
+                recorded_at_ms: day_ts_ms(target_next, 6),
+                value_ms: 500.0,
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+            rhr_samples: vec![CanonicalRhrIngestItem {
+                origin_record_id: "c28-rhr-next-outlier".to_string(),
+                device_id: Some("watch_c28_ios".to_string()),
+                device_kind: Some("watch_or_wearable".to_string()),
+                originating_app: Some("Health".to_string()),
+                recorded_date: target_next.format("%Y-%m-%d").to_string(),
+                recorded_at_ms: day_ts_ms(target_next, 6),
+                bpm: 180.0,
+                source_revision: Some(1),
+                is_deleted: false,
+            }],
+        },
+    )
+    .await;
+    assert_eq!(st_out, StatusCode::OK);
+
+    let (_, raw_next_outlier) =
+        e2ee_get_canonical_feed_raw(&app, &phone_ios, &vault_pub, "date=2026-08-26").await;
+    // Baseline window for 2026-08-26 is [2026-07-29..=2026-08-25]:
+    // 6 days @ 50.0 (2026-07-29..=2026-08-03) + 1 day @ 55.0 (2026-08-25) = 7 days, median = 50.0!
+    // Today's 500.0 ms HRV & 180.0 bpm RHR MUST NOT enter the baseline!
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["inputs"]["hrv_baseline_days"],
+        7
+    );
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["inputs"]["hrv_baseline_ms"],
+        50.0
+    );
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["inputs"]["rhr_baseline_days"],
+        7
+    );
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["inputs"]["rhr_baseline_bpm"],
+        60.0
+    );
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["components"]["hrv_score"],
+        100.0
+    );
+    assert_eq!(
+        raw_next_outlier["health_summary"]["readiness"]["components"]["rhr_score"],
+        0.0
+    );
+}
