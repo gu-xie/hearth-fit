@@ -434,6 +434,13 @@ pub struct HearthStationNote {
     pub grip: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HearthDayPlanOverride {
+    pub date: String,
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HearthTrainingLog {
@@ -486,6 +493,8 @@ pub struct HearthTrainingLog {
         skip_serializing_if = "Option::is_none"
     )]
     pub temporary_gym_return_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_plan_override: Option<HearthDayPlanOverride>,
     #[serde(default)]
     pub weekly_goal: SwiftOrObjectMap<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -575,6 +584,8 @@ pub struct MigrationReport {
     pub preferences: EntityCounts,
     pub reviews: EntityCounts,
     pub healthkit_links: EntityCounts,
+    #[serde(default)]
+    pub day_plan_overrides: EntityCounts,
     pub resolved_imported_reviews: usize,
     pub unresolved_imported_reviews: usize,
     pub legacy_sets_assigned_uuidv5: usize,
@@ -589,6 +600,7 @@ impl MigrationReport {
             + self.preferences.inserted
             + self.reviews.inserted
             + self.healthkit_links.inserted
+            + self.day_plan_overrides.inserted
     }
 
     pub fn total_updated(&self) -> usize {
@@ -599,6 +611,7 @@ impl MigrationReport {
             + self.preferences.updated
             + self.reviews.updated
             + self.healthkit_links.updated
+            + self.day_plan_overrides.updated
     }
 
     pub fn total_unchanged(&self) -> usize {
@@ -609,6 +622,7 @@ impl MigrationReport {
             + self.preferences.unchanged
             + self.reviews.unchanged
             + self.healthkit_links.unchanged
+            + self.day_plan_overrides.unchanged
     }
 }
 
@@ -839,6 +853,13 @@ struct MergedHealthLink {
     link_source: String,
 }
 
+struct MergedDayPlanOverride {
+    date: String,
+    kind: String,
+    source_platform: String,
+    source_device_id: String,
+}
+
 /// Upgrades a Vault SQLCipher database (e.g. v0.2.0 schema v2) to schema v3 and idempotently
 /// migrates all Hearth Fit v1 iOS & Android training logs, imported reviews, and HealthKit/Health
 /// Connect workout links inside a single immediate transaction.
@@ -952,6 +973,7 @@ pub fn migrate_vault_and_hearthfit_snapshots(
     let mut merged_sets: BTreeMap<String, MergedSet> = BTreeMap::new();
     let mut merged_prefs: BTreeMap<(String, String), MergedPreference> = BTreeMap::new();
     let mut merged_reviews: BTreeMap<String, MergedReview> = BTreeMap::new();
+    let mut merged_day_plan_overrides: BTreeMap<String, MergedDayPlanOverride> = BTreeMap::new();
     let mut legacy_sets_assigned_uuidv5: usize = 0;
 
     for export in &parsed_exports {
@@ -1129,6 +1151,20 @@ pub fn migrate_vault_and_hearthfit_snapshots(
             &export.device_id,
             &mut merged_prefs,
         )?;
+
+        if let Some(ref ov) = export.log.day_plan_override {
+            crate::sync_conflicts::validate_day_plan_date(&ov.date)?;
+            crate::sync_conflicts::validate_day_plan_kind(&ov.kind)?;
+            merged_day_plan_overrides.insert(
+                ov.date.clone(),
+                MergedDayPlanOverride {
+                    date: ov.date.clone(),
+                    kind: ov.kind.clone(),
+                    source_platform: export.platform.clone(),
+                    source_device_id: export.device_id.clone(),
+                },
+            );
+        }
     }
 
     // Upgrade Vault schema (e.g. v2 -> v3) without disturbing existing v0.2.0 tables.
@@ -1147,6 +1183,7 @@ pub fn migrate_vault_and_hearthfit_snapshots(
         preferences: EntityCounts::default(),
         reviews: EntityCounts::default(),
         healthkit_links: EntityCounts::default(),
+        day_plan_overrides: EntityCounts::default(),
         resolved_imported_reviews: 0,
         unresolved_imported_reviews: 0,
         legacy_sets_assigned_uuidv5,
@@ -1171,6 +1208,9 @@ pub fn migrate_vault_and_hearthfit_snapshots(
     }
     for pref in merged_prefs.values() {
         upsert_preference(&tx, pref, &now_rfc3339, &mut report.preferences)?;
+    }
+    for ov in merged_day_plan_overrides.values() {
+        upsert_day_plan_override(&tx, ov, &now_rfc3339, &mut report.day_plan_overrides)?;
     }
 
     // 5. Merge HealthKit / Health Connect links across Vault raw_workouts + workout_pairs +
@@ -2203,6 +2243,63 @@ fn upsert_healthkit_link(
                     link.raw_workout_id,
                     link.training_workout_id,
                     link.link_source,
+                    now
+                ],
+            )?;
+            counts.updated += 1;
+        }
+    }
+    Ok(())
+}
+
+fn upsert_day_plan_override(
+    tx: &Transaction<'_>,
+    ov: &MergedDayPlanOverride,
+    now: &str,
+    counts: &mut EntityCounts,
+) -> Result<()> {
+    let existing: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT kind, is_deleted FROM training_day_plan_overrides WHERE date = ?1",
+            [&ov.date],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    match existing {
+        None => {
+            tx.execute(
+                "INSERT INTO training_day_plan_overrides (
+                    date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
+                params![
+                    ov.date,
+                    ov.kind,
+                    ov.source_platform,
+                    ov.source_device_id,
+                    now
+                ],
+            )?;
+            counts.inserted += 1;
+        }
+        Some((prev_kind, 0)) if prev_kind == ov.kind => {
+            counts.unchanged += 1;
+        }
+        Some(_) => {
+            tx.execute(
+                "UPDATE training_day_plan_overrides SET
+                    kind = ?2,
+                    source_platform = ?3,
+                    source_device_id = ?4,
+                    revision = revision + 1,
+                    is_deleted = 0,
+                    updated_at = ?5
+                 WHERE date = ?1",
+                params![
+                    ov.date,
+                    ov.kind,
+                    ov.source_platform,
+                    ov.source_device_id,
                     now
                 ],
             )?;

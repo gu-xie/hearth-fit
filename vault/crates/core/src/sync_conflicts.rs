@@ -37,6 +37,7 @@ pub enum TrainingEntityType {
     Preference,
     Review,
     TriageDecision,
+    DayPlanOverride,
 }
 
 impl TrainingEntityType {
@@ -49,6 +50,7 @@ impl TrainingEntityType {
             Self::Preference => "preference",
             Self::Review => "review",
             Self::TriageDecision => "triage_decision",
+            Self::DayPlanOverride => "day_plan_override",
         }
     }
 
@@ -61,6 +63,7 @@ impl TrainingEntityType {
             "preference" => Some(Self::Preference),
             "review" => Some(Self::Review),
             "triage_decision" => Some(Self::TriageDecision),
+            "day_plan_override" => Some(Self::DayPlanOverride),
             _ => None,
         }
     }
@@ -224,6 +227,8 @@ pub enum TrainingMutationOp {
     UpsertReview(ReviewUpsertPayload),
     DeleteReview { review_id: String },
     TriageDecision(TriageDecisionPayload),
+    UpsertDayPlanOverride(DayPlanOverrideUpsertPayload),
+    DeleteDayPlanOverride { date: String },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -430,6 +435,12 @@ pub struct TriageDecisionPayload {
     pub decision: String, // "keep_separate" | "pair" | "undo"
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DayPlanOverrideUpsertPayload {
+    pub date: String,
+    pub day_plan_kind: String, // "cardio" | "rest"
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MutationOutcomeStatus {
@@ -578,6 +589,16 @@ pub struct TriageDecisionRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayPlanOverrideRecord {
+    pub date: String,
+    pub kind: String,
+    pub source_platform: String,
+    pub source_device_id: String,
+    pub revision: i64,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TombstoneRecord {
     pub entity_type: String,
@@ -599,6 +620,8 @@ pub struct TrainingSyncPullResponse {
     pub preferences: Vec<PreferenceRecord>,
     pub reviews: Vec<ReviewRecord>,
     pub triage_decisions: Vec<TriageDecisionRecord>,
+    #[serde(default)]
+    pub day_plan_overrides: Vec<DayPlanOverrideRecord>,
     pub tombstones: Vec<TombstoneRecord>,
     pub open_conflicts: Vec<SyncConflict>,
     pub resolved_conflicts: Vec<SyncConflict>,
@@ -664,6 +687,33 @@ fn validate_platform(platform: &str) -> Result<&str> {
     match platform {
         "ios" | "android" | "vault" => Ok(platform),
         other => bail!("unsupported source_platform: {other}"),
+    }
+}
+
+pub fn validate_day_plan_date(date: &str) -> Result<()> {
+    let bytes = date.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        bail!("invalid day_plan_override date '{date}': expected YYYY-MM-DD");
+    }
+    let year: i32 = date[0..4].parse()?;
+    if !(1970..=9999).contains(&year) {
+        bail!("day_plan_override date year out of range: '{date}'");
+    }
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|_| anyhow!("invalid Gregorian calendar date '{date}'"))?;
+    Ok(())
+}
+
+pub fn validate_day_plan_kind(kind: &str) -> Result<()> {
+    match kind {
+        "cardio" | "rest" => Ok(()),
+        other => bail!("unsupported day_plan_override kind '{other}': expected 'cardio' or 'rest'"),
     }
 }
 
@@ -2169,6 +2219,58 @@ fn persist_review_fields(
     Ok(())
 }
 
+// --- Day Plan Override ---
+
+fn load_day_plan_override_fields(tx: &Transaction<'_>, date: &str) -> Result<Option<EntityFieldRow>> {
+    let row = tx
+        .query_row(
+            "SELECT kind, revision, source_device_id, is_deleted
+             FROM training_day_plan_overrides WHERE date = ?1",
+            [date],
+            |r| {
+                let mut m = Map::new();
+                m.insert("kind".into(), Value::String(r.get(0)?));
+                Ok((
+                    m,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+fn persist_day_plan_override_fields(
+    tx: &Transaction<'_>,
+    date: &str,
+    fields: &Map<String, Value>,
+    platform: &str,
+    device_id: &str,
+    rev: i64,
+    now: &str,
+) -> Result<()> {
+    validate_day_plan_date(date)?;
+    let kind = req_str_val(fields.get("kind").unwrap_or(&Value::Null), "kind")?;
+    validate_day_plan_kind(&kind)?;
+
+    tx.execute(
+        "INSERT INTO training_day_plan_overrides (
+            date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+         ON CONFLICT(date) DO UPDATE SET
+            kind = excluded.kind,
+            source_platform = excluded.source_platform,
+            source_device_id = excluded.source_device_id,
+            revision = excluded.revision,
+            is_deleted = 0,
+            updated_at = excluded.updated_at",
+        params![date, kind, platform, device_id, rev, now],
+    )?;
+    Ok(())
+}
+
 // --- Triage Decision ---
 
 fn load_triage_decision(
@@ -3523,6 +3625,229 @@ fn apply_single_mutation(
                 })
             }
         }
+
+        TrainingMutationOp::UpsertDayPlanOverride(p) => {
+            validate_day_plan_date(&p.date)?;
+            validate_day_plan_kind(&p.day_plan_kind)?;
+            let entity_type = TrainingEntityType::DayPlanOverride;
+            let mut raw_patch = Map::new();
+            raw_patch.insert("kind".into(), Value::String(p.day_plan_kind.clone()));
+            let patch = filter_patch_fields(raw_patch.clone(), changed_fields);
+
+            if let Some(tomb) = load_tombstone(tx, entity_type, &p.date)? {
+                if mutation.base_revision < tomb.deleted_revision {
+                    return handle_tombstoned_upsert(
+                        tx,
+                        batch_rev,
+                        entity_type,
+                        &p.date,
+                        "kind",
+                        &tomb,
+                        &patch,
+                        serde_json::to_value(p)?,
+                        mutation,
+                        device_id,
+                        now,
+                        conflicts,
+                    );
+                }
+                if patch.is_empty() {
+                    return Ok(MutationOutcome {
+                        mutation_id: mutation.mutation_id.clone(),
+                        entity_type: entity_type.as_str().to_string(),
+                        entity_id: p.date.clone(),
+                        status: MutationOutcomeStatus::NoOp,
+                        entity_revision: Some(tomb.deleted_revision),
+                        applied_fields: Vec::new(),
+                        conflict_ids: Vec::new(),
+                    });
+                }
+                // Client observed the clear/tombstone (base_revision >= deleted_revision): allow re-setting override.
+                tx.execute(
+                    "DELETE FROM training_tombstones WHERE entity_type = ?1 AND entity_id = ?2",
+                    params![entity_type.as_str(), &p.date],
+                )?;
+            }
+
+            if let Some((current, row_rev, row_dev, is_deleted)) =
+                load_day_plan_override_fields(tx, &p.date)?
+            {
+                if is_deleted {
+                    if mutation.base_revision < row_rev {
+                        let mut snap = current;
+                        snap.insert("date".into(), Value::String(p.date.clone()));
+                        let fallback_tomb = TombstoneRecord {
+                            entity_type: entity_type.as_str().to_string(),
+                            entity_id: p.date.clone(),
+                            deleted_revision: row_rev,
+                            deleted_by_device_id: row_dev,
+                            pre_delete_snapshot: Value::Object(snap),
+                            deleted_at: now.to_string(),
+                        };
+                        return handle_tombstoned_upsert(
+                            tx,
+                            batch_rev,
+                            entity_type,
+                            &p.date,
+                            "kind",
+                            &fallback_tomb,
+                            &patch,
+                            serde_json::to_value(p)?,
+                            mutation,
+                            device_id,
+                            now,
+                            conflicts,
+                        );
+                    }
+                    if patch.is_empty() {
+                        return Ok(MutationOutcome {
+                            mutation_id: mutation.mutation_id.clone(),
+                            entity_type: entity_type.as_str().to_string(),
+                            entity_id: p.date.clone(),
+                            status: MutationOutcomeStatus::NoOp,
+                            entity_revision: Some(row_rev),
+                            applied_fields: Vec::new(),
+                            conflict_ids: Vec::new(),
+                        });
+                    }
+                    let rev = batch_rev.allocate(tx)?;
+                    persist_day_plan_override_fields(
+                        tx,
+                        &p.date,
+                        &raw_patch,
+                        platform,
+                        device_id,
+                        rev,
+                        now,
+                    )?;
+                    let meta = make_initial_meta(&raw_patch, rev, device_id);
+                    save_entity_revision_meta(tx, entity_type, &p.date, &meta, now)?;
+                    return Ok(MutationOutcome {
+                        mutation_id: mutation.mutation_id.clone(),
+                        entity_type: entity_type.as_str().to_string(),
+                        entity_id: p.date.clone(),
+                        status: MutationOutcomeStatus::Applied,
+                        entity_revision: Some(rev),
+                        applied_fields: vec!["kind".to_string()],
+                        conflict_ids: Vec::new(),
+                    });
+                }
+
+                let (merged, applied, cids, meta) = merge_entity_fields(
+                    tx,
+                    batch_rev,
+                    entity_type,
+                    &p.date,
+                    &current,
+                    row_rev,
+                    &row_dev,
+                    patch,
+                    mutation,
+                    device_id,
+                    now,
+                    conflicts,
+                )?;
+                if !applied.is_empty() {
+                    persist_day_plan_override_fields(
+                        tx,
+                        &p.date,
+                        &merged,
+                        platform,
+                        device_id,
+                        meta.current_revision,
+                        now,
+                    )?;
+                }
+                Ok(outcome_from_merge(
+                    &mutation.mutation_id,
+                    entity_type,
+                    &p.date,
+                    meta.current_revision,
+                    applied,
+                    cids,
+                ))
+            } else {
+                let rev = batch_rev.allocate(tx)?;
+                persist_day_plan_override_fields(
+                    tx,
+                    &p.date,
+                    &raw_patch,
+                    platform,
+                    device_id,
+                    rev,
+                    now,
+                )?;
+                let meta = make_initial_meta(&raw_patch, rev, device_id);
+                save_entity_revision_meta(tx, entity_type, &p.date, &meta, now)?;
+                Ok(MutationOutcome {
+                    mutation_id: mutation.mutation_id.clone(),
+                    entity_type: entity_type.as_str().to_string(),
+                    entity_id: p.date.clone(),
+                    status: MutationOutcomeStatus::Applied,
+                    entity_revision: Some(rev),
+                    applied_fields: vec!["kind".to_string()],
+                    conflict_ids: Vec::new(),
+                })
+            }
+        }
+
+        TrainingMutationOp::DeleteDayPlanOverride { date } => {
+            validate_day_plan_date(date)?;
+            let entity_type = TrainingEntityType::DayPlanOverride;
+            if let Some(tomb) = load_tombstone(tx, entity_type, date)? {
+                return Ok(MutationOutcome {
+                    mutation_id: mutation.mutation_id.clone(),
+                    entity_type: entity_type.as_str().to_string(),
+                    entity_id: date.clone(),
+                    status: MutationOutcomeStatus::AlreadyDeleted,
+                    entity_revision: Some(tomb.deleted_revision),
+                    applied_fields: Vec::new(),
+                    conflict_ids: Vec::new(),
+                });
+            }
+            let rev = batch_rev.allocate(tx)?;
+            let snapshot = if let Some((mut fields, _, _, is_deleted)) =
+                load_day_plan_override_fields(tx, date)?
+            {
+                tx.execute(
+                    "UPDATE training_day_plan_overrides
+                     SET is_deleted = 1, revision = ?1, source_platform = ?2,
+                         source_device_id = ?3, updated_at = ?4
+                     WHERE date = ?5",
+                    params![rev, platform, device_id, now, date],
+                )?;
+                if is_deleted {
+                    json!({})
+                } else {
+                    fields.insert("date".into(), Value::String(date.clone()));
+                    Value::Object(fields)
+                }
+            } else {
+                json!({})
+            };
+            upsert_tombstone(tx, entity_type, date, rev, device_id, &snapshot, now)?;
+            save_entity_revision_meta(
+                tx,
+                entity_type,
+                date,
+                &EntityRevisionMeta {
+                    current_revision: rev,
+                    field_revisions: BTreeMap::new(),
+                    field_devices: BTreeMap::new(),
+                    last_device_id: device_id.to_string(),
+                },
+                now,
+            )?;
+            Ok(MutationOutcome {
+                mutation_id: mutation.mutation_id.clone(),
+                entity_type: entity_type.as_str().to_string(),
+                entity_id: date.clone(),
+                status: MutationOutcomeStatus::Deleted,
+                entity_revision: Some(rev),
+                applied_fields: Vec::new(),
+                conflict_ids: Vec::new(),
+            })
+        }
     }
 }
 
@@ -3876,6 +4201,22 @@ fn apply_field_resolution(
                 vault_revision: rev,
             });
         }
+        TrainingEntityType::DayPlanOverride => {
+            validate_day_plan_date(entity_id)?;
+            let mut fields = load_day_plan_override_fields(tx, entity_id)?
+                .map(|(f, _, _, _)| f)
+                .unwrap_or_default();
+            fields.insert(field_name.to_string(), val.clone());
+            persist_day_plan_override_fields(
+                tx,
+                entity_id,
+                &fields,
+                actor_platform,
+                actor_device_id,
+                rev,
+                now,
+            )?;
+        }
     }
 
     let mut meta = load_entity_revision_meta(tx, entity_type, entity_id)?.unwrap_or(
@@ -4013,6 +4354,48 @@ fn apply_tombstone_resurrection(
         }
         TrainingEntityType::TriageDecision => {
             bail!("triage decisions cannot be tombstoned");
+        }
+        TrainingEntityType::DayPlanOverride => {
+            validate_day_plan_date(&conflict.entity_id)?;
+            let resolved_kind = val
+                .as_str()
+                .map(ToString::to_string)
+                .or_else(|| {
+                    val.get("day_plan_kind")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .or_else(|| {
+                    val.get("kind")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .or_else(|| {
+                    pre_snap
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                })
+                .ok_or_else(|| anyhow!("missing day_plan_kind for tombstone resolution"))?;
+            validate_day_plan_kind(&resolved_kind)?;
+            let mut fields = Map::new();
+            fields.insert("kind".into(), Value::String(resolved_kind));
+            persist_day_plan_override_fields(
+                tx,
+                &conflict.entity_id,
+                &fields,
+                actor_platform,
+                actor_device_id,
+                rev,
+                now,
+            )?;
+            save_entity_revision_meta(
+                tx,
+                entity_type,
+                &conflict.entity_id,
+                &make_initial_meta(&fields, rev, actor_device_id),
+                now,
+            )?;
         }
     }
     Ok(())
@@ -4227,6 +4610,26 @@ pub fn pull_training_delta(db: &Database, since_revision: i64) -> Result<Trainin
         rows.collect::<std::result::Result<Vec<_>, _>>()?
     };
 
+    let day_plan_overrides = {
+        let mut stmt = conn.prepare(
+            "SELECT date, kind, source_platform, source_device_id, revision, updated_at
+             FROM training_day_plan_overrides
+             WHERE is_deleted = 0 AND revision > ?1
+             ORDER BY revision ASC, date ASC",
+        )?;
+        let rows = stmt.query_map([since_revision], |r| {
+            Ok(DayPlanOverrideRecord {
+                date: r.get(0)?,
+                kind: r.get(1)?,
+                source_platform: r.get(2)?,
+                source_device_id: r.get(3)?,
+                revision: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+
     let tombstones = {
         let mut stmt = conn.prepare(
             "SELECT entity_type, entity_id, deleted_revision, deleted_by_device_id,
@@ -4278,6 +4681,7 @@ pub fn pull_training_delta(db: &Database, since_revision: i64) -> Result<Trainin
         preferences,
         reviews,
         triage_decisions,
+        day_plan_overrides,
         tombstones,
         open_conflicts,
         resolved_conflicts,

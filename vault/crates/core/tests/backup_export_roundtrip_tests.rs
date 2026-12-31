@@ -412,6 +412,15 @@ fn seed_comprehensive_v5_vault(db_path: &Path, master_key: &MasterKey) {
         )
         .unwrap();
 
+    db.conn()
+        .execute(
+            "INSERT INTO training_day_plan_overrides (
+                date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+             ) VALUES ('2026-12-30', 'cardio', 'ios', 'phone_ios_1', 1, 0, ?1)",
+            [now],
+        )
+        .unwrap();
+
     // 9. Reconciliation, triage, conflict, mirror & tombstone SQL tables.
     db.conn()
         .execute(
@@ -782,6 +791,9 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
     assert_eq!(exported.training_preferences.len(), 2);
     assert_eq!(exported.training_reviews.len(), 2);
     assert_eq!(exported.healthkit_workout_links.len(), 1);
+    assert_eq!(exported.training_day_plan_overrides.len(), 1);
+    assert_eq!(exported.training_day_plan_overrides[0].date, "2026-12-30");
+    assert_eq!(exported.training_day_plan_overrides[0].kind, "cardio");
 
     // Verify dedupe_engine_state carries manual primary, keep-separate pairs, decision log,
     // orphaned review, and tombstone cleanly through JSON serialization.
