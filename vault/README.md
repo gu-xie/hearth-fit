@@ -1,8 +1,8 @@
 # PulseBridge
 
-**Bidirectional personal health & fitness sync bridge and unified analytics vault between Apple Health (HealthKit) and Android Health Connect / Google Health.**
+**Read-only personal health & fitness ingest bridge and unified analytics vault across Apple Health (HealthKit) and Android Health Connect / Google Health.**
 
-Built for seamlessly switching between **iPhone Duo + Apple Watch Ultra 3** and **Google Pixel + Fitbit Air**—by the day or by the hour—without double-counting steps, calories, or workouts, while preserving side-by-side minute-by-minute and 1 Hz workout comparisons whenever you intentionally wear both watches simultaneously.
+Built for seamlessly switching between **iPhone Duo + Apple Watch Ultra 3** and **Google Pixel + Fitbit Air**—by the day or by the hour—without double-counting steps, calories, or workouts in your unified Vault history, while preserving side-by-side minute-by-minute and 1 Hz workout comparisons whenever you intentionally wear both watches simultaneously. After the read-only health cutover, the merged apps never write to, update, or delete data in Apple Health or Health Connect.
 
 ---
 
@@ -12,10 +12,10 @@ PulseBridge v2 uses a **local-first Mac Mini Menu Bar Vault + Unified Web Dashbo
 
 ```mermaid
 flowchart TB
-    subgraph Phones["Thin Native Phone Sync Agents"]
-        IOS["iOS App (Swift / SwiftUI)\nHealthKit observers, anchors,\ndurable SQLite queue, UUID-stable writes"]
+    subgraph Phones["Thin Native Phone Sync Agents (Read-Only Health Ingest)"]
+        IOS["iOS App (Swift / SwiftUI)\nRead-only HealthKit (toShare: []),\nobservers, anchors, durable SQLite queue"]
         HF["Hearth Fit (Read-Only Consumer)"]
-        AND["Android App (Kotlin / Compose M3)\nWorkManager, Health Connect getChanges(),\ndurable Room queue, Stage-2 GPS consent"]
+        AND["Android App (Kotlin / Compose M3)\nRead-only Health Connect, WorkManager,\ngetChanges(), durable queue, Stage-2 GPS consent"]
         IOS -.-> HF
     end
 
@@ -37,8 +37,8 @@ flowchart TB
         CORE <--> DB
     end
 
-    IOS <-->|"E2EE Device Envelope"| RELAY
-    AND <-->|"E2EE Device Envelope"| RELAY
+    IOS <-->|"E2EE Device Envelope (Read-Only Ingest)"| RELAY
+    AND <-->|"E2EE Device Envelope (Read-Only Ingest)"| RELAY
     UI <-->|"HTTPS + SSE"| RELAY
     RELAY <-->|"Outbound Persistent WebSocket"| CORE
 ```
@@ -47,9 +47,9 @@ flowchart TB
 
 ## Core User Scenarios
 
-1. **iOS Primary → Switch to Pixel + Fitbit Air for the Day:** Record daily activity and workouts on Pixel + Fitbit Air; everything syncs cleanly into **Apple Health** (preserving `HKWorkout` UUIDs so **Hearth Fit** links strength sessions seamlessly) with a 1-tap foreground GPS route consent flow on Pixel.
-2. **Apple Watch Ultra 3 → Google Pixel / Google Health:** Workouts and uncovered morning activity recorded on Apple Watch sync cleanly into **Health Connect / Google Health** on Pixel, with honest capability reporting where Google Health's read-back differs from Health Connect storage.
-3. **Simultaneous Dual-Wear Testing & Minute-by-Minute Comparison:** Wear both watches during walks, daily activity, or a sprint/interval run. The reconciliation engine auto-deduplicates into a clean prioritized native history, while the **Web Dashboard** exposes:
+1. **iOS Primary → Switch to Pixel + Fitbit Air for the Day:** Record daily activity and workouts on Pixel + Fitbit Air; everything ingests read-only into your **Mac mini Vault** (with a 1-tap foreground GPS route consent flow on Pixel) with zero writes or deletions to Apple Health, while preserving existing mirror identity mappings and **Hearth Fit** workout review links.
+2. **Apple Watch Ultra 3 → Google Pixel / Google Health:** Workouts and passive activity recorded on Apple Watch ingest read-only from Apple Health into the **Mac mini Vault** and reconcile alongside Pixel / Health Connect activity in one unified timeline, with zero writes, updates, or deletions to **Health Connect / Google Health**.
+3. **Simultaneous Dual-Wear Testing & Minute-by-Minute Comparison:** Wear both watches during walks, daily activity, or a sprint/interval run. The reconciliation engine auto-deduplicates into a clean prioritized unified Vault history, while the **Web Dashboard** exposes:
    - **Comparison Studio:** Dual-track GPS overlay, 1 Hz heart-rate alignment (bias, MAE, normalized lag, dropout exclusions), zoomed sprint-ramp inset, and per-km splits.
    - **Interval Audit:** Boundary-partitioned multi-lane reconciliation timeline and **minute-by-minute side-by-side** step/HR/distance/energy comparison.
 
@@ -62,8 +62,8 @@ flowchart TB
 | **Mac Menu Bar Vault** | Rust (`crates/core`, `crates/reconcile`, `crates/compare`, `crates/server`, `crates/vault-agent`) | SQLCipher AES-256 WAL storage, macOS Keychain, X25519 + XChaCha20-Poly1305 E2EE, reconciliation & comparison engines, menu bar `.app`, LaunchAgent |
 | **Unified Web Dashboard** | React 19 + TypeScript + Vite (`web/`) | Served locally by the Vault and globally via Cloudflare Static Assets |
 | **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket relay + Static Assets + optional Direct LAN/Tailscale |
-| **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | HealthKit observers, anchored queries, durable SQLite queue, `HKWorkoutBuilder` + independent `HKWorkoutRouteBuilder`, Hearth Fit compatibility |
-| **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | `WorkManager`, per-type `getChanges()`, Room durable queue, foreground `ExerciseRouteRequestContract()` consent flow |
+| **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | Read-only HealthKit authorization (`toShare: []`), observers, anchored queries, durable SQLite queue, legacy mirror identity preservation, and Hearth Fit compatibility (zero HealthKit writes or deletions) |
+| **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | Read-only Health Connect permissions (zero `WRITE_*` permissions), `WorkManager`, per-type `getChanges()`, durable queue, foreground `ExerciseRouteRequestContract()` consent flow |
 
 ---
 
@@ -84,8 +84,8 @@ PulseBridge separates encrypted disaster-recovery backups from explicit, user-in
 | Document | Description |
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | System topology, E2EE transport, interval reconciliation, unified materialization, dual-workout pairing, deletion provenance, and platform guardrails |
-| [Canonical Data Model](docs/DATA_MODEL.md) | SQLCipher schema (`sync_targets`, `sync_outbox`, `mirror_components`, `policy_versions`, `tombstones`), directional activity mappings, and compression |
-| [API & E2EE Protocol](docs/API_SPEC.md) | Device enrollment, E2EE envelope framing, crash-safe push/pull/ack protocol, Stage-2 route upload, and Dashboard REST/SSE endpoints |
+| [Canonical Data Model](docs/DATA_MODEL.md) | SQLCipher schema (`raw_workouts`, `canonical_intervals`, `policy_versions`, `tombstones`, `vault_cutover_state`, preserved legacy `mirror_components`), activity mappings, and compression |
+| [API & E2EE Protocol](docs/API_SPEC.md) | Device enrollment, E2EE envelope framing, crash-safe read-only push protocol, Stage-2 route upload, disabled outbox pull/ack cutover, and Dashboard REST/SSE endpoints |
 | [Native Sync Agents](docs/NATIVE_BRIDGES.md) | Swift iOS (HealthKit + Hearth Fit) and Kotlin Android (Health Connect + foreground route consent) native worker contracts |
 | [Comparison Engine & Dashboard](docs/COMPARISON_ENGINE.md) | Deterministic 1 Hz HR & GPS analytics math, statistical safeguards, and Web Dashboard views |
 | [Architecture Decision Records](docs/DECISIONS.md) | Rationale for every v2 architectural choice |

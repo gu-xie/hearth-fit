@@ -39,20 +39,20 @@ Every phone request requires `Authorization: Bearer <device_token>`. The server 
 ### 2.1 `POST /api/v1/sync/push`
 Idempotent by `batch_id` and `(ecosystem, origin_record_id)`:
 - Accepts `batch_id`, `pushed_at`, `activity_samples[]`, `hr_samples[]`, `workouts[]`, and `deletions[]` (with explicit provenance hints when known).
-- Runs ingestion, interval reconciliation, dual-workout pairing, and `sync_targets`/`sync_outbox` emission in **one serialized SQLite transaction**.
-- Returns `{ batch_id, accepted_samples, accepted_workouts, processed_deletions, newly_paired, needs_review_count, has_outbound_changes }`.
+- Runs read-only ingestion, legacy mirror collapse (`collapsed_mirrors`), interval reconciliation, and dual-workout pairing in **one serialized SQLite transaction**. Emits zero outbound `sync_outbox` operations (`has_outbound_changes` is always `false`).
+- Returns `{ batch_id, duplicate_batch, accepted_samples, accepted_workouts, processed_deletions, collapsed_mirrors, active_pairs, needs_review_count, has_outbound_changes }`.
 
 ### 2.2 `POST /api/v1/workouts/{origin_record_id}/route`
-Stage-2 Android foreground GPS route attachment:
+Stage-2 Android foreground GPS route attachment (Vault-only under read-only cutover):
 - Validates against `tombstones` (rejects with `409 workout_deleted` if the workout was deleted) and `route_revision` (rejects stale revisions with `409 stale_route`).
-- Stores route stream, increments `route_revision`, emits a **route-only** component update (`component_kind = "route"`) so iOS attaches `HKWorkoutRoute` without replacing the parent `HKWorkout`, and invalidates cached `comparison_reports`.
+- Stores the route stream in the Vault, increments `route_revision`, invalidates cached `comparison_reports`, and emits zero outbound iOS/HealthKit write operations (`emitted_route_outbox_seq: null`).
 
-### 2.3 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152`
-- Reads immutable entries from `sync_outbox` where `target_ecosystem = device.ecosystem AND seq > after_seq`, bounded by both item count and serialized byte budget.
-- Returns `{ next_seq, has_more, operations: [{ seq, target_id, op_kind, entity_type, canonical_id, desired_revision, component_ids, payload }] }`.
+### 2.3 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152` (Disabled by Read-Only Cutover)
+- Retained for backward compatibility with older phone clients.
+- Because outbound health writes are permanently disabled (`outbound_health_writes = "disabled"`), this endpoint always returns `{ next_seq: after_seq, has_more: false, operations: [] }` regardless of any legacy rows in `sync_outbox` (which are marked `acked_at = 'blocked:readonly_cutover'`).
 
-### 2.4 `POST /api/v1/sync/ack`
-Revision-checked acknowledgement:
+### 2.4 `POST /api/v1/sync/ack` (No-Op Under Read-Only Cutover)
+- Retained for backward compatibility with older phone clients sending legacy ACKs:
 ```json
 {
   "acks": [
@@ -68,22 +68,22 @@ Revision-checked acknowledgement:
   ]
 }
 ```
-Stale ACKs (`applied_revision < target.desired_revision`) are acknowledged safely without regressing `sync_targets`.
+- Safely ignores all incoming legacy/stale ACKs (`{ applied: 0, ignored_stale: acks.length }`) without mutating `sync_targets`, `mirror_components`, or `sync_outbox`.
 
 ---
 
 ## 3. Unified Web Dashboard & Vault Control Endpoints
 
-- `GET /api/v1/healthz` — Vault liveness, version, SQLCipher size, relay latency, and Keychain status.
+- `GET /api/v1/healthz` — Vault liveness, version, SQLCipher size, relay latency, Keychain status, and read-only cutover counters (`outbound_health_writes: "disabled"`, `outbox_pending: 0`, `blocked_legacy_outbox_ops`, `preserved_mirror_components`).
 - `GET /api/v1/overview?date=YYYY-MM-DD` — Unified daily totals (steps, distance, active kcal + partial-coverage scope), watch-first timeline segments, device health cards, and recent workouts.
 - `GET /api/v1/triage` — Workout ledger with counts (`needs_review`, `paired`, `queued`, `gps_pending`, `synced`).
-- `POST /api/v1/triage/{id}/decision` — `{ decision: "keep_separate" | "pair" | "undo", partner_workout_id? }` (non-destructive, updates `sync_targets`/`sync_outbox` transactionally).
+- `POST /api/v1/triage/{id}/decision` — `{ decision: "keep_separate" | "pair" | "undo", partner_workout_id? }` (non-destructive, updates Vault pairing and canonical reconciliation transactionally without queuing outbound OS health writes).
 - `GET /api/v1/comparisons` & `GET /api/v1/comparisons/{pair_id}` — Cached deterministic comparison report (scorecard, 1 Hz HR series + lag/bias/MAE/coverage, dual GPS tracks + drift, per-km splits).
-- `POST /api/v1/comparisons/{pair_id}/unpair` & `/restore` — Unpairs dual-recorded workout, queues cross-sync cleanly, and supports Undo before external writes complete.
-- `GET /api/v1/audit?date=YYYY-MM-DD&window=walk|sprint|afternoon&metric=steps|hr|distance|energy` — Multi-lane reconciliation timeline, policy history, destination coverage/export decisions, and minute-by-minute side-by-side comparison rows.
+- `POST /api/v1/comparisons/{pair_id}/unpair` & `/restore` — Unpairs dual-recorded workout inside the Vault (zero outbound writes to Apple Health or Health Connect) and supports Undo.
+- `GET /api/v1/audit?date=YYYY-MM-DD&window=walk|sprint|afternoon&metric=steps|hr|distance|energy` — Multi-lane reconciliation timeline, policy history, coverage audit decisions, and minute-by-minute side-by-side comparison rows.
 - `GET /api/v1/policy` & `POST /api/v1/policy` — Reads immutable `policy_versions` history; appends a new version (`Policy vN`) on primary-watch switch without rewriting history.
 - `GET /api/v1/devices`, `POST /api/v1/devices/{id}/revoke`, `POST /api/v1/vault/pause` — Device lifecycle & sync pause controls.
-- `GET /api/v1/diagnostics` — Sanitized operational audit log (zero secrets or raw coordinates).
+- `GET /api/v1/diagnostics` — Sanitized operational audit log (zero secrets or raw coordinates) plus read-only cutover status (`outbound_health_writes`, `outbox_pending`, `blocked_legacy_outbox_ops`, `preserved_mirror_components`).
 - `GET /api/v1/events` — Server-Sent Events stream (`sync_completed`, `triage_updated`, `policy_updated`, `relay_status`).
 - `POST /api/v1/export/full` — User-initiated full vault export (owner-authenticated local/admin only, explicit and separate from training-only exports). Requires owner auth, returns `Cache-Control: no-store`, and writes a counts-only audit event with zero health values or GPS coordinates.
 
