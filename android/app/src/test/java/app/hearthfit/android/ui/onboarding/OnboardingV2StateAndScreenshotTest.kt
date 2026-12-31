@@ -10,9 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.dp
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.account.VaultSummary
@@ -364,6 +366,33 @@ class OnboardingV2StateAndScreenshotTest {
                 }
                 assertEquals(412, bmp.width)
             }
+        }
+
+        // 5. Reusable Day-1 Today cards ready for #91 Today timeline integration (both themes)
+        val bwCandidate = app.hearthfit.core.WorkoutStore.QuickLogSetCandidate(
+            exercise = app.hearthfit.core.Exercise.pushUp,
+            load = 0.0,
+            reps = 10,
+            isBodyweight = true,
+            isFromActiveSession = false,
+        )
+        for (dark in listOf(true, false)) {
+            val bmp = renderSnapshot(darkTheme = dark) {
+                androidx.compose.foundation.layout.Column(
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(16.dp),
+                ) {
+                    OnboardingV2BodyweightQuickLogCard(candidate = bwCandidate, onSaveSet = {})
+                    OnboardingV2PendingApprovalCard(
+                        vaultName = "Studio Mac Vault",
+                        matchCode = "482-917",
+                        onDismiss = {},
+                        onManualPair = {},
+                    )
+                    OnboardingV2UpgradeLinkGoogleCard(onLinkGoogle = {}, onDismiss = {})
+                }
+            }
+            assertEquals(412, bmp.width)
         }
     }
 }

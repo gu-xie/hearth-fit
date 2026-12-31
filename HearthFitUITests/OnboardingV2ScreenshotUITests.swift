@@ -52,8 +52,8 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
 
             let todayTitle = app.staticTexts["today.title"]
             XCTAssertTrue(todayTitle.waitForExistence(timeout: 8))
-            XCTAssertFalse(app.otherElements["today.banner.empty"].exists)
-            XCTAssertFalse(app.buttons["today.banner.signInWithGoogle"].exists)
+            XCTAssertFalse(app.sheets.firstMatch.exists)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
             attachScreenshot(app, named: "onboarding-03-today-offline-\(appearance)")
 
             app.terminate()

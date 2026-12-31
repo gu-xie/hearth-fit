@@ -68,8 +68,6 @@ enum TodayBedtimeFormatter {
 struct TodayDayRailView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
-    @Environment(OnboardingV2Store.self) private var onboarding
-    @Environment(AccountVaultController.self) private var accountVault
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -87,8 +85,6 @@ struct TodayDayRailView: View {
     @State private var missedBackupTomorrow: HealthV5TomorrowPlan? = nil
     @State private var showingCardioRecordNotice = false
     @State private var accountSheetMode: AccountConnectionSheetMode? = nil
-    @State private var quickLogExpanded = false
-    @State private var quickLogReps: Int = 10
     @State private var notificationScheduler = MorningNotificationScheduler(
         client: UserNotificationMorningClient()
     )
@@ -165,17 +161,6 @@ struct TodayDayRailView: View {
 
                     if let secondWorkout = snapshot.railWorkout?.secondWorkout {
                         secondWorkoutStop(secondWorkout)
-                    }
-
-                    // Onboarding v2: Pending approval card sits strictly AFTER Wake & Workout.
-                    if case .awaitingApproval(let pending) = accountVault.phase,
-                       !onboarding.pendingApprovalCardDismissed {
-                        pendingApprovalRailStop(pending)
-                    }
-
-                    // Onboarding v2: One-time upgrade card for existing manually paired users only.
-                    if onboarding.shouldShowUpgradeLinkGoogleCard {
-                        upgradeLinkGoogleRailStop
                     }
 
                     // Polish #2 & Above-the-Fold Rule:
@@ -356,7 +341,7 @@ struct TodayDayRailView: View {
             .accessibilityIdentifier("today.banner.travel")
         }
 
-        if snapshot.connection == .notLinked && !onboarding.shouldSuppressConnectionPrompts {
+        if snapshot.connection == .notLinked {
             HealthV5ChamferCard(
                 cut: 8,
                 borderColor: HealthV5Colors.accentBorder,
@@ -1151,16 +1136,8 @@ struct TodayDayRailView: View {
                             )
                         }
 
-                        // Primary workout actions (Start / Resume / Log workout + Day 1 Bodyweight Quick Set)
+                        // Primary workout actions (Start / Resume / Log workout)
                         if !rail.isRestDay {
-                            if store.needsWeights,
-                               !isCardio,
-                               store.log.active == nil,
-                               let candidate = store.quickLogCandidate,
-                               candidate.isBodyweight {
-                                bodyweightQuickLogSection(candidate: candidate)
-                            }
-
                             WrapLayout(spacing: 10, lineSpacing: 8) {
                                 HealthV5CompactActionButton(
                                     title: primaryWorkoutButtonTitle,
@@ -1214,240 +1191,6 @@ struct TodayDayRailView: View {
                 isExpanded: isExpanded
             ))
             .accessibilityIdentifier("today.stop.workout")
-        }
-    }
-
-    // MARK: - Onboarding v2: 2-Tap Bodyweight First Quick Set & Post-Workout Sync / Upgrade Stops
-
-    private func bodyweightQuickLogSection(candidate: WorkoutStore.QuickLogSetCandidate) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(candidate.exercise.title) · Quick start")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.text)
-                Text("Bodyweight first set — Hearth Fit never invents starter weights.")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if quickLogExpanded {
-                HStack(spacing: 10) {
-                    Text("\(candidate.exercise.title) · Bodyweight")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(HealthV5Colors.text)
-                    Spacer(minLength: 4)
-                    HStack(spacing: 6) {
-                        Button {
-                            quickLogReps = max(1, quickLogReps - 1)
-                        } label: {
-                            Image(systemName: "minus")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 32, height: 32)
-                                .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
-                                .foregroundStyle(HealthV5Colors.text)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Decrease reps")
-
-                        Text("× \(quickLogReps)")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(HealthV5Colors.text)
-                            .frame(minWidth: 36)
-
-                        Button {
-                            quickLogReps = min(100, quickLogReps + 1)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.caption.weight(.bold))
-                                .frame(width: 32, height: 32)
-                                .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
-                                .foregroundStyle(HealthV5Colors.text)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Increase reps")
-                    }
-                }
-                .padding(10)
-                .background(HealthV5Colors.canvas, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(HealthV5Colors.separator, lineWidth: 1))
-
-                Button {
-                    let loggedReps = quickLogReps
-                    if store.quickLogSet(reps: loggedReps) {
-                        quickLogExpanded = false
-                        onInlineToast?("Saved \(candidate.exercise.title), bodyweight × \(loggedReps)", {
-                            _ = store.save { try $0.undo() }
-                        })
-                    }
-                } label: {
-                    Text("Save set")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(MainActionStyle())
-                .accessibilityIdentifier("today.quickLog.saveSet")
-            } else {
-                Button {
-                    quickLogReps = candidate.reps
-                    quickLogExpanded = true
-                } label: {
-                    Text("+ Log a set")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(MainActionStyle())
-                .accessibilityLabel("Log a bodyweight set of \(candidate.exercise.title)")
-                .accessibilityIdentifier("today.quickLog.open")
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("today.quickLog.card")
-    }
-
-    private func pendingApprovalRailStop(_ pending: PendingApprovalState) -> some View {
-        let digits = pending.matchCode.filter(\.isNumber)
-        let formattedCode = digits.count == 6 ? "\(digits.prefix(3))  \(digits.suffix(3))" : pending.matchCode
-        return DayRailStopRow(
-            timeText: "Sync",
-            subTimeText: nil,
-            nodeTint: Brand.caution,
-            isHollow: true
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
-                HealthV5AdaptiveRow(spacing: 6) {
-                    Text("Sync status")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.secondary)
-                } trailing: {
-                    Text("Approval pending")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                }
-
-                HealthV5ChamferCard(
-                    cut: 8,
-                    borderColor: Brand.caution.opacity(0.45),
-                    background: HealthV5Colors.surface,
-                    padding: 14
-                ) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("Approve this phone on \(pending.vault.deviceName)")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Hide") {
-                                onboarding.dismissPendingApprovalCard()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.secondary)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 32)
-                            .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("today.pendingApproval.dismiss")
-                        }
-
-                        HStack {
-                            Text("Matching code")
-                                .font(.caption)
-                                .foregroundStyle(HealthV5Colors.secondary)
-                            Spacer()
-                            Text(formattedCode)
-                                .font(.subheadline.weight(.bold).monospaced())
-                                .monospacedDigit()
-                                .foregroundStyle(HealthV5Colors.text)
-                                .accessibilityIdentifier("today.pendingApproval.code")
-                        }
-
-                        Text("Retrying silently in the background. You can keep logging workouts locally until approved.")
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Button {
-                            accountSheetMode = .manual
-                        } label: {
-                            Text("Pair with QR or code")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.text)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 36)
-                                .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(HealthV5Colors.separator, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("today.pendingApproval.manualPair")
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("today.stop.pendingApproval")
-        }
-    }
-
-    private var upgradeLinkGoogleRailStop: some View {
-        DayRailStopRow(
-            timeText: "Sync",
-            subTimeText: nil,
-            nodeTint: HealthV5Colors.secondary,
-            isHollow: true
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
-                HealthV5AdaptiveRow(spacing: 6) {
-                    Text("Optional sync upgrade")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.secondary)
-                } trailing: {
-                    Text("One-time")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                }
-
-                HealthV5ChamferCard(cut: 8, borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface, padding: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("Link Google to find your vault from other devices.")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                            Button("Dismiss") {
-                                onboarding.dismissUpgradeLinkGoogleCard()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.secondary)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 32)
-                            .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8))
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("today.upgradeLinkGoogle.dismiss")
-                        }
-
-                        Text("Your existing manual pairing still works. Link Google anytime to discover your Mac vault across devices.")
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Button {
-                            onboarding.dismissUpgradeLinkGoogleCard()
-                            accountSheetMode = .automaticAutoSignIn
-                        } label: {
-                            Text("Link Google")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.text)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 40)
-                                .background(HealthV5Colors.raised, in: Plate(cut: 6))
-                                .overlay(Plate(cut: 6).stroke(HealthV5Colors.separator, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("today.upgradeLinkGoogle.action")
-                    }
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("today.stop.upgradeLinkGoogle")
         }
     }
 
