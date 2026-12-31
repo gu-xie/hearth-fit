@@ -1,8 +1,10 @@
 //! HTTP routes for serialized Hearth Fit training sync, delta pull, and conflict
-//! inspection / resolution (both device-authenticated E2EE and owner-authenticated).
+//! inspection / resolution (mandatory sender-authenticated v2 E2EE for devices on
+//! both LAN and relay; separate owner-authenticated dashboard routes for `/api/v1/conflicts`).
 
 use crate::routes::{
-    authenticate_device, decode_maybe_e2ee, encode_maybe_e2ee, is_relayed_request, json_err,
+    authenticate_mandatory_e2ee_device, decode_mandatory_e2ee_v2, encode_mandatory_e2ee_v2,
+    json_err, reject_plaintext_e2ee_headers,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -60,14 +62,6 @@ pub(crate) fn apply_reconcile_triage_if_workouts_exist(
     Ok(())
 }
 
-fn want_e2ee_response(headers: &HeaderMap) -> bool {
-    is_relayed_request(headers)
-        || headers
-            .get("x-pulsebridge-e2ee")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
-}
-
 fn map_resolve_error(err: anyhow::Error) -> Response {
     let msg = err.to_string();
     if msg.starts_with("conflict_not_found") {
@@ -91,13 +85,14 @@ async fn training_sync_push(
             "Vault sync is paused",
         );
     }
-    let dev = match authenticate_device(&state, &headers) {
-        Ok(d) => d,
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
-    let (req, was_e2ee): (TrainingSyncPushRequest, bool) = match decode_maybe_e2ee(
+    let req: TrainingSyncPushRequest = match decode_mandatory_e2ee_v2(
         &state,
         &dev,
+        &peer_pub,
         &headers,
         "POST",
         "/api/v1/sync/training/push",
@@ -168,10 +163,10 @@ async fn training_sync_push(
                     }),
                 );
             }
-            encode_maybe_e2ee(
+            encode_mandatory_e2ee_v2(
                 &state,
                 &dev,
-                was_e2ee || is_relayed_request(&headers),
+                &peer_pub,
                 "POST",
                 "/api/v1/sync/training/push",
                 &resp,
@@ -199,11 +194,13 @@ async fn training_sync_pull(
             "Vault sync is paused",
         );
     }
-    let dev = match authenticate_device(&state, &headers) {
-        Ok(d) => d,
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
-    let want_e2ee = want_e2ee_response(&headers);
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
 
     let Ok(db) = state.db.lock() else {
         return json_err(
@@ -214,10 +211,10 @@ async fn training_sync_pull(
     };
 
     match pull_training_delta(&db, q.since_revision) {
-        Ok(resp) => encode_maybe_e2ee(
+        Ok(resp) => encode_mandatory_e2ee_v2(
             &state,
             &dev,
-            want_e2ee,
+            &peer_pub,
             "GET",
             "/api/v1/sync/training/pull",
             &resp,
@@ -255,11 +252,13 @@ async fn device_list_conflicts(
     headers: HeaderMap,
     Query(q): Query<ConflictListQuery>,
 ) -> Response {
-    let dev = match authenticate_device(&state, &headers) {
-        Ok(d) => d,
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
-    let want_e2ee = want_e2ee_response(&headers);
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
     let Ok(db) = state.db.lock() else {
         return json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -268,10 +267,10 @@ async fn device_list_conflicts(
         );
     };
     match list_conflicts(&db, &q.into_filter()) {
-        Ok(resp) => encode_maybe_e2ee(
+        Ok(resp) => encode_mandatory_e2ee_v2(
             &state,
             &dev,
-            want_e2ee,
+            &peer_pub,
             "GET",
             "/api/v1/sync/conflicts",
             &resp,
@@ -286,13 +285,13 @@ async fn device_resolve_conflict(
     Path(conflict_id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let dev = match authenticate_device(&state, &headers) {
-        Ok(d) => d,
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
     let path = format!("/api/v1/sync/conflicts/{conflict_id}/resolve");
-    let (req, was_e2ee): (ResolveConflictRequest, bool) =
-        match decode_maybe_e2ee(&state, &dev, &headers, "POST", &path, &body) {
+    let req: ResolveConflictRequest =
+        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", &path, &body) {
             Ok(v) => v,
             Err(resp) => return resp,
         };
@@ -349,14 +348,7 @@ async fn device_resolve_conflict(
                     "status": resp.conflict.status,
                 }),
             );
-            encode_maybe_e2ee(
-                &state,
-                &dev,
-                was_e2ee || is_relayed_request(&headers),
-                "POST",
-                &path,
-                &resp,
-            )
+            encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", &path, &resp)
         }
         Err(e) => map_resolve_error(e),
     }
