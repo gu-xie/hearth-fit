@@ -389,6 +389,7 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             recorded_date: ds.clone(),
             recorded_at_ms: ts,
             value_ms: if offset == 0 { 66.0 } else { 60.0 },
+            source_revision: Some(1),
             is_deleted: false,
         });
         ios_rhr.push(CanonicalRhrIngestItem {
@@ -399,6 +400,7 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             recorded_date: ds.clone(),
             recorded_at_ms: ts,
             bpm: if offset == 0 { 57.0 } else { 60.0 },
+            source_revision: Some(1),
             is_deleted: false,
         });
         and_hrv.push(CanonicalHrvIngestItem {
@@ -410,16 +412,23 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             recorded_date: ds,
             recorded_at_ms: ts,
             value_ms: 88.0,
+            source_revision: Some(1),
             is_deleted: false,
         });
     }
 
-    let sleep_start = day_ts_ms(target - Duration::days(1), 22);
-    let sleep_end = sleep_start + 8 * 3_600_000;
-    let ios_health_req = CanonicalHealthIngestRequest {
-        batch_id: Some("ios-health-1".to_string()),
-        sleep_sessions: vec![CanonicalSleepIngestItem {
-            origin_record_id: "hk-sleep-today".to_string(),
+    // Seed target day's sleep + 7 prior baseline days so sleep meets the 7-day minimum for Ready readiness.
+    let mut ios_sleep = Vec::new();
+    for offset in 0..=7 {
+        let d = target - Duration::days(offset);
+        let sleep_start = day_ts_ms(d - Duration::days(1), 22);
+        let sleep_end = sleep_start + 8 * 3_600_000;
+        ios_sleep.push(CanonicalSleepIngestItem {
+            origin_record_id: if offset == 0 {
+                "hk-sleep-today".to_string()
+            } else {
+                format!("hk-sleep-prior-{offset}")
+            },
             device_id: Some("watch_ios_1".to_string()),
             device_kind: Some("watch_or_wearable".to_string()),
             originating_app: Some("Health".to_string()),
@@ -441,7 +450,11 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             ],
             source_revision: Some(1),
             is_deleted: false,
-        }],
+        });
+    }
+    let ios_health_req = CanonicalHealthIngestRequest {
+        batch_id: Some("ios-health-1".to_string()),
+        sleep_sessions: ios_sleep,
         hrv_samples: ios_hrv,
         rhr_samples: ios_rhr,
     };
@@ -455,9 +468,11 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
     .await;
     assert_eq!(sh1, StatusCode::OK);
     assert!(h_resp_1.read_only_health);
-    assert_eq!(h_resp_1.accepted_sleep, 1);
+    assert_eq!(h_resp_1.accepted_sleep, 8);
     assert_eq!(h_resp_1.accepted_hrv, 29);
     assert_eq!(h_resp_1.accepted_rhr, 29);
+    assert_eq!(h_resp_1.ignored_stale, 0);
+    assert_eq!(h_resp_1.blocked_tombstoned, 0);
 
     let and_health_req = CanonicalHealthIngestRequest {
         batch_id: Some("and-health-1".to_string()),
@@ -1218,6 +1233,7 @@ async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independe
             recorded_date: ds.clone(),
             recorded_at_ms: ts,
             value_ms: if offset == 0 { 66.0 } else { 60.0 },
+            source_revision: Some(1),
             is_deleted: false,
         });
         if offset <= 6 {
@@ -1229,6 +1245,7 @@ async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independe
                 recorded_date: ds,
                 recorded_at_ms: ts,
                 bpm: if offset == 0 { 57.0 } else { 60.0 },
+                source_revision: Some(1),
                 is_deleted: false,
             });
         }
@@ -1262,6 +1279,7 @@ async fn canonical_feed_readiness_components_enforce_seven_day_minimum_independe
             recorded_date: d.format("%Y-%m-%d").to_string(),
             recorded_at_ms: day_ts_ms(d, 6),
             value_ms: 82.0,
+            source_revision: Some(1),
             is_deleted: false,
         });
     }

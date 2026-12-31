@@ -174,6 +174,8 @@ pub struct CanonicalHrvIngestItem {
     pub recorded_at_ms: i64,
     pub value_ms: f64,
     #[serde(default)]
+    pub source_revision: Option<i64>,
+    #[serde(default)]
     pub is_deleted: bool,
 }
 
@@ -189,6 +191,8 @@ pub struct CanonicalRhrIngestItem {
     pub recorded_date: String,
     pub recorded_at_ms: i64,
     pub bpm: f64,
+    #[serde(default)]
+    pub source_revision: Option<i64>,
     #[serde(default)]
     pub is_deleted: bool,
 }
@@ -212,6 +216,10 @@ pub struct CanonicalHealthIngestResponse {
     pub accepted_sleep: usize,
     pub accepted_hrv: usize,
     pub accepted_rhr: usize,
+    #[serde(default)]
+    pub ignored_stale: usize,
+    #[serde(default)]
+    pub blocked_tombstoned: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1050,22 +1058,87 @@ pub fn resolve_canonical_triage_conflict(
     })
 }
 
+fn parse_dedupe_ecosystem(raw: &str) -> Option<DedupeEcosystem> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ios" | "apple_health" => Some(DedupeEcosystem::AppleHealth),
+        "android" | "health_connect" => Some(DedupeEcosystem::HealthConnect),
+        "hearth_fit" => Some(DedupeEcosystem::HearthFit),
+        _ => None,
+    }
+}
+
+fn query_health_sample_tombstone_rev(
+    conn: &Connection,
+    ecosystem: &str,
+    entity_type: &str,
+    origin_record_id: &str,
+) -> Result<Option<i64>> {
+    let rev = conn
+        .query_row(
+            "SELECT revision FROM health_sample_tombstones
+             WHERE ecosystem = ?1 AND entity_type = ?2 AND origin_record_id = ?3",
+            params![ecosystem, entity_type, origin_record_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
+    Ok(rev)
+}
+
+fn record_health_sample_tombstone(
+    conn: &Connection,
+    ecosystem: &str,
+    entity_type: &str,
+    origin_record_id: &str,
+    revision: i64,
+    deleted_at: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO health_sample_tombstones (
+            ecosystem, entity_type, origin_record_id, revision, deleted_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(ecosystem, entity_type, origin_record_id) DO UPDATE SET
+            revision = MAX(health_sample_tombstones.revision, excluded.revision),
+            deleted_at = excluded.deleted_at",
+        params![
+            ecosystem,
+            entity_type,
+            origin_record_id,
+            revision,
+            deleted_at
+        ],
+    )?;
+    Ok(())
+}
+
 /// Read-only ingest of sleep sessions, HRV samples (preserving strict `(method, device_id)`
-/// separation), and resting heart rate samples into Schema v5 tables, followed by syncing
-/// sleep into `hearth-dedupe`. NEVER writes to `sync_outbox`.
+/// separation), and resting heart rate samples into Schema v6 tables, checking revisions and
+/// tombstones so stale uploads never overwrite newer data and deleted samples never resurrect,
+/// followed by syncing sleep into `hearth-dedupe`. NEVER writes to `sync_outbox`.
 pub fn ingest_canonical_health_batch(
     db: &mut Database,
     ecosystem: &str,
     default_device_id: &str,
     req: &CanonicalHealthIngestRequest,
 ) -> Result<CanonicalHealthIngestResponse> {
-    let now = Utc::now().to_rfc3339();
+    let now_dt = Utc::now();
+    let now = now_dt.to_rfc3339();
+    let now_ms = now_dt.timestamp_millis();
     let mut accepted_sleep = 0usize;
     let mut accepted_hrv = 0usize;
     let mut accepted_rhr = 0usize;
+    let mut ignored_stale = 0usize;
+    let mut blocked_tombstoned = 0usize;
+    let dedupe_eco = parse_dedupe_ecosystem(ecosystem);
 
     {
         let tx = db.conn_mut().transaction()?;
+        let (mut sleep_engine, current_engine_rev) = if !req.sleep_sessions.is_empty() {
+            let (eng, rev) = load_engine_on_conn(&tx)?;
+            (Some(eng), rev)
+        } else {
+            (None, 0)
+        };
+        let initial_sleep_snapshot = sleep_engine.as_ref().map(|e| e.state_snapshot().clone());
 
         for item in &req.sleep_sessions {
             let origin = item.origin_record_id.trim();
@@ -1079,6 +1152,66 @@ pub fn ingest_canonical_health_batch(
                     item.start_ms
                 );
             }
+            let incoming_rev = item.source_revision.unwrap_or(1).max(1);
+            let tomb_rev = query_health_sample_tombstone_rev(&tx, ecosystem, "sleep", origin)?;
+            let existing: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT source_revision, is_deleted FROM raw_sleep_sessions
+                     WHERE ecosystem = ?1 AND origin_record_id = ?2",
+                    params![ecosystem, origin],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+            let sleep_key = dedupe_eco.map(|eco| RecordKey::new(eco, origin.to_string()));
+            let engine_tombstoned = match (&sleep_engine, &sleep_key) {
+                (Some(eng), Some(key)) => eng.state_snapshot().tombstones.contains_key(key),
+                _ => false,
+            };
+
+            if item.is_deleted {
+                let effective_rev = incoming_rev
+                    .max(tomb_rev.unwrap_or(0))
+                    .max(existing.map(|(rev, _)| rev).unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(
+                    &tx,
+                    ecosystem,
+                    "sleep",
+                    origin,
+                    effective_rev,
+                    &now,
+                )?;
+                if existing.is_some() {
+                    tx.execute(
+                        "UPDATE raw_sleep_sessions
+                         SET is_deleted = 1,
+                             source_revision = MAX(source_revision, ?1),
+                             updated_at = ?2
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                        params![effective_rev, now, ecosystem, origin],
+                    )?;
+                }
+                if let (Some(eng), Some(key)) = (sleep_engine.as_mut(), sleep_key.as_ref()) {
+                    let _ = eng
+                        .delete_sleep_session(key, now_ms, effective_rev as u64)
+                        .map_err(|e| anyhow!("tombstoning sleep session in dedupe engine: {e}"))?;
+                }
+                accepted_sleep += 1;
+                continue;
+            }
+
+            if tomb_rev.is_some() || existing.is_some_and(|(_, is_del)| is_del) || engine_tombstoned
+            {
+                blocked_tombstoned += 1;
+                continue;
+            }
+            if let Some((existing_rev, false)) = existing {
+                if existing_rev > incoming_rev {
+                    ignored_stale += 1;
+                    continue;
+                }
+            }
+
             let dev_id = item
                 .device_id
                 .as_deref()
@@ -1093,14 +1226,13 @@ pub fn ingest_canonical_health_batch(
                 .unwrap_or("unknown");
             let stages_json = serde_json::to_string(&item.stages)?;
             let row_id = format!("sleep:{ecosystem}:{origin}");
-            let source_rev = item.source_revision.unwrap_or(1).max(1);
 
             tx.execute(
                 "INSERT INTO raw_sleep_sessions (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                     start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json,
                     source_revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_kind = excluded.device_kind,
@@ -1111,7 +1243,7 @@ pub fn ingest_canonical_health_batch(
                     in_bed_duration_ms = excluded.in_bed_duration_ms,
                     stages_json = excluded.stages_json,
                     source_revision = excluded.source_revision,
-                    is_deleted = excluded.is_deleted,
+                    is_deleted = 0,
                     updated_at = excluded.updated_at",
                 params![
                     row_id,
@@ -1125,12 +1257,22 @@ pub fn ingest_canonical_health_batch(
                     item.asleep_duration_ms,
                     item.in_bed_duration_ms,
                     stages_json,
-                    source_rev,
-                    i64::from(item.is_deleted),
+                    incoming_rev,
                     now,
                 ],
             )?;
             accepted_sleep += 1;
+        }
+
+        if let (Some(eng), Some(initial_snap)) = (sleep_engine.as_ref(), initial_sleep_snapshot) {
+            if *eng.state_snapshot() != initial_snap {
+                persist_engine_and_bump_revision(
+                    &tx,
+                    eng.state_snapshot(),
+                    current_engine_rev + 1,
+                    &now,
+                )?;
+            }
         }
 
         for item in &req.hrv_samples {
@@ -1138,15 +1280,63 @@ pub fn ingest_canonical_health_batch(
             if origin.is_empty() {
                 bail!("invalid_hrv_sample: origin_record_id must not be empty");
             }
+            let incoming_rev = item.source_revision.unwrap_or(1).max(1);
+            let tomb_rev = query_health_sample_tombstone_rev(&tx, ecosystem, "hrv", origin)?;
+            let existing: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT source_revision, is_deleted FROM raw_hrv_samples
+                     WHERE ecosystem = ?1 AND origin_record_id = ?2",
+                    params![ecosystem, origin],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+
+            if item.is_deleted {
+                if !item.recorded_date.trim().is_empty() {
+                    NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d").with_context(
+                        || format!("invalid HRV recorded_date '{}'", item.recorded_date),
+                    )?;
+                }
+                let effective_rev = incoming_rev
+                    .max(tomb_rev.unwrap_or(0))
+                    .max(existing.map(|(rev, _)| rev).unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(&tx, ecosystem, "hrv", origin, effective_rev, &now)?;
+                if existing.is_some() {
+                    tx.execute(
+                        "UPDATE raw_hrv_samples
+                         SET is_deleted = 1,
+                             source_revision = MAX(source_revision, ?1),
+                             updated_at = ?2
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                        params![effective_rev, now, ecosystem, origin],
+                    )?;
+                }
+                accepted_hrv += 1;
+                continue;
+            }
+
             let method = normalize_hrv_method(&item.method);
             if method.is_empty() {
                 bail!("invalid_hrv_sample: method must not be empty");
             }
             NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d")
                 .with_context(|| format!("invalid HRV recorded_date '{}'", item.recorded_date))?;
-            if !item.is_deleted && (!item.value_ms.is_finite() || item.value_ms <= 0.0) {
+            if !item.value_ms.is_finite() || item.value_ms <= 0.0 {
                 bail!("invalid_hrv_sample: value_ms must be finite and positive");
             }
+
+            if tomb_rev.is_some() || existing.is_some_and(|(_, is_del)| is_del) {
+                blocked_tombstoned += 1;
+                continue;
+            }
+            if let Some((existing_rev, false)) = existing {
+                if existing_rev > incoming_rev {
+                    ignored_stale += 1;
+                    continue;
+                }
+            }
+
             let dev_id = item
                 .device_id
                 .as_deref()
@@ -1164,8 +1354,8 @@ pub fn ingest_canonical_health_batch(
             tx.execute(
                 "INSERT INTO raw_hrv_samples (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                    method, recorded_date, recorded_at_ms, value_ms, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                    method, recorded_date, recorded_at_ms, value_ms, source_revision, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_kind = excluded.device_kind,
@@ -1174,7 +1364,8 @@ pub fn ingest_canonical_health_batch(
                     recorded_date = excluded.recorded_date,
                     recorded_at_ms = excluded.recorded_at_ms,
                     value_ms = excluded.value_ms,
-                    is_deleted = excluded.is_deleted,
+                    source_revision = excluded.source_revision,
+                    is_deleted = 0,
                     updated_at = excluded.updated_at",
                 params![
                     row_id,
@@ -1187,7 +1378,7 @@ pub fn ingest_canonical_health_batch(
                     item.recorded_date.trim(),
                     item.recorded_at_ms,
                     item.value_ms,
-                    i64::from(item.is_deleted),
+                    incoming_rev,
                     now,
                 ],
             )?;
@@ -1199,11 +1390,59 @@ pub fn ingest_canonical_health_batch(
             if origin.is_empty() {
                 bail!("invalid_rhr_sample: origin_record_id must not be empty");
             }
+            let incoming_rev = item.source_revision.unwrap_or(1).max(1);
+            let tomb_rev = query_health_sample_tombstone_rev(&tx, ecosystem, "rhr", origin)?;
+            let existing: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT source_revision, is_deleted FROM raw_rhr_samples
+                     WHERE ecosystem = ?1 AND origin_record_id = ?2",
+                    params![ecosystem, origin],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
+                )
+                .optional()?;
+
+            if item.is_deleted {
+                if !item.recorded_date.trim().is_empty() {
+                    NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d").with_context(
+                        || format!("invalid RHR recorded_date '{}'", item.recorded_date),
+                    )?;
+                }
+                let effective_rev = incoming_rev
+                    .max(tomb_rev.unwrap_or(0))
+                    .max(existing.map(|(rev, _)| rev).unwrap_or(0))
+                    .max(1);
+                record_health_sample_tombstone(&tx, ecosystem, "rhr", origin, effective_rev, &now)?;
+                if existing.is_some() {
+                    tx.execute(
+                        "UPDATE raw_rhr_samples
+                         SET is_deleted = 1,
+                             source_revision = MAX(source_revision, ?1),
+                             updated_at = ?2
+                         WHERE ecosystem = ?3 AND origin_record_id = ?4",
+                        params![effective_rev, now, ecosystem, origin],
+                    )?;
+                }
+                accepted_rhr += 1;
+                continue;
+            }
+
             NaiveDate::parse_from_str(item.recorded_date.trim(), "%Y-%m-%d")
                 .with_context(|| format!("invalid RHR recorded_date '{}'", item.recorded_date))?;
-            if !item.is_deleted && (!item.bpm.is_finite() || item.bpm <= 0.0) {
+            if !item.bpm.is_finite() || item.bpm <= 0.0 {
                 bail!("invalid_rhr_sample: bpm must be finite and positive");
             }
+
+            if tomb_rev.is_some() || existing.is_some_and(|(_, is_del)| is_del) {
+                blocked_tombstoned += 1;
+                continue;
+            }
+            if let Some((existing_rev, false)) = existing {
+                if existing_rev > incoming_rev {
+                    ignored_stale += 1;
+                    continue;
+                }
+            }
+
             let dev_id = item
                 .device_id
                 .as_deref()
@@ -1221,8 +1460,8 @@ pub fn ingest_canonical_health_batch(
             tx.execute(
                 "INSERT INTO raw_rhr_samples (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                    recorded_date, recorded_at_ms, bpm, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    recorded_date, recorded_at_ms, bpm, source_revision, is_deleted, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_kind = excluded.device_kind,
@@ -1230,7 +1469,8 @@ pub fn ingest_canonical_health_batch(
                     recorded_date = excluded.recorded_date,
                     recorded_at_ms = excluded.recorded_at_ms,
                     bpm = excluded.bpm,
-                    is_deleted = excluded.is_deleted,
+                    source_revision = excluded.source_revision,
+                    is_deleted = 0,
                     updated_at = excluded.updated_at",
                 params![
                     row_id,
@@ -1242,7 +1482,7 @@ pub fn ingest_canonical_health_batch(
                     item.recorded_date.trim(),
                     item.recorded_at_ms,
                     item.bpm,
-                    i64::from(item.is_deleted),
+                    incoming_rev,
                     now,
                 ],
             )?;
@@ -1265,6 +1505,8 @@ pub fn ingest_canonical_health_batch(
         accepted_sleep,
         accepted_hrv,
         accepted_rhr,
+        ignored_stale,
+        blocked_tombstoned,
     })
 }
 
@@ -1283,6 +1525,29 @@ fn format_sample_source_label(originating_app: Option<&str>, device_id: &str) ->
         Some(app) => format!("{app} ({device_id})"),
         None => device_id.to_string(),
     }
+}
+
+fn load_active_duration_ms_map(db: &Database) -> Result<BTreeMap<(String, String), i64>> {
+    let mut map = BTreeMap::new();
+    let mut stmt = db.conn().prepare(
+        "SELECT ecosystem, origin_record_id, active_duration_sec
+         FROM raw_workouts
+         WHERE is_deleted = 0 AND active_duration_sec > 0",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (eco, origin_id, active_sec) = row?;
+        if active_sec > 0 {
+            map.insert((eco, origin_id), active_sec.saturating_mul(1_000));
+        }
+    }
+    Ok(map)
 }
 
 /// Assembles the deterministic canonical feed payload for an enrolled phone.
@@ -1417,6 +1682,7 @@ pub fn build_canonical_feed(
         }
     }
 
+    let active_duration_ms_map = load_active_duration_ms_map(db)?;
     let workout_inputs: Vec<CanonicalWorkoutSummaryInput> = canonical_workouts
         .iter()
         .map(|cw| {
@@ -1428,12 +1694,25 @@ pub fn build_canonical_feed(
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_else(|| "other".to_string());
+            let primary_eco = match cw.primary_key.ecosystem {
+                DedupeEcosystem::AppleHealth => Some("ios"),
+                DedupeEcosystem::HealthConnect => Some("android"),
+                DedupeEcosystem::HearthFit => None,
+            };
+            let duration_ms = primary_eco
+                .and_then(|eco| {
+                    active_duration_ms_map
+                        .get(&(eco.to_string(), cw.primary_key.origin_record_id.clone()))
+                        .copied()
+                })
+                .filter(|&ms| ms > 0)
+                .unwrap_or(cw.duration_ms);
             CanonicalWorkoutSummaryInput {
                 canonical_id: cw.id.0.clone(),
                 date: date_from_timestamp_ms(cw.start_ms, tz_offset_minutes),
                 title: cw.title.clone(),
                 subtype: subtype_str,
-                duration_ms: cw.duration_ms,
+                duration_ms,
                 review_effort,
                 source_label: cw.primary_source_label.clone(),
             }
@@ -1772,5 +2051,480 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(get_canonical_workouts(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn strain_uses_active_duration_sec_excluding_pause_time() {
+        let key = MasterKey::from_bytes([0x35; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let now = "2026-12-30T20:00:00Z";
+
+        db.conn()
+            .execute(
+                "INSERT INTO devices (id, ecosystem, device_tier, display_name, created_at)
+                 VALUES ('watch_ios_pause', 'ios', 'watch', 'Watch Pause Test', ?1)",
+                [now],
+            )
+            .unwrap();
+
+        // 60m elapsed (07:00..08:00), 15m paused -> active_duration_sec = 2700 (45m active).
+        db.conn()
+            .execute(
+                "INSERT INTO raw_workouts (
+                    id, ecosystem, origin_record_id, device_id, raw_activity_type, canonical_subtype,
+                    is_indoor, title, start_time, end_time, elapsed_duration_sec, active_duration_sec,
+                    reported_distance_m, active_calories_kcal, avg_hr_bpm, route_status, route_revision,
+                    source_route_revision, ingested_at, originating_app, device_kind
+                 ) VALUES (
+                    'w_ios_pause', 'ios', 'hk-pause-1', 'watch_ios_pause', 'running', 'running',
+                    0, 'Paused Tempo Run', '2026-12-30T07:00:00Z', '2026-12-30T08:00:00Z', 3600, 2700,
+                    9000.0, 510.0, 154.0, 'none', 0, 0, ?1, 'Workout App', 'watch_or_wearable'
+                 )",
+                [now],
+            )
+            .unwrap();
+
+        // Seed 5,000 steps so total daily_load is computed both with and without strict step gating.
+        db.conn()
+            .execute(
+                "INSERT INTO raw_activity_samples (
+                    id, ecosystem, origin_record_id, device_id, device_tier, metric_type,
+                    start_time, end_time, int_value, ingested_at
+                 ) VALUES (
+                    'steps_pause_1', 'ios', 'hk-steps-pause-1', 'watch_ios_pause', 'watch', 'steps',
+                    '2026-12-30T09:00:00Z', '2026-12-30T10:00:00Z', 5000, ?1
+                 )",
+                [now],
+            )
+            .unwrap();
+
+        // Attach an explicit effort = 5 review.
+        db.conn()
+            .execute(
+                "INSERT INTO training_reviews (
+                    review_id, target_kind, ecosystem, external_workout_id, effort, notes,
+                    source_platform, source_device_id, revision, is_deleted, updated_at
+                 ) VALUES (
+                    'rev-pause-1', 'imported_workout', 'ios', 'hk-pause-1', 5, '15m stop mid-run',
+                    'ios', 'watch_ios_pause', 1, 0, ?1
+                 )",
+                [now],
+            )
+            .unwrap();
+
+        sync_vault_to_dedupe_engine(&mut db).unwrap();
+
+        let target = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let feed = build_canonical_feed(&db, target, 0, 8.0).unwrap();
+
+        let workout_contrib = feed
+            .health_summary
+            .strain
+            .contributors
+            .iter()
+            .find(|c| c.kind == crate::health_summary::StrainContributorKind::Workout)
+            .expect("workout strain contributor must exist");
+        assert!(
+            (workout_contrib.active_minutes.unwrap() - 45.0).abs() < 1e-6,
+            "expected 45.0 active minutes, got {:?}",
+            workout_contrib.active_minutes
+        );
+        assert!(
+            (workout_contrib.load - 45.0).abs() < 1e-6,
+            "expected workout load 45.0 (not 60.0 elapsed), got {}",
+            workout_contrib.load
+        );
+        assert!(
+            (feed
+                .health_summary
+                .strain
+                .inputs
+                .total_workout_active_minutes
+                .unwrap()
+                - 45.0)
+                .abs()
+                < 1e-6
+        );
+        // 45.0 workout load + 5.0 steps load = 50.0 (NOT 65.0).
+        assert!(
+            (feed.health_summary.strain.daily_load.unwrap() - 50.0).abs() < 1e-6,
+            "expected daily_load 50.0, got {:?}",
+            feed.health_summary.strain.daily_load
+        );
+    }
+
+    #[test]
+    fn health_ingest_rejects_stale_revisions_and_blocks_tombstone_resurrection_for_sleep_hrv_rhr() {
+        let key = MasterKey::from_bytes([0x36; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+
+        let target = NaiveDate::from_ymd_opt(2026, 6, 29).unwrap();
+        let sleep_start = target
+            .pred_opt()
+            .unwrap()
+            .and_hms_opt(22, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        let sleep_end = sleep_start + 8 * 3_600_000;
+        let sample_ts = target
+            .and_hms_opt(6, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+
+        // 1. Ingest rev 2 for sleep, HRV, and RHR.
+        let r1 = ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch_ios_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("rev2-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 27_000_000, // 7.5h
+                    in_bed_duration_ms: Some(28_800_000),
+                    stages: vec![],
+                    source_revision: Some(2),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 68.0,
+                    source_revision: Some(2),
+                    is_deleted: false,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 54.0,
+                    source_revision: Some(2),
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r1.accepted_sleep, 1);
+        assert_eq!(r1.accepted_hrv, 1);
+        assert_eq!(r1.accepted_rhr, 1);
+        assert_eq!(r1.ignored_stale, 0);
+        assert_eq!(r1.blocked_tombstoned, 0);
+
+        // 2. Delayed rev 1 upload arrives -> MUST be ignored as stale and NOT overwrite rev 2 values!
+        let r2 = ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch_ios_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("stale-rev1-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 18_000_000, // stale 5.0h
+                    in_bed_duration_ms: Some(28_800_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 42.0, // stale value
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 72.0, // stale value
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r2.accepted_sleep, 0);
+        assert_eq!(r2.accepted_hrv, 0);
+        assert_eq!(r2.accepted_rhr, 0);
+        assert_eq!(r2.ignored_stale, 3);
+        assert_eq!(r2.blocked_tombstoned, 0);
+
+        let asleep_after_stale: i64 = db
+            .conn()
+            .query_row(
+                "SELECT asleep_duration_ms FROM raw_sleep_sessions WHERE origin_record_id = 'sleep-rev-test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let hrv_after_stale: f64 = db
+            .conn()
+            .query_row(
+                "SELECT value_ms FROM raw_hrv_samples WHERE origin_record_id = 'hrv-rev-test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let rhr_after_stale: f64 = db
+            .conn()
+            .query_row(
+                "SELECT bpm FROM raw_rhr_samples WHERE origin_record_id = 'rhr-rev-test'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(asleep_after_stale, 27_000_000);
+        assert!((hrv_after_stale - 68.0).abs() < 1e-6);
+        assert!((rhr_after_stale - 54.0).abs() < 1e-6);
+
+        // 3. Delete all three (rev 3) -> tombstoned and soft-deleted; removed from dedupe engine.
+        let r3 = ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch_ios_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("delete-rev3-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 0,
+                    in_bed_duration_ms: None,
+                    stages: vec![],
+                    source_revision: Some(3),
+                    is_deleted: true,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 0.0,
+                    source_revision: Some(3),
+                    is_deleted: true,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 0.0,
+                    source_revision: Some(3),
+                    is_deleted: true,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r3.accepted_sleep, 1);
+        assert_eq!(r3.accepted_hrv, 1);
+        assert_eq!(r3.accepted_rhr, 1);
+        assert_eq!(r3.blocked_tombstoned, 0);
+
+        // 4. Delayed non-deleted upload even at rev 99 -> MUST be blocked and NEVER resurrected!
+        let r4 = ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch_ios_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("resurrect-rev99-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 28_000_000,
+                    in_bed_duration_ms: Some(28_800_000),
+                    stages: vec![],
+                    source_revision: Some(99),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    method: "sdnn".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 80.0,
+                    source_revision: Some(99),
+                    is_deleted: false,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-rev-test".to_string(),
+                    device_id: Some("watch_ios_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 51.0,
+                    source_revision: Some(99),
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r4.accepted_sleep, 0);
+        assert_eq!(r4.accepted_hrv, 0);
+        assert_eq!(r4.accepted_rhr, 0);
+        assert_eq!(r4.ignored_stale, 0);
+        assert_eq!(r4.blocked_tombstoned, 3);
+
+        // 5. Delete-before-ingest for all three -> tombstone blocks future non-deleted arrival!
+        let r5 = ingest_canonical_health_batch(
+            &mut db,
+            "android",
+            "watch_and_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("delete-before-ingest-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 0,
+                    in_bed_duration_ms: None,
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: true,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    method: "rmssd".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 0.0,
+                    source_revision: Some(1),
+                    is_deleted: true,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 0.0,
+                    source_revision: Some(1),
+                    is_deleted: true,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r5.accepted_sleep, 1);
+        assert_eq!(r5.accepted_hrv, 1);
+        assert_eq!(r5.accepted_rhr, 1);
+
+        let r6 = ingest_canonical_health_batch(
+            &mut db,
+            "android",
+            "watch_and_rev",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("delayed-after-dbi-batch".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    start_ms: sleep_start,
+                    end_ms: sleep_end,
+                    asleep_duration_ms: 26_000_000,
+                    in_bed_duration_ms: Some(28_800_000),
+                    stages: vec![],
+                    source_revision: Some(50),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![CanonicalHrvIngestItem {
+                    origin_record_id: "hrv-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    method: "rmssd".to_string(),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    value_ms: 91.0,
+                    source_revision: Some(50),
+                    is_deleted: false,
+                }],
+                rhr_samples: vec![CanonicalRhrIngestItem {
+                    origin_record_id: "rhr-dbi".to_string(),
+                    device_id: Some("watch_and_rev".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Tracker".to_string()),
+                    recorded_date: "2026-06-29".to_string(),
+                    recorded_at_ms: sample_ts,
+                    bpm: 53.0,
+                    source_revision: Some(50),
+                    is_deleted: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(r6.accepted_sleep, 0);
+        assert_eq!(r6.accepted_hrv, 0);
+        assert_eq!(r6.accepted_rhr, 0);
+        assert_eq!(r6.blocked_tombstoned, 3);
+
+        // Verify canonical feed sees ZERO active sleep, HRV, or RHR samples!
+        let feed = build_canonical_feed(&db, target, 0, 8.0).unwrap();
+        assert!(feed.health_summary.sleep.last_night.is_none());
+        assert!(feed.health_summary.hrv.baselines.is_empty());
+        assert!(feed.health_summary.resting_hr.latest_bpm.is_none());
+        let engine = load_dedupe_engine(&db).unwrap();
+        assert!(engine.reconcile_sleep().is_empty());
+        assert!(engine
+            .state_snapshot()
+            .tombstones
+            .contains_key(&RecordKey::new(
+                DedupeEcosystem::AppleHealth,
+                "sleep-rev-test"
+            )));
+        assert!(engine
+            .state_snapshot()
+            .tombstones
+            .contains_key(&RecordKey::new(DedupeEcosystem::HealthConnect, "sleep-dbi")));
     }
 }

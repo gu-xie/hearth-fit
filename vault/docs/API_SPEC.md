@@ -75,7 +75,7 @@ The canonical phone feed delivers the Vault's unified deduplicated workouts, loc
 Returns an E2EE-encrypted canonical snapshot/delta for the authenticated phone:
 - **Canonical workouts:** Multi-source deduplicated workouts produced by `hearth-dedupe` (any number of distinct sources when every pair matches within the 15-minute window, fixed richness score and tie-breakers), preserving full source attribution without deleting raw records.
 - **Local health summaries (all labeled `is_estimate: true`):**
-  - **Readiness** (`health_summary.readiness`): sleep, HRV, resting HR weighted estimate against 28-day baselines requiring at least 7 valid baseline days; returns `null` + `not_enough_data` when any component lacks data.
+  - **Readiness** (`health_summary.readiness`): sleep (main overnight session only), HRV, resting HR weighted estimate against preceding 28-day baselines requiring at least `7` valid prior baseline days for every component (`hrv_baseline_days`, `rhr_baseline_days`, and `sleep_baseline_days`); returns `null` + `not_enough_data` when any component lacks today's reading or `< 7` prior baseline days.
   - **Precomputed Readiness Components** (`health_summary.readiness_components`): nested directly under `health_summary` (zero payload duplication) for phone readiness cards and cross-platform parity:
     ```json
     {
@@ -96,15 +96,21 @@ Returns an E2EE-encrypted canonical snapshot/delta for the authenticated phone:
       "resting_source_device_id": "watch_ios_1",
       "sleep_score": 90,
       "sleep_raw_score": 90.0,
+      "sleep_baseline_days": 7,
       "is_estimate": true
     }
     ```
     - `hrv_scores`: Computed independently for every `(device_id, method)` series with both a current-day reading and at least `7` valid baseline days in the preceding 28 days (`score` = rounded `0..=100` clamped `75 + 100 * (last_night_ms - baseline_ms) / baseline_ms`; `raw_score` = clamped floating-point score). Strictly separated by `(device_id, method)` with normalized lowercase `method` (e.g. `rmssd`, `sdnn`) and sorted deterministically by `(device_id, method)`. Series with `< 7` baseline days are never emitted.
     - `resting_score` / `resting_raw_score`: Rounded `0..=100` integer and clamped floating-point resting HR component score (`75 - 200 * (last_night - baseline) / baseline`) emitted independently only when the selected RHR source has both a current-day reading and at least `7` valid baseline days in the preceding 28 days; otherwise `null` (with `resting_baseline_days` and `resting_source_device_id` still reported honestly).
-    - `sleep_score` / `sleep_raw_score`: Rounded `0..=100` integer and clamped floating-point sleep component score (`100 * min(hours_asleep / sleep_goal_hours, 1.0)`) emitted when today's asleep duration is present; otherwise `null`.
+    - `sleep_score` / `sleep_raw_score`: Rounded `0..=100` integer and clamped floating-point sleep component score (`100 * min(hours_asleep / sleep_goal_hours, 1.0)`) computed strictly from the single main overnight sleep session and emitted only when both today's main overnight sleep duration is present and `sleep_baseline_days >= 7` (valid main overnight sleep days in `[target_date - 28, target_date - 1]`); otherwise `null` (with `sleep_baseline_days` always reported honestly).
     - `is_estimate`: Always `true`.
-  - **Sleep** (`health_summary.sleep`): last night's asleep/in-bed duration, efficiency only when both exist and `in_bed > 0`, stages, and 7-day history with daytime naps preserved.
-  - **Strain & daily activity** (`health_summary.strain`, `health_summary.daily_activity`): canonical workout load + watch-first deduplicated steps, distance, active energy, plus `may_include_duplicates` flag when unresolved triage items exist.
+  - **Sleep** (`health_summary.sleep`): `last_night` holds the single main overnight sleep session (longest asleep duration on the wake date, never summing naps), `sleep_baseline_days` reports valid prior baseline days in the preceding 28 days, `naps` (`sleep.naps`) preserves separate non-main daytime nap sessions on `target_date` without adding them to `last_night` or readiness sleep, efficiency is computed only when both asleep and in-bed exist and `in_bed > 0`, plus stages and 7-day history.
+  - **Strain & daily activity** (`health_summary.strain`, `health_summary.daily_activity`):
+    - Workout load uses active minutes from `raw_workouts.active_duration_sec` (excluding pause time, falling back to canonical elapsed duration only when no `raw_workouts` active duration exists, such as pure local Hearth Fit sessions).
+    - `strain.workout_load` reports canonical workout load sum (when workouts exist, else `null`).
+    - `strain.daily_load` (`workout_load + steps / 1000`) is returned only when daily steps are present; when steps are missing, `daily_load` is `null`, `strain.missing_reason` is `"Steps missing"`, and `workout_load` + workout `contributors` are still returned alone.
+    - `strain.seven_day_average` is the mean of valid `daily_load` values over the previous 7 days `[target_date - 7, target_date - 1]`, excluding `target_date` (today).
+    - Watch-first deduplicated steps, distance, active energy, plus `may_include_duplicates` flag when unresolved triage items exist.
   - **Honest missingness & HRV separation:** Missing metrics are returned as `null`, never `0`; HRV baselines and `readiness_components.hrv_scores` are tracked and returned strictly per `(device_id, method)` (e.g. `rmssd` vs. `sdnn` are never combined).
 - **Triage queue & open conflicts:** Unresolved ambiguous workout overlaps plus any open `canonical_triage_conflicts` showing both competing offline proposals to both phones.
 
@@ -117,8 +123,13 @@ Mandatory v2 E2EE request + response for non-destructive triage decisions (`base
 Mandatory v2 E2EE request + response to explicitly resolve an open offline triage conflict (choosing one of the competing proposals, keeping unresolved, or applying an explicit decision). Updates `canonical_triage_decisions`, marks the conflict resolved in `canonical_triage_conflicts`, and advances the Vault revision so all phones converge on the resolved canonical view.
 
 ### 3.5 `POST /api/v1/sync/canonical/health`
-Mandatory v2 E2EE request + response for read-only ingest of opt-in phone health metrics into Schema v5 tables:
-- Accepts sleep sessions (`raw_sleep_sessions`), HRV samples with explicit measurement method and device provenance (`raw_hrv_samples`), and resting heart rate samples (`raw_rhr_samples`).
+Mandatory v2 E2EE request + response for read-only ingest of opt-in phone health metrics into Schema v6 tables:
+- Accepts sleep sessions (`raw_sleep_sessions`), HRV samples with explicit measurement method and device provenance (`raw_hrv_samples`), and resting heart rate samples (`raw_rhr_samples`), each carrying optional `source_revision` (defaults to `1`) and `is_deleted`.
+- **Revision & tombstone enforcement:**
+  - Delayed stale uploads (`incoming_revision < existing_revision`) do not overwrite newer active rows and increment `ignored_stale`.
+  - Deletions (`is_deleted: true`) record durable tombstones in `health_sample_tombstones` (and in `hearth-dedupe` for sleep), including delete-before-ingest, and soft-delete any existing row.
+  - Any subsequent non-deleted upload for a tombstoned `(ecosystem, entity_type, origin_record_id)` is blocked (never resurrected, even at higher `source_revision`) and increments `blocked_tombstoned`.
+- Returns `{ vault_revision, read_only_health, accepted_sleep, accepted_hrv, accepted_rhr, ignored_stale, blocked_tombstoned }`.
 - Missing optional fields remain `null` and are never coerced to zero.
 
 ---
