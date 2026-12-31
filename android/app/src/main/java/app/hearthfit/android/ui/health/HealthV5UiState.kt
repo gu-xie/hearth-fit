@@ -1450,7 +1450,7 @@ private fun mergeLocalHealthDay(
 ): HealthDay? {
     if (local == null) return existing
     if (existing == null) {
-        return local.copy(components = VaultReadinessComponents())
+        return local
     }
     if (!applyTodayReadings) return existing
 
@@ -1463,11 +1463,20 @@ private fun mergeLocalHealthDay(
 
     val mergedHistory = mergeLocalNightHistory(existing.history, local.history)
 
+    // Authoritative Vault readiness components ALWAYS win when present;
+    // when unpaired (no Vault readiness components supplied), adopt local §11 readiness components.
+    val hasVaultComponents = existing.components.readiness != null ||
+        existing.components.hrvScores.isNotEmpty() ||
+        existing.components.restingScore != null ||
+        existing.components.sleepScore != null ||
+        existing.components.missingReasons.isNotEmpty()
+    val mergedComponents = if (hasVaultComponents) existing.components else local.components
+
     return existing.copy(
         sleep = if (existing.sleep.isNotEmpty()) existing.sleep else local.sleep,
         hrvMs = mergedHrv,
         restingBpm = existing.restingBpm ?: local.restingBpm,
-        components = existing.components, // Never overwrite or fabricate Vault readiness components.
+        components = mergedComponents,
         readinessKey = existing.readinessKey ?: local.readinessKey,
         steps = existing.steps ?: local.steps,
         distanceKm = existing.distanceKm ?: local.distanceKm,

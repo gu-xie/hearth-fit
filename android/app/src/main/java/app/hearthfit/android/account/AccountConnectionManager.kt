@@ -16,9 +16,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 
 private const val MAX_PENDING_AUTH_AGE_MS = 10 * 60 * 1000L // 10 minutes
+
+internal object AccountDiscoveryRetryPolicy {
+    const val INITIAL_BACKOFF_SECONDS: Int = 2
+    const val MAX_BACKOFF_SECONDS: Int = 60
+    const val MAX_AUTOMATIC_RENEWALS: Int = 3
+
+    fun backoffSeconds(attempt: Int, baseSeconds: Int = INITIAL_BACKOFF_SECONDS): Int {
+        val clampedBase = baseSeconds.coerceAtLeast(1)
+        val exponent = (attempt - 1).coerceIn(0, 5)
+        return (clampedBase * (1 shl exponent)).coerceAtMost(MAX_BACKOFF_SECONDS)
+    }
+}
 
 internal data class PairedVaultSummary(
     val deviceId: String,
@@ -124,12 +138,31 @@ internal class AccountConnectionManager(
     },
     private val deviceDisplayNameProvider: () -> String = ::defaultAndroidDeviceDisplayName,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val sleepMs: suspend (Long) -> Unit = { delay(it) },
     private val allowDebugLoopbackHttp: Boolean = false,
 ) {
     private val _state = MutableStateFlow(AccountConnectionUiState())
     val state: StateFlow<AccountConnectionUiState> = _state.asStateFlow()
 
     private var approvalPollJob: Job? = null
+    private var discoveryRetryJob: Job? = null
+    private var activeDiscoveryJob: Job? = null
+    private val pollMutex = Mutex()
+    private var isAppForeground: Boolean = false
+    private var isNetworkAvailable: Boolean = true
+    private var autoRetrySuppressedByKeyMismatch: Boolean = false
+
+    @Volatile
+    var consecutiveDiscoveryFailures: Int = 0
+        private set
+
+    @Volatile
+    var consecutivePollFailures: Int = 0
+        private set
+
+    @Volatile
+    var automaticRenewalCount: Int = 0
+        private set
 
     init {
         restoreLocalState()
@@ -175,6 +208,11 @@ internal class AccountConnectionManager(
      */
     fun startGoogleSignIn(browserLauncher: BrowserAuthLauncher): String? {
         cancelApprovalPolling()
+        cancelDiscoveryRetries()
+        automaticRenewalCount = 0
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
+        autoRetrySuppressedByKeyMismatch = false
         val verifier = AccountCrypto.generatePkceVerifier()
         val challenge = AccountCrypto.computePkceS256Challenge(verifier)
         val stateParam = AccountCrypto.generateOAuthState()
@@ -388,6 +426,170 @@ internal class AccountConnectionManager(
         return true
     }
 
+    private fun isAutoRetryBlocked(): Boolean {
+        val st = _state.value
+        if (st.sessionExpired || st.isPaired || st.revokedNotice != null || autoRetrySuppressedByKeyMismatch) {
+            return true
+        }
+        return when (st.phase) {
+            is AccountPairingPhase.ApprovalDenied,
+            is AccountPairingPhase.VaultChangedConfirmation,
+            is AccountPairingPhase.VaultLanOnlyNoRelay,
+            is AccountPairingPhase.Paired,
+            -> true
+            else -> false
+        }
+    }
+
+    private fun isPendingApprovalExpired(waiting: AccountPairingPhase.AwaitingApproval): Boolean {
+        val expiresAtMs = runCatching { java.time.Instant.parse(waiting.expiresAt).toEpochMilli() }.getOrNull()
+            ?: return false
+        return nowMs() >= expiresAtMs
+    }
+
+    fun cancelDiscoveryRetries() {
+        discoveryRetryJob?.cancel()
+        discoveryRetryJob = null
+    }
+
+    private fun cancelAllDiscoveryWork() {
+        cancelDiscoveryRetries()
+        activeDiscoveryJob?.cancel()
+        activeDiscoveryJob = null
+    }
+
+    suspend fun waitForDiscoveryRetry() {
+        activeDiscoveryJob?.join()
+        discoveryRetryJob?.join()
+    }
+
+    private fun launchForegroundDiscovery(block: suspend () -> Unit) {
+        cancelDiscoveryRetries()
+        activeDiscoveryJob?.cancel()
+        activeDiscoveryJob = scope.launch { block() }
+    }
+
+    private fun scheduleDiscoveryRetryIfEligible() {
+        val st = _state.value
+        if (!isAppForeground || !isNetworkAvailable || !st.isSignedIn || isAutoRetryBlocked()) return
+        if (st.phase is AccountPairingPhase.AwaitingApproval) return
+        cancelDiscoveryRetries()
+        val attempt = consecutiveDiscoveryFailures.coerceAtLeast(1)
+        val delaySeconds = AccountDiscoveryRetryPolicy.backoffSeconds(attempt)
+        discoveryRetryJob = scope.launch {
+            sleepMs(delaySeconds * 1000L)
+            // Detach handle before running discovery so cancelDiscoveryRetries() never self-cancels.
+            discoveryRetryJob = null
+            if (!isAppForeground || !isNetworkAvailable || !_state.value.isSignedIn || isAutoRetryBlocked()) {
+                return@launch
+            }
+            discoverAndReconcileVault()
+        }
+    }
+
+    /**
+     * Called when the Android activity returns to the foreground (`ON_RESUME`).
+     * Performs zero network calls when signed out or already paired.
+     * Reuses any unexpired pending approval request (keeping its matching code), renews expired
+     * requests up to [AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS] times, or retries
+     * discovery immediately when signed in and unpaired.
+     */
+    fun onAppForegrounded() {
+        isAppForeground = true
+        val st = _state.value
+        if (!st.isSignedIn || isAutoRetryBlocked() || !isNetworkAvailable) return
+
+        when (val phase = st.phase) {
+            is AccountPairingPhase.AwaitingApproval -> {
+                if (approvalPollJob?.isActive != true) {
+                    startApprovalPolling(phase.pollIntervalSeconds, pollImmediately = true)
+                }
+            }
+
+            is AccountPairingPhase.ApprovalExpired -> {
+                if (automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
+                    launchForegroundDiscovery { handleExpiredApprovalForRenewal(phase.vault) }
+                }
+            }
+
+            else -> {
+                launchForegroundDiscovery { discoverAndReconcileVault() }
+            }
+        }
+    }
+
+    /**
+     * Called when the Android activity leaves the foreground (`ON_PAUSE`).
+     * Pauses polling and discovery retry timers without discarding an unexpired approval request.
+     */
+    fun onAppBackgrounded() {
+        isAppForeground = false
+        cancelAllDiscoveryWork()
+        cancelApprovalPolling()
+    }
+
+    /**
+     * Called by `ConnectivityManager.NetworkCallback.onLost` when network drops.
+     */
+    fun onNetworkLost() {
+        isNetworkAvailable = false
+        cancelAllDiscoveryWork()
+    }
+
+    /**
+     * Called by `ConnectivityManager.NetworkCallback.onAvailable` when connectivity returns.
+     * Resets backoff and retries discovery (or immediately polls an unexpired request) within 5s.
+     */
+    fun onNetworkAvailable() {
+        val wasOffline = !isNetworkAvailable
+        isNetworkAvailable = true
+        val st = _state.value
+        if (!isAppForeground || !st.isSignedIn || isAutoRetryBlocked()) return
+
+        val shouldRetry = wasOffline ||
+            consecutiveDiscoveryFailures > 0 ||
+            consecutivePollFailures > 0 ||
+            st.phase is AccountPairingPhase.NoVaultLinked ||
+            st.phase is AccountPairingPhase.Idle
+        if (!shouldRetry) return
+
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
+
+        when (val phase = st.phase) {
+            is AccountPairingPhase.AwaitingApproval -> {
+                // Reuse existing pending request & matching code; poll server immediately
+                // (server is authoritative for pending/approved/expired including the 5-min claim window).
+                startApprovalPolling(phase.pollIntervalSeconds, pollImmediately = true)
+            }
+
+            is AccountPairingPhase.ApprovalExpired -> {
+                if (automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
+                    launchForegroundDiscovery { handleExpiredApprovalForRenewal(phase.vault) }
+                }
+            }
+
+            else -> {
+                launchForegroundDiscovery { discoverAndReconcileVault() }
+            }
+        }
+    }
+
+    private suspend fun handleExpiredApprovalForRenewal(vault: VaultSummary) {
+        if (!_state.value.isSignedIn || isAutoRetryBlocked()) return
+        if (automaticRenewalCount >= AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
+            _state.update {
+                it.copy(
+                    phase = AccountPairingPhase.ApprovalExpired(vault),
+                    busy = false,
+                )
+            }
+            return
+        }
+        automaticRenewalCount += 1
+        requestApprovalForVault(vault, isAutomaticRenewal = true)
+    }
+
     /**
      * Refreshes account vault discovery, pending peer approvals, and device list.
      * Safe to invoke when opening Settings / Vault Account screen.
@@ -433,6 +635,15 @@ internal class AccountConnectionManager(
             return
         }
 
+        // Preserve any existing pending approval request (at most 1 pending request per phone).
+        val activeWaiting = _state.value.phase as? AccountPairingPhase.AwaitingApproval
+        if (activeWaiting != null) {
+            if (isAppForeground && approvalPollJob?.isActive != true) {
+                startApprovalPolling(activeWaiting.pollIntervalSeconds, pollImmediately = true)
+            }
+            return
+        }
+
         val existingCreds = runCatching { vaultCredentialsProvider() }.getOrNull()
         val unsynced = runCatching { unsyncedCountProvider() }.getOrDefault(0)
         _state.update {
@@ -450,6 +661,7 @@ internal class AccountConnectionManager(
         val primaryResp = discoveryResult.getOrElse { err ->
             if (err is CancellationException) throw err
             if (err is AccountApiException && err.isUnauthorized) {
+                cancelDiscoveryRetries()
                 handleExpiredOrRevokedAccountSession(existingCreds)
             } else {
                 _state.update {
@@ -459,6 +671,10 @@ internal class AccountConnectionManager(
                         errorMessage = friendlyError(err, "Couldn’t reach Hearth Fit account service."),
                     )
                 }
+                if (existingCreds == null) {
+                    consecutiveDiscoveryFailures += 1
+                    scheduleDiscoveryRetryIfEligible()
+                }
             }
             return
         }
@@ -466,12 +682,20 @@ internal class AccountConnectionManager(
         val discovered = primaryResp.vault
         if (discovered == null) {
             handleNoLinkedVault(session, existingCreds)
+            if (existingCreds == null) {
+                consecutiveDiscoveryFailures += 1
+                scheduleDiscoveryRetryIfEligible()
+            }
             return
         }
+
+        consecutiveDiscoveryFailures = 0
+        cancelDiscoveryRetries()
 
         val discoveredPubkeyHex = runCatching {
             AccountCrypto.normalizeX25519PubkeyHex(discovered.vaultPubkeyX25519)
         }.getOrElse {
+            autoRetrySuppressedByKeyMismatch = true
             _state.update {
                 it.copy(
                     phase = fallbackIdleOrPairedPhase(),
@@ -579,7 +803,10 @@ internal class AccountConnectionManager(
      * Submits a new phone approval request for [vault], locally computes and verifies the
      * 6-digit matching code, displays it, and begins polling until approved, denied, or expired.
      */
-    suspend fun requestApprovalForVault(vault: VaultSummary) {
+    suspend fun requestApprovalForVault(
+        vault: VaultSummary,
+        isAutomaticRenewal: Boolean = false,
+    ) {
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session == null) {
             _state.update {
@@ -592,7 +819,22 @@ internal class AccountConnectionManager(
             return
         }
 
-        cancelApprovalPolling()
+        // Reuse an active pending request for the same vault instead of creating a duplicate.
+        if (!isAutomaticRenewal) {
+            val existing = _state.value.phase as? AccountPairingPhase.AwaitingApproval
+            if (existing != null && existing.vault.id == vault.id) {
+                if (approvalPollJob?.isActive != true) {
+                    startApprovalPolling(existing.pollIntervalSeconds)
+                }
+                return
+            }
+            automaticRenewalCount = 0
+            autoRetrySuppressedByKeyMismatch = false
+        }
+
+        cancelOtherApprovalPolling()
+        cancelDiscoveryRetries()
+        consecutivePollFailures = 0
         _state.update {
             it.copy(
                 discoveredVault = vault,
@@ -665,6 +907,7 @@ internal class AccountConnectionManager(
         if (expectedVaultHex == null || returnedVaultHex == null ||
             !AccountCrypto.constantTimeEquals(expectedVaultHex, returnedVaultHex)
         ) {
+            autoRetrySuppressedByKeyMismatch = true
             _state.update {
                 it.copy(
                     phase = AccountPairingPhase.Idle,
@@ -685,6 +928,7 @@ internal class AccountConnectionManager(
         if (created.matchCode.isNotBlank() &&
             AccountCrypto.normalizeCodeDigits(localMatchCode) != AccountCrypto.normalizeCodeDigits(created.matchCode)
         ) {
+            autoRetrySuppressedByKeyMismatch = true
             _state.update {
                 it.copy(
                     phase = AccountPairingPhase.Idle,
@@ -720,9 +964,9 @@ internal class AccountConnectionManager(
      * Polls the current pending approval request once. Exposed for deterministic unit tests
      * as well as the manual "Check now" button.
      */
-    suspend fun pollApprovalOnce() {
-        val waiting = _state.value.phase as? AccountPairingPhase.AwaitingApproval ?: return
-        val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull() ?: return
+    suspend fun pollApprovalOnce() = pollMutex.withLock {
+        val waiting = _state.value.phase as? AccountPairingPhase.AwaitingApproval ?: return@withLock
+        val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull() ?: return@withLock
 
         val pollResult = runCatching {
             controlPlaneClient.pollApprovalRequest(session.sessionToken, waiting.requestId)
@@ -731,13 +975,22 @@ internal class AccountConnectionManager(
             if (err is CancellationException) throw err
             if (err is AccountApiException && err.isUnauthorized) {
                 cancelApprovalPolling()
+                cancelDiscoveryRetries()
                 handleExpiredOrRevokedAccountSession(null)
             } else {
+                consecutivePollFailures += 1
                 _state.update {
                     it.copy(errorMessage = friendlyError(err, "Can’t reach Hearth Fit account service."))
                 }
             }
-            return
+            return@withLock
+        }
+        consecutivePollFailures = 0
+
+        // Re-verify this request is still the active pending request after suspension.
+        val currentWaiting = _state.value.phase as? AccountPairingPhase.AwaitingApproval
+        if (currentWaiting == null || currentWaiting.requestId != waiting.requestId) {
+            return@withLock
         }
 
         when (poll.status.lowercase()) {
@@ -748,6 +1001,7 @@ internal class AccountConnectionManager(
 
             "denied" -> {
                 cancelApprovalPolling()
+                cancelDiscoveryRetries()
                 _state.update {
                     it.copy(
                         phase = AccountPairingPhase.ApprovalDenied(waiting.vault),
@@ -759,7 +1013,7 @@ internal class AccountConnectionManager(
             }
 
             "expired" -> {
-                cancelApprovalPolling()
+                cancelOtherApprovalPolling()
                 _state.update {
                     it.copy(
                         phase = AccountPairingPhase.ApprovalExpired(waiting.vault),
@@ -767,6 +1021,9 @@ internal class AccountConnectionManager(
                         statusMessage = null,
                         busy = false,
                     )
+                }
+                if (isAppForeground && automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
+                    handleExpiredApprovalForRenewal(waiting.vault)
                 }
             }
 
@@ -778,7 +1035,7 @@ internal class AccountConnectionManager(
                             errorMessage = "Approval is missing the encrypted vault enrollment payload.",
                         )
                     }
-                    return
+                    return@withLock
                 }
                 cancelApprovalPolling()
                 completeSealedEnrollment(waiting, session, sealed)
@@ -811,6 +1068,7 @@ internal class AccountConnectionManager(
 
     fun cancelPendingApproval() {
         cancelApprovalPolling()
+        cancelDiscoveryRetries()
         _state.update {
             it.copy(
                 phase = fallbackIdleOrPairedPhase(),
@@ -929,6 +1187,11 @@ internal class AccountConnectionManager(
      */
     suspend fun signOut() {
         cancelApprovalPolling()
+        cancelAllDiscoveryWork()
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
+        automaticRenewalCount = 0
+        autoRetrySuppressedByKeyMismatch = false
         _state.update { it.copy(busy = true, errorMessage = null, statusMessage = null) }
 
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
@@ -1002,6 +1265,7 @@ internal class AccountConnectionManager(
     suspend fun signOutEverywhere(): Boolean {
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull() ?: return false
         cancelApprovalPolling()
+        cancelAllDiscoveryWork()
         _state.update { it.copy(busy = true, errorMessage = null, statusMessage = null) }
 
         val result = runCatching {
@@ -1198,6 +1462,7 @@ internal class AccountConnectionManager(
      */
     fun handleRevokedByVault() {
         cancelApprovalPolling()
+        cancelAllDiscoveryWork()
         applyVaultCredentials(null)
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session != null) {
@@ -1225,6 +1490,7 @@ internal class AccountConnectionManager(
 
     fun close() {
         cancelApprovalPolling()
+        cancelAllDiscoveryWork()
     }
 
     private suspend fun attachExistingPairedPhone(
@@ -1511,14 +1777,39 @@ internal class AccountConnectionManager(
         }
     }
 
-    private fun startApprovalPolling(pollIntervalSeconds: Int) {
+    private fun startApprovalPolling(
+        pollIntervalSeconds: Int,
+        pollImmediately: Boolean = false,
+    ) {
         cancelApprovalPolling()
         approvalPollJob = scope.launch {
-            while (_state.value.phase is AccountPairingPhase.AwaitingApproval) {
-                delay(pollIntervalSeconds * 1000L)
-                if (_state.value.phase !is AccountPairingPhase.AwaitingApproval) break
+            val myJob = kotlin.coroutines.coroutineContext[Job]
+            var first = true
+            while (approvalPollJob === myJob && _state.value.phase is AccountPairingPhase.AwaitingApproval) {
+                if (!(first && pollImmediately)) {
+                    val waitSec = if (consecutivePollFailures > 0) {
+                        AccountDiscoveryRetryPolicy.backoffSeconds(
+                            attempt = consecutivePollFailures,
+                            baseSeconds = pollIntervalSeconds,
+                        )
+                    } else {
+                        pollIntervalSeconds
+                    }
+                    sleepMs(waitSec * 1000L)
+                }
+                first = false
+                if (approvalPollJob !== myJob || _state.value.phase !is AccountPairingPhase.AwaitingApproval) break
                 pollApprovalOnce()
             }
+        }
+    }
+
+    private suspend fun cancelOtherApprovalPolling() {
+        val currentJob = kotlin.coroutines.coroutineContext[Job]
+        val job = approvalPollJob
+        approvalPollJob = null
+        if (job != null && job !== currentJob) {
+            job.cancel()
         }
     }
 

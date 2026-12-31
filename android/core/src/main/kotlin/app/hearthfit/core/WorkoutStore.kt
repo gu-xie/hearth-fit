@@ -108,6 +108,7 @@ class WorkoutStore(
 
     private var _message: String? = null
     private var isApplyingRemoteSync: Boolean = false
+    private var isApplyingFreshInstallDefaults: Boolean = false
     /**
      * Callback invoked whenever a local user action commits a new [TrainingLog] snapshot to disk.
      * Not invoked while applying remote synced payloads to prevent echo loops.
@@ -208,6 +209,182 @@ class WorkoutStore(
     fun save(update: (TrainingLog) -> TrainingLog): Boolean =
         commit(update) { _message = it }
 
+    /**
+     * Saves onboarding v2 fresh-install defaults (Full gym, 30 min, balanced goal) marked as
+     * untouched so enrolling with an existing vault never overwrites vault data or settings.
+     */
+    fun applyFreshInstallDefaults(): Boolean {
+        if (loadFailed) return false
+        if (log.selectedGymID != null) return true
+        isApplyingFreshInstallDefaults = true
+        return try {
+            if (!save { it.applyingFreshInstallDefaults() }) return false
+            resetDraft()
+            true
+        } finally {
+            isApplyingFreshInstallDefaults = false
+        }
+    }
+
+    /**
+     * Candidate for the two-tap Today quick-log action (`+ Log a set` -> `Save set`).
+     * Never invents lifting weights: on a fresh install with no confirmed weights, falls back
+     * to a bodyweight movement (`load == 0.0`).
+     */
+    data class QuickLogSetCandidate(
+        val exercise: Exercise,
+        val load: Double,
+        val reps: Int,
+        val isBodyweight: Boolean,
+        val isFromActiveSession: Boolean,
+    )
+
+    val quickLogCandidate: QuickLogSetCandidate?
+        get() {
+            val active = log.active
+            if (active != null) {
+                val next = active.next ?: return null
+                val load = active.preparedSet?.load ?: next.target.load
+                val reps = active.preparedSet?.reps ?: next.target.reps
+                val isBw = active.plan.gym.range(next.exercise) == null && next.exercise.gear.isEmpty()
+                return QuickLogSetCandidate(
+                    exercise = next.exercise,
+                    load = load,
+                    reps = reps,
+                    isBodyweight = isBw,
+                    isFromActiveSession = true,
+                )
+            }
+            val gym = log.gym ?: return null
+
+            // If today's draft already has a lift with a real confirmed/suggested load (or bodyweight),
+            // use the opening ready lift without ever inventing a lifting weight.
+            if (!needsWeights) {
+                for (lift in exercises) {
+                    val isWeighted = gym.range(lift) != null
+                    if (isWeighted && proposedLoad(lift) == null) continue
+                    val planned = preview(lift) ?: continue
+                    val firstSet = planned.sets.firstOrNull { !it.isWarmup } ?: planned.sets.firstOrNull()
+                        ?: continue
+                    return QuickLogSetCandidate(
+                        exercise = lift,
+                        load = firstSet.load,
+                        reps = firstSet.reps,
+                        isBodyweight = !isWeighted && lift.gear.isEmpty(),
+                        isFromActiveSession = false,
+                    )
+                }
+            }
+
+            // Fresh install (or draft with unconfirmed weights): pick a bodyweight movement (load == 0.0).
+            fun isEligibleBodyweight(lift: Exercise): Boolean =
+                lift.gear.isEmpty() &&
+                    gym.range(lift) == null &&
+                    gym.supports(lift) &&
+                    log.preferences[lift] != Preference.excluded &&
+                    (split != Split.light || !lift.heavy)
+
+            val bw = exercises.firstOrNull(::isEligibleBodyweight)
+                ?: PREFERRED_QUICK_LOG_BODYWEIGHT_EXERCISES.firstOrNull(::isEligibleBodyweight)
+                ?: Exercise.entries.firstOrNull(::isEligibleBodyweight)
+                ?: return null
+
+            val planned = runCatching {
+                PlannedLift.build(
+                    exercise = bw,
+                    inGym = gym,
+                    topLoad = 0.0,
+                    light = split == Split.light,
+                    scheme = log.loadingScheme(bw),
+                    history = log.history,
+                    goal = log.effectiveGoal,
+                )
+            }.getOrNull()
+            val firstSet = planned?.sets?.firstOrNull { !it.isWarmup } ?: planned?.sets?.firstOrNull()
+            return QuickLogSetCandidate(
+                exercise = bw,
+                load = 0.0,
+                reps = firstSet?.reps ?: 10,
+                isBodyweight = true,
+                isFromActiveSession = false,
+            )
+        }
+
+    /**
+     * Logs a single quick set from Today in one atomic commit.
+     * - If a workout is active, records its next set.
+     * - If no workout is active, starts a focused session for [quickLogCandidate] (a bodyweight
+     *   movement on fresh installs, or the opening prefilled lift when weights exist) and records
+     *   its first set immediately. Never invents a weight for a weighted lift, and preserves
+     *   [TrainingLog.usesUntouchedDefaults] so later vault enrollment won't overwrite vault settings.
+     */
+    fun quickLogSet(reps: Int? = null, load: Double? = null, effort: Int? = null): Boolean {
+        if (loadFailed) return false
+        val candidate = quickLogCandidate ?: return false
+        val resolvedReps = reps ?: candidate.reps
+        val resolvedLoad = load ?: candidate.load
+        if (resolvedReps <= 0 || resolvedLoad < 0.0) return false
+        val timestamp = now()
+
+        val active = log.active
+        if (active != null) {
+            val next = active.next ?: return false
+            return save { it.record(next, resolvedLoad, resolvedReps, effort, timestamp) }
+        }
+
+        val gym = log.gym ?: return false
+        val isWeighted = gym.range(candidate.exercise) != null
+        if (isWeighted) {
+            if ((load == null && proposedLoad(candidate.exercise) == null) ||
+                resolvedLoad <= 0.0 ||
+                !gym.allowsLoad(resolvedLoad, candidate.exercise)
+            ) {
+                _message = TrainingError.invalidLoad.errorDescription
+                bumpRevision()
+                return false
+            }
+        } else if (!gym.allowsLoad(resolvedLoad, candidate.exercise)) {
+            _message = TrainingError.invalidLoad.errorDescription
+            bumpRevision()
+            return false
+        }
+
+        return try {
+            val plannedLift = PlannedLift.build(
+                exercise = candidate.exercise,
+                inGym = gym,
+                topLoad = resolvedLoad,
+                light = split == Split.light,
+                scheme = log.loadingScheme(candidate.exercise),
+                history = log.history,
+                goal = log.effectiveGoal,
+            )
+            val plan = WorkoutPlan(
+                gym = gym,
+                split = split,
+                minutes = minutes,
+                lifts = listOf(plannedLift),
+                isCustom = true,
+            )
+            val succeeded = save { current ->
+                val started = current.begin(plan, timestamp)
+                val firstPos = started.active?.next ?: throw TrainingException(TrainingError.staleSet)
+                started.record(firstPos, resolvedLoad, resolvedReps, effort, timestamp)
+            }
+            if (succeeded) {
+                completedSummarySessionID = null
+                draftSheetCount = 0
+                pendingHealthReplan = false
+                bumpRevision()
+            }
+            succeeded
+        } catch (e: Exception) {
+            _message = e.message
+            bumpRevision()
+            false
+        }
+    }
+
     private fun commit(
         update: (TrainingLog) -> TrainingLog,
         onFailure: (String) -> Unit,
@@ -215,14 +392,24 @@ class WorkoutStore(
         if (loadFailed) return false
         return try {
             val previous = log
-            val next = file.commit(previous, update)
+            val next = file.commit(previous) { current ->
+                val updated = update(current)
+                if (!isApplyingRemoteSync && !isApplyingFreshInstallDefaults &&
+                    previous.hasUntouchedDefaults && updated.hasUntouchedDefaults &&
+                    updated.didCustomizeTrainingSettings(previous)
+                ) {
+                    updated.copy(usesUntouchedDefaults = null)
+                } else {
+                    updated
+                }
+            }
             log = next
             if (log.active?.restUntil == null) {
                 restExpiryIssue = null
             }
             syncRestActivity()
             bumpRevision()
-            if (!isApplyingRemoteSync) {
+            if (!isApplyingRemoteSync && !isApplyingFreshInstallDefaults) {
                 onLogCommitted?.invoke(previous, next)
             }
             true
@@ -939,6 +1126,7 @@ class WorkoutStore(
             gymsById[TrainingLogSyncMapper.normalizeId(gym.id)] = gym
         }
         val appliedGymRevisions = LinkedHashMap<String, Long>()
+        val pulledGymIds = ArrayList<UUID>()
         var gymsChanged = false
         for (gymRec in payload.gyms) {
             val id = gymRec.id.lowercase()
@@ -951,6 +1139,7 @@ class WorkoutStore(
             if (gymRec.revision < knownRev) continue
             val decoded = TrainingLogSyncMapper.decodeGym(gymRec) ?: continue
             appliedGymRevisions[id] = maxOf(appliedGymRevisions[id] ?: 0L, gymRec.revision)
+            pulledGymIds.add(decoded.id)
             if (gymsById[id] != decoded) {
                 gymsById[id] = decoded
                 gymsChanged = true
@@ -1295,6 +1484,7 @@ class WorkoutStore(
 
         // --- Preferences (upserts + tombstones) ---
         val appliedPrefRevisions = LinkedHashMap<String, Long>()
+        var pulledSelectedGymId: UUID? = null
         for (prefRec in payload.preferences) {
             val key = TrainingLogSyncMapper.entityKey("preference", "${prefRec.scope}:${prefRec.prefKey}")
             recordRev(key, prefRec.revision)
@@ -1305,9 +1495,35 @@ class WorkoutStore(
             if (prefRec.revision < knownRev) continue
 
             appliedPrefRevisions[key] = maxOf(appliedPrefRevisions[key] ?: 0L, prefRec.revision)
+            if (prefRec.scope == "setting" && prefRec.prefKey == "selectedGymID") {
+                val raw = (prefRec.value as? kotlinx.serialization.json.JsonPrimitive)?.content
+                if (raw != null) {
+                    pulledSelectedGymId = runCatching { UUID.fromString(raw) }.getOrNull()
+                }
+            }
             val next = applySyncedPreference(candidate, prefRec.scope, prefRec.prefKey, prefRec.value)
             if (next != candidate && next.isValid) {
                 candidate = next
+                changed = true
+            }
+        }
+
+        // If this phone had untouched fresh-install defaults and the vault supplied existing
+        // gym/settings state, adopt the vault's gym (when no active workout would be interrupted)
+        // and clear the untouched-defaults marker.
+        if (candidate.hasUntouchedDefaults &&
+            (pulledGymIds.isNotEmpty() || payload.preferences.isNotEmpty() || payload.workouts.isNotEmpty())
+        ) {
+            var adopted = candidate.copy(usesUntouchedDefaults = null)
+            if (adopted.active == null) {
+                val targetGymId = pulledSelectedGymId?.takeIf { id -> adopted.gyms.any { it.id == id } }
+                    ?: pulledGymIds.firstOrNull { id -> adopted.gyms.any { it.id == id } }
+                if (targetGymId != null && adopted.selectedGymID != targetGymId) {
+                    adopted = adopted.copy(selectedGymID = targetGymId, setupGymID = null)
+                }
+            }
+            if (adopted != candidate && adopted.isValid) {
+                candidate = adopted
                 changed = true
             }
         }
@@ -2611,6 +2827,17 @@ class WorkoutStore(
     }
 
     private companion object {
+        val PREFERRED_QUICK_LOG_BODYWEIGHT_EXERCISES: List<Exercise> = listOf(
+            Exercise.pushUp,
+            Exercise.squat,
+            Exercise.lunge,
+            Exercise.pikePushUp,
+            Exercise.closeGripPushUp,
+            Exercise.gluteBridge,
+            Exercise.kneePushUp,
+            Exercise.wallPushUp,
+        )
+
         fun normalizeSupersetPairs(lifts: List<PlannedLift>): List<PlannedLift> {
             val mutable = lifts.toMutableList()
             val seen = LinkedHashSet<UUID>()

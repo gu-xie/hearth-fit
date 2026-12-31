@@ -243,19 +243,24 @@ internal object TrainingLogSyncMapper {
             )
         }
 
-        // 1. Gyms (only track gyms that are selected, referenced, or explicitly edited/removed)
+        val skipDefaultSettings = after.hasUntouchedDefaults
+
+        // 1. Gyms (only track gyms that are selected, referenced, or explicitly edited/removed;
+        //    never push untouched starter defaults)
         val beforeGyms = before.gyms.associateBy { normalizeId(it.id) }
         val afterGyms = after.gyms.associateBy { normalizeId(it.id) }
-        val afterReferencedGymIds = referencedGymIds(after)
-        for ((id, gym) in afterGyms) {
-            val prev = beforeGyms[id]
-            if (prev != gym && (prev != null || id in afterReferencedGymIds)) {
-                emit(entityKey("gym", id), encodeUpsertGym(gym))
+        if (!skipDefaultSettings) {
+            val afterReferencedGymIds = referencedGymIds(after)
+            for ((id, gym) in afterGyms) {
+                val prev = beforeGyms[id]
+                if (prev != gym && (prev != null || id in afterReferencedGymIds)) {
+                    emit(entityKey("gym", id), encodeUpsertGym(gym))
+                }
             }
-        }
-        for (id in beforeGyms.keys) {
-            if (id !in afterGyms) {
-                emit(entityKey("gym", id), encodeDelete("delete_gym", "id", id))
+            for (id in beforeGyms.keys) {
+                if (id !in afterGyms) {
+                    emit(entityKey("gym", id), encodeDelete("delete_gym", "id", id))
+                }
             }
         }
 
@@ -293,9 +298,14 @@ internal object TrainingLogSyncMapper {
                 beforeSession.restUntil != afterSession.restUntil
 
             if (workoutFieldsChanged) {
-                // Ensure the session's gym is present before the workout if it wasn't already emitted.
+                // Ensure the session's gym is present before the workout if it wasn't already emitted
+                // (skip untouched fresh-install starter gym so a pre-approval workout never inserts
+                // a phantom starter gym into an existing populated vault).
                 val gymId = normalizeId(afterSession.plan.gym.id)
-                if (out.none { it.entityKey == entityKey("gym", gymId) } && beforeGyms[gymId] == null) {
+                if (!skipDefaultSettings &&
+                    out.none { it.entityKey == entityKey("gym", gymId) } &&
+                    beforeGyms[gymId] == null
+                ) {
                     emit(entityKey("gym", gymId), encodeUpsertGym(afterSession.plan.gym))
                 }
                 emit(entityKey("workout", id), encodeUpsertWorkout(afterSession, afterStatus))
@@ -352,25 +362,27 @@ internal object TrainingLogSyncMapper {
             }
         }
 
-        // 4. Preferences & training settings
-        val beforePrefs = extractSyncablePreferences(before)
-        val afterPrefs = extractSyncablePreferences(after)
-        for ((scopeKey, value) in afterPrefs) {
-            if (beforePrefs[scopeKey] != value) {
-                val (scope, prefKey) = scopeKey
-                emit(
-                    entityKey("preference", "$scope:$prefKey"),
-                    encodeUpsertPreference(scope, prefKey, value),
-                )
+        // 4. Preferences & training settings (never emit untouched fresh-install defaults)
+        if (!skipDefaultSettings) {
+            val beforePrefs = extractSyncablePreferences(before)
+            val afterPrefs = extractSyncablePreferences(after)
+            for ((scopeKey, value) in afterPrefs) {
+                if (beforePrefs[scopeKey] != value) {
+                    val (scope, prefKey) = scopeKey
+                    emit(
+                        entityKey("preference", "$scope:$prefKey"),
+                        encodeUpsertPreference(scope, prefKey, value),
+                    )
+                }
             }
-        }
-        for (scopeKey in beforePrefs.keys) {
-            if (scopeKey !in afterPrefs) {
-                val (scope, prefKey) = scopeKey
-                emit(
-                    entityKey("preference", "$scope:$prefKey"),
-                    encodeDeletePreference(scope, prefKey),
-                )
+            for (scopeKey in beforePrefs.keys) {
+                if (scopeKey !in afterPrefs) {
+                    val (scope, prefKey) = scopeKey
+                    emit(
+                        entityKey("preference", "$scope:$prefKey"),
+                        encodeDeletePreference(scope, prefKey),
+                    )
+                }
             }
         }
 
@@ -476,12 +488,15 @@ internal object TrainingLogSyncMapper {
             }
         }
 
-        // Only seed gyms that are selected or referenced by workouts/routines (avoid pushing unconfigured starter gyms).
-        val refGymIds = referencedGymIds(log)
-        for (gym in log.gyms) {
-            val id = normalizeId(gym.id)
-            if (id in refGymIds) {
-                emitIfAbsent(entityKey("gym", id), encodeUpsertGym(gym))
+        // Only seed gyms when settings have been explicitly configured (never push untouched fresh-install defaults).
+        val untouchedDefaults = log.hasUntouchedDefaults
+        if (!untouchedDefaults) {
+            val refGymIds = referencedGymIds(log)
+            for (gym in log.gyms) {
+                val id = normalizeId(gym.id)
+                if (id in refGymIds) {
+                    emitIfAbsent(entityKey("gym", id), encodeUpsertGym(gym))
+                }
             }
         }
 
@@ -495,8 +510,10 @@ internal object TrainingLogSyncMapper {
         val sessions = allSessionsById(log)
         for ((id, pair) in sessions) {
             val (session, status) = pair
-            val gymId = normalizeId(session.plan.gym.id)
-            emitIfAbsent(entityKey("gym", gymId), encodeUpsertGym(session.plan.gym))
+            if (!untouchedDefaults) {
+                val gymId = normalizeId(session.plan.gym.id)
+                emitIfAbsent(entityKey("gym", gymId), encodeUpsertGym(session.plan.gym))
+            }
             emitIfAbsent(entityKey("workout", id), encodeUpsertWorkout(session, status))
             for ((setId, entry) in indexedSets(session)) {
                 emitIfAbsent(
@@ -518,25 +535,27 @@ internal object TrainingLogSyncMapper {
             }
         }
 
-        // Seed user preferences whenever the log has been configured or contains explicit edits.
-        val hasLocalConfiguration = log.selectedGymID != null ||
-            sessions.isNotEmpty() ||
-            log.savedRoutines.isNotEmpty() ||
-            log.preferences.isNotEmpty() ||
-            !log.preferenceNotes.isNullOrEmpty() ||
-            !log.loadingSchemes.isNullOrEmpty() ||
-            !log.recoveryOverrides.isNullOrEmpty() ||
-            log.strengthProfile != null ||
-            log.variability != null ||
-            log.goal != null ||
-            log.trainingDaysPerWeek != null ||
-            log.startWithSuggestions != null ||
-            log.restAlertsEnabled != null ||
-            log.anchorHeavyBarbellFirst != null ||
-            log.coachPriority != null ||
-            !log.pausedDays.isNullOrEmpty() ||
-            log.dayPlanOverride != null ||
-            !log.triageDecisions.isNullOrEmpty()
+        // Seed user preferences whenever the log has been explicitly configured (never untouched defaults).
+        val hasLocalConfiguration = !untouchedDefaults && (
+            log.selectedGymID != null ||
+                sessions.isNotEmpty() ||
+                log.savedRoutines.isNotEmpty() ||
+                log.preferences.isNotEmpty() ||
+                !log.preferenceNotes.isNullOrEmpty() ||
+                !log.loadingSchemes.isNullOrEmpty() ||
+                !log.recoveryOverrides.isNullOrEmpty() ||
+                log.strengthProfile != null ||
+                log.variability != null ||
+                log.goal != null ||
+                log.trainingDaysPerWeek != null ||
+                log.startWithSuggestions != null ||
+                log.restAlertsEnabled != null ||
+                log.anchorHeavyBarbellFirst != null ||
+                log.coachPriority != null ||
+                !log.pausedDays.isNullOrEmpty() ||
+                log.dayPlanOverride != null ||
+                !log.triageDecisions.isNullOrEmpty()
+            )
         if (hasLocalConfiguration) {
             for ((scopeKey, value) in extractSyncablePreferences(log)) {
                 val (scope, prefKey) = scopeKey

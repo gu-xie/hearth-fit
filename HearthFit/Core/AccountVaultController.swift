@@ -45,6 +45,21 @@ enum AccountPairingPhase: Equatable, Sendable {
     case revoked(message: String)
 }
 
+// MARK: - Discovery & Polling Backoff Policy (Onboarding v2 §8, §9 criteria 13-15)
+
+enum AccountDiscoveryRetryPolicy {
+    static let initialBackoffSeconds: Int = 2
+    static let maxBackoffSeconds: Int = 60
+    static let maxAutomaticRenewals: Int = 3
+
+    static func backoffSeconds(attempt: Int, baseSeconds: Int = initialBackoffSeconds) -> Int {
+        let clampedBase = max(1, baseSeconds)
+        let exponent = min(max(attempt - 1, 0), 5)
+        let scaled = clampedBase * (1 << exponent)
+        return min(maxBackoffSeconds, scaled)
+    }
+}
+
 // MARK: - Account & Automatic Vault Linking Controller
 
 /// Owns Google account sign-in (`ASWebAuthenticationSession` + PKCE S256), automatic vault
@@ -67,6 +82,7 @@ final class AccountVaultController {
     private let identityStore: any DeviceIdentityStoring
     private let webAuthLauncher: any WebAuthenticationLaunching
     private weak var trainingSync: TrainingSyncController?
+    private let pathMonitor: (any ReplicaPathMonitoring)?
     private let deviceDisplayNameProvider: @Sendable () -> String
     private let now: @Sendable () -> Date
     private let sleepSeconds: @Sendable (Int) async throws -> Void
@@ -85,8 +101,18 @@ final class AccountVaultController {
     private(set) var pendingPeerApprovals: [VerifiedPendingPeerApproval] = []
     private(set) var isLoadingPeerApprovals: Bool = false
     private(set) var manualPairingState = PairingStateMachine()
+    private(set) var consecutiveDiscoveryFailures: Int = 0
+    private(set) var consecutivePollFailures: Int = 0
+    private(set) var automaticRenewalCount: Int = 0
 
     private var approvalPollTask: Task<Void, Never>?
+    private var discoveryRetryTask: Task<Void, Never>?
+    private var activeDiscoveryTask: Task<Void, Never>?
+    private var monitorContinuation: AsyncStream<ReplicaNetworkReachability>.Continuation?
+    private var monitorTask: Task<Void, Never>?
+    private var isMonitorStarted: Bool = false
+    private var isAppActive: Bool = false
+    private var lastReachability: ReplicaNetworkReachability?
     private var activeCredentials: SyncCredentials?
 
     var isSignedIn: Bool { session != nil }
@@ -153,6 +179,7 @@ final class AccountVaultController {
         identityStore: any DeviceIdentityStoring = KeychainDeviceIdentityStore(),
         webAuthLauncher: any WebAuthenticationLaunching,
         trainingSync: TrainingSyncController? = nil,
+        pathMonitor: (any ReplicaPathMonitoring)? = nil,
         triggerSyncOnPairing: Bool = true,
         redirectURI: String = AccountControlPlaneConfig.defaultRedirectURI,
         callbackScheme: String = AccountControlPlaneConfig.defaultCallbackScheme,
@@ -170,6 +197,7 @@ final class AccountVaultController {
         self.identityStore = identityStore
         self.webAuthLauncher = webAuthLauncher
         self.trainingSync = trainingSync
+        self.pathMonitor = pathMonitor
         self.triggerSyncOnPairing = triggerSyncOnPairing
         self.redirectURI = redirectURI
         self.callbackScheme = callbackScheme
@@ -206,6 +234,10 @@ final class AccountVaultController {
     @discardableResult
     func signInWithGoogle() async -> Bool {
         stopApprovalPolling()
+        stopDiscoveryRetries()
+        automaticRenewalCount = 0
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
         errorMessage = nil
         statusMessage = nil
         isBusy = true
@@ -306,6 +338,211 @@ final class AccountVaultController {
 
     // MARK: - 2. Automatic Vault Discovery & Reconciliation (Spec §8.3, §8.5)
 
+    private var isAutoRetryBlockedPhase: Bool {
+        switch phase {
+        case .approvalDenied, .revoked, .keyMismatch, .vaultChanged, .relayRequired, .paired:
+            return true
+        case .idle, .signingIn, .discoveringVault, .noVaultLinked, .awaitingApproval, .approvalExpired:
+            return false
+        }
+    }
+
+    private func startPathMonitorIfNeeded() {
+        guard !isMonitorStarted, let pathMonitor, isSignedIn, !isPaired else { return }
+        isMonitorStarted = true
+        let (stream, continuation) = AsyncStream<ReplicaNetworkReachability>.makeStream()
+        monitorContinuation = continuation
+        monitorTask = Task { @MainActor [weak self] in
+            for await state in stream {
+                guard !Task.isCancelled else { break }
+                self?.handleReachabilityChange(state)
+            }
+        }
+        pathMonitor.start { state in
+            continuation.yield(state)
+        }
+    }
+
+    private func stopPathMonitor() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        monitorContinuation?.finish()
+        monitorContinuation = nil
+        if isMonitorStarted {
+            pathMonitor?.stop()
+            isMonitorStarted = false
+        }
+    }
+
+    func stopDiscoveryRetries() {
+        discoveryRetryTask?.cancel()
+        discoveryRetryTask = nil
+    }
+
+    private func stopAllDiscoveryWork() {
+        stopDiscoveryRetries()
+        activeDiscoveryTask?.cancel()
+        activeDiscoveryTask = nil
+    }
+
+    func waitForDiscoveryRetry() async {
+        await activeDiscoveryTask?.value
+        await discoveryRetryTask?.value
+    }
+
+    private func triggerForegroundDiscovery(_ operation: @escaping @MainActor (AccountVaultController) async -> Void) {
+        stopDiscoveryRetries()
+        activeDiscoveryTask?.cancel()
+        activeDiscoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await operation(self)
+        }
+    }
+
+    private func scheduleDiscoveryRetryIfEligible() {
+        guard isAppActive,
+              isSignedIn,
+              !isPaired,
+              !accountSessionExpired,
+              !isAutoRetryBlockedPhase,
+              lastReachability != .unsatisfied else {
+            return
+        }
+        if case .awaitingApproval = phase { return }
+        stopDiscoveryRetries()
+        let attempt = max(1, consecutiveDiscoveryFailures)
+        let delaySecs = AccountDiscoveryRetryPolicy.backoffSeconds(attempt: attempt)
+        discoveryRetryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.sleepSeconds(delaySecs)
+            } catch {
+                return
+            }
+            // Clear the scheduled backoff handle before executing discovery so
+            // `stopDiscoveryRetries()` inside discovery/approval never self-cancels.
+            self.discoveryRetryTask = nil
+            guard !Task.isCancelled,
+                  self.isAppActive,
+                  self.isSignedIn,
+                  !self.isPaired,
+                  !self.accountSessionExpired,
+                  !self.isAutoRetryBlockedPhase,
+                  self.lastReachability != .unsatisfied else {
+                return
+            }
+            await self.discoverVaultAndReconcile(autoRequestApproval: true)
+        }
+    }
+
+    /// Invoked when the app enters the foreground. Performs zero network calls when signed out
+    /// or paired. When signed in and unpaired, reuses any unexpired pending approval request (same
+    /// matching code), automatically renews expired requests up to 3 times, or retries discovery
+    /// immediately (within 5 seconds) if no vault was found or a prior discovery failed offline.
+    func handleScenePhaseActive() {
+        isAppActive = true
+        guard isSignedIn, !isPaired else { return }
+        startPathMonitorIfNeeded()
+        guard !accountSessionExpired, !isAutoRetryBlockedPhase else { return }
+        if lastReachability == .unsatisfied { return }
+
+        if case .awaitingApproval(let pending) = phase {
+            if let expiresAt = pending.expiresAt, now() >= expiresAt {
+                triggerForegroundDiscovery { controller in
+                    await controller.handleExpiredApprovalForRenewal(vault: pending.vault)
+                }
+            } else if approvalPollTask == nil {
+                startApprovalPolling(pending: pending, identity: resolveDeviceIdentity())
+            }
+            return
+        }
+
+        if case .approvalExpired = phase {
+            guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else {
+                return
+            }
+            triggerForegroundDiscovery { controller in
+                if let vault = controller.primaryVault {
+                    await controller.handleExpiredApprovalForRenewal(vault: vault)
+                } else {
+                    await controller.discoverVaultAndReconcile(autoRequestApproval: true)
+                }
+            }
+            return
+        }
+
+        // Signed in & unpaired in .idle / .noVaultLinked / .discoveringVault: retry discovery immediately.
+        triggerForegroundDiscovery { controller in
+            await controller.discoverVaultAndReconcile(autoRequestApproval: true)
+        }
+    }
+
+    /// Invoked when the app moves to the background/inactive state. Suspends polling and discovery
+    /// retry timers without dropping any unexpired approval request or its matching code.
+    func handleScenePhaseInactive() {
+        isAppActive = false
+        stopAllDiscoveryWork()
+        stopApprovalPolling()
+    }
+
+    /// Invoked on network reachability transitions. On reconnect while signed in & unpaired in
+    /// foreground, resets backoff and retries discovery (or immediately polls an unexpired request).
+    func handleReachabilityChange(_ state: ReplicaNetworkReachability) {
+        let previous = lastReachability
+        lastReachability = state
+        guard isSignedIn, !isPaired else { return }
+
+        switch state {
+        case .unsatisfied:
+            stopAllDiscoveryWork()
+        case .satisfied:
+            let shouldRetry = (previous == .unsatisfied)
+                || consecutiveDiscoveryFailures > 0
+                || consecutivePollFailures > 0
+                || phase == .noVaultLinked
+                || phase == .idle
+            guard shouldRetry, isAppActive, !accountSessionExpired, !isAutoRetryBlockedPhase else {
+                return
+            }
+            consecutiveDiscoveryFailures = 0
+            consecutivePollFailures = 0
+            if case .awaitingApproval(let pending) = phase {
+                if let expiresAt = pending.expiresAt, now() >= expiresAt {
+                    triggerForegroundDiscovery { controller in
+                        await controller.handleExpiredApprovalForRenewal(vault: pending.vault)
+                    }
+                } else {
+                    // Reuse existing unexpired request & matching code; restart polling immediately.
+                    startApprovalPolling(pending: pending, identity: resolveDeviceIdentity())
+                }
+            } else if case .approvalExpired = phase {
+                guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else { return }
+                triggerForegroundDiscovery { controller in
+                    if let vault = controller.primaryVault {
+                        await controller.handleExpiredApprovalForRenewal(vault: vault)
+                    } else {
+                        await controller.discoverVaultAndReconcile(autoRequestApproval: true)
+                    }
+                }
+            } else {
+                triggerForegroundDiscovery { controller in
+                    await controller.discoverVaultAndReconcile(autoRequestApproval: true)
+                }
+            }
+        }
+    }
+
+    private func handleExpiredApprovalForRenewal(vault: AccountVaultSummary) async {
+        guard isSignedIn, !isPaired, !accountSessionExpired else { return }
+        guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else {
+            phase = .approvalExpired(vaultName: vault.deviceName)
+            statusMessage = "Approval request expired. Request approval from Settings when ready."
+            return
+        }
+        automaticRenewalCount += 1
+        await requestApproval(for: vault, isAutomaticRenewal: true)
+    }
+
     /// Refreshes account/vault state when the user opens Account & Vault settings.
     /// Performs zero network calls when both signed out and unpaired (offline-first).
     func refreshOnOpen() async {
@@ -327,6 +564,15 @@ final class AccountVaultController {
             return
         }
 
+        // Preserve any existing unexpired pending approval request (at most 1 pending request per phone).
+        if case .awaitingApproval(let existing) = phase,
+           existing.expiresAt == nil || now() < existing.expiresAt! {
+            if isAppActive && approvalPollTask == nil {
+                startApprovalPolling(pending: existing, identity: resolveDeviceIdentity())
+            }
+            return
+        }
+
         errorMessage = nil
         isBusy = true
         if !isPaired {
@@ -341,16 +587,25 @@ final class AccountVaultController {
         } catch AccountAuthError.sessionExpired {
             // Spec §8.4: 14-day account session expiry MUST NOT stop an approved phone's E2EE sync.
             accountSessionExpired = true
+            stopDiscoveryRetries()
             statusMessage = "Your Google account session expired. Sign in again to manage your vault; paired sync keeps working."
             restoreNonBusyPhase()
             return
         } catch let authError as AccountAuthError {
             errorMessage = authError.localizedDescription
             restoreNonBusyPhase()
+            if !isPaired {
+                consecutiveDiscoveryFailures += 1
+                scheduleDiscoveryRetryIfEligible()
+            }
             return
         } catch {
             errorMessage = error.localizedDescription
             restoreNonBusyPhase()
+            if !isPaired {
+                consecutiveDiscoveryFailures += 1
+                scheduleDiscoveryRetryIfEligible()
+            }
             return
         }
 
@@ -381,10 +636,15 @@ final class AccountVaultController {
                 statusMessage = "Link your Mac vault first to use automatic discovery. Your manual pairing stays active."
             } else {
                 phase = .noVaultLinked
+                consecutiveDiscoveryFailures += 1
+                scheduleDiscoveryRetryIfEligible()
             }
             await refreshDevicesList()
             return
         }
+
+        consecutiveDiscoveryFailures = 0
+        stopDiscoveryRetries()
 
         guard let vaultPubkeyHex = try? AccountKeyMatching.canonicalHexPublicKey(vault.vaultPubkeyX25519) else {
             phase = .keyMismatch(detail: "The account service returned an invalid vault public key.")
@@ -483,9 +743,24 @@ final class AccountVaultController {
 
     // MARK: - 3. Approval Request, Local Matching Code & Polling (Spec §8.3 steps 3-8)
 
-    func requestApproval(for vault: AccountVaultSummary) async {
+    func requestApproval(for vault: AccountVaultSummary, isAutomaticRenewal: Bool = false) async {
         guard let currentSession = session else { return }
+        // Never create a duplicate approval request if an unexpired one for this vault is already pending.
+        if !isAutomaticRenewal,
+           case .awaitingApproval(let existing) = phase,
+           existing.vault.id == vault.id,
+           existing.expiresAt == nil || now() < existing.expiresAt! {
+            if approvalPollTask == nil {
+                startApprovalPolling(pending: existing, identity: resolveDeviceIdentity())
+            }
+            return
+        }
+        if !isAutomaticRenewal {
+            automaticRenewalCount = 0
+        }
         stopApprovalPolling()
+        stopDiscoveryRetries()
+        consecutivePollFailures = 0
         errorMessage = nil
         statusMessage = nil
 
@@ -566,6 +841,7 @@ final class AccountVaultController {
 
     func cancelApprovalRequest() {
         stopApprovalPolling()
+        stopDiscoveryRetries()
         statusMessage = nil
         errorMessage = nil
         restoreNonBusyPhase()
@@ -587,8 +863,14 @@ final class AccountVaultController {
             while !Task.isCancelled {
                 let done = await self.pollApprovalOnce(pending: pending, identity: identity)
                 if done || Task.isCancelled { break }
+                let delaySeconds = self.consecutivePollFailures > 0
+                    ? AccountDiscoveryRetryPolicy.backoffSeconds(
+                        attempt: self.consecutivePollFailures,
+                        baseSeconds: pending.pollIntervalSeconds
+                    )
+                    : pending.pollIntervalSeconds
                 do {
-                    try await self.sleepSeconds(pending.pollIntervalSeconds)
+                    try await self.sleepSeconds(delaySeconds)
                 } catch {
                     break
                 }
@@ -604,11 +886,20 @@ final class AccountVaultController {
         identity: LocalDeviceIdentity? = nil
     ) async -> Bool {
         guard let currentSession = session else { return true }
+        // Ignore stale polls for a superseded approval request so concurrent polls can never double-renew.
+        if case .awaitingApproval(let active) = phase, active.requestId != pending.requestId {
+            return true
+        }
         let resolvedIdentity = identity ?? resolveDeviceIdentity()
 
         if let expiresAt = pending.expiresAt, now() >= expiresAt {
+            // Detach before renewal so requestApproval's stopApprovalPolling() doesn't self-cancel.
+            approvalPollTask = nil
             phase = .approvalExpired(vaultName: pending.vault.deviceName)
             statusMessage = "Approval request expired. No data was sent."
+            if isAppActive && automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals {
+                await handleExpiredApprovalForRenewal(vault: pending.vault)
+            }
             return true
         }
 
@@ -618,32 +909,55 @@ final class AccountVaultController {
                 sessionToken: currentSession.sessionToken,
                 requestId: pending.requestId
             )
+            consecutivePollFailures = 0
         } catch AccountAuthError.sessionExpired {
             accountSessionExpired = true
+            stopDiscoveryRetries()
             errorMessage = AccountAuthError.sessionExpired.localizedDescription
             return true
         } catch AccountAuthError.unreachable {
-            // Transient network error while polling: keep pending until expiry so dropped
-            // connections can recover and re-fetch the sealed enrollment within the claim window.
+            // Transient network error while polling: back off and keep the same unexpired request
+            // + matching code so dropped connections recover within the 5-minute claim window.
+            consecutivePollFailures += 1
             statusMessage = "Can't reach the account service. Retrying while your request is pending…"
             return false
         } catch let authError as AccountAuthError {
+            consecutivePollFailures += 1
             errorMessage = authError.localizedDescription
             return false
         } catch {
+            consecutivePollFailures += 1
             return false
+        }
+
+        // Re-verify after suspension that this task wasn't cancelled and this request wasn't
+        // already superseded or handled by another poll.
+        if Task.isCancelled { return true }
+        switch phase {
+        case .awaitingApproval(let active) where active.requestId != pending.requestId:
+            return true
+        case .approvalExpired, .approvalDenied, .paired:
+            return true
+        default:
+            break
         }
 
         switch polled.status {
         case .pending:
             return false
         case .denied:
+            stopDiscoveryRetries()
             phase = .approvalDenied(vaultName: pending.vault.deviceName)
             statusMessage = "Approval was denied. No device was enrolled and no data was sent."
             return true
         case .expired:
+            // Detach before renewal so requestApproval's stopApprovalPolling() doesn't self-cancel.
+            approvalPollTask = nil
             phase = .approvalExpired(vaultName: pending.vault.deviceName)
             statusMessage = "Approval request expired. No device was enrolled and no data was sent."
+            if isAppActive && automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals {
+                await handleExpiredApprovalForRenewal(vault: pending.vault)
+            }
             return true
         case .completed:
             if isPaired {
@@ -715,6 +1029,11 @@ final class AccountVaultController {
                     vaultFingerprint: pending.vault.verifiedFingerprint,
                     accountLinked: true
                 )
+                stopDiscoveryRetries()
+                stopPathMonitor()
+                consecutiveDiscoveryFailures = 0
+                consecutivePollFailures = 0
+                automaticRenewalCount = 0
                 statusMessage = "Paired with \(pending.vault.deviceName) using end-to-end encryption."
                 await refreshDevicesList()
                 return true
@@ -885,6 +1204,8 @@ final class AccountVaultController {
     /// Called when the Mac Vault rejects this phone's sync request with HTTP 401/403 (Spec §8.4, §13 criterion 12).
     func handleLocalDeviceRevoked() {
         stopApprovalPolling()
+        stopAllDiscoveryWork()
+        stopPathMonitor()
         credentialsStore.clear()
         activeCredentials = nil
         trainingSync?.unpair()
@@ -910,6 +1231,11 @@ final class AccountVaultController {
     /// deletes local account session and vault credentials, stops sync, and preserves all local data.
     func signOut() async {
         stopApprovalPolling()
+        stopAllDiscoveryWork()
+        stopPathMonitor()
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
+        automaticRenewalCount = 0
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -979,6 +1305,8 @@ final class AccountVaultController {
     func signOutEverywhere() async -> Bool {
         guard let currentSession = session else { return false }
         stopApprovalPolling()
+        stopAllDiscoveryWork()
+        stopPathMonitor()
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -1148,6 +1476,11 @@ final class AccountVaultController {
     /// Clears all local account & pairing credentials during full app reset.
     func clearLocalCredentialsForAppReset() {
         stopApprovalPolling()
+        stopAllDiscoveryWork()
+        stopPathMonitor()
+        consecutiveDiscoveryFailures = 0
+        consecutivePollFailures = 0
+        automaticRenewalCount = 0
         sessionStore.clear()
         credentialsStore.clear()
         identityStore.clear()

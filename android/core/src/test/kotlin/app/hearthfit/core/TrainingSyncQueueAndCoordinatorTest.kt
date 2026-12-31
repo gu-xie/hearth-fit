@@ -38,6 +38,7 @@ private class InMemoryFullTrainingVault {
     private val gyms = LinkedHashMap<String, Pair<JsonObject, Long>>()
     private val workouts = LinkedHashMap<String, Pair<JsonObject, Long>>()
     private val sets = LinkedHashMap<String, Pair<JsonObject, Long>>()
+    private val preferences = LinkedHashMap<String, Triple<String, JsonElement, Long>>() // "scope:key" -> (scope, value, rev)
     private val overrides = LinkedHashMap<String, Pair<DayPlanKind, Long>>()
     private val tombstones = LinkedHashMap<String, Triple<String, String, Long>>() // key -> (type, id, rev)
     private val conflicts = LinkedHashMap<String, TrainingSyncConflictRecord>()
@@ -69,6 +70,9 @@ private class InMemoryFullTrainingVault {
 
     fun liveSetCount(): Int = sets.size
     fun liveWorkoutCount(): Int = workouts.size
+    fun liveGymCount(): Int = gyms.size
+    fun liveGymIds(): Set<String> = gyms.keys.toSet()
+    fun preferenceValue(scope: String, prefKey: String): JsonElement? = preferences["$scope:$prefKey"]?.second
     fun openConflictCount(): Int = conflicts.values.count { it.status == "open" }
     fun workoutStatus(workoutId: String): String? =
         workouts[workoutId.lowercase()]?.first?.get("status")?.jsonPrimitive?.content
@@ -233,6 +237,16 @@ private class InMemoryFullTrainingVault {
                         )
                     }
 
+                    "upsert_preference" -> {
+                        val scope = op["scope"]!!.jsonPrimitive.content
+                        val prefKey = op["pref_key"]!!.jsonPrimitive.content
+                        val value = op["value"]!!
+                        val key = "$scope:$prefKey"
+                        revision += 1L
+                        preferences[key] = Triple(scope, value, revision)
+                        outcomes.add(TrainingSyncMutationOutcome(m.mutationId, "preference", key, "applied", revision))
+                    }
+
                     else -> {
                         val eid = op["id"]?.jsonPrimitive?.content
                             ?: op["pref_key"]?.jsonPrimitive?.content
@@ -313,7 +327,24 @@ private class InMemoryFullTrainingVault {
                         }
                     },
                 )
-                put("preferences", JsonArray(emptyList()))
+                put(
+                    "preferences",
+                    buildJsonArray {
+                        preferences.entries
+                            .filter { it.value.third > sinceRevision }
+                            .forEach { (key, triple) ->
+                                val prefKey = key.substringAfter(':')
+                                add(
+                                    buildJsonObject {
+                                        put("scope", JsonPrimitive(triple.first))
+                                        put("pref_key", JsonPrimitive(prefKey))
+                                        put("value", triple.second)
+                                        put("revision", JsonPrimitive(triple.third))
+                                    },
+                                )
+                            }
+                    },
+                )
                 put("reviews", JsonArray(emptyList()))
                 put("triage_decisions", JsonArray(emptyList()))
                 put(
@@ -745,5 +776,155 @@ class TrainingSyncQueueAndCoordinatorTest {
             vault.pushRequests.last().mutations.single().baseRevision,
         )
         assertTrue(vault.openConflictCount() >= 1)
+    }
+
+    @Test
+    fun freshPhoneDefaultsNeverOverwriteExistingVaultAndAdoptVaultState() = runBlocking {
+        val vault = InMemoryFullTrainingVault()
+
+        // 1. Existing phone populates the vault with Garage Gym, 45 min, Push split, Strength goal, and 1 workout.
+        val existingFile = File(folder.root, "existing-vault.json")
+        val existingStore = WorkoutStore(file = LocalLog(existingFile), now = { baseInstant })
+        val garageGym = Gym(
+            name = "Garage Gym",
+            equipment = setOf(Equipment.barbell, Equipment.bench, Equipment.rack, Equipment.dumbbells),
+            unit = WeightUnit.kg,
+        )
+        assertTrue(
+            existingStore.save { log ->
+                log.savingGym(garageGym).copy(
+                    minutes = 45,
+                    defaultSplit = Split.push,
+                    goal = TrainingGoal.strength,
+                )
+            },
+        )
+        val benchLift = PlannedLift.build(Exercise.benchPress, garageGym, 80.0, false)
+        val existingPlan = WorkoutPlan(gym = garageGym, split = Split.push, minutes = 45, lifts = listOf(benchLift))
+        assertTrue(
+            existingStore.save { log ->
+                val started = log.beginning(existingPlan, baseInstant.minusSeconds(3600))
+                val pos = started.active!!.next!!
+                started.recording(pos, 80.0, 5, 2, baseInstant.minusSeconds(3500)).ending(baseInstant.minusSeconds(3000))
+            },
+        )
+        val existingCoord = TrainingSyncCoordinator(
+            store = existingStore,
+            transport = vault.transportFor("existing-android"),
+            queueFile = File(folder.root, "existing-vault.sync-queue.json"),
+            now = { baseInstant },
+        )
+        existingCoord.sync()
+
+        // 2. Fresh phone starts with untouched fresh-install defaults (Full gym, 30 min, balanced goal),
+        //    then enrolls with the existing populated vault.
+        val freshFile = File(folder.root, "fresh-phone.json")
+        val freshStore = WorkoutStore(file = LocalLog(freshFile), now = { baseInstant })
+        assertTrue(freshStore.applyFreshInstallDefaults())
+        assertTrue(freshStore.log.hasUntouchedDefaults)
+        assertEquals("Full gym", freshStore.log.gym?.name)
+        val freshCoord = TrainingSyncCoordinator(
+            store = freshStore,
+            transport = vault.transportFor("fresh-android"),
+            queueFile = File(folder.root, "fresh-phone.sync-queue.json"),
+            now = { baseInstant },
+        )
+        freshCoord.sync()
+
+        // 3. Vault's existing state MUST win (zero overwrites, zero phantom Full gym, zero conflicts).
+        assertEquals(1, vault.liveGymCount())
+        assertEquals(setOf(garageGym.id.toString().lowercase()), vault.liveGymIds())
+        assertEquals(JsonPrimitive(45), vault.preferenceValue("setting", "minutes"))
+        assertEquals(JsonPrimitive(Split.push.rawValue), vault.preferenceValue("setting", "defaultSplit"))
+        assertEquals(JsonPrimitive(garageGym.id.toString().lowercase()), vault.preferenceValue("setting", "selectedGymID"))
+        assertEquals(0, vault.openConflictCount())
+
+        // 4. Fresh phone MUST adopt the vault's existing gym, settings, and workout history.
+        assertFalse(freshStore.log.hasUntouchedDefaults)
+        assertEquals(garageGym.id, freshStore.log.gym?.id)
+        assertEquals(45, freshStore.log.minutes)
+        assertEquals(Split.push, freshStore.log.defaultSplit)
+        assertEquals(TrainingGoal.strength, freshStore.log.goal)
+        assertEquals(1, freshStore.log.history.size)
+    }
+
+    @Test
+    fun freshPhonePreApprovalActiveWorkoutPreservedWhileVaultSettingsWin() = runBlocking {
+        val vault = InMemoryFullTrainingVault()
+
+        // 1. Existing phone populates vault with Garage Gym, 45 min, Push split, Strength goal, 1 history workout.
+        val existingFile = File(folder.root, "existing-vault-2.json")
+        val existingStore = WorkoutStore(file = LocalLog(existingFile), now = { baseInstant })
+        val garageGym = Gym(
+            name = "Garage Gym",
+            equipment = setOf(Equipment.barbell, Equipment.bench, Equipment.rack, Equipment.dumbbells),
+            unit = WeightUnit.kg,
+        )
+        assertTrue(
+            existingStore.save { log ->
+                log.savingGym(garageGym).copy(
+                    minutes = 45,
+                    defaultSplit = Split.push,
+                    goal = TrainingGoal.strength,
+                )
+            },
+        )
+        val benchLift = PlannedLift.build(Exercise.benchPress, garageGym, 80.0, false)
+        val existingPlan = WorkoutPlan(gym = garageGym, split = Split.push, minutes = 45, lifts = listOf(benchLift))
+        assertTrue(
+            existingStore.save { log ->
+                val started = log.beginning(existingPlan, baseInstant.minusSeconds(7200))
+                val pos = started.active!!.next!!
+                started.recording(pos, 80.0, 5, 2, baseInstant.minusSeconds(7100)).ending(baseInstant.minusSeconds(6600))
+            },
+        )
+        val existingCoord = TrainingSyncCoordinator(
+            store = existingStore,
+            transport = vault.transportFor("existing-android"),
+            queueFile = File(folder.root, "existing-vault-2.sync-queue.json"),
+            now = { baseInstant },
+        )
+        existingCoord.sync()
+
+        // 2. Fresh phone uses untouched defaults and logs an active bodyweight set before pairing completes.
+        val freshFile = File(folder.root, "fresh-active.json")
+        val freshStore = WorkoutStore(file = LocalLog(freshFile), now = { baseInstant })
+        assertTrue(freshStore.applyFreshInstallDefaults())
+        val defaultFullGym = freshStore.log.gym!!
+        val pushupLift = PlannedLift.build(Exercise.pushUp, defaultFullGym, null, false)
+        val activePlan = WorkoutPlan(gym = defaultFullGym, split = Split.full, minutes = 30, lifts = listOf(pushupLift))
+        assertTrue(
+            freshStore.save { log ->
+                val started = log.beginning(activePlan, baseInstant.minusSeconds(300))
+                val pos = started.active!!.next!!
+                started.recording(pos, 0.0, 12, 2, baseInstant.minusSeconds(200))
+            },
+        )
+        val activeWorkoutId = freshStore.log.active!!.id
+        assertTrue(freshStore.log.hasUntouchedDefaults)
+
+        // 3. Pair & sync while workout is active.
+        val freshCoord = TrainingSyncCoordinator(
+            store = freshStore,
+            transport = vault.transportFor("fresh-android"),
+            queueFile = File(folder.root, "fresh-active.sync-queue.json"),
+            now = { baseInstant },
+        )
+        freshCoord.sync()
+
+        // Vault keeps Garage Gym + 45 min + Push, and holds BOTH workouts.
+        assertEquals(1, vault.liveGymCount())
+        assertEquals(setOf(garageGym.id.toString().lowercase()), vault.liveGymIds())
+        assertEquals(JsonPrimitive(45), vault.preferenceValue("setting", "minutes"))
+        assertEquals(JsonPrimitive(Split.push.rawValue), vault.preferenceValue("setting", "defaultSplit"))
+        assertEquals(2, vault.liveWorkoutCount())
+
+        // Active workout on fresh phone is NOT interrupted or reset, while vault history & settings are adopted.
+        assertEquals(activeWorkoutId, freshStore.log.active?.id)
+        assertEquals(1, freshStore.log.active?.completed?.size)
+        assertEquals(1, freshStore.log.history.size)
+        assertEquals(45, freshStore.log.minutes)
+        assertEquals(Split.push, freshStore.log.defaultSplit)
+        assertEquals(TrainingGoal.strength, freshStore.log.goal)
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// HealthKit returns intervals, sometimes split across anchored pages. Keep
 /// the minimal interval index alongside the anchor to rebuild a corrected night.
-struct AppleSleepInterval: Codable, Equatable {
+struct AppleSleepInterval: Codable, Equatable, Sendable {
     let id: String
     let device: String
     let product: String?
@@ -54,7 +54,7 @@ extension Date {
     var healthMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
 }
 
-struct AppleSleepIndex: Codable {
+struct AppleSleepIndex: Codable, Equatable, Sendable {
     var entries: [String: AppleSleepInterval] = [:]
     var revision: Int64 = 0
     private var aliases: [String: String] = [:]

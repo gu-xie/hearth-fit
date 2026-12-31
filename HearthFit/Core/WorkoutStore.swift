@@ -40,6 +40,7 @@ final class WorkoutStore {
     /// Not invoked when applying remote synced snapshots to avoid echo loops.
     var onTrainingLogCommitted: ((_ before: TrainingLog, _ after: TrainingLog) -> Void)?
     private var isApplyingRemoteSync = false
+    private var isApplyingFreshInstallDefaults = false
     private(set) var restExpiryIssue: String?
 
     init(
@@ -108,17 +109,186 @@ final class WorkoutStore {
         commit(update) { message = $0 }
     }
 
+    /// Saves onboarding v2 fresh-install defaults (Full gym, 30 min, balanced goal) marked as
+    /// untouched so enrolling with an existing vault never overwrites vault data or settings.
+    @discardableResult
+    func applyFreshInstallDefaults() -> Bool {
+        guard !loadFailed else { return false }
+        guard log.selectedGymID == nil else { return true }
+        isApplyingFreshInstallDefaults = true
+        defer { isApplyingFreshInstallDefaults = false }
+        guard save({ $0.applyFreshInstallDefaults() }) else { return false }
+        resetDraft()
+        return true
+    }
+
+    /// Candidate for the two-tap Today quick-log action (`+ Log a set` -> `Save set`).
+    /// Never invents lifting weights: on a fresh install with no confirmed weights, falls back
+    /// to a bodyweight movement (`load == 0`).
+    struct QuickLogSetCandidate: Equatable, Sendable {
+        let exercise: Exercise
+        let load: Double
+        let reps: Int
+        let isBodyweight: Bool
+        let isFromActiveSession: Bool
+    }
+
+    private static let preferredQuickLogBodyweightExercises: [Exercise] = [
+        .pushUp, .squat, .lunge, .pikePushUp, .closeGripPushUp, .gluteBridge, .kneePushUp, .wallPushUp
+    ]
+
+    var quickLogCandidate: QuickLogSetCandidate? {
+        if let active = log.active, let next = active.next {
+            let load = active.preparedSet?.load ?? next.target.load
+            let reps = active.preparedSet?.reps ?? next.target.reps
+            let isBW = active.plan.gym.range(for: next.exercise) == nil && next.exercise.gear.isEmpty
+            return QuickLogSetCandidate(
+                exercise: next.exercise,
+                load: load,
+                reps: reps,
+                isBodyweight: isBW,
+                isFromActiveSession: true
+            )
+        }
+        guard let gym = log.gym else { return nil }
+
+        // If today's draft already has a lift with a real confirmed/suggested load (or bodyweight),
+        // use the opening ready lift without ever inventing a lifting weight.
+        if !needsWeights {
+            for lift in exercises {
+                let isWeighted = gym.range(for: lift) != nil
+                if isWeighted && proposedLoad(for: lift) == nil { continue }
+                if let planned = preview(lift),
+                   let firstSet = planned.sets.first(where: { !$0.isWarmup }) ?? planned.sets.first {
+                    return QuickLogSetCandidate(
+                        exercise: lift,
+                        load: firstSet.load,
+                        reps: firstSet.reps,
+                        isBodyweight: !isWeighted && lift.gear.isEmpty,
+                        isFromActiveSession: false
+                    )
+                }
+            }
+        }
+
+        // Fresh install (or draft with unconfirmed weights): pick a bodyweight movement (load == 0).
+        let isEligibleBodyweight: (Exercise) -> Bool = { lift in
+            lift.gear.isEmpty
+                && gym.range(for: lift) == nil
+                && gym.supports(lift)
+                && self.log.preferences[lift] != .excluded
+                && (self.split != .light || !lift.heavy)
+        }
+        let bodyweightExercise = exercises.first(where: isEligibleBodyweight)
+            ?? Self.preferredQuickLogBodyweightExercises.first(where: isEligibleBodyweight)
+            ?? Exercise.allCases.first(where: isEligibleBodyweight)
+        guard let bw = bodyweightExercise else { return nil }
+        let planned = try? PlannedLift.build(
+            bw,
+            in: gym,
+            topLoad: 0,
+            light: split == .light,
+            scheme: log.loadingScheme(for: bw),
+            history: log.history,
+            goal: log.effectiveGoal
+        )
+        let firstSet = planned?.sets.first(where: { !$0.isWarmup }) ?? planned?.sets.first
+        return QuickLogSetCandidate(
+            exercise: bw,
+            load: 0,
+            reps: firstSet?.reps ?? 10,
+            isBodyweight: true,
+            isFromActiveSession: false
+        )
+    }
+
+    /// Logs a single quick set from Today in one atomic commit.
+    /// - If a workout is active, records its next set.
+    /// - If no workout is active, starts a focused session for `quickLogCandidate` (a bodyweight
+    ///   movement on fresh installs, or the opening prefilled lift when weights exist) and records
+    ///   its first set immediately. Never invents a weight for a weighted lift, and preserves
+    ///   `usesUntouchedDefaults` so later vault enrollment won't overwrite vault settings.
+    @discardableResult
+    func quickLogSet(reps: Int? = nil, load: Double? = nil, effort: Int? = nil) -> Bool {
+        guard !loadFailed, let candidate = quickLogCandidate else { return false }
+        let resolvedReps = reps ?? candidate.reps
+        let resolvedLoad = load ?? candidate.load
+        guard resolvedReps > 0, resolvedLoad >= 0 else { return false }
+        let timestamp = now()
+
+        if let active = log.active, let next = active.next {
+            return save {
+                try $0.record(next, load: resolvedLoad, reps: resolvedReps, effort: effort, at: timestamp)
+            }
+        }
+
+        guard let gym = log.gym else { return false }
+        let isWeighted = gym.range(for: candidate.exercise) != nil
+        if isWeighted {
+            guard load != nil || proposedLoad(for: candidate.exercise) != nil,
+                  resolvedLoad > 0,
+                  gym.allowsLoad(resolvedLoad, for: candidate.exercise) else {
+                message = TrainingError.invalidLoad.errorDescription
+                return false
+            }
+        } else if !gym.allowsLoad(resolvedLoad, for: candidate.exercise) {
+            message = TrainingError.invalidLoad.errorDescription
+            return false
+        }
+
+        do {
+            let plannedLift = try PlannedLift.build(
+                candidate.exercise,
+                in: gym,
+                topLoad: resolvedLoad,
+                light: split == .light,
+                scheme: log.loadingScheme(for: candidate.exercise),
+                history: log.history,
+                goal: log.effectiveGoal
+            )
+            let plan = WorkoutPlan(
+                gym: gym,
+                split: split,
+                minutes: minutes,
+                lifts: [plannedLift],
+                isCustom: true
+            )
+            let succeeded = save { nextLog in
+                try nextLog.begin(plan, at: timestamp)
+                guard let firstPos = nextLog.active?.next else {
+                    throw TrainingError.staleSet
+                }
+                try nextLog.record(firstPos, load: resolvedLoad, reps: resolvedReps, effort: effort, at: timestamp)
+            }
+            if succeeded {
+                completedSummarySessionID = nil
+                draftSheetCount = 0
+                pendingHealthReplan = false
+            }
+            return succeeded
+        } catch {
+            message = error.localizedDescription
+            return false
+        }
+    }
+
     private func commit(_ update: (inout TrainingLog) throws -> Void, onFailure: (String) -> Void) -> Bool {
         guard !loadFailed else { return false }
         let before = log
         do {
             try file.commit(&log) { next in
                 try update(&next)
+                if !isApplyingRemoteSync && !isApplyingFreshInstallDefaults,
+                   before.hasUntouchedDefaults,
+                   next.hasUntouchedDefaults,
+                   next.didCustomizeTrainingSettings(from: before) {
+                    next.usesUntouchedDefaults = nil
+                }
                 next.ensureAllLoggedSetsHaveIDs()
             }
             if log.active?.restUntil == nil { restExpiryIssue = nil }
             syncRestActivity()
-            if !isApplyingRemoteSync {
+            if !isApplyingRemoteSync && !isApplyingFreshInstallDefaults {
                 onTrainingLogCommitted?(before, log)
             }
             return true
@@ -769,6 +939,7 @@ final class WorkoutStore {
         var tombstonedWorkoutIDs: Set<UUID> = []
 
         // 2. Gyms
+        var pulledGymIDs: [UUID] = []
         for record in payload.gyms {
             let key = "gym:\(record.id)"
             guard record.revision > 0, record.revision <= payload.currentRevision else {
@@ -779,6 +950,7 @@ final class WorkoutStore {
             if let tombRev = tombstoneRevisionsByKey[key], tombRev >= record.revision { continue }
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if let gym = Self.decodeSyncedGym(record), gym.isValid {
+                pulledGymIDs.append(gym.id)
                 if let idx = nextLog.gyms.firstIndex(where: { $0.id == gym.id }) {
                     if nextLog.gyms[idx] != gym {
                         nextLog.gyms[idx] = gym
@@ -1084,6 +1256,7 @@ final class WorkoutStore {
         }
 
         // 9. Preferences
+        var pulledSelectedGymID: UUID?
         for record in payload.preferences {
             let key = "preference:\(record.scope):\(record.prefKey)"
             guard record.revision > 0, record.revision <= payload.currentRevision else {
@@ -1095,6 +1268,17 @@ final class WorkoutStore {
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if record.scope == "setting" {
                 switch record.prefKey {
+                case "selectedGymID":
+                    if let raw = record.value.stringValue, let gymUUID = UUID(uuidString: raw) {
+                        pulledSelectedGymID = gymUUID
+                        if nextLog.active == nil,
+                           nextLog.gyms.contains(where: { $0.id == gymUUID }),
+                           nextLog.selectedGymID != gymUUID {
+                            nextLog.selectedGymID = gymUUID
+                            nextLog.clearSetupGymIDIfMatching(gymUUID)
+                            didMutate = true
+                        }
+                    }
                 case "defaultSplit", "default_split":
                     if let raw = record.value.stringValue, let parsed = Split(rawValue: raw),
                        nextLog.defaultSplit != parsed {
@@ -1116,8 +1300,60 @@ final class WorkoutStore {
                             didMutate = true
                         }
                     }
+                case "trainingDaysPerWeek":
+                    if let days = record.value.intValue.map(Int.init),
+                       TrainingSetup.dayOptions.contains(days),
+                       nextLog.trainingDaysPerWeek != days {
+                        nextLog.trainingDaysPerWeek = days
+                        didMutate = true
+                    }
+                case "variability":
+                    if let parsed = try? record.value.decode(GenerationVariability.self) {
+                        let normalized: GenerationVariability? = (parsed == .balanced) ? nil : parsed
+                        if nextLog.variability != normalized {
+                            nextLog.variability = normalized
+                            didMutate = true
+                        }
+                    }
+                case "startWithSuggestions":
+                    if let flag = record.value.boolValue, nextLog.startWithSuggestions != flag {
+                        nextLog.startWithSuggestions = flag
+                        didMutate = true
+                    }
+                case "restAlertsEnabled":
+                    if let flag = record.value.boolValue {
+                        let normalized: Bool? = flag ? nil : false
+                        if nextLog.restAlertsEnabled != normalized {
+                            nextLog.restAlertsEnabled = normalized
+                            didMutate = true
+                        }
+                    }
+                case "anchorHeavyBarbellFirst":
+                    if let flag = record.value.boolValue {
+                        let normalized: Bool? = flag ? nil : false
+                        if nextLog.anchorHeavyBarbellFirst != normalized {
+                            nextLog.anchorHeavyBarbellFirst = normalized
+                            didMutate = true
+                        }
+                    }
                 default:
                     break
+                }
+            } else if record.scope == "strength_profile" {
+                if let profile = try? record.value.decode(StrengthProfile.self),
+                   profile.isValid,
+                   nextLog.strengthProfile != profile {
+                    nextLog.strengthProfile = profile
+                    didMutate = true
+                }
+            } else if record.scope == "weekly_goal" {
+                if let group = TrainingGroup(rawValue: record.prefKey),
+                   TrainingGroup.splitGroups.contains(group),
+                   let target = record.value.intValue.map(Int.init),
+                   (1...100).contains(target),
+                   nextLog.weeklyGoal[group] != target {
+                    nextLog.weeklyGoal[group] = target
+                    didMutate = true
                 }
             } else if record.scope == "exercise_pref" || record.scope == "exercise" {
                 if let exercise = Exercise(rawValue: record.prefKey),
@@ -1133,6 +1369,28 @@ final class WorkoutStore {
                     }
                 }
             }
+        }
+
+        // If this phone had untouched fresh-install defaults and the vault supplied existing
+        // gym/settings state, adopt the vault's gym (when no local active workout would be
+        // interrupted) and clear the untouched-defaults marker.
+        if nextLog.hasUntouchedDefaults && (!pulledGymIDs.isEmpty || !payload.preferences.isEmpty || !payload.workouts.isEmpty) {
+            if nextLog.active == nil {
+                if let preferredGymID = pulledSelectedGymID,
+                   nextLog.gyms.contains(where: { $0.id == preferredGymID }) {
+                    if nextLog.selectedGymID != preferredGymID {
+                        nextLog.selectedGymID = preferredGymID
+                        didMutate = true
+                    }
+                } else if let firstVaultGymID = pulledGymIDs.first,
+                          nextLog.gyms.contains(where: { $0.id == firstVaultGymID }),
+                          nextLog.selectedGymID != firstVaultGymID {
+                    nextLog.selectedGymID = firstVaultGymID
+                    didMutate = true
+                }
+            }
+            nextLog.usesUntouchedDefaults = nil
+            didMutate = true
         }
 
         // 10. Triage decisions (Merge / Keep separate / Undo)

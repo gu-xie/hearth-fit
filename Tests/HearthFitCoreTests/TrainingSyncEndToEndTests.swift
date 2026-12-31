@@ -58,6 +58,8 @@ private actor FullInMemoryTrainingVault {
 
     func setCount() -> Int { sets.count }
     func workoutCount() -> Int { workouts.count }
+    func gymRecords() -> [SyncedGymRecord] { Array(gyms.values) }
+    func preferenceValue(scope: String, key: String) -> TrainingJSONValue? { preferences["\(scope):\(key)"]?.value }
     func workoutRecord(id: String) -> SyncedWorkoutRecord? { workouts[id]?.record }
     func triageDecisionRecord(pairKey: String) -> SyncedTriageDecisionRecord? { triageDecisions[pairKey] }
     func tombstoneCount() -> Int { tombstones.count }
@@ -2108,5 +2110,147 @@ struct TrainingSyncEndToEndTests {
         _ = try store.applySyncedTrainingPull(legacyTombstonePayload)
         #expect(store.log.defaultSplit == .full)
         #expect(store.log.preferences[.backSquat] == nil)
+    }
+
+    @Test("Fresh phone with untouched defaults never overwrites existing vault settings and adopts vault state")
+    func freshPhoneDefaultsNeverOverwriteExistingVaultAndAdoptVaultState() async throws {
+        let fixedNow = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+
+        // 1. Existing phone populates the vault with Garage Gym, 45 min, Push split, Strength goal, and 1 workout.
+        let existingPaths = makeIsolatedPaths()
+        let existingStore = WorkoutStore(file: existingPaths.logFile, now: { fixedNow })
+        let garageGym = Gym(
+            name: "Garage Gym",
+            equipment: [.barbell, .bench, .rack, .dumbbells],
+            unit: .kg
+        )
+        #expect(existingStore.save { log in
+            try log.saveGym(garageGym)
+            log.minutes = 45
+            log.defaultSplit = Split.push
+            log.setGoal(.strength)
+        })
+        let benchLift = try PlannedLift.build(.benchPress, in: garageGym, topLoad: 80, light: false)
+        let existingPlan = WorkoutPlan(gym: garageGym, split: .push, minutes: 45, lifts: [benchLift])
+        #expect(existingStore.save { log in
+            try log.begin(existingPlan, at: fixedNow.addingTimeInterval(-3600))
+            if let pos = log.active?.next {
+                try log.record(pos, load: 80, reps: 5, effort: 2, at: fixedNow.addingTimeInterval(-3500))
+            }
+            try log.end(at: fixedNow.addingTimeInterval(-3000))
+        })
+        let existingCoord = TrainingSyncCoordinator(
+            store: existingStore,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "existing-ios"),
+            queueStore: existingPaths.queueStore,
+            now: { fixedNow }
+        )
+        _ = try await existingCoord.sync()
+
+        // 2. Fresh phone starts with untouched fresh-install defaults (Full gym, 30 min, balanced goal),
+        //    then enrolls with the existing populated vault.
+        let freshPaths = makeIsolatedPaths()
+        let freshStore = WorkoutStore(file: freshPaths.logFile, now: { fixedNow })
+        #expect(freshStore.applyFreshInstallDefaults())
+        #expect(freshStore.log.hasUntouchedDefaults)
+        #expect(freshStore.log.gym?.name == "Full gym")
+        let freshCoord = TrainingSyncCoordinator(
+            store: freshStore,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "fresh-ios"),
+            queueStore: freshPaths.queueStore,
+            now: { fixedNow }
+        )
+        _ = try await freshCoord.sync()
+
+        // 3. Vault's existing state MUST win (zero overwrites, zero phantom Full gym, zero conflicts).
+        let vaultGyms = await vault.gymRecords()
+        #expect(vaultGyms.count == 1)
+        #expect(vaultGyms.first?.id == garageGym.id.uuidString.lowercased())
+        #expect(await vault.preferenceValue(scope: "setting", key: "minutes") == .int(45))
+        #expect(await vault.preferenceValue(scope: "setting", key: "defaultSplit") == .string(Split.push.rawValue))
+        #expect(await vault.preferenceValue(scope: "setting", key: "goal") == .string(TrainingGoal.strength.rawValue))
+        #expect(await vault.openConflictList().isEmpty)
+
+        // 4. Fresh phone MUST adopt the vault's existing gym, settings, and workout history.
+        #expect(!freshStore.log.hasUntouchedDefaults)
+        #expect(freshStore.log.gym?.id == garageGym.id)
+        #expect(freshStore.log.minutes == 45)
+        #expect(freshStore.log.defaultSplit == .push)
+        #expect(freshStore.log.goal == .strength)
+        #expect(freshStore.log.history.count == 1)
+    }
+
+    @Test("Fresh phone pre-approval workout merges cleanly with vault history without overwriting vault settings or interrupting active workout")
+    func freshPhonePreApprovalWorkoutMergesWithoutOverwritingSettings() async throws {
+        let fixedNow = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+
+        // 1. Existing phone populates vault with Garage Gym, 45 min, Push split, and 1 history workout.
+        let existingPaths = makeIsolatedPaths()
+        let existingStore = WorkoutStore(file: existingPaths.logFile, now: { fixedNow })
+        let garageGym = Gym(name: "Garage Gym", equipment: [.barbell, .bench, .rack, .dumbbells], unit: .kg)
+        #expect(existingStore.save { log in
+            try log.saveGym(garageGym)
+            log.minutes = 45
+            log.defaultSplit = Split.push
+            log.setGoal(.strength)
+        })
+        let benchLift = try PlannedLift.build(.benchPress, in: garageGym, topLoad: 80, light: false)
+        let existingPlan = WorkoutPlan(gym: garageGym, split: .push, minutes: 45, lifts: [benchLift])
+        #expect(existingStore.save { log in
+            try log.begin(existingPlan, at: fixedNow.addingTimeInterval(-7200))
+            if let pos = log.active?.next {
+                try log.record(pos, load: 80, reps: 5, effort: 2, at: fixedNow.addingTimeInterval(-7100))
+            }
+            try log.end(at: fixedNow.addingTimeInterval(-6600))
+        })
+        let existingCoord = TrainingSyncCoordinator(
+            store: existingStore,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "existing-ios"),
+            queueStore: existingPaths.queueStore,
+            now: { fixedNow }
+        )
+        _ = try await existingCoord.sync()
+
+        // 2. Fresh phone uses untouched defaults, logs an active bodyweight set before approval.
+        let freshPaths = makeIsolatedPaths()
+        let freshStore = WorkoutStore(file: freshPaths.logFile, now: { fixedNow })
+        #expect(freshStore.applyFreshInstallDefaults())
+        let defaultFullGym = try #require(freshStore.log.gym)
+        let pushupLift = try PlannedLift.build(.pushUp, in: defaultFullGym, topLoad: nil, light: false)
+        let activePlan = WorkoutPlan(gym: defaultFullGym, split: .full, minutes: 30, lifts: [pushupLift])
+        #expect(freshStore.save { log in
+            try log.begin(activePlan, at: fixedNow.addingTimeInterval(-300))
+            if let pos = log.active?.next {
+                try log.record(pos, load: 0, reps: 12, effort: 2, at: fixedNow.addingTimeInterval(-200))
+            }
+        })
+        let activeWorkoutID = try #require(freshStore.log.active?.id)
+        #expect(freshStore.log.hasUntouchedDefaults)
+
+        // 3. Pair & sync while workout is active.
+        let freshCoord = TrainingSyncCoordinator(
+            store: freshStore,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "fresh-ios"),
+            queueStore: freshPaths.queueStore,
+            now: { fixedNow }
+        )
+        _ = try await freshCoord.sync()
+
+        // Vault keeps Garage Gym + 45 min + Push + Strength, and now has BOTH workouts!
+        #expect(await vault.gymRecords().count == 1)
+        #expect(await vault.gymRecords().first?.id == garageGym.id.uuidString.lowercased())
+        #expect(await vault.preferenceValue(scope: "setting", key: "minutes") == .int(45))
+        #expect(await vault.preferenceValue(scope: "setting", key: "defaultSplit") == .string(Split.push.rawValue))
+        #expect(await vault.workoutCount() == 2)
+
+        // Active workout on fresh phone is NOT interrupted or reset, while vault history is pulled.
+        #expect(freshStore.log.active?.id == activeWorkoutID)
+        #expect(freshStore.log.active?.completed.count == 1)
+        #expect(freshStore.log.history.count == 1)
+        #expect(freshStore.log.minutes == 45)
+        #expect(freshStore.log.defaultSplit == .push)
+        #expect(freshStore.log.goal == .strength)
     }
 }

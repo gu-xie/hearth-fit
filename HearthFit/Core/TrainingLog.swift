@@ -109,12 +109,17 @@ struct TrainingLog: Codable, Equatable {
     var dayPlanOverride: DayPlanOverride?
     // Optional synced duplicate-workout triage decisions keyed by "{ios_workout_id}::{android_workout_id}".
     var triageDecisions: [String: TriageDecisionEntry]?
+    // True when onboarding v2 saved fresh-install defaults (Full gym, 30 min, balanced goal)
+    // before any user customization or vault sync. Cleared on explicit setting/gym edits or
+    // when adopting state from a paired vault so untouched defaults never overwrite vault data.
+    var usesUntouchedDefaults: Bool?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
     private(set) var history: [TrainingSession] = []
 
     var gym: Gym? { gyms.first { $0.id == selectedGymID } }
+    var hasUntouchedDefaults: Bool { usesUntouchedDefaults == true }
     var savedRoutines: [SavedRoutine] { routines ?? [] }
     var effectiveGoal: TrainingGoal { goal ?? .balanced }
     var effectiveRestAlertsEnabled: Bool { restAlertsEnabled ?? true }
@@ -181,6 +186,52 @@ struct TrainingLog: Codable, Equatable {
         }
         setupGymID = nil
         selectedGymID = gym.id
+        usesUntouchedDefaults = nil
+    }
+
+    /// Saves onboarding v2 fresh-install defaults (Full gym, 30 minutes, balanced goal)
+    /// marked as untouched so enrolling with an existing vault never overwrites vault settings.
+    /// No-op if the user already has a saved gym or history.
+    mutating func applyFreshInstallDefaults() {
+        guard selectedGymID == nil else { return }
+        let fullGym: Gym
+        if let existing = gyms.first(where: { $0.equipment == Set(Equipment.allCases) }) {
+            fullGym = existing
+        } else {
+            let created = Gym(name: "Full gym", equipment: Set(Equipment.allCases))
+            gyms.insert(created, at: 0)
+            fullGym = created
+        }
+        setupGymID = nil
+        selectedGymID = fullGym.id
+        minutes = 30
+        defaultSplit = .full
+        goal = nil
+        usesUntouchedDefaults = true
+    }
+
+    /// Returns true if any gym, routine, or training-setting field changed relative to `previous`
+    /// (excluding workout logging, day-plan overrides, triage decisions, and health settings).
+    func didCustomizeTrainingSettings(from previous: TrainingLog) -> Bool {
+        gyms != previous.gyms
+            || selectedGymID != previous.selectedGymID
+            || defaultSplit != previous.defaultSplit
+            || pausedDays != previous.pausedDays
+            || strengthProfile != previous.strengthProfile
+            || routines != previous.routines
+            || minutes != previous.minutes
+            || preferences != previous.preferences
+            || preferenceNotes != previous.preferenceNotes
+            || loadingSchemes != previous.loadingSchemes
+            || recoveryOverrides != previous.recoveryOverrides
+            || variability != previous.variability
+            || goal != previous.goal
+            || trainingDaysPerWeek != previous.trainingDaysPerWeek
+            || startWithSuggestions != previous.startWithSuggestions
+            || restAlertsEnabled != previous.restAlertsEnabled
+            || anchorHeavyBarbellFirst != previous.anchorHeavyBarbellFirst
+            || coachPriority != previous.coachPriority
+            || weeklyGoal != previous.weeklyGoal
     }
 
     mutating func saveRoutine(_ routine: SavedRoutine) throws {
