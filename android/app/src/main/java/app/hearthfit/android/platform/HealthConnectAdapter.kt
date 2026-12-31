@@ -21,6 +21,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import app.hearthfit.core.CardioWorkoutSamples
 import app.hearthfit.core.HealthConnectAvailability
 import app.hearthfit.core.HealthConnectDiagnostics
 import app.hearthfit.core.HealthConnectFailureKind
@@ -29,6 +30,7 @@ import app.hearthfit.core.HealthConnectTypeSummary
 import app.hearthfit.core.HealthWorkout
 import app.hearthfit.core.WorkoutHealthClient
 import app.hearthfit.core.WorkoutReadPrompt
+import app.hearthfit.core.WorkoutSourceName
 import app.hearthfit.core.classifyThrowable
 import app.hearthfit.core.formatHealthConnectFailure
 import app.hearthfit.core.formatMissingPermissionReason
@@ -489,9 +491,11 @@ class HealthConnectAdapter(
 
         val canReadDistance = HealthConnectReadSet.READ_DISTANCE in granted
         val canReadElevation = HealthConnectReadSet.READ_ELEVATION_GAINED in granted
-        val canReadCalories = includeMetrics && HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED in granted
+        val canReadActiveCalories = includeMetrics && HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED in granted
+        val canReadTotalCalories = includeMetrics && HealthConnectReadSet.READ_TOTAL_CALORIES_BURNED in granted
         val canReadHeartRate = includeMetrics && HealthConnectReadSet.READ_HEART_RATE in granted
 
+        val metricsReader = HealthConnectWorkoutMetricsReader(hc)
         val ownPackage = appContext.packageName
         val sourceLabels = HashMap<String, String>()
 
@@ -507,12 +511,15 @@ class HealthConnectAdapter(
                 val durationSeconds = Duration.between(record.startTime, record.endTime).toMillis() / 1000.0
                 val stableId = stableUuidForRecord(record.metadata.id)
 
-                val metrics = readOptionalMetrics(
-                    client = hc,
+                val metrics = metricsReader.readSessionMetrics(
+                    activity = activity,
                     startTime = record.startTime,
                     endTime = record.endTime,
+                    durationSeconds = durationSeconds,
+                    dataOrigin = record.metadata.dataOrigin,
                     readDistance = canReadDistance,
-                    readCalories = canReadCalories,
+                    readActiveCalories = canReadActiveCalories,
+                    readTotalCalories = canReadTotalCalories,
                     readHeartRate = canReadHeartRate,
                     readElevation = canReadElevation,
                 )
@@ -532,8 +539,30 @@ class HealthConnectAdapter(
                     maximumHeartRate = if (includeMetrics) metrics.maximumHeartRate else null,
                     effortScore = null,
                     elevationGainMeters = metrics.elevationGainMeters,
+                    rawSource = dataOriginPackage,
+                    caloriesKind = if (includeMetrics) metrics.calories?.kind else null,
+                    caloriesLabel = if (includeMetrics) metrics.calories?.label else null,
                 )
             }
+    }
+
+    override suspend fun cardioDetailSamples(
+        workout: HealthWorkout,
+        includeMetrics: Boolean,
+    ): CardioWorkoutSamples {
+        val hc = runCatching { requireClient() }.getOrNull() ?: return CardioWorkoutSamples()
+        val granted = try {
+            hc.permissionController.getGrantedPermissions()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return CardioWorkoutSamples()
+        }
+        return HealthConnectWorkoutMetricsReader(hc).readCardioDetailSamples(
+            workout = workout,
+            grantedPermissions = granted,
+            includeMetrics = includeMetrics,
+        )
     }
 
     /**
@@ -679,61 +708,9 @@ class HealthConnectAdapter(
         return all
     }
 
-    private data class SessionMetrics(
-        val distanceMeters: Double? = null,
-        val kilocalories: Double? = null,
-        val averageHeartRate: Double? = null,
-        val maximumHeartRate: Double? = null,
-        val elevationGainMeters: Double? = null,
-    )
-
-    /**
-     * Optional metrics must never block a permitted workout read.
-     */
-    private suspend fun readOptionalMetrics(
-        client: HealthConnectClient,
-        startTime: Instant,
-        endTime: Instant,
-        readDistance: Boolean,
-        readCalories: Boolean,
-        readHeartRate: Boolean,
-        readElevation: Boolean,
-    ): SessionMetrics {
-        if (!startTime.isBefore(endTime)) return SessionMetrics()
-        val aggregateMetrics = buildSet {
-            if (readDistance) add(DistanceRecord.DISTANCE_TOTAL)
-            if (readCalories) add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
-            if (readHeartRate) {
-                add(HeartRateRecord.BPM_AVG)
-                add(HeartRateRecord.BPM_MAX)
-            }
-            if (readElevation) add(ElevationGainedRecord.ELEVATION_GAINED_TOTAL)
-        }
-        if (aggregateMetrics.isEmpty()) return SessionMetrics()
-
-        return try {
-            val result = client.aggregate(
-                AggregateRequest(
-                    metrics = aggregateMetrics,
-                    timeRangeFilter = TimeRangeFilter.between(startTime, endTime),
-                ),
-            )
-            SessionMetrics(
-                distanceMeters = if (readDistance) result[DistanceRecord.DISTANCE_TOTAL]?.inMeters else null,
-                kilocalories = if (readCalories) result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories else null,
-                averageHeartRate = if (readHeartRate) result[HeartRateRecord.BPM_AVG]?.toDouble() else null,
-                maximumHeartRate = if (readHeartRate) result[HeartRateRecord.BPM_MAX]?.toDouble() else null,
-                elevationGainMeters = if (readElevation) result[ElevationGainedRecord.ELEVATION_GAINED_TOTAL]?.inMeters else null,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            SessionMetrics()
-        }
-    }
-
     private fun resolveSourceLabel(packageName: String): String {
         if (packageName.isBlank()) return "Health Connect"
+        WorkoutSourceName.knownDisplayName(packageName)?.let { return it }
         return runCatching {
             val pm = appContext.packageManager
             val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
