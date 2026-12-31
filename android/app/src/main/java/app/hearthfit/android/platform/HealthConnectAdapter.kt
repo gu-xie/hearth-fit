@@ -28,6 +28,7 @@ import app.hearthfit.core.HealthConnectFailureKind
 import app.hearthfit.core.HealthConnectReadException
 import app.hearthfit.core.HealthConnectTypeSummary
 import app.hearthfit.core.HealthWorkout
+import app.hearthfit.core.WorkoutAutoRater
 import app.hearthfit.core.WorkoutHealthClient
 import app.hearthfit.core.WorkoutReadPrompt
 import app.hearthfit.core.WorkoutSourceName
@@ -524,7 +525,7 @@ class HealthConnectAdapter(
                     readElevation = canReadElevation,
                 )
 
-                HealthWorkout(
+                val baseWorkout = HealthWorkout(
                     id = stableId,
                     title = title,
                     activity = activity,
@@ -543,6 +544,11 @@ class HealthConnectAdapter(
                     caloriesKind = if (includeMetrics) metrics.calories?.kind else null,
                     caloriesLabel = if (includeMetrics) metrics.calories?.label else null,
                 )
+                if (includeMetrics) {
+                    baseWorkout.copy(autoRating = WorkoutAutoRater.rate(baseWorkout))
+                } else {
+                    baseWorkout
+                }
             }
     }
 

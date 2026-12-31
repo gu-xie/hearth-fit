@@ -25,8 +25,17 @@ struct WorkoutReviewView: View {
     let review: WorkoutReview?
     let defaultMuscles: [Muscle]
     var prefill: WorkoutReview? = nil
+    var autoRating: WorkoutAutoRating? = nil
+    var isCardio: Bool = false
     var onOpenEditor: ((JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void)? = nil
     @State private var editing: JournalSelection?
+
+    private var rowTitle: String {
+        if review != nil {
+            return autoRating != nil ? "Edited · Edit" : "Edit workout review"
+        }
+        return autoRating != nil ? "Auto-rated · Edit" : "Auto-rated · Edit"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -39,7 +48,7 @@ struct WorkoutReviewView: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "square.and.pencil").font(.title3)
-                    Text(review == nil ? "Classify & rate" : "Edit workout review")
+                    Text(rowTitle)
                         .font(.body.weight(.semibold))
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right").font(.caption.bold())
@@ -62,14 +71,30 @@ struct WorkoutReviewView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("review.nextDay")
                 }
-            } else {
-                Text("Add what you trained, how hard it felt and where you’re sore.")
+            } else if let autoRating {
+                Text(autoRating.summaryLine)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.text)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("review.autoSummary")
+                if !isCardio {
+                    Text("Tap Edit to adjust focus, effort, or soreness.")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+            } else if !isCardio {
+                Text("Tap Edit to adjust focus, effort, or soreness.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
             }
         }
         .panel()
         .sheet(item: $editing) { selected in
-            WorkoutReviewEditor(target: selected, review: review, defaultMuscles: defaultMuscles, prefill: prefill)
+            WorkoutReviewEditor(
+                target: selected,
+                review: review,
+                defaultMuscles: defaultMuscles,
+                prefill: prefill,
+                isCardio: isCardio
+            )
         }
         .onChange(of: target) { editing = nil }
     }
@@ -160,9 +185,11 @@ struct WorkoutReviewEditor: View {
     let initialDraft: WorkoutReview
     let prefilled: Bool
     let setupMethod: TrainingMethod?
+    let isCardio: Bool
     @State private var draft: WorkoutReview
     @State private var custom: Bool
     @State private var showAll = false
+    @State private var showCardioSoreness: Bool
     @State private var saveIssue: String?
 
     init(
@@ -170,17 +197,20 @@ struct WorkoutReviewEditor: View {
         review: WorkoutReview?,
         defaultMuscles: [Muscle],
         setupMethod: TrainingMethod? = nil,
-        prefill: WorkoutReview? = nil
+        prefill: WorkoutReview? = nil,
+        isCardio: Bool = false
     ) {
         self.target = target
         self.setupMethod = setupMethod
         self.defaultMuscles = defaultMuscles
+        self.isCardio = isCardio
         original = review
         let startDraft = review ?? prefill ?? WorkoutReview()
         initialDraft = startDraft
         prefilled = (review == nil && prefill != nil && !(prefill?.isEmpty ?? true))
         _draft = State(initialValue: startDraft)
         _custom = State(initialValue: !startDraft.customMuscles.isEmpty)
+        _showCardioSoreness = State(initialValue: !isCardio || !startDraft.feelings.isEmpty)
     }
 
     private var hasUnsavedEdits: Bool { draft != initialDraft }
@@ -360,22 +390,42 @@ struct WorkoutReviewEditor: View {
                 || ($0 == .core && !target.isImported && defaultMuscles.contains(.core))
         }
         return VStack(alignment: .leading, spacing: 8) {
-            SectionHeading("How do your muscles feel?")
-            if target.isImported && store.log.health?.useForRecovery != true {
-                Text("Use for recovery is off. Your answers stay in Journal.")
-                    .font(.footnote).foregroundStyle(Brand.secondary)
-            } else {
-                Text("Auto uses the estimate. Fine removes this workout’s fatigue for that muscle. Sore flags it for recovery.")
-                    .font(.footnote).foregroundStyle(Brand.secondary)
-            }
-            ForEach(visible, id: \.self) { muscle in
-                feelingRow(muscle)
-            }
-            if visible.count < Muscle.allCases.count {
-                Button { showAll = true } label: {
-                    Text("Show all muscles").frame(minHeight: 44).contentShape(Rectangle())
+            if isCardio && !showCardioSoreness {
+                Button {
+                    showCardioSoreness = true
+                } label: {
+                    HStack {
+                        Text("Muscle soreness (optional)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Brand.accent)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.caption.bold())
+                            .foregroundStyle(Brand.accent)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .accessibilityIdentifier("review.showAll")
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("review.cardioSorenessToggle")
+            } else {
+                SectionHeading("How do your muscles feel?")
+                if target.isImported && store.log.health?.useForRecovery != true {
+                    Text("Use for recovery is off. Your answers stay in Journal.")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                } else {
+                    Text("Auto uses the estimate. Fine removes this workout’s fatigue for that muscle. Sore flags it for recovery.")
+                        .font(.footnote).foregroundStyle(Brand.secondary)
+                }
+                ForEach(visible, id: \.self) { muscle in
+                    feelingRow(muscle)
+                }
+                if visible.count < Muscle.allCases.count {
+                    Button { showAll = true } label: {
+                        Text("Show all muscles").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("review.showAll")
+                }
             }
         }
     }

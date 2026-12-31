@@ -836,6 +836,7 @@ data class CardioWorkoutDetail(
         val healthEffortScore: Double?,
         val reviewEffortRpe: Int?,
         val reviewNotes: String?,
+        val autoRating: WorkoutAutoRating? = null,
     )
 
     val visibleSections: List<SectionKind>
@@ -997,10 +998,12 @@ object CardioWorkoutDetailBuilder {
             }
         }
 
-        // 6. Effort & recovery section (§11 strain contribution + 48h recovery + RPE).
+        // 6. Effort & recovery section (§11 strain contribution + 48h recovery + auto-rating / RPE).
         val effortSection = buildEffortSection(
             workout = workout,
+            heartRateSection = heartRateSection,
             durationSeconds = workoutDuration,
+            maxHeartRate = options.maxHeartRate,
             now = options.now,
         )
 
@@ -1674,23 +1677,52 @@ object CardioWorkoutDetailBuilder {
 
     private fun buildEffortSection(
         workout: HealthWorkout,
+        heartRateSection: CardioWorkoutDetail.HeartRateSection?,
         durationSeconds: Double,
+        maxHeartRate: ResolvedMaxHeartRate,
         now: Instant,
     ): CardioWorkoutDetail.EffortSection? {
-        val activeMinutes = durationSeconds / 60.0
-        val rpe = workout.review?.effort
-        val strainEffort = (rpe ?: 5).toDouble()
-        val strainContribution = if (activeMinutes > 0.0) activeMinutes * strainEffort / 5.0 else null
+        val rating: WorkoutAutoRating = when {
+            workout.review?.effort != null && workout.review.effort in 1..10 -> {
+                val edited = workout.review.effort
+                WorkoutAutoRating(
+                    effort = edited,
+                    method = WorkoutRatingMethod.manualEdit,
+                    isEdited = true,
+                    strainContribution = WorkoutAutoRater.strainContribution(durationSeconds, edited),
+                    muscleLoad = WorkoutAutoRater.muscleLoadForImported(workout, durationSeconds, edited),
+                )
+            }
+            heartRateSection != null && heartRateSection.hasZones -> {
+                val trimp = WorkoutAutoRater.edwardsTrimp(heartRateSection.zones)
+                val effort = WorkoutAutoRatingConfig.effortForTrimp(trimp)
+                WorkoutAutoRating(
+                    effort = effort,
+                    method = WorkoutRatingMethod.heartRateTrimp,
+                    isEdited = false,
+                    trimpScore = trimp,
+                    strainContribution = WorkoutAutoRater.strainContribution(durationSeconds, effort),
+                    muscleLoad = WorkoutAutoRater.muscleLoadForImported(workout, durationSeconds, effort),
+                )
+            }
+            else -> workout.autoRating ?: WorkoutAutoRater.rate(
+                workout = workout,
+                maxHeartRate = maxHeartRate,
+            )
+        }
+
+        val strainContribution = if (durationSeconds > 0.0) rating.strainContribution else null
 
         val affectedMuscles = workout.muscles.filter { workout.review?.feelings?.get(it) != WorkoutReview.Feeling.fine }
         val remaining = WorkoutReview.remaining(since = workout.endedAt, at = now)
         val recoveryActive = remaining > 0.0 && affectedMuscles.isNotEmpty()
-        val recoveryImpact = if (recoveryActive) workout.impact(at = now) else null
+        val ratedWorkout = workout.copy(autoRating = rating)
+        val recoveryImpact = if (recoveryActive) ratedWorkout.impact(at = now) else null
 
         val healthEffort = workout.effortScore?.takeIf { it.isFiniteDouble() && it in 1.0..10.0 }
         val notes = workout.review?.notes?.trim()?.takeIf { it.isNotEmpty() }
 
-        if (strainContribution == null && recoveryImpact == null && healthEffort == null && rpe == null && notes == null) {
+        if (strainContribution == null && recoveryImpact == null && healthEffort == null && workout.review?.effort == null && notes == null) {
             return null
         }
 
@@ -1700,8 +1732,9 @@ object CardioWorkoutDetailBuilder {
             affectedMuscles = affectedMuscles,
             recoveryActive = recoveryActive,
             healthEffortScore = healthEffort,
-            reviewEffortRpe = rpe,
+            reviewEffortRpe = workout.review?.effort,
             reviewNotes = notes,
+            autoRating = rating,
         )
     }
 

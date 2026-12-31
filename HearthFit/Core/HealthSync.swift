@@ -35,13 +35,20 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
             }
         }
 
+        var isCardio: Bool {
+            switch self {
+            case .run, .walk, .ride, .swim, .row, .legs, .upper, .mixed: true
+            case .strength, .core, .other: false
+            }
+        }
+
         var muscles: [Muscle] {
             switch self {
             case .run, .walk, .legs: [.quads, .glutes, .hamstrings, .calves]
-            case .ride: [.quads, .glutes, .hamstrings]
-            case .swim: [.shoulders, .back, .triceps, .chest, .quads]
-            case .row: [.back, .biceps, .quads, .glutes, .hamstrings]
-            case .upper: [.shoulders, .triceps, .biceps, .back]
+            case .ride: [.quads, .glutes, .hamstrings, .calves]
+            case .swim: [.shoulders, .back, .triceps, .chest, .core, .quads]
+            case .row: [.back, .biceps, .quads, .glutes, .hamstrings, .core]
+            case .upper: [.shoulders, .triceps, .biceps, .back, .core]
             case .mixed: Muscle.allCases
             case .core: [.core]
             case .strength, .other: []
@@ -79,6 +86,13 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     var effortScore: Double?
     var review: WorkoutReview?
     var elevationGainMeters: Double? = nil
+    var autoRating: WorkoutAutoRating? = nil
+
+    var effectiveEffortFactor: Double {
+        if let review, review.effort != nil { return review.effortFactor }
+        if let autoRating { return autoRating.effortFactor }
+        return 1
+    }
 
     var muscles: [Muscle] {
         let focus = review?.muscles ?? []
@@ -89,7 +103,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     func impact(at date: Date) -> Double {
         guard !muscles.isEmpty else { return 0 }
         let rate = review?.focusTitle == nil ? activity.pointsPerHour : Activity.strength.pointsPerHour
-        let points = rate * duration / 3600 * (review?.effortFactor ?? 1)
+        let points = rate * duration / 3600 * effectiveEffortFactor
         return min(40, points) * WorkoutReview.remaining(since: endedAt, at: date)
     }
 
@@ -111,6 +125,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
         averageHeartRate = nil
         maximumHeartRate = nil
         effortScore = nil
+        autoRating = nil
     }
 
     static func visible(_ workouts: [Self], at date: Date) -> [Self] {

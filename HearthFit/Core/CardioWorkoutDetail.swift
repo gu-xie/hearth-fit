@@ -844,6 +844,7 @@ struct CardioWorkoutDetail: Equatable, Sendable {
         let healthEffortScore: Double?
         let reviewEffortRpe: Int?
         let reviewNotes: String?
+        let autoRating: WorkoutAutoRating?
     }
 
     let workoutId: UUID
@@ -1041,10 +1042,12 @@ enum CardioWorkoutDetailBuilder {
             nil
         }
 
-        // 6. Effort & recovery section (§11 strain contribution + 48h recovery + RPE).
+        // 6. Effort & recovery section (§11 strain contribution + 48h recovery + auto-rating / RPE).
         let effortSection = buildEffortSection(
             workout: workout,
+            heartRateSection: heartRateSection,
             durationSeconds: workoutDuration,
+            maxHeartRate: options.maxHeartRate,
             now: options.now
         )
 
@@ -1727,26 +1730,72 @@ enum CardioWorkoutDetailBuilder {
 
     private static func buildEffortSection(
         workout: HealthWorkout,
+        heartRateSection: CardioWorkoutDetail.HeartRateSection?,
         durationSeconds: Double,
+        maxHeartRate: ResolvedMaxHeartRate,
         now: Date
     ) -> CardioWorkoutDetail.EffortSection? {
-        let activeMinutes = durationSeconds / 60.0
-        let rpe = workout.review?.effort
-        let strainEffort = Double(rpe ?? 5)
-        let strainContribution: Double? = activeMinutes > 0
-            ? (activeMinutes * strainEffort / 5.0)
-            : nil
+        let rating: WorkoutAutoRating = {
+            if let editedEffort = workout.review?.effort, (1...10).contains(editedEffort) {
+                let muscles = WorkoutAutoRater.muscleLoadForImported(
+                    workout: workout,
+                    durationSeconds: durationSeconds,
+                    effort: editedEffort
+                )
+                return WorkoutAutoRating(
+                    effort: editedEffort,
+                    method: .manualEdit,
+                    isEdited: true,
+                    trimpScore: nil,
+                    metMinutes: nil,
+                    strainContribution: WorkoutAutoRater.strainContribution(
+                        durationSeconds: durationSeconds,
+                        effort: editedEffort
+                    ),
+                    muscleLoad: muscles
+                )
+            }
+            if let zones = heartRateSection?.zones, heartRateSection?.hasZones == true {
+                let trimp = WorkoutAutoRater.edwardsTrimp(from: zones)
+                let effort = WorkoutAutoRatingConfig.effort(forTrimp: trimp)
+                let muscles = WorkoutAutoRater.muscleLoadForImported(
+                    workout: workout,
+                    durationSeconds: durationSeconds,
+                    effort: effort
+                )
+                return WorkoutAutoRating(
+                    effort: effort,
+                    method: .heartRateTrimp,
+                    isEdited: false,
+                    trimpScore: trimp,
+                    metMinutes: nil,
+                    strainContribution: WorkoutAutoRater.strainContribution(
+                        durationSeconds: durationSeconds,
+                        effort: effort
+                    ),
+                    muscleLoad: muscles
+                )
+            }
+            return workout.autoRating ?? WorkoutAutoRater.rate(
+                workout: workout,
+                maxHeartRate: maxHeartRate
+            )
+        }()
+
+        let strainContribution: Double? = durationSeconds > 0 ? rating.strainContribution : nil
 
         let affectedMuscles = workout.muscles.filter { workout.review?.feelings[$0] != .fine }
         let remaining = WorkoutReview.remaining(since: workout.endedAt, at: now)
         let recoveryActive = remaining > 0 && !affectedMuscles.isEmpty
-        let recoveryImpact: Double? = recoveryActive ? workout.impact(at: now) : nil
+        var ratedWorkout = workout
+        ratedWorkout.autoRating = rating
+        let recoveryImpact: Double? = recoveryActive ? ratedWorkout.impact(at: now) : nil
 
         let healthEffort = workout.effortScore.flatMap { ($0.isFinite && (1.0...10.0).contains($0)) ? $0 : nil }
         let trimmedNotes = workout.review?.notes.trimmingCharacters(in: .whitespacesAndNewlines)
         let notes = (trimmedNotes?.isEmpty == false) ? trimmedNotes : nil
 
-        if strainContribution == nil && recoveryImpact == nil && healthEffort == nil && rpe == nil && notes == nil {
+        if strainContribution == nil && recoveryImpact == nil && healthEffort == nil && workout.review?.effort == nil && notes == nil {
             return nil
         }
 
@@ -1756,8 +1805,9 @@ enum CardioWorkoutDetailBuilder {
             affectedMuscles: affectedMuscles,
             recoveryActive: recoveryActive,
             healthEffortScore: healthEffort,
-            reviewEffortRpe: rpe,
-            reviewNotes: notes
+            reviewEffortRpe: workout.review?.effort,
+            reviewNotes: notes,
+            autoRating: rating
         )
     }
 }
