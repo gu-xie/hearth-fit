@@ -7,13 +7,27 @@ final class AppleHealthClient: WorkoutHealthClient {
     private let type = HKObjectType.workoutType()
     private let heartRate = HKQuantityType(.heartRate)
     private let activeEnergy = HKQuantityType(.activeEnergyBurned)
+    private let basalEnergy = HKQuantityType(.basalEnergyBurned)
+    private let distanceWalkingRunning = HKQuantityType(.distanceWalkingRunning)
+    private let distanceCycling = HKQuantityType(.distanceCycling)
+    private let distanceSwimming = HKQuantityType(.distanceSwimming)
+    private let cyclingCadence = HKQuantityType(.cyclingCadence)
     private(set) var earliestReadDate: Date?
 
     var available: Bool { HKHealthStore.isHealthDataAvailable() }
 
     private func readTypes(includeMetrics: Bool) -> Set<HKObjectType> {
         guard includeMetrics else { return [type] }
-        var types: Set<HKObjectType> = [type, heartRate, activeEnergy]
+        var types: Set<HKObjectType> = [
+            type,
+            heartRate,
+            activeEnergy,
+            basalEnergy,
+            distanceWalkingRunning,
+            distanceCycling,
+            distanceSwimming,
+            cyclingCadence,
+        ]
         if #available(iOS 18, *) {
             types.insert(HKQuantityType(.workoutEffortScore))
             types.insert(HKQuantityType(.estimatedWorkoutEffortScore))
@@ -74,7 +88,9 @@ final class AppleHealthClient: WorkoutHealthClient {
             efforts = await Self.effortScores(in: store, bounds: bounds)
         }
         let bpm = HKUnit.count().unitDivided(by: .minute())
-        return samples.map { sample in
+        var results: [HealthWorkout] = []
+        results.reserveCapacity(samples.count)
+        for sample in samples {
             let source = sample.sourceRevision.source
             let (title, activity) = sample.workoutActivityType.hearthActivity
             // Each metric can have its own Health history window. Never fill a
@@ -84,16 +100,304 @@ final class AppleHealthClient: WorkoutHealthClient {
                 return sample.statistics(for: type)
             }
             let pulse = statistics(heartRate)
-            let calories = statistics(activeEnergy)?.sumQuantity()
-            return HealthWorkout(
-                id: sample.uuid, title: title, activity: activity, source: source.name,
-                startedAt: sample.startDate, endedAt: sample.endDate, duration: sample.duration,
+            let activeStatKcal = statistics(activeEnergy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+            let basalStatKcal = statistics(basalEnergy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+            let legacyTotalKcal = readMetrics ? Self.legacyTotalEnergyKcal(from: sample) : nil
+
+            var resolvedCalories: ResolvedCalories?
+            if readMetrics {
+                resolvedCalories = CardioCaloriesResolver.resolveAppleHealth(
+                    activity: activity,
+                    workoutStart: sample.startDate,
+                    workoutEnd: sample.endDate,
+                    durationSeconds: sample.duration,
+                    sourceBundleIdentifier: source.bundleIdentifier,
+                    statisticsActiveKcal: activeStatKcal,
+                    statisticsBasalKcal: basalStatKcal,
+                    workoutTotalEnergyKcal: legacyTotalKcal
+                )
+
+                // If statistics produced no calories or an implausible active burn, check overlapping
+                // active and basal energy samples in the workout window proportionally.
+                if resolvedCalories == nil || resolvedCalories?.kind == .activePartial {
+                    let activeIntervals = await Self.readEnergyIntervals(
+                        in: store,
+                        type: activeEnergy,
+                        start: sample.startDate,
+                        end: sample.endDate,
+                        earliestBound: bounds[activeEnergy]
+                    )
+                    let basalIntervals = await Self.readEnergyIntervals(
+                        in: store,
+                        type: basalEnergy,
+                        start: sample.startDate,
+                        end: sample.endDate,
+                        earliestBound: bounds[basalEnergy]
+                    )
+                    resolvedCalories = CardioCaloriesResolver.resolveAppleHealth(
+                        activity: activity,
+                        workoutStart: sample.startDate,
+                        workoutEnd: sample.endDate,
+                        durationSeconds: sample.duration,
+                        sourceBundleIdentifier: source.bundleIdentifier,
+                        statisticsActiveKcal: activeStatKcal,
+                        statisticsBasalKcal: basalStatKcal,
+                        workoutTotalEnergyKcal: legacyTotalKcal,
+                        activeIntervalSamples: activeIntervals,
+                        basalIntervalSamples: basalIntervals
+                    )
+                }
+            }
+
+            let resolvedSource = WorkoutSourceName.resolve(
+                identifier: source.bundleIdentifier,
+                hkSourceName: source.name,
+                deviceName: sample.device?.name,
+                deviceModel: sample.device?.model,
+                productType: sample.sourceRevision.productType
+            )
+            let elevationMeters = (sample.metadata?[HKMetadataKeyElevationAscended] as? HKQuantity)?
+                .doubleValue(for: .meter())
+
+            results.append(HealthWorkout(
+                id: sample.uuid,
+                title: title,
+                activity: activity,
+                source: resolvedSource,
+                rawSource: source.bundleIdentifier,
+                startedAt: sample.startDate,
+                endedAt: sample.endDate,
+                duration: sample.duration,
                 distanceMeters: sample.totalDistance?.doubleValue(for: .meter()),
-                kilocalories: calories?.doubleValue(for: .kilocalorie()),
+                kilocalories: resolvedCalories?.kilocalories,
+                caloriesKind: resolvedCalories?.kind,
+                caloriesLabel: resolvedCalories?.label,
                 fromHearthFit: source.bundleIdentifier == bundle,
                 averageHeartRate: pulse?.averageQuantity()?.doubleValue(for: bpm),
                 maximumHeartRate: pulse?.maximumQuantity()?.doubleValue(for: bpm),
-                effortScore: efforts[sample.uuid]
+                effortScore: efforts[sample.uuid],
+                elevationGainMeters: elevationMeters
+            ))
+        }
+        return results
+    }
+
+    func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples {
+        let (bounds, readMetrics) = try await authorizedSampleBounds(includeMetrics: includeMetrics)
+        let workoutStart = workout.startedAt
+        let workoutEnd = workout.endedAt
+        guard workoutStart < workoutEnd else { return CardioWorkoutSamples() }
+
+        let distanceType: HKQuantityType = switch workout.activity {
+        case .ride: distanceCycling
+        case .swim: distanceSwimming
+        default: distanceWalkingRunning
+        }
+
+        let distanceSamples = await Self.readDistanceIntervals(
+            in: store,
+            type: distanceType,
+            start: workoutStart,
+            end: workoutEnd,
+            earliestBound: bounds[distanceType]
+        )
+
+        var hrSamples: [HeartRateSample] = []
+        var activeSamples: [EnergyIntervalSample] = []
+        var basalSamples: [EnergyIntervalSample] = []
+        var cadenceSamples: [CadenceSample] = []
+
+        if readMetrics {
+            hrSamples = await Self.readHeartRateSamples(
+                in: store,
+                type: heartRate,
+                start: workoutStart,
+                end: workoutEnd,
+                earliestBound: bounds[heartRate]
+            )
+            activeSamples = await Self.readEnergyIntervals(
+                in: store,
+                type: activeEnergy,
+                start: workoutStart,
+                end: workoutEnd,
+                earliestBound: bounds[activeEnergy]
+            )
+            basalSamples = await Self.readEnergyIntervals(
+                in: store,
+                type: basalEnergy,
+                start: workoutStart,
+                end: workoutEnd,
+                earliestBound: bounds[basalEnergy]
+            )
+            if workout.activity == .ride {
+                cadenceSamples = await Self.readCadenceSamples(
+                    in: store,
+                    type: cyclingCadence,
+                    unit: .revolutionsPerMinute,
+                    start: workoutStart,
+                    end: workoutEnd,
+                    earliestBound: bounds[cyclingCadence]
+                )
+            }
+        }
+
+        // Look up the workout's HKSource/device metadata and statistics without ever touching routes.
+        var activeTotalKcal: Double?
+        var totalKcal: Double?
+        var deviceName: String?
+        var deviceModel: String?
+        var productType: String?
+        var hkSourceName: String?
+
+        if let hkWorkout = await Self.fetchWorkout(uuid: workout.id, in: store) {
+            deviceName = hkWorkout.device?.name
+            deviceModel = hkWorkout.device?.model
+            productType = hkWorkout.sourceRevision.productType
+            hkSourceName = hkWorkout.sourceRevision.source.name
+            if readMetrics {
+                let statActive = hkWorkout.startDate >= (bounds[activeEnergy] ?? .distantPast)
+                    ? hkWorkout.statistics(for: activeEnergy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+                    : nil
+                let statBasal = hkWorkout.startDate >= (bounds[basalEnergy] ?? .distantPast)
+                    ? hkWorkout.statistics(for: basalEnergy)?.sumQuantity()?.doubleValue(for: .kilocalorie())
+                    : nil
+                let legacyTotal = Self.legacyTotalEnergyKcal(from: hkWorkout)
+                activeTotalKcal = statActive
+                let resolved = CardioCaloriesResolver.resolveAppleHealth(
+                    activity: workout.activity,
+                    workoutStart: workoutStart,
+                    workoutEnd: workoutEnd,
+                    durationSeconds: workout.duration,
+                    sourceBundleIdentifier: hkWorkout.sourceRevision.source.bundleIdentifier,
+                    statisticsActiveKcal: statActive,
+                    statisticsBasalKcal: statBasal,
+                    workoutTotalEnergyKcal: legacyTotal,
+                    activeIntervalSamples: activeSamples,
+                    basalIntervalSamples: basalSamples
+                )
+                if resolved?.kind == .total {
+                    totalKcal = resolved?.kilocalories
+                }
+            }
+        }
+
+        return CardioWorkoutSamples(
+            heartRateSamples: hrSamples,
+            distanceSamples: distanceSamples,
+            activeEnergySamples: activeSamples,
+            totalEnergySamples: [],
+            basalEnergySamples: basalSamples,
+            activeCaloriesTotalKcal: activeTotalKcal,
+            totalCaloriesTotalKcal: totalKcal,
+            elevationSamples: [],
+            cadenceSamples: cadenceSamples,
+            routeAvailability: .unavailable,
+            sourceDeviceName: deviceName,
+            sourceDeviceModel: deviceModel,
+            sourceProductType: productType,
+            hkSourceName: hkSourceName
+        )
+    }
+
+    @available(iOS, deprecated: 18.0)
+    private nonisolated static func legacyTotalEnergyKcal(from workout: HKWorkout) -> Double? {
+        workout.totalEnergyBurned?.doubleValue(for: .kilocalorie())
+    }
+
+    private nonisolated static func fetchWorkout(uuid: UUID, in store: HKHealthStore) async -> HKWorkout? {
+        let predicate = HKQuery.predicateForObject(with: uuid)
+        let query = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [])
+        return try? await query.result(for: store).first
+    }
+
+    private nonisolated static func readHeartRateSamples(
+        in store: HKHealthStore,
+        type: HKQuantityType,
+        start: Date,
+        end: Date,
+        earliestBound: Date?
+    ) async -> [HeartRateSample] {
+        guard start >= (earliestBound ?? .distantPast) else { return [] }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let query = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)]
+        )
+        guard let samples = try? await query.result(for: store) else { return [] }
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        return samples.map { HeartRateSample(timestamp: $0.startDate, bpm: $0.quantity.doubleValue(for: bpm)) }
+    }
+
+    private nonisolated static func readDistanceIntervals(
+        in store: HKHealthStore,
+        type: HKQuantityType,
+        start: Date,
+        end: Date,
+        earliestBound: Date?
+    ) async -> [DistanceIntervalSample] {
+        guard start >= (earliestBound ?? .distantPast) else { return [] }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let query = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)]
+        )
+        guard let samples = try? await query.result(for: store) else { return [] }
+        return samples.map {
+            DistanceIntervalSample(
+                start: $0.startDate,
+                end: $0.endDate,
+                meters: $0.quantity.doubleValue(for: .meter()),
+                sourceIdentifier: $0.sourceRevision.source.bundleIdentifier
+            )
+        }
+    }
+
+    private nonisolated static func readEnergyIntervals(
+        in store: HKHealthStore,
+        type: HKQuantityType,
+        start: Date,
+        end: Date,
+        earliestBound: Date?
+    ) async -> [EnergyIntervalSample] {
+        guard start >= (earliestBound ?? .distantPast) else { return [] }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let query = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)]
+        )
+        guard let samples = try? await query.result(for: store) else { return [] }
+        return samples.map {
+            EnergyIntervalSample(
+                start: $0.startDate,
+                end: $0.endDate,
+                kilocalories: $0.quantity.doubleValue(for: .kilocalorie()),
+                sourceIdentifier: $0.sourceRevision.source.bundleIdentifier
+            )
+        }
+    }
+
+    private nonisolated static func readCadenceSamples(
+        in store: HKHealthStore,
+        type: HKQuantityType,
+        unit: CadenceUnit,
+        start: Date,
+        end: Date,
+        earliestBound: Date?
+    ) async -> [CadenceSample] {
+        guard start >= (earliestBound ?? .distantPast) else { return [] }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
+        let query = HKSampleQueryDescriptor(
+            predicates: [.quantitySample(type: type, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)]
+        )
+        guard let samples = try? await query.result(for: store) else { return [] }
+        let hkUnit = HKUnit.count().unitDivided(by: .minute())
+        return samples.map {
+            CadenceSample(
+                timestamp: $0.startDate,
+                value: $0.quantity.doubleValue(for: hkUnit),
+                unit: unit,
+                sourceIdentifier: $0.sourceRevision.source.bundleIdentifier
             )
         }
     }

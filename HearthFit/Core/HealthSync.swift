@@ -9,6 +9,9 @@ struct HealthSettings: Codable, Equatable {
     var includeMetrics: Bool?
     var remindToTrack: Bool?
     var reviewStoreID: UUID?
+    var maxHeartRateBpm: Int?
+    var ageYears: Int?
+    var distanceUnit: DistanceUnit?
 }
 
 struct HealthWorkout: Equatable, Identifiable, Sendable {
@@ -61,17 +64,21 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     let title: String
     let activity: Activity
     let source: String
+    var rawSource: String? = nil
     let startedAt: Date
     let endedAt: Date
     let duration: TimeInterval
     var distanceMeters: Double?
     var kilocalories: Double?
+    var caloriesKind: CaloriesKind? = nil
+    var caloriesLabel: String? = nil
     var fromHearthFit = false
 
     var averageHeartRate: Double?
     var maximumHeartRate: Double?
     var effortScore: Double?
     var review: WorkoutReview?
+    var elevationGainMeters: Double? = nil
 
     var muscles: [Muscle] {
         let focus = review?.muscles ?? []
@@ -99,6 +106,8 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
 
     mutating func removeMetrics() {
         kilocalories = nil
+        caloriesKind = nil
+        caloriesLabel = nil
         averageHeartRate = nil
         maximumHeartRate = nil
         effortScore = nil
@@ -126,11 +135,15 @@ protocol WorkoutHealthClient: AnyObject {
     func workoutReadPrompt() async -> WorkoutReadPrompt
     func authorize(includeMetrics: Bool) async throws
     func workouts(includeMetrics: Bool) async throws -> [HealthWorkout]
+    func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples
 }
 
 extension WorkoutHealthClient {
     var earliestReadDate: Date? { nil }
     func workoutReadPrompt() async -> WorkoutReadPrompt { .unknown }
+    func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples {
+        CardioWorkoutSamples()
+    }
 }
 
 @MainActor @Observable

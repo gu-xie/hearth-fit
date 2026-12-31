@@ -23,6 +23,9 @@ data class HealthSettings(
     val remindToTrack: Boolean? = null,
     @Serializable(with = UuidSerializer::class)
     val reviewStoreID: UUID? = null,
+    val maxHeartRateBpm: Int? = null,
+    val ageYears: Int? = null,
+    val distanceUnit: DistanceUnit? = null,
 )
 
 data class HealthWorkout(
@@ -41,6 +44,9 @@ data class HealthWorkout(
     val effortScore: Double? = null,
     val review: WorkoutReview? = null,
     val elevationGainMeters: Double? = null,
+    val rawSource: String? = null,
+    val caloriesKind: CaloriesKind? = null,
+    val caloriesLabel: String? = null,
 ) {
     /**
      * These are product estimates for planning, never measured readiness.
@@ -128,6 +134,8 @@ data class HealthWorkout(
 
     fun removingMetrics(): HealthWorkout = copy(
         kilocalories = null,
+        caloriesKind = null,
+        caloriesLabel = null,
         averageHeartRate = null,
         maximumHeartRate = null,
         effortScore = null,
@@ -326,6 +334,10 @@ interface WorkoutHealthClient {
     suspend fun workoutReadPrompt(): WorkoutReadPrompt = WorkoutReadPrompt.unknown
     suspend fun authorize(includeMetrics: Boolean)
     suspend fun workouts(includeMetrics: Boolean): List<HealthWorkout>
+    suspend fun cardioDetailSamples(
+        workout: HealthWorkout,
+        includeMetrics: Boolean = true,
+    ): CardioWorkoutSamples = CardioWorkoutSamples()
 }
 
 data class HealthSyncState(
