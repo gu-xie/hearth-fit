@@ -6,6 +6,7 @@ final class TodayDayRailUITests: XCTestCase {
         state: String? = "normal",
         route: String? = nil,
         reminderPrompt: String? = nil,
+        clock: String? = nil,
         storeID: String = UUID().uuidString,
         extraArgs: [String] = [],
         appearance: String = "dark"
@@ -24,6 +25,9 @@ final class TodayDayRailUITests: XCTestCase {
         }
         if let reminderPrompt {
             app.launchArguments += ["-healthv5-reminder-prompt", reminderPrompt]
+        }
+        if let clock {
+            app.launchArguments += ["-healthv5-clock", clock]
         }
         app.launchArguments += extraArgs
         app.launch()
@@ -357,31 +361,52 @@ final class TodayDayRailUITests: XCTestCase {
 
     func testReleaseModeReminderPromptAndRealPlanWithoutForcedSuffixOrFakeSets() {
         let storeID = UUID().uuidString
-        // Launch Day Rail WITHOUT -healthv5-state, -healthv5-route, or -healthv5-reminder-prompt!
-        let app = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
+        // 1. Morning clock (8:15 AM) WITHOUT -healthv5-state, -healthv5-route, or -healthv5-reminder-prompt:
+        //    real header date, real NOW time + VoiceOver, real WorkoutStore plan, and first-morning reminder visible.
+        let app = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-15T08:15", storeID: storeID)
 
-        // 1. Real plan title has no forced " A" suffix, and Tomorrow derives from real rotation
+        let dateSubtitle = app.staticTexts["today.dateSubtitle"]
+        XCTAssertTrue(dateSubtitle.waitForExistence(timeout: 8))
+        XCTAssertEqual(dateSubtitle.label, "Monday, Jun 15 · Morning")
+
+        let morningNow = app.otherElements["today.nowDivider.morning"]
+        XCTAssertTrue(morningNow.exists)
+        XCTAssertEqual(morningNow.label, "Current time 8:15 AM")
+
+        // Real plan title has no forced " A" suffix, and Tomorrow derives from real rotation
         let titleBtn = app.buttons["today.workout.titleButton"]
-        XCTAssertTrue(titleBtn.waitForExistence(timeout: 8))
+        XCTAssertTrue(titleBtn.waitForExistence(timeout: 5))
         XCTAssertFalse(titleBtn.label.hasSuffix(" A"), "Unexpected forced ' A' suffix in \(titleBtn.label)")
         XCTAssertEqual(titleBtn.label, "Push")
 
-        // 2. First-morning reminder prompt is visible by default on first morning until handled
+        // First-morning reminder prompt is visible by default during Morning until handled
         let reminderHeadline = app.staticTexts["today.reminder.headline"]
         scrollTo(reminderHeadline, in: app, maxSwipes: 3)
         XCTAssertTrue(reminderHeadline.waitForExistence(timeout: 5))
         XCTAssertEqual(reminderHeadline.label, "Get a quiet nudge when your day is ready")
 
-        // 3. Tomorrow derives from real Pull rotation (no hardcoded "Pull A")
+        // Tomorrow derives from real Pull rotation (no hardcoded "Pull A")
         let tomorrowCard = app.buttons["today.tomorrow.card"]
         scrollTo(tomorrowCard, in: app, maxSwipes: 5)
         XCTAssertTrue(tomorrowCard.waitForExistence(timeout: 5))
         XCTAssertTrue(tomorrowCard.label.contains("Pull"))
         XCTAssertFalse(tomorrowCard.label.contains("Pull A"))
 
-        // 4. Dismissing ("Not now") persists across relaunch
+        // Same unhandled store at night (9:15 PM): header switches to Evening, NOW moves to evening with 9:15 PM,
+        // and first-morning reminder prompt is SUPPRESSED at night!
         app.terminate()
-        let app2 = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
+        let eveningApp = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-15T21:15", storeID: storeID)
+        XCTAssertTrue(eveningApp.staticTexts["today.dateSubtitle"].waitForExistence(timeout: 8))
+        XCTAssertEqual(eveningApp.staticTexts["today.dateSubtitle"].label, "Monday, Jun 15 · Evening")
+        let eveningNow = eveningApp.otherElements["today.nowDivider.evening"]
+        scrollTo(eveningNow, in: eveningApp, maxSwipes: 3)
+        XCTAssertTrue(eveningNow.waitForExistence(timeout: 5))
+        XCTAssertEqual(eveningNow.label, "Current time 9:15 PM")
+        XCTAssertFalse(eveningApp.staticTexts["today.reminder.headline"].exists)
+
+        // Back to Morning -> prompt still appears until dismissed ("Not now"), then persists hidden across relaunch
+        eveningApp.terminate()
+        let app2 = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-16T08:15", storeID: storeID)
         let notNow = app2.buttons["today.reminder.notNow"]
         scrollTo(notNow, in: app2, maxSwipes: 4)
         XCTAssertTrue(notNow.waitForExistence(timeout: 5))
@@ -389,7 +414,7 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertFalse(app2.staticTexts["today.reminder.headline"].waitForExistence(timeout: 2))
 
         app2.terminate()
-        let app3 = launchV5(state: nil, route: nil, reminderPrompt: nil, storeID: storeID)
+        let app3 = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-16T08:15", storeID: storeID)
         XCTAssertTrue(app3.buttons["today.workout.titleButton"].waitForExistence(timeout: 8))
         XCTAssertFalse(app3.staticTexts["today.reminder.headline"].exists)
     }
@@ -405,17 +430,63 @@ final class TodayDayRailUITests: XCTestCase {
         // Complete real onboarding setup with ZERO -healthv5-* launch flags.
         app.finishSetup("Full gym", days: 3, requireReview: false, openFullView: false)
 
-        // Lands directly on Today Day Rail by default.
+        // Capture live device clock expectations (allowing +/- 1 minute around minute boundary).
+        let now = Date()
+        let calendar = Calendar.current
+        let isEveningNow = calendar.component(.hour, from: now) >= 18
+        let expectedModeLabel = isEveningNow ? "Evening" : "Morning"
+
+        let dateFmt = DateFormatter()
+        dateFmt.calendar = calendar
+        dateFmt.timeZone = calendar.timeZone
+        dateFmt.locale = Locale(identifier: "en_US_POSIX")
+        dateFmt.dateFormat = "EEEE, MMM d"
+        let expectedDatePrefix = dateFmt.string(from: now)
+
+        let timeFmt = DateFormatter()
+        timeFmt.calendar = calendar
+        timeFmt.timeZone = calendar.timeZone
+        timeFmt.locale = Locale(identifier: "en_US_POSIX")
+        timeFmt.dateFormat = "h:mm a"
+        let allowedNowLabels: Set<String> = Set([-60.0, 0.0, 60.0].map { offset in
+            "Current time \(timeFmt.string(from: now.addingTimeInterval(offset)))"
+        })
+
+        // Lands directly on Today Day Rail with real local date & live dayMode.
         XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["today.wake.headline"].exists)
-        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        let subtitle = app.staticTexts["today.dateSubtitle"]
+        XCTAssertTrue(subtitle.exists)
+        XCTAssertEqual(subtitle.label, "\(expectedDatePrefix) · \(expectedModeLabel)")
+
+        if isEveningNow {
+            let foldedWake = app.buttons["today.wake.folded"]
+            XCTAssertTrue(foldedWake.exists)
+            XCTAssertTrue(foldedWake.label.contains("Follow your usual plan"))
+            // Reminder prompt MUST be hidden at night!
+            XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
+        } else {
+            XCTAssertTrue(app.staticTexts["today.wake.headline"].exists)
+            XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        }
+
         let titleBtn = app.buttons["today.workout.titleButton"]
         XCTAssertTrue(titleBtn.exists)
         XCTAssertEqual(titleBtn.label, "Push")
 
+        // Real device clock on NOW divider & VoiceOver label
+        let nowID = isEveningNow ? "today.nowDivider.evening" : "today.nowDivider.morning"
+        let nowDivider = app.otherElements[nowID]
+        scrollTo(nowDivider, in: app, maxSwipes: 3)
+        XCTAssertTrue(nowDivider.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            allowedNowLabels.contains(nowDivider.label),
+            "Expected live NOW label in \(allowedNowLabels), got '\(nowDivider.label)'"
+        )
+
         // Full view > opens WorkoutView and Back returns to Day Rail.
         let fullView = app.buttons["today.workout.fullView"]
-        XCTAssertTrue(fullView.exists)
+        if !fullView.isHittable { app.swipeDown() }
+        XCTAssertTrue(fullView.waitForExistence(timeout: 5))
         fullView.tap()
         XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["start"].exists)
@@ -448,6 +519,15 @@ final class TodayDayRailUITests: XCTestCase {
         let wakeStop = app.otherElements["today.stop.wake"]
         XCTAssertTrue(wakeStop.exists)
         XCTAssertTrue(wakeStop.label.contains("Time to recover"), "VoiceOver wake stop label was: \(wakeStop.label)")
+
+        // Health Readiness detail also reflects overridden "Time to recover" headline
+        let bodyDetails = app.buttons["today.wake.bodyDetails"]
+        XCTAssertTrue(bodyDetails.exists)
+        bodyDetails.tap()
+        let detailHeadline = app.staticTexts["healthv5.readinessDetail.headline"]
+        XCTAssertTrue(detailHeadline.waitForExistence(timeout: 6))
+        XCTAssertEqual(detailHeadline.label, "Time to recover")
+        app.buttons["Today"].firstMatch.tap()
 
         // Persists across relaunch; switching back to Push restores training headline
         app.terminate()
@@ -510,6 +590,60 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(fullAlert.waitForExistence(timeout: 5))
         XCTAssertTrue(fullAlert.staticTexts["Record it on your watch or Peloton — it'll merge here"].exists)
         fullAlert.buttons["OK"].tap()
+        XCTAssertFalse(app.buttons["logSet"].exists)
+
+        // Starting a saved routine on Cardio day shows the Cardio merge notice (NOT the weights error!)
+        let openRoutines = app.buttons["openRoutines"]
+        XCTAssertTrue(openRoutines.waitForExistence(timeout: 5))
+        openRoutines.tap()
+        let createRoutine = app.buttons["createRoutine"]
+        XCTAssertTrue(createRoutine.waitForExistence(timeout: 5))
+        createRoutine.tap()
+        let routineName = app.textFields["customRoutineName"]
+        XCTAssertTrue(routineName.waitForExistence(timeout: 5))
+        routineName.tap()
+        routineName.typeText("Cardio Guard Core")
+        app.buttons["customRoutineAddExercises"].tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Plank")
+        let pick = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pickDraftLift.'")).firstMatch
+        XCTAssertTrue(pick.waitForExistence(timeout: 5))
+        pick.tap()
+        let doneAdd = app.buttons["doneAddExercises"]
+        if !doneAdd.waitForExistence(timeout: 2) {
+            let cancel = app.buttons["Cancel"].firstMatch
+            let closeSearch = app.buttons["Close"].firstMatch
+            let dismissKeyboard = app.buttons["Dismiss"].firstMatch
+            if cancel.exists && cancel.isHittable {
+                cancel.tap()
+            } else if closeSearch.exists && closeSearch.isHittable {
+                closeSearch.tap()
+            } else if dismissKeyboard.exists && dismissKeyboard.isHittable {
+                dismissKeyboard.tap()
+            } else if app.keyboards.buttons["search"].exists {
+                app.keyboards.buttons["search"].tap()
+            } else if app.keyboards.buttons["Search"].exists {
+                app.keyboards.buttons["Search"].tap()
+            }
+        }
+        XCTAssertTrue(doneAdd.waitForExistence(timeout: 5))
+        doneAdd.tap()
+        app.buttons["saveCustomRoutine"].tap()
+
+        let routineRow = app.buttons["routineRow.Cardio Guard Core"]
+        XCTAssertTrue(routineRow.waitForExistence(timeout: 5))
+        routineRow.tap()
+        let startRoutine = app.buttons["startRoutine"]
+        XCTAssertTrue(startRoutine.waitForExistence(timeout: 5))
+        startRoutine.tap()
+
+        let routineAlert = app.alerts["Hearth Fit"]
+        XCTAssertTrue(routineAlert.waitForExistence(timeout: 5))
+        XCTAssertTrue(routineAlert.staticTexts["Record it on your watch or Peloton — it'll merge here"].exists)
+        XCTAssertFalse(routineAlert.staticTexts["Check the weights for this gym."].exists)
+        routineAlert.buttons["OK"].tap()
         XCTAssertFalse(app.buttons["logSet"].exists)
     }
 }

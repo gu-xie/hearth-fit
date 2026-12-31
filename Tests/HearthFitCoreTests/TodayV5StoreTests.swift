@@ -241,7 +241,7 @@ struct TodayV5StoreTests {
         #expect(tomorrow?.title.hasSuffix(" A") == false)
         #expect((tomorrow?.totalSets ?? 0) > 0)
         #expect((tomorrow?.durationMinutes ?? 0) > 0)
-        #expect(!(tomorrow?.openingSummary.isEmpty ?? true))
+        #expect(!(tomorrow?.openingSummary?.isEmpty ?? true))
 
         // When Cardio override is active, Tomorrow keeps the unperformed scheduled split in rotation
         #expect(store.selectDayPlan(.cardio))
@@ -249,11 +249,14 @@ struct TodayV5StoreTests {
         #expect(tomorrowOnCardio?.title == store.nextDay.rawValue)
     }
 
-    @Test("Cardio day blocks WorkoutStore.start() and HealthV5 lighter-plan swap")
+    @Test("Cardio day blocks WorkoutStore.start(), reports Cardio merge copy for routine start, and blocks HealthV5 lighter-plan swap")
     func cardioBlocksStrengthStartAndLighterPlanSwap() {
         let store = makeStore()
+        #expect(store.cardioStartBlockedMessage == nil)
         #expect(store.selectDayPlan(.cardio))
         #expect(store.activeDayPlanOverride == .cardio)
+        #expect(store.cardioStartBlockedMessage == "Record it on your watch or Peloton — it'll merge here")
+        #expect(store.cardioStartBlockedMessage != "Check the weights for this gym.")
 
         // Calling store.start() on a Cardio day returns early without creating an active strength session.
         store.start()
@@ -273,17 +276,18 @@ struct TodayV5StoreTests {
         // Switching back to a strength split clears Cardio and allows starting again.
         store.switchTo(.push)
         #expect(store.activeDayPlanOverride == nil)
+        #expect(store.cardioStartBlockedMessage == nil)
         store.start()
         #expect(store.log.active != nil)
     }
 
-    @Test("realTomorrowPlan returns nil totalSets (rendered as em-dash) when any planned lift fails to build")
+    @Test("realTomorrowPlan returns nil sets, duration, and opening lift (all rendered as em-dash) when any planned lift fails to build")
     func tomorrowPlanReturnsNilSetCountWhenAnyLiftFailsToBuild() throws {
         let gym = Gym(name: "Full gym", equipment: Set(Equipment.allCases), unit: .lb)
         let sampleDate = Date(timeIntervalSince1970: 1_781_568_000)
         let exercises: [Exercise] = [.barbellRow, .pullUp, .facePull]
 
-        // All lifts build -> exact working set count
+        // All lifts build -> exact working set count, duration, and opening lift
         let fullPlan = WorkoutStore.buildTomorrowPlan(
             exercises: exercises,
             split: .pull,
@@ -295,9 +299,12 @@ struct TodayV5StoreTests {
         }
         #expect(fullPlan != nil)
         #expect((fullPlan?.totalSets ?? 0) > 0)
+        #expect((fullPlan?.durationMinutes ?? 0) > 0)
+        #expect(!(fullPlan?.openingSummary?.isEmpty ?? true))
         #expect(fullPlan?.formattedSetCount == "\(fullPlan!.totalSets!) sets")
+        #expect(fullPlan?.formattedDuration == "\(fullPlan!.durationMinutes!) min")
 
-        // One lift fails to build (returns nil) -> totalSets MUST be nil (never undercounted) and format as "—"
+        // One lift fails to build (returns nil) -> sets, duration, AND opening lift MUST all be nil / "—"
         let partialPlan = WorkoutStore.buildTomorrowPlan(
             exercises: exercises,
             split: .pull,
@@ -310,14 +317,21 @@ struct TodayV5StoreTests {
         }
         #expect(partialPlan != nil)
         #expect(partialPlan?.totalSets == nil)
+        #expect(partialPlan?.durationMinutes == nil)
+        #expect(partialPlan?.openingSummary == nil)
         #expect(partialPlan?.formattedSetCount == "—")
-        #expect(partialPlan?.formattedMetricsSummary.hasSuffix("· —") == true)
-        #expect(HealthV5Accessibility.tomorrowStopLabel(
+        #expect(partialPlan?.formattedDuration == "—")
+        #expect(partialPlan?.formattedMetricsSummary == "— · —")
+        #expect(partialPlan?.formattedOpeningSummary == "—")
+        let label = HealthV5Accessibility.tomorrowStopLabel(
             dayName: partialPlan!.dayFullName,
             planName: partialPlan!.title,
             durationMinutes: partialPlan!.durationMinutes,
             totalSets: partialPlan!.totalSets,
             openingSummary: partialPlan!.openingSummary
-        ).contains("sets unavailable"))
+        )
+        #expect(label.contains("duration unavailable"))
+        #expect(label.contains("sets unavailable"))
+        #expect(label.contains("Opening lift unavailable."))
     }
 }

@@ -567,20 +567,26 @@ final class WorkoutStore {
         guard !tomorrowExercises.isEmpty else { return nil }
         let builtLifts = tomorrowExercises.map(liftBuilder)
         let lifts = builtLifts.compactMap { $0 }
-        guard !lifts.isEmpty else { return nil }
-        // Never return an undercounted set total if any planned lift failed to build.
-        let totalSets: Int? = lifts.count == tomorrowExercises.count
-            ? lifts.reduce(0) { $0 + $1.workingSets }
-            : nil
-        let estimatedMinutes = WorkoutTiming(lifts: lifts, minutes: minutes).estimatedMinutes
-        let opening = lifts[0]
-        let working = opening.sets.filter { !$0.isWarmup }
-        let repsList = working.map(\.reps)
-        let openingSummary: String
-        if let firstRep = repsList.first, !repsList.isEmpty, repsList.allSatisfy({ $0 == firstRep }) {
-            openingSummary = "\(opening.exercise.title) \(working.count)×\(firstRep)"
+        let allLiftsBuilt = lifts.count == tomorrowExercises.count
+
+        let totalSets: Int?
+        let estimatedMinutes: Int?
+        let openingSummary: String?
+        if allLiftsBuilt, let opening = lifts.first {
+            totalSets = lifts.reduce(0) { $0 + $1.workingSets }
+            estimatedMinutes = WorkoutTiming(lifts: lifts, minutes: minutes).estimatedMinutes
+            let working = opening.sets.filter { !$0.isWarmup }
+            let repsList = working.map(\.reps)
+            if let firstRep = repsList.first, !repsList.isEmpty, repsList.allSatisfy({ $0 == firstRep }) {
+                openingSummary = "\(opening.exercise.title) \(working.count)×\(firstRep)"
+            } else {
+                openingSummary = "\(opening.exercise.title) · \(opening.workingSets) sets"
+            }
         } else {
-            openingSummary = "\(opening.exercise.title) · \(opening.workingSets) sets"
+            // Never return partial/undercounted sets, duration, or opening lift if any lift failed to build.
+            totalSets = nil
+            estimatedMinutes = nil
+            openingSummary = nil
         }
 
         let abbrFormatter = DateFormatter()
@@ -1241,6 +1247,10 @@ final class WorkoutStore {
         )
         guard routine.isValid, save({ try $0.saveRoutine(routine) }) else { return nil }
         return routine
+    }
+
+    var cardioStartBlockedMessage: String? {
+        activeDayPlanOverride == .cardio ? HealthV5Copy.cardioRecordNotice : nil
     }
 
     func start() {

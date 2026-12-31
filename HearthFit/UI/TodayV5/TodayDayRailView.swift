@@ -89,13 +89,20 @@ struct TodayDayRailView: View {
     )
 
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
-    private var isEvening: Bool { healthV5.dayMode == .evening }
-    private var isMorning: Bool { healthV5.dayMode == .morning }
     private var isNarrowContainer: Bool {
         containerWidth < HealthV5Layout.narrowPhoneBreakpoint || dynamicTypeSize.isAccessibilitySize || wide
     }
-    private var foldWake: Bool {
-        isEvening || (!wide && healthV5.workoutExpandedOnRail)
+
+    private func isEvening(at liveDate: Date) -> Bool {
+        healthV5.effectiveDayMode(at: liveDate) == .evening
+    }
+
+    private func isMorning(at liveDate: Date) -> Bool {
+        healthV5.effectiveDayMode(at: liveDate) == .morning
+    }
+
+    private func foldWake(at liveDate: Date) -> Bool {
+        isEvening(at: liveDate) || (!wide && healthV5.workoutExpandedOnRail)
     }
 
     private var displayBedtimeText: String {
@@ -114,65 +121,75 @@ struct TodayDayRailView: View {
         snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride)
     }
 
-    private var dateSubtitle: String {
+    private func dateSubtitle(at liveDate: Date) -> String {
+        let mode = healthV5.effectiveDayMode(at: liveDate)
         if isFirstWeekBuilding {
             let dayNumber = min(max(snapshot.readiness.recordedNights + 1, 1), 7)
-            return "Day \(dayNumber) · \(isEvening ? "Evening" : "Morning")"
+            return "Day \(dayNumber) · \(mode.label)"
         }
+        let dateText = healthV5.headerDateText(at: liveDate)
         if let travel = snapshot.travelNotice {
-            return "Wednesday, Dec 30 · \(travel.cityName) (\(travel.offsetText))"
+            return "\(dateText) · \(travel.cityName) (\(travel.offsetText))"
         }
-        return "Wednesday, Dec 30 · \(isEvening ? "Evening" : "Morning")"
+        return "\(dateText) · \(mode.label)"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            todayHeader
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
+            let evening = isEvening(at: liveDate)
+            let morning = isMorning(at: liveDate)
+            let nowTime = healthV5.nowTimeText(at: liveDate)
 
-            systemStatusBanners
+            VStack(alignment: .leading, spacing: 14) {
+                todayHeader(at: liveDate)
 
-            DayRailSpineContainer {
-                wakeStop
+                systemStatusBanners
 
-                if isMorning {
-                    DayRailNowDivider(timeText: snapshot.nowTimeMorningText)
-                        .accessibilityIdentifier("today.nowDivider.morning")
-                }
+                DayRailSpineContainer {
+                    wakeStop(at: liveDate)
 
-                workoutStop
+                    if morning {
+                        DayRailNowDivider(timeText: nowTime)
+                            .accessibilityIdentifier("today.nowDivider.morning")
+                    }
 
-                if let secondWorkout = snapshot.railWorkout?.secondWorkout {
-                    secondWorkoutStop(secondWorkout)
-                }
+                    workoutStop(isEvening: evening)
 
-                // Polish #2 & Above-the-Fold Rule:
-                // First-Morning Reminder Prompt MUST render strictly AFTER the Planned Workout stop!
-                if isMorning && healthV5.reminderPromptVisible && !healthV5.reminderEnabled {
-                    morningReminderPromptStop
-                }
+                    if let secondWorkout = snapshot.railWorkout?.secondWorkout {
+                        secondWorkoutStop(secondWorkout)
+                    }
 
-                if !snapshot.alerts.isEmpty {
-                    pmAlertsStop
-                }
+                    // Polish #2 & Above-the-Fold Rule:
+                    // First-Morning Reminder Prompt MUST render strictly AFTER the Planned Workout stop
+                    // and ONLY during morning mode (never at night).
+                    if healthV5.shouldShowMorningReminderPrompt(at: liveDate) {
+                        morningReminderPromptStop
+                    }
 
-                if isEvening {
-                    DayRailNowDivider(timeText: snapshot.nowTimeEveningText)
-                        .accessibilityIdentifier("today.nowDivider.evening")
-                }
+                    if !snapshot.alerts.isEmpty {
+                        pmAlertsStop
+                    }
 
-                bedtimeStop
+                    if evening {
+                        DayRailNowDivider(timeText: nowTime)
+                            .accessibilityIdentifier("today.nowDivider.evening")
+                    }
 
-                if let tomorrow = effectiveTomorrowPlan {
-                    tomorrowStop(tomorrow)
-                } else {
-                    emptyTomorrowStop
+                    bedtimeStop(isEvening: evening)
+
+                    if let tomorrow = effectiveTomorrowPlan {
+                        tomorrowStop(tomorrow)
+                    } else {
+                        emptyTomorrowStop
+                    }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -185,16 +202,16 @@ struct TodayDayRailView: View {
         .alert("Cardio", isPresented: $showingCardioRecordNotice) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Record it on your watch or Peloton — it'll merge here")
+            Text(HealthV5Copy.cardioRecordNotice)
         }
     }
 
     // MARK: - Header
 
-    private var todayHeader: some View {
+    private func todayHeader(at liveDate: Date) -> some View {
         HealthV5AdaptiveRow(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(dateSubtitle)
+                Text(dateSubtitle(at: liveDate))
                     .font(.caption)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .accessibilityIdentifier("today.dateSubtitle")
@@ -324,16 +341,19 @@ struct TodayDayRailView: View {
 
     // MARK: - STOP 1: Wake
 
-    private var wakeStop: some View {
+    private func wakeStop(at liveDate: Date) -> some View {
         let clock = TodayBedtimeFormatter.splitClock(snapshot.wakeTimeText)
         let wakeTint = HealthV5Colors.markerAccent(for: snapshot.readinessBand)
         let wakeReason = wakeReasonLine
+        let evening = isEvening(at: liveDate)
+        let morning = isMorning(at: liveDate)
+        let folded = foldWake(at: liveDate)
 
         return DayRailStopRow(
             timeText: clock.main,
             subTimeText: clock.sub.isEmpty ? nil : clock.sub,
             nodeTint: wakeTint,
-            isHollow: foldWake
+            isHollow: folded
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 // Kicker row: Wake · Training estimate + Badge + Why? (Polish #1)
@@ -370,10 +390,10 @@ struct TodayDayRailView: View {
                     }
                 }
 
-                if foldWake {
-                    foldedWakeCard(reason: wakeReason)
+                if folded {
+                    foldedWakeCard(reason: wakeReason, isEvening: evening)
                 } else {
-                    expandedWakeCard(reason: wakeReason)
+                    expandedWakeCard(reason: wakeReason, isMorning: morning)
                 }
             }
             .accessibilityElement(children: .contain)
@@ -388,11 +408,11 @@ struct TodayDayRailView: View {
         }
     }
 
-    private func foldedWakeCard(reason: String?) -> some View {
+    private func foldedWakeCard(reason: String?, isEvening: Bool) -> some View {
         Button {
             withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                 if isEvening {
-                    healthV5.dayMode = .morning
+                    healthV5.setDayModeOverride(.morning)
                 } else {
                     healthV5.workoutExpandedOnRail = false
                 }
@@ -423,7 +443,7 @@ struct TodayDayRailView: View {
         .accessibilityIdentifier("today.wake.folded")
     }
 
-    private func expandedWakeCard(reason: String?) -> some View {
+    private func expandedWakeCard(reason: String?, isMorning: Bool) -> some View {
         let tintOverlay: Color? = {
             guard isMorning else { return nil }
             return snapshot.readinessBand == .lower ? HealthV5Colors.morningWarm : HealthV5Colors.morningTint
@@ -578,10 +598,10 @@ struct TodayDayRailView: View {
     // MARK: - STOP 2: Workout (8:00 AM / Rest Day / Missed / Completed)
 
     @ViewBuilder
-    private var workoutStop: some View {
+    private func workoutStop(isEvening: Bool) -> some View {
         let rail = effectiveRailWorkout
         let isTwoWorkouts = rail.secondWorkout != nil
-        let isCompleted = isEvening || isTwoWorkouts
+        let isCompleted = (snapshot.railWorkout != nil && isEvening) || isTwoWorkouts
 
         if isEffectiveRestDay && !healthV5.workoutExpandedOnRail {
             restDayStop(rail)
@@ -1660,7 +1680,7 @@ struct TodayDayRailView: View {
 
     // MARK: - STOP 4: Bedtime
 
-    private var bedtimeStop: some View {
+    private func bedtimeStop(isEvening: Bool) -> some View {
         let clock: (main: String, sub: String) = {
             guard displayBedtimeText != "—" else { return ("—", "Bed") }
             return TodayBedtimeFormatter.splitClock(displayBedtimeText)
@@ -1787,7 +1807,7 @@ struct TodayDayRailView: View {
                                     .font(.headline.weight(.bold))
                                     .foregroundStyle(HealthV5Colors.text)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text(tomorrow.openingSummary)
+                                Text(tomorrow.formattedOpeningSummary)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(HealthV5Colors.text)
                                     .fixedSize(horizontal: false, vertical: true)

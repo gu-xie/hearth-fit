@@ -278,7 +278,7 @@ struct WorkoutView: View {
         .alert("Cardio", isPresented: $showingCardioRecordNotice) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Record it on your watch or Peloton — it'll merge here")
+            Text(HealthV5Copy.cardioRecordNotice)
         }
     }
 

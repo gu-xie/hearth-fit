@@ -614,6 +614,8 @@ struct HealthV5Tests {
         #expect(store.snapshot.connection == .notLinked)
         #expect(store.snapshot.statusLabel == "Not linked")
         #expect(store.usesDayRailOnToday)
+        #expect(store.snapshot.nowTimeMorningText == nil)
+        #expect(store.snapshot.nowTimeEveningText == nil)
         #expect(store.snapshot.readiness.effectiveScore == nil)
         #expect(store.snapshot.readiness.usualRange == nil)
         #expect(store.snapshot.readiness.usualMedian == nil)
@@ -664,6 +666,55 @@ struct HealthV5Tests {
         // Clean Bedtime surface copy.
         #expect(HealthV5Copy.bedtimeSurfaceSubtitle(isTraveling: false) == "Based on your wake time")
         #expect(HealthV5Copy.bedtimeSurfaceSubtitle(isTraveling: true) == "Based on your wake time · adjusting to local clock")
+    }
+
+    @Test("Injectable clock drives header date, NOW divider time + VoiceOver, dayMode, and morning-only reminder prompt")
+    @MainActor
+    func injectableClockDrivesDateNowDividerDayModeAndReminderGating() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let suiteName = "healthv5-clock-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let morningDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 8, minute: 15))!
+        let lateAfternoonDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 17, minute: 59))!
+        let eveningBoundaryDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 18, minute: 0))!
+        let eveningDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 21, minute: 35))!
+        let nextMorningDate = calendar.date(from: DateComponents(year: 2026, month: 6, day: 16, hour: 7, minute: 30))!
+
+        #expect(HealthV5DayMode.from(date: morningDate, calendar: calendar) == .morning)
+        #expect(HealthV5DayMode.from(date: lateAfternoonDate, calendar: calendar) == .morning)
+        #expect(HealthV5DayMode.from(date: eveningBoundaryDate, calendar: calendar) == .evening)
+        #expect(HealthV5DayMode.from(date: eveningDate, calendar: calendar) == .evening)
+
+        // Morning launch: real header date, real NOW time + VoiceOver, reminder prompt visible until handled
+        let morningStore = HealthV5Store(defaults: defaults, clock: { morningDate }, calendar: calendar)
+        #expect(morningStore.effectiveDayMode() == .morning)
+        #expect(morningStore.headerDateText() == "Monday, Jun 15")
+        #expect(morningStore.nowTimeText() == "8:15 AM")
+        #expect(morningStore.nowDividerVoiceOverLabel() == "Current time 8:15 AM")
+        #expect(morningStore.shouldShowMorningReminderPrompt())
+
+        // Evening launch with unhandled reminder: reminder MUST be hidden at night, date/NOW reflect evening clock
+        let eveningStore = HealthV5Store(defaults: defaults, clock: { eveningDate }, calendar: calendar)
+        #expect(eveningStore.effectiveDayMode() == .evening)
+        #expect(eveningStore.headerDateText() == "Monday, Jun 15")
+        #expect(eveningStore.nowTimeText() == "9:35 PM")
+        #expect(eveningStore.nowDividerVoiceOverLabel() == "Current time 9:35 PM")
+        #expect(!eveningStore.shouldShowMorningReminderPrompt())
+
+        // Next morning before dismissal: prompt reappears; once dismissed it stays hidden in morning too
+        let nextMorningStore = HealthV5Store(defaults: defaults, clock: { nextMorningDate }, calendar: calendar)
+        #expect(nextMorningStore.effectiveDayMode() == .morning)
+        #expect(nextMorningStore.headerDateText() == "Tuesday, Jun 16")
+        #expect(nextMorningStore.nowTimeText() == "7:30 AM")
+        #expect(nextMorningStore.shouldShowMorningReminderPrompt())
+        nextMorningStore.dismissReminderPrompt()
+        #expect(!nextMorningStore.shouldShowMorningReminderPrompt())
+
+        let afterDismissMorning = HealthV5Store(defaults: defaults, clock: { nextMorningDate }, calendar: calendar)
+        #expect(!afterDismissMorning.shouldShowMorningReminderPrompt())
     }
 
     // MARK: - 9. Privacy-Safe Local Morning Notification Scheduler

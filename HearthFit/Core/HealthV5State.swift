@@ -62,6 +62,20 @@ enum HealthV5ConnectionState: String, Equatable, Sendable {
 enum HealthV5DayMode: String, Equatable, Sendable {
     case morning
     case evening
+
+    /// Local 24-hour boundary where Today switches from Morning to Evening mode (6:00 PM).
+    static let eveningStartHour = 18
+
+    static func from(date: Date, calendar: Calendar = .current) -> HealthV5DayMode {
+        calendar.component(.hour, from: date) >= eveningStartHour ? .evening : .morning
+    }
+
+    var label: String {
+        switch self {
+        case .morning: "Morning"
+        case .evening: "Evening"
+        }
+    }
 }
 
 // MARK: - Readiness Band, Verdicts & Copy Constants
@@ -152,6 +166,7 @@ enum HealthV5Copy {
     static let noSleepRecordedLastNight = "No sleep recorded last night"
     static let bedtimeSubtitle = "Based on your wake time"
     static let bedtimeTravelSubtitle = "Based on your wake time · adjusting to local clock"
+    static let cardioRecordNotice = "Record it on your watch or Peloton — it'll merge here"
 
     static func bedtimeSurfaceSubtitle(isTraveling: Bool) -> String {
         isTraveling ? bedtimeTravelSubtitle : bedtimeSubtitle
@@ -290,12 +305,19 @@ enum HealthV5Accessibility {
     static func tomorrowStopLabel(
         dayName: String,
         planName: String,
-        durationMinutes: Int,
+        durationMinutes: Int?,
         totalSets: Int?,
-        openingSummary: String
+        openingSummary: String?
     ) -> String {
+        let durationText = durationMinutes.map { "\($0) minutes" } ?? "duration unavailable"
         let setsText = totalSets.map { "\($0) sets" } ?? "sets unavailable"
-        return "Tomorrow stop, \(dayName). \(planName), \(durationMinutes) minutes, \(setsText). Opens with \(openingSummary)."
+        let openingText: String
+        if let openingSummary, !openingSummary.isEmpty {
+            openingText = "Opens with \(openingSummary)."
+        } else {
+            openingText = "Opening lift unavailable."
+        }
+        return "Tomorrow stop, \(dayName). \(planName), \(durationText), \(setsText). \(openingText)"
     }
 }
 
@@ -1108,16 +1130,25 @@ struct HealthV5TomorrowPlan: Equatable, Sendable {
     let dayAbbreviation: String
     let dayFullName: String
     let title: String
-    let durationMinutes: Int
+    let durationMinutes: Int?
     let totalSets: Int?
-    let openingSummary: String
+    let openingSummary: String?
+
+    var formattedDuration: String {
+        durationMinutes.map { "\($0) min" } ?? "—"
+    }
 
     var formattedSetCount: String {
         totalSets.map { "\($0) sets" } ?? "—"
     }
 
     var formattedMetricsSummary: String {
-        "\(durationMinutes) min · \(formattedSetCount)"
+        "\(formattedDuration) · \(formattedSetCount)"
+    }
+
+    var formattedOpeningSummary: String {
+        guard let openingSummary, !openingSummary.isEmpty else { return "—" }
+        return openingSummary
     }
 }
 
@@ -1163,8 +1194,8 @@ struct HealthV5Snapshot: Equatable, Sendable {
     var connection: HealthV5ConnectionState
     var statusLabel: String
     var wakeTimeText: String?
-    var nowTimeMorningText: String
-    var nowTimeEveningText: String
+    var nowTimeMorningText: String?
+    var nowTimeEveningText: String?
     var isScheduledDayOff: Bool
     var readiness: HealthV5ReadinessInput
     var sleepSessions: [HealthV5SleepSession]
@@ -1277,8 +1308,8 @@ struct HealthV5Snapshot: Equatable, Sendable {
         connection: .notLinked,
         statusLabel: HealthV5Copy.notLinkedStatus,
         wakeTimeText: nil,
-        nowTimeMorningText: "7:45 AM",
-        nowTimeEveningText: "9:10 PM",
+        nowTimeMorningText: nil,
+        nowTimeEveningText: nil,
         isScheduledDayOff: false,
         readiness: .empty,
         sleepSessions: [],
@@ -1319,10 +1350,16 @@ enum HealthV5ReminderStorageKeys {
 @MainActor @Observable
 final class HealthV5Store {
     private let defaults: UserDefaults
+    private let clock: @Sendable () -> Date
+    private let usesLiveSystemClock: Bool
+    let calendar: Calendar
     var snapshot: HealthV5Snapshot
     var trendsRepository: any HealthV5TrendsRepository
     var usesDayRailOnToday: Bool
-    var dayMode: HealthV5DayMode = .morning
+    var dayMode: HealthV5DayMode
+    var usesPinnedFixtureClock: Bool = false
+    var pinnedDateText: String? = nil
+    private var userOverrodeDayMode: Bool = false
     var reminderPromptVisible: Bool
     var reminderBackupTime: HealthV5ReminderTime
     var reminderEnabled: Bool
@@ -1341,12 +1378,18 @@ final class HealthV5Store {
         snapshot: HealthV5Snapshot = .empty,
         trendsRepository: any HealthV5TrendsRepository = EmptyHealthV5TrendsRepository(),
         usesDayRailOnToday: Bool = true,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        clock: (@Sendable () -> Date)? = nil,
+        calendar: Calendar = .current
     ) {
         self.defaults = defaults
+        self.usesLiveSystemClock = (clock == nil)
+        self.clock = clock ?? Date.init
+        self.calendar = calendar
         self.snapshot = snapshot
         self.trendsRepository = trendsRepository
         self.usesDayRailOnToday = usesDayRailOnToday
+        self.dayMode = HealthV5DayMode.from(date: self.clock(), calendar: calendar)
         let savedHandled = defaults.bool(forKey: HealthV5ReminderStorageKeys.handled)
         let savedEnabled = defaults.bool(forKey: HealthV5ReminderStorageKeys.enabled)
         let savedTime = defaults.string(forKey: HealthV5ReminderStorageKeys.backupTime)
@@ -1356,8 +1399,66 @@ final class HealthV5Store {
         self.reminderPromptVisible = !savedHandled && !savedEnabled
     }
 
+    var currentDate: Date {
+        clock()
+    }
+
+    func resolvedLiveDate(timelineDate: Date) -> Date {
+        usesLiveSystemClock ? timelineDate : clock()
+    }
+
+    func effectiveDayMode(at date: Date? = nil) -> HealthV5DayMode {
+        if usesPinnedFixtureClock || userOverrodeDayMode {
+            return dayMode
+        }
+        return HealthV5DayMode.from(date: date ?? clock(), calendar: calendar)
+    }
+
+    func setDayModeOverride(_ mode: HealthV5DayMode) {
+        dayMode = mode
+        userOverrodeDayMode = true
+    }
+
+    func headerDateText(at date: Date? = nil) -> String {
+        if usesPinnedFixtureClock, let pinnedDateText {
+            return pinnedDateText
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEEE, MMM d"
+        return formatter.string(from: date ?? clock())
+    }
+
+    func nowTimeText(at date: Date? = nil) -> String {
+        let mode = effectiveDayMode(at: date)
+        if usesPinnedFixtureClock {
+            if mode == .morning, let pinned = snapshot.nowTimeMorningText {
+                return pinned
+            }
+            if mode == .evening, let pinned = snapshot.nowTimeEveningText {
+                return pinned
+            }
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "h:mm a"
+        return formatter.string(from: date ?? clock())
+    }
+
+    func nowDividerVoiceOverLabel(at date: Date? = nil) -> String {
+        HealthV5Accessibility.nowDividerLabel(timeText: nowTimeText(at: date))
+    }
+
+    func shouldShowMorningReminderPrompt(at date: Date? = nil) -> Bool {
+        effectiveDayMode(at: date) == .morning && reminderPromptVisible && !reminderEnabled
+    }
+
     var currentNowTimeText: String {
-        dayMode == .morning ? snapshot.nowTimeMorningText : snapshot.nowTimeEveningText
+        nowTimeText()
     }
 
     func trendsWindow(for range: HealthV5TrendRange) -> HealthV5TrendsWindow {
@@ -1366,6 +1467,7 @@ final class HealthV5Store {
 
     func openTodayMorning() {
         dayMode = .morning
+        userOverrodeDayMode = true
         requestedTab = .today
         activeHealthDetail = nil
         activeWhyMetric = nil
@@ -1503,7 +1605,7 @@ final class HealthV5Store {
                 dayAbbreviation: tomorrow.dayAbbreviation,
                 dayFullName: tomorrow.dayFullName,
                 title: rail.title,
-                durationMinutes: rail.durationMinutes,
+                durationMinutes: rail.durationMinutes > 0 ? rail.durationMinutes : nil,
                 totalSets: rail.totalSets > 0 ? rail.totalSets : nil,
                 openingSummary: tomorrow.openingSummary
             )
@@ -1669,6 +1771,20 @@ enum HealthV5DebugLaunch {
         case "hide": false
         default: nil
         }
+    }
+
+    /// Parses `-healthv5-clock YYYY-MM-DDTHH:mm` in local time for deterministic DEBUG clock tests.
+    static func debugClockDate(
+        in arguments: [String] = ProcessInfo.processInfo.arguments,
+        calendar: Calendar = .current
+    ) -> Date? {
+        guard let raw = argumentValue(after: "-healthv5-clock", in: arguments) else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = calendar.timeZone
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        return formatter.date(from: raw)
     }
 
     static func hasAnyHealthV5Arg(in arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
@@ -2322,6 +2438,10 @@ extension HealthV5Store {
             snapshot = HealthV5DebugFixtures.snapshot(for: state)
             trendsRepository = HealthV5DebugFixtures.trendsRepository(for: state)
             usesDayRailOnToday = true
+            usesPinnedFixtureClock = true
+            pinnedDateText = "Wednesday, Dec 30"
+            dayMode = .morning
+            userOverrodeDayMode = false
         } else if HealthV5DebugLaunch.debugRoute(in: arguments) != nil
             || HealthV5DebugLaunch.reminderPromptOverride(in: arguments) != nil {
             usesDayRailOnToday = true
@@ -2352,8 +2472,10 @@ extension HealthV5Store {
                 showingPostWorkoutSummary = true
             case .evening:
                 dayMode = .evening
+                userOverrodeDayMode = true
             case .bedtime:
                 dayMode = .evening
+                userOverrodeDayMode = true
                 showingBedtimeSheet = true
             case .readiness:
                 activeHealthDetail = .readiness

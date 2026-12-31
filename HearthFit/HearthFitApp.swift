@@ -27,9 +27,20 @@ struct HearthFitApp: App {
             }
         }
         #endif
-        let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #if DEBUG
+        let pinnedClock: (@Sendable () -> Date)?
+        if let fixedDate = HealthV5DebugLaunch.debugClockDate() {
+            pinnedClock = { fixedDate }
+        } else {
+            pinnedClock = nil
+        }
+        let healthV5 = HealthV5Store(
+            defaults: Self.healthV5Defaults,
+            clock: pinnedClock
+        )
         healthV5.applyDebugLaunch()
+        #else
+        let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #endif
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)

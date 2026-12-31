@@ -366,7 +366,7 @@ struct TodayTomorrowPreviewContent: View {
                         Text("Opening lift")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(HealthV5Colors.secondary)
-                        Text(tomorrow.openingSummary)
+                        Text(tomorrow.formattedOpeningSummary)
                             .font(.callout.weight(.semibold).monospacedDigit())
                             .foregroundStyle(HealthV5Colors.text)
                         Text("Readiness updates tomorrow morning once overnight sleep and heart readings arrive.")
