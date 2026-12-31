@@ -36,6 +36,7 @@ final class WorkoutStore {
     /// Callback invoked whenever a local user action updates or clears today's `dayPlanOverride`.
     /// Not invoked when applying remote synced snapshots to avoid echo loops.
     var onDayPlanOverrideChange: ((DayPlanOverrideChange) -> Void)?
+    private(set) var restExpiryIssue: String?
 
     init(
         file: LocalLog = .application,
@@ -100,13 +101,18 @@ final class WorkoutStore {
 
     @discardableResult
     func save(_ update: (inout TrainingLog) throws -> Void) -> Bool {
+        commit(update) { message = $0 }
+    }
+
+    private func commit(_ update: (inout TrainingLog) throws -> Void, onFailure: (String) -> Void) -> Bool {
         guard !loadFailed else { return false }
         do {
             try file.commit(&log, update)
+            if log.active?.restUntil == nil { restExpiryIssue = nil }
             syncRestActivity()
             return true
         } catch {
-            message = error.localizedDescription
+            onFailure(error.localizedDescription)
             return false
         }
     }
@@ -126,7 +132,8 @@ final class WorkoutStore {
     @discardableResult
     func expireRestIfNeeded() -> Bool {
         guard let deadline = log.active?.restUntil, deadline <= now() else { return false }
-        return skipRest()
+        // Expiration can run during launch. Keep a failed automatic save inline.
+        return commit({ $0.skipRest() }) { restExpiryIssue = $0 }
     }
 
     func adjustRestFromIntent(by deltaSeconds: Int, sessionID: String, restToken: String) async {
