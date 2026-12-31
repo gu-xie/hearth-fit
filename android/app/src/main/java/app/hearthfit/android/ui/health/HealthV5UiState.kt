@@ -216,6 +216,7 @@ internal data class HealthV5UiState(
     val vaultConflicts: List<VaultConflict> = emptyList(),
     val resolvingConflictId: String? = null,
     val conflictError: String? = null,
+    val syncError: String? = null,
     val activeWhyTopic: WhyTopic? = null,
     val effortReviewWorkoutIds: Set<String>? = null,
     val selectedHrvKey: HrvKey? = null,

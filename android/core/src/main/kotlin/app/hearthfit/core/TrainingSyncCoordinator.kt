@@ -253,9 +253,8 @@ internal object TrainingLogSyncMapper {
                 emit(entityKey("gym", id), encodeUpsertGym(gym))
             }
         }
-        val beforeReferencedGymIds = referencedGymIds(before)
         for (id in beforeGyms.keys) {
-            if (id !in afterGyms && id in beforeReferencedGymIds) {
+            if (id !in afterGyms) {
                 emit(entityKey("gym", id), encodeDelete("delete_gym", "id", id))
             }
         }
@@ -398,18 +397,49 @@ internal object TrainingLogSyncMapper {
             }
         }
 
+        // 6. Triage decisions
+        val beforeTriage = before.triageDecisions.orEmpty()
+        val afterTriage = after.triageDecisions.orEmpty()
+        for ((pairKey, entry) in afterTriage) {
+            if (beforeTriage[pairKey] != entry && entry.isValid) {
+                emit(
+                    entityKey("triage_decision", entry.pairKey),
+                    encodeTriageDecision(
+                        iosWorkoutId = entry.iosWorkoutId,
+                        androidWorkoutId = entry.androidWorkoutId,
+                        decision = entry.decision,
+                    ),
+                )
+            }
+        }
+        for ((pairKey, prevEntry) in beforeTriage) {
+            if (pairKey !in afterTriage && prevEntry.isValid) {
+                emit(
+                    entityKey("triage_decision", prevEntry.pairKey),
+                    encodeTriageDecision(
+                        iosWorkoutId = prevEntry.iosWorkoutId,
+                        androidWorkoutId = prevEntry.androidWorkoutId,
+                        decision = "undo",
+                    ),
+                )
+            }
+        }
+
         return out
     }
 
     /**
-     * Seeds unsynced local state on first start (`!hasCompletedInitialSync`) BEFORE the first
-     * Vault pull so local overrides, workouts, sets, routines, gyms, reviews, and preferences
-     * are uploaded first and cannot be silently clobbered by older Vault values.
+     * Seeds unsynced local state on first start (`!hasCompletedInitialSync`) or reseed after
+     * unpaired edits BEFORE the next Vault pull so local overrides, workouts, sets, routines,
+     * gyms, reviews, preferences, and triage decisions are uploaded first and cannot be silently
+     * clobbered by older Vault values.
      */
     fun seedInitialLocalMutations(
         log: TrainingLog,
         alreadyQueuedKeys: Set<String>,
         entityRevisions: Map<String, Long>,
+        defaultBaseRevision: Long = 0L,
+        previouslySyncedLiveKeys: Set<String>? = null,
     ): List<QueuedTrainingMutation> {
         val out = ArrayList<QueuedTrainingMutation>()
 
@@ -420,7 +450,7 @@ internal object TrainingLogSyncMapper {
                 QueuedTrainingMutation(
                     mutationId = UUID.randomUUID().toString().lowercase(),
                     entityKey = key,
-                    baseRevision = entityRevisions[key] ?: 0L,
+                    baseRevision = entityRevisions[key] ?: defaultBaseRevision,
                     hasUserEdit = true,
                     op = op,
                 ),
@@ -430,6 +460,20 @@ internal object TrainingLogSyncMapper {
         // Always seed day-plan override if present locally.
         log.dayPlanOverride?.takeIf { it.isValid }?.let { ov ->
             emitIfAbsent(entityKey("day_plan_override", ov.date), encodeUpsertDayPlanOverride(ov))
+        }
+
+        // Always seed local triage decisions if present.
+        log.triageDecisions?.values?.forEach { entry ->
+            if (entry.isValid) {
+                emitIfAbsent(
+                    entityKey("triage_decision", entry.pairKey),
+                    encodeTriageDecision(
+                        iosWorkoutId = entry.iosWorkoutId,
+                        androidWorkoutId = entry.androidWorkoutId,
+                        decision = entry.decision,
+                    ),
+                )
+            }
         }
 
         // Only seed gyms that are selected or referenced by workouts/routines (avoid pushing unconfigured starter gyms).
@@ -474,7 +518,7 @@ internal object TrainingLogSyncMapper {
             }
         }
 
-        // Seed user preferences only if the log has been configured or contains explicit edits.
+        // Seed user preferences whenever the log has been configured or contains explicit edits.
         val hasLocalConfiguration = log.selectedGymID != null ||
             sessions.isNotEmpty() ||
             log.savedRoutines.isNotEmpty() ||
@@ -482,7 +526,17 @@ internal object TrainingLogSyncMapper {
             !log.preferenceNotes.isNullOrEmpty() ||
             !log.loadingSchemes.isNullOrEmpty() ||
             !log.recoveryOverrides.isNullOrEmpty() ||
-            log.strengthProfile != null
+            log.strengthProfile != null ||
+            log.variability != null ||
+            log.goal != null ||
+            log.trainingDaysPerWeek != null ||
+            log.startWithSuggestions != null ||
+            log.restAlertsEnabled != null ||
+            log.anchorHeavyBarbellFirst != null ||
+            log.coachPriority != null ||
+            !log.pausedDays.isNullOrEmpty() ||
+            log.dayPlanOverride != null ||
+            !log.triageDecisions.isNullOrEmpty()
         if (hasLocalConfiguration) {
             for ((scopeKey, value) in extractSyncablePreferences(log)) {
                 val (scope, prefKey) = scopeKey
@@ -493,8 +547,89 @@ internal object TrainingLogSyncMapper {
             }
         }
 
+        // On reseed after unpaired edits, also emit deletes for previously synced entities removed locally while unpaired.
+        if (!previouslySyncedLiveKeys.isNullOrEmpty()) {
+            val currentKeys = liveEntityKeys(log)
+            for (removedKey in previouslySyncedLiveKeys) {
+                if (removedKey in currentKeys) continue
+                val deleteOp = encodeDeleteForEntityKey(removedKey) ?: continue
+                emitIfAbsent(removedKey, deleteOp)
+            }
+        }
+
         return out
     }
+
+    fun liveEntityKeys(log: TrainingLog): Set<String> {
+        val keys = LinkedHashSet<String>()
+        log.dayPlanOverride?.takeIf { it.isValid }?.let { ov ->
+            keys.add(entityKey("day_plan_override", ov.date))
+        }
+        log.triageDecisions?.values?.forEach { entry ->
+            if (entry.isValid) {
+                keys.add(entityKey("triage_decision", entry.pairKey))
+            }
+        }
+        val refGymIds = referencedGymIds(log)
+        for (gym in log.gyms) {
+            val id = normalizeId(gym.id)
+            if (id in refGymIds) {
+                keys.add(entityKey("gym", id))
+            }
+        }
+        for (routine in log.savedRoutines) {
+            keys.add(entityKey("routine", normalizeId(routine.id)))
+        }
+        val sessions = allSessionsById(log)
+        for ((id, pair) in sessions) {
+            val (session, _) = pair
+            keys.add(entityKey("gym", normalizeId(session.plan.gym.id)))
+            keys.add(entityKey("workout", id))
+            for (setId in indexedSets(session).keys) {
+                keys.add(entityKey("set", setId))
+            }
+            if (session.review != null) {
+                keys.add(entityKey("review", deterministicReviewId(session.id)))
+            }
+        }
+        for ((scopeKey, _) in extractSyncablePreferences(log)) {
+            val (scope, prefKey) = scopeKey
+            keys.add(entityKey("preference", "$scope:$prefKey"))
+        }
+        return keys
+    }
+
+    fun encodeDeleteForEntityKey(key: String): JsonObject? {
+        val colonIdx = key.indexOf(':')
+        if (colonIdx <= 0 || colonIdx >= key.lastIndex) return null
+        val type = key.substring(0, colonIdx)
+        val id = key.substring(colonIdx + 1)
+        return when (type) {
+            "gym" -> encodeDelete("delete_gym", "id", id)
+            "routine" -> encodeDelete("delete_routine", "id", id)
+            "workout" -> encodeDelete("delete_workout", "id", id)
+            "set" -> encodeDelete("delete_set", "id", id)
+            "review" -> encodeDelete("delete_review", "review_id", id)
+            "day_plan_override" -> encodeDeleteDayPlanOverride(id)
+            "preference" -> {
+                val sep = id.indexOf(':')
+                if (sep <= 0 || sep >= id.lastIndex) return null
+                encodeDeletePreference(id.substring(0, sep), id.substring(sep + 1))
+            }
+            "triage_decision" -> {
+                val sep = id.indexOf("::")
+                if (sep <= 0 || sep + 2 > id.lastIndex) return null
+                encodeTriageDecision(id.substring(0, sep), id.substring(sep + 2), "undo")
+            }
+            else -> null
+        }
+    }
+
+    fun computeLogSha256(log: TrainingLog): String? = runCatching {
+        val bytes = LocalLog.encode(log)
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        digest.joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     fun encodeTriageDecision(
         iosWorkoutId: String,
@@ -703,7 +838,9 @@ internal object TrainingLogSyncMapper {
         log.anchorHeavyBarbellFirst?.let { prefs["setting" to "anchorHeavyBarbellFirst"] = JsonPrimitive(it) }
 
         for ((exercise, pref) in log.preferences) {
-            prefs["exercise_pref" to exercise.rawValue] = JsonPrimitive(pref.rawValue)
+            if (pref != Preference.neutral) {
+                prefs["exercise_pref" to exercise.rawValue] = JsonPrimitive(pref.rawValue)
+            }
         }
         log.preferenceNotes?.forEach { (exercise, note) ->
             prefs["exercise_note" to exercise.rawValue] = JsonPrimitive(note)
@@ -877,12 +1014,17 @@ class TrainingSyncCoordinator(
     private val now: () -> Instant = { Instant.now() },
     private val onLocalChangeQueued: (() -> Unit)? = null,
     private val applyOnStoreThread: suspend (() -> Unit) -> Unit = { block -> block() },
+    vaultIdentity: String? = null,
+    queueStoreOverride: TrainingSyncQueueStore? = null,
 ) {
-    val queueStore: TrainingSyncQueueStore = TrainingSyncQueueStore(queueFile)
+    val queueStore: TrainingSyncQueueStore = queueStoreOverride ?: TrainingSyncQueueStore(queueFile, now = now)
 
     private val syncMutex = Mutex()
     private val _openConflicts = MutableStateFlow<List<TrainingSyncConflictRecord>>(emptyList())
     val openConflicts: StateFlow<List<TrainingSyncConflictRecord>> = _openConflicts.asStateFlow()
+
+    val queueError: StateFlow<TrainingSyncQueueError?>
+        get() = queueStore.errorFlow
 
     val lastSyncedRevision: Long
         get() = queueStore.lastPulledRevision
@@ -900,6 +1042,7 @@ class TrainingSyncCoordinator(
         get() = queueStore.inFlightBatch
 
     init {
+        runCatching { queueStore.reconcileVaultIdentity(vaultIdentity) }
         attachToStore()
     }
 
@@ -914,7 +1057,13 @@ class TrainingSyncCoordinator(
                 today = today,
             )
             if (mutations.isNotEmpty()) {
-                queueStore.enqueue(mutations)
+                val postSha = TrainingLogSyncMapper.computeLogSha256(after)
+                // Never throw out of WorkoutStore.onLogCommitted (avoids false save failure and modal AlertDialog).
+                // On write error or quarantined queue, queueStore retains pending mutations in memory and
+                // publishes the error on queueStore.errorFlow for inline UI display.
+                runCatching {
+                    queueStore.enqueue(mutations, postLogSha256 = postSha)
+                }
                 onLocalChangeQueued?.invoke()
             }
         }
@@ -925,31 +1074,53 @@ class TrainingSyncCoordinator(
     }
 
     /**
-     * Durably enqueues a triage decision (`keep_separate` | `pair` | `undo`) onto disk.
+     * Records a triage decision (`keep_separate` | `pair` | `undo`) locally and durably enqueues
+     * it onto disk for Vault push.
      */
     fun enqueueTriageDecision(
         iosWorkoutId: String,
         androidWorkoutId: String,
         decision: String,
     ) {
-        val pairKey = "$iosWorkoutId::$androidWorkoutId"
+        val entry = TriageDecisionEntry(
+            iosWorkoutId = iosWorkoutId,
+            androidWorkoutId = androidWorkoutId,
+            decision = decision,
+        )
+        require(entry.isValid) {
+            "Invalid triage decision: ios='$iosWorkoutId', android='$androidWorkoutId', decision='$decision'"
+        }
+        val pairKey = entry.pairKey
         val key = TrainingLogSyncMapper.entityKey("triage_decision", pairKey)
+        val alreadyStored = store.log.triageDecisions?.get(pairKey) == entry
+        if (!alreadyStored && !store.loadFailed) {
+            // Persisting to TrainingLog triggers onLogCommitted -> diffLogs -> queueStore.enqueue + onLocalChangeQueued.
+            if (store.recordTriageDecision(iosWorkoutId, androidWorkoutId, decision) &&
+                key in queueStore.pendingEntityKeys()
+            ) {
+                return
+            }
+        }
         val baseRev = queueStore.entityRevisions[key] ?: queueStore.lastPulledRevision
-        queueStore.enqueue(
-            listOf(
-                QueuedTrainingMutation(
-                    mutationId = UUID.randomUUID().toString().lowercase(),
-                    entityKey = key,
-                    baseRevision = baseRev,
-                    hasUserEdit = true,
-                    op = TrainingLogSyncMapper.encodeTriageDecision(
-                        iosWorkoutId = iosWorkoutId,
-                        androidWorkoutId = androidWorkoutId,
-                        decision = decision,
+        val postSha = if (!store.loadFailed) TrainingLogSyncMapper.computeLogSha256(store.log) else null
+        runCatching {
+            queueStore.enqueue(
+                listOf(
+                    QueuedTrainingMutation(
+                        mutationId = UUID.randomUUID().toString().lowercase(),
+                        entityKey = key,
+                        baseRevision = baseRev,
+                        hasUserEdit = true,
+                        op = TrainingLogSyncMapper.encodeTriageDecision(
+                            iosWorkoutId = iosWorkoutId,
+                            androidWorkoutId = androidWorkoutId,
+                            decision = decision,
+                        ),
                     ),
                 ),
-            ),
-        )
+                postLogSha256 = postSha,
+            )
+        }
         onLocalChangeQueued?.invoke()
     }
 
@@ -967,11 +1138,32 @@ class TrainingSyncCoordinator(
     }
 
     /**
+     * Reseeds any local edits or deletions made while unpaired before pushing/pulling so nothing is lost.
+     */
+    fun reseedUnpairedEditsIfNeeded() {
+        if (store.loadFailed) return
+        val currentSha = TrainingLogSyncMapper.computeLogSha256(store.log)
+        val needsUnpairedReseed = queueStore.needsReseed ||
+            (queueStore.lastTrackedLogSha256 != null && currentSha != null && currentSha != queueStore.lastTrackedLogSha256)
+        if (!needsUnpairedReseed) return
+        queueStore.reseedLocalState(postLogSha256 = currentSha) { state, alreadyQueued ->
+            TrainingLogSyncMapper.seedInitialLocalMutations(
+                log = store.log,
+                alreadyQueuedKeys = alreadyQueued,
+                entityRevisions = state.entityRevisions,
+                defaultBaseRevision = state.lastPulledRevision,
+                previouslySyncedLiveKeys = state.syncedLiveKeys,
+            )
+        }
+    }
+
+    /**
      * Pushes all queued mutations (replaying any interrupted `in_flight_batch` with its exact
      * `batch_id` + `mutation_id`s first). Throws if transport fails, leaving `in_flight_batch`
      * intact on disk for idempotent retry.
      */
     suspend fun pushPendingChanges(): List<FullTrainingSyncPushResponse> = syncMutex.withLock {
+        queueStore.ensureHealthyForSync()
         pushPendingChangesLocked()
     }
 
@@ -979,18 +1171,24 @@ class TrainingSyncCoordinator(
      * Pulls deltas from Vault since `lastPulledRevision` and applies them to [WorkoutStore].
      */
     suspend fun pullAndApply(): Long = syncMutex.withLock {
+        queueStore.ensureHealthyForSync()
         pullAndApplyLocked()
     }
 
     /**
      * Full serialized sync cycle:
-     * 1. On first start (`!hasCompletedInitialSync`), seed local overrides/workouts/sets/etc. to disk.
+     * 0. Verify queue health (fail closed on corrupt/wrong-schema queue or unwritable disk).
+     * 1. On first start (`!hasCompletedInitialSync`) or after unpaired edits, seed/reseed local
+     *    overrides/workouts/sets/routines/gyms/reviews/preferences/triage decisions to disk.
      * 2. Push all pending/in-flight mutations FIRST (aborting before pull if push fails!).
      * 3. Pull Vault deltas and apply cleanly without clobbering any newer pending mutations.
      */
     suspend fun sync(): Long = syncMutex.withLock {
+        queueStore.ensureHealthyForSync()
         if (!queueStore.hasCompletedInitialSync) {
             seedInitialLocalStateIfNeeded()
+        } else {
+            reseedUnpairedEditsIfNeeded()
         }
         pushPendingChangesLocked()
         pullAndApplyLocked()
@@ -1076,12 +1274,18 @@ class TrainingSyncCoordinator(
 
         val pendingKeys = queueStore.pendingEntityKeys()
         var updatedRevisions: Map<String, Long> = emptyMap()
+        var postPullSha: String? = null
+        var postPullLiveKeys: Set<String>? = null
         applyOnStoreThread {
             updatedRevisions = store.applySyncedTrainingPull(
                 payload = payload,
                 knownEntityRevisions = queueStore.entityRevisions,
                 skipEntityKeys = pendingKeys,
             )
+            if (!store.loadFailed) {
+                postPullSha = TrainingLogSyncMapper.computeLogSha256(store.log)
+                postPullLiveKeys = TrainingLogSyncMapper.liveEntityKeys(store.log)
+            }
         }
 
         mergeOpenConflicts(payload.openConflicts, payload.resolvedConflicts)
@@ -1089,6 +1293,8 @@ class TrainingSyncCoordinator(
             newRevision = payload.currentRevision,
             updatedEntityRevisions = updatedRevisions,
             markInitialSyncComplete = true,
+            postPullLogSha256 = postPullSha,
+            postPullLiveKeys = postPullLiveKeys,
         )
         return queueStore.lastPulledRevision
     }

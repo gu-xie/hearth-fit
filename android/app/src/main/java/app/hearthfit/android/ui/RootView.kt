@@ -73,6 +73,7 @@ import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
+import app.hearthfit.android.ui.health.Decision
 import app.hearthfit.android.ui.health.EffortReviewBottomSheet
 import app.hearthfit.android.ui.health.HealthColors
 import app.hearthfit.android.ui.health.HealthLayout
@@ -84,12 +85,14 @@ import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
+import app.hearthfit.android.ui.health.UnifiedWorkout
 import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.VaultConflictInbox
 import app.hearthfit.android.ui.health.VaultHealthRepository
 import app.hearthfit.android.ui.health.WhyBottomSheet
 import app.hearthfit.android.ui.health.formatVaultConflictChoice
+import app.hearthfit.android.ui.health.resolveTriagePairIds
 import app.hearthfit.android.ui.health.reviewWorkout
 import app.hearthfit.android.ui.health.trends90
 import app.hearthfit.android.ui.journal.JournalView
@@ -331,6 +334,11 @@ internal fun RootView(
                 }
             }
             launch {
+                trainingSyncController.syncError.collect { err ->
+                    healthUi = healthUi.copy(syncError = err)
+                }
+            }
+            launch {
                 trainingSyncController.lastSyncedAt.collect { syncedAt ->
                     healthUi = healthUi.copy(
                         vaultConnected = trainingSyncController.isConfigured,
@@ -341,6 +349,22 @@ internal fun RootView(
         }
     }
 
+    // Apply pulled Vault triage decisions from WorkoutStore into HealthViewState without echoing back.
+    val syncedTriageDecisions = store.log.triageDecisions
+    LaunchedEffect(syncedTriageDecisions) {
+        val decisions = syncedTriageDecisions ?: return@LaunchedEffect
+        if (decisions.isEmpty() || healthUi.sessionLoadError != null) return@LaunchedEffect
+        val session = effectiveHealthSession
+        if (session != null) {
+            runCatching { session.update { it.applySyncedTriageDecisions(decisions) } }
+                .onSuccess { updated ->
+                    healthUi = healthUi.copy(core = updated)
+                }
+        } else {
+            healthUi = healthUi.copy(core = healthUi.core.applySyncedTriageDecisions(decisions))
+        }
+    }
+
     val onUiChange: (HealthV5UiState) -> Unit = { nextUi ->
         healthUi = nextUi.copy(
             core = healthUi.core,
@@ -348,10 +372,64 @@ internal fun RootView(
             sessionLoadError = healthUi.sessionLoadError,
             resolvingConflictId = healthUi.resolvingConflictId,
             conflictError = healthUi.conflictError,
+            syncError = healthUi.syncError,
             trendPoints = healthUi.trendPoints,
             trendLoading = healthUi.trendLoading,
             trendError = healthUi.trendError,
         )
+    }
+
+    val onTriageDecision: (UnifiedWorkout, String) -> Unit = { workout, decision ->
+        val pair = resolveTriagePairIds(workout, store.log.triageDecisions)
+        if (pair != null) {
+            val (iosId, androidId) = pair
+            val controller = trainingSyncController
+            if (controller != null) {
+                controller.enqueueTriageDecision(
+                    iosWorkoutId = iosId,
+                    androidWorkoutId = androidId,
+                    decision = decision,
+                )
+            } else {
+                store.recordTriageDecision(
+                    iosWorkoutId = iosId,
+                    androidWorkoutId = androidId,
+                    decision = decision,
+                )
+            }
+        }
+    }
+
+    val onUndoTriage: () -> Unit = {
+        val currentRoute = healthUi.core.route
+        val previousRoute = healthUi.core.previous
+        if (previousRoute != null) {
+            val allPairIds = currentRoute.edits.keys + previousRoute.edits.keys
+            for (ids in allPairIds) {
+                val curEdit = currentRoute.edits[ids]
+                val prevEdit = previousRoute.edits[ids]
+                if (curEdit?.decision != prevEdit?.decision) {
+                    val pair = resolveTriagePairIds(
+                        ids = ids,
+                        workouts = previousRoute.workouts + currentRoute.workouts,
+                        existingDecisions = store.log.triageDecisions,
+                    )
+                    if (pair != null) {
+                        val nextDecision = when (prevEdit?.decision) {
+                            is Decision.Merge -> "pair"
+                            Decision.Separate -> "keep_separate"
+                            null -> "undo"
+                        }
+                        val controller = trainingSyncController
+                        if (controller != null) {
+                            controller.enqueueTriageDecision(pair.first, pair.second, nextDecision)
+                        } else {
+                            store.recordTriageDecision(pair.first, pair.second, nextDecision)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = { transform ->
@@ -645,6 +723,7 @@ internal fun RootView(
                                             onUiChange = onUiChange,
                                             onCoreChange = onCoreChange,
                                             onResolveVaultConflict = onResolveVaultConflict,
+                                            onTriageDecision = onTriageDecision,
                                             onEnableMorningReminder = onEnableMorningReminder,
                                             onDismissMorningReminder = onDismissMorningReminder,
                                             onOpenBodyDetails = {
@@ -676,6 +755,8 @@ internal fun RootView(
                                     onPermissions = { showHealthSettings = true },
                                     onResolveVaultConflict = onResolveVaultConflict,
                                     onRefreshConflicts = onRefreshConflicts,
+                                    onTriageDecision = onTriageDecision,
+                                    onUndoTriage = onUndoTriage,
                                 )
                             }
                         }

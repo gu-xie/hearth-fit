@@ -3,6 +3,7 @@ package app.hearthfit.android.ui.health
 import app.hearthfit.android.BuildConfig
 import app.hearthfit.core.TrainingSyncConflictRecord
 import app.hearthfit.core.TrainingSyncCoordinator
+import app.hearthfit.core.TrainingSyncQueueStore
 import app.hearthfit.core.TrainingSyncTransport
 import app.hearthfit.core.WorkoutStore
 import java.io.File
@@ -26,6 +27,7 @@ import okhttp3.OkHttpClient
 
 internal enum class TrainingSyncTrigger {
     Launch,
+    Paired,
     ForegroundStart,
     ForegroundResume,
     LocalChange,
@@ -37,10 +39,13 @@ internal enum class TrainingSyncTrigger {
 /**
  * Application-scoped controller wiring [WorkoutStore], the disk-persisted [TrainingSyncCoordinator],
  * [VaultTrainingSyncClient], and [UnifiedConflictInbox] into real Android app launch,
- * foreground return, local edits, and network reconnects.
+ * pairing, foreground return, local edits, and network reconnects.
  *
- * When unpaired (`transport == null`), all sync triggers are zero-network no-ops so the app stays
- * 100% offline-first.
+ * - When unpaired (`transport == null`), all sync triggers are zero-network no-ops so the app stays
+ *   100% offline-first; if the phone was previously paired (`queueFile.exists()`), local commits
+ *   made while unpaired mark the queue for reseed so nothing is lost on re-pairing.
+ * - Fails closed on corrupt/wrong-schema queues or write errors without crashing launch or
+ *   popping modal dialogs, exposing the error inline via [syncError].
  */
 internal class AndroidTrainingSyncController(
     private val store: WorkoutStore,
@@ -51,6 +56,9 @@ internal class AndroidTrainingSyncController(
     private val now: () -> Instant = { Instant.now() },
     private val localChangeDebounceMs: Long = 250L,
     private val applyOnStoreThread: suspend (() -> Unit) -> Unit = { block -> block() },
+    private val vaultIdentity: String? = null,
+    private val initialError: String? = null,
+    private val queueStoreOverride: TrainingSyncQueueStore? = null,
 ) {
     val isConfigured: Boolean
         get() = transport != null
@@ -63,6 +71,8 @@ internal class AndroidTrainingSyncController(
             now = now,
             onLocalChangeQueued = { onLocalMutationQueued() },
             applyOnStoreThread = applyOnStoreThread,
+            vaultIdentity = vaultIdentity,
+            queueStoreOverride = queueStoreOverride,
         )
     }
 
@@ -71,6 +81,7 @@ internal class AndroidTrainingSyncController(
     private var syncRunning = false
     private var syncPending = false
     private var localDebounceJob: Job? = null
+    private var queueErrorCollectorJob: Job? = null
 
     private val _openConflicts = MutableStateFlow<List<UnifiedConflict>>(emptyList())
     val openConflicts: StateFlow<List<UnifiedConflict>> = _openConflicts.asStateFlow()
@@ -93,11 +104,42 @@ internal class AndroidTrainingSyncController(
     private val _lastTrigger = MutableStateFlow<TrainingSyncTrigger?>(null)
     val lastTrigger: StateFlow<TrainingSyncTrigger?> = _lastTrigger.asStateFlow()
 
-    private val _syncError = MutableStateFlow<String?>(null)
+    private val _syncError = MutableStateFlow(initialError ?: coordinator?.queueStore?.queueError?.message)
     val syncError: StateFlow<String?> = _syncError.asStateFlow()
 
+    init {
+        if (coordinator != null) {
+            queueErrorCollectorJob = scope.launch(Dispatchers.IO) {
+                coordinator.queueError.collect { err ->
+                    if (err != null) {
+                        _syncError.value = err.message
+                    }
+                }
+            }
+        } else if (initialError == null) {
+            // Unpaired mode: zero-network no-op, never create queueFile on a never-paired device.
+            // If queueFile already exists from a prior pairing, mark it for reseed on local edits
+            // so edits/deletions made while unpaired upload on re-pairing.
+            store.onLogCommitted = { _, _ ->
+                if (queueFile.exists()) {
+                    runCatching {
+                        val existingQueue = TrainingSyncQueueStore(queueFile, now = now)
+                        if (!existingQueue.isFailedClosed) {
+                            existingQueue.markNeedsReseed()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun onLocalMutationQueued() {
-        _pendingMutationCount.value = coordinator?.queueStore?.totalQueuedCount ?: 0
+        val qStore = coordinator?.queueStore
+        _pendingMutationCount.value = qStore?.totalQueuedCount ?: 0
+        qStore?.queueError?.let { err ->
+            _syncError.value = err.message
+            return
+        }
         if (!isConfigured) return
         synchronized(triggerStateLock) {
             localDebounceJob?.cancel()
@@ -126,7 +168,16 @@ internal class AndroidTrainingSyncController(
      * local-edit event is ever dropped while avoiding redundant parallel HTTP requests.
      */
     suspend fun syncNow(trigger: TrainingSyncTrigger): Result<Long> {
-        val activeCoordinator = coordinator ?: return Result.success(0L)
+        val activeCoordinator = coordinator
+        if (activeCoordinator == null) {
+            val errMsg = initialError
+            return if (errMsg != null) {
+                _syncError.value = errMsg
+                Result.failure(IllegalStateException(errMsg))
+            } else {
+                Result.success(0L)
+            }
+        }
         synchronized(triggerStateLock) {
             if (syncRunning) {
                 syncPending = true
@@ -147,22 +198,26 @@ internal class AndroidTrainingSyncController(
                     syncOutcome.onSuccess { rev ->
                         _lastSyncedRevision.value = rev
                         _lastSyncedAt.value = now()
-                        _syncError.value = null
+                        _syncError.value = activeCoordinator.queueStore.queueError?.message
                     }.onFailure { err ->
-                        _syncError.value = err.message ?: "Training sync failed"
+                        _syncError.value = activeCoordinator.queueStore.queueError?.message
+                            ?: err.message
+                            ?: "Training sync failed"
                     }
 
-                    // Always attempt conflict inbox refresh when configured. When refresh succeeds,
-                    // the inbox is authoritative for open conflicts; only fall back to push/pull
-                    // conflict records when no inbox is configured or refresh failed.
+                    // Always attempt conflict inbox refresh when configured and queue is not quarantined.
+                    // When refresh succeeds, the inbox is authoritative for open conflicts; only fall back
+                    // to push/pull conflict records when no inbox is configured or refresh failed.
                     var inboxError: String? = null
                     var inboxRefreshedAuthoritatively = false
-                    conflictInbox?.let { inbox ->
-                        runCatching { inbox.refresh() }
-                            .onSuccess { inboxRefreshedAuthoritatively = true }
-                            .onFailure { err ->
-                                inboxError = err.message ?: "Couldn't refresh vault conflicts."
-                            }
+                    if (!activeCoordinator.queueStore.isFailedClosed) {
+                        conflictInbox?.let { inbox ->
+                            runCatching { inbox.refresh() }
+                                .onSuccess { inboxRefreshedAuthoritatively = true }
+                                .onFailure { err ->
+                                    inboxError = err.message ?: "Couldn't refresh vault conflicts."
+                                }
+                        }
                     }
                     publishConflicts(
                         inboxItems = conflictInbox?.conflicts?.value.orEmpty(),
@@ -233,16 +288,31 @@ internal class AndroidTrainingSyncController(
         return result
     }
 
+    /**
+     * Records a triage decision (`pair` | `keep_separate` | `undo`) locally (surviving unpaired
+     * edits) and, when paired, durably enqueues it and triggers a debounced upload.
+     */
     fun enqueueTriageDecision(
         iosWorkoutId: String,
         androidWorkoutId: String,
         decision: String,
     ) {
-        coordinator?.enqueueTriageDecision(
+        val activeCoordinator = coordinator
+        if (activeCoordinator == null) {
+            store.recordTriageDecision(
+                iosWorkoutId = iosWorkoutId,
+                androidWorkoutId = androidWorkoutId,
+                decision = decision,
+            )
+            return
+        }
+        activeCoordinator.enqueueTriageDecision(
             iosWorkoutId = iosWorkoutId,
             androidWorkoutId = androidWorkoutId,
             decision = decision,
         )
+        _pendingMutationCount.value = activeCoordinator.queueStore.totalQueuedCount
+        activeCoordinator.queueStore.queueError?.let { _syncError.value = it.message }
     }
 
     fun close() {
@@ -250,7 +320,13 @@ internal class AndroidTrainingSyncController(
             localDebounceJob?.cancel()
             localDebounceJob = null
         }
-        coordinator?.detachFromStore()
+        queueErrorCollectorJob?.cancel()
+        queueErrorCollectorJob = null
+        if (coordinator != null) {
+            coordinator.detachFromStore()
+        } else if (initialError == null) {
+            store.onLogCommitted = null
+        }
     }
 
     private fun publishConflicts(
@@ -282,7 +358,9 @@ internal class AndroidTrainingSyncController(
             scope: CoroutineScope,
             httpClient: OkHttpClient = OkHttpClient(),
             now: () -> Instant = { Instant.now() },
+            localChangeDebounceMs: Long = 250L,
             applyOnStoreThread: suspend (() -> Unit) -> Unit = { block -> block() },
+            queueStoreOverride: TrainingSyncQueueStore? = null,
         ): AndroidTrainingSyncController {
             if (credentials == null || !credentials.isValid) {
                 return AndroidTrainingSyncController(
@@ -292,64 +370,82 @@ internal class AndroidTrainingSyncController(
                     conflictInbox = null,
                     scope = scope,
                     now = now,
+                    localChangeDebounceMs = localChangeDebounceMs,
                     applyOnStoreThread = applyOnStoreThread,
                 )
             }
 
-            val baseUrl = credentials.baseUrl.toHttpUrl()
-            val allowLoopback = BuildConfig.DEBUG && credentials.allowDebugLoopbackHttp
-            validateVaultBaseUrl(baseUrl, allowDebugLoopbackHttp = allowLoopback)
+            return runCatching {
+                val baseUrl = credentials.baseUrl.toHttpUrl()
+                val allowLoopback = BuildConfig.DEBUG && credentials.allowDebugLoopbackHttp
+                validateVaultBaseUrl(baseUrl, allowDebugLoopbackHttp = allowLoopback)
 
-            val codec: CanonicalE2eeCodec = if (BuildConfig.DEBUG && !credentials.debugPrivateKeyHex.isNullOrBlank()) {
-                PulseBridgeE2eeV2Codec(
-                    localKeypair = E2eeKeypair.fromSecretHex(credentials.debugPrivateKeyHex),
-                    peerPublicKeyHex = credentials.vaultPublicKeyHex,
-                    deviceId = credentials.deviceId,
+                val codec: CanonicalE2eeCodec = if (BuildConfig.DEBUG && !credentials.debugPrivateKeyHex.isNullOrBlank()) {
+                    PulseBridgeE2eeV2Codec(
+                        localKeypair = E2eeKeypair.fromSecretHex(credentials.debugPrivateKeyHex),
+                        peerPublicKeyHex = credentials.vaultPublicKeyHex,
+                        deviceId = credentials.deviceId,
+                    )
+                } else {
+                    PulseBridgeE2eeV2Codec(
+                        keyStore = keyStoreProvider(),
+                        peerPublicKeyHex = credentials.vaultPublicKeyHex,
+                        deviceId = credentials.deviceId,
+                    )
+                }
+
+                val tokenProvider = { credentials.deviceToken }
+                val trainingClient = VaultTrainingSyncClient(
+                    base = baseUrl,
+                    deviceToken = tokenProvider,
+                    e2eeCodec = codec,
+                    client = httpClient,
+                    allowDebugLoopbackHttp = allowLoopback,
                 )
-            } else {
-                PulseBridgeE2eeV2Codec(
-                    keyStore = keyStoreProvider(),
-                    peerPublicKeyHex = credentials.vaultPublicKeyHex,
-                    deviceId = credentials.deviceId,
+                val triageInbox = VaultConflictInbox(
+                    base = baseUrl,
+                    deviceToken = tokenProvider,
+                    e2eeCodec = codec,
+                    client = httpClient,
+                    allowDebugLoopbackHttp = allowLoopback,
+                )
+                val trainingFieldTransport = HttpTrainingFieldConflictTransport(
+                    base = baseUrl,
+                    deviceToken = tokenProvider,
+                    e2eeCodec = codec,
+                    client = httpClient,
+                    allowDebugLoopbackHttp = allowLoopback,
+                )
+                val unifiedInbox = UnifiedConflictInbox(
+                    syncInbox = triageInbox,
+                    trainingTransport = trainingFieldTransport,
+                )
+
+                AndroidTrainingSyncController(
+                    store = store,
+                    queueFile = queueFile,
+                    transport = trainingClient,
+                    conflictInbox = unifiedInbox,
+                    scope = scope,
+                    now = now,
+                    localChangeDebounceMs = localChangeDebounceMs,
+                    applyOnStoreThread = applyOnStoreThread,
+                    vaultIdentity = "${credentials.baseUrl.trimEnd('/')}|${credentials.deviceId}",
+                    queueStoreOverride = queueStoreOverride,
+                )
+            }.getOrElse { err ->
+                AndroidTrainingSyncController(
+                    store = store,
+                    queueFile = queueFile,
+                    transport = null,
+                    conflictInbox = null,
+                    scope = scope,
+                    now = now,
+                    localChangeDebounceMs = localChangeDebounceMs,
+                    applyOnStoreThread = applyOnStoreThread,
+                    initialError = err.message ?: "Couldn't initialize Vault training sync.",
                 )
             }
-
-            val tokenProvider = { credentials.deviceToken }
-            val trainingClient = VaultTrainingSyncClient(
-                base = baseUrl,
-                deviceToken = tokenProvider,
-                e2eeCodec = codec,
-                client = httpClient,
-                allowDebugLoopbackHttp = allowLoopback,
-            )
-            val triageInbox = VaultConflictInbox(
-                base = baseUrl,
-                deviceToken = tokenProvider,
-                e2eeCodec = codec,
-                client = httpClient,
-                allowDebugLoopbackHttp = allowLoopback,
-            )
-            val trainingFieldTransport = HttpTrainingFieldConflictTransport(
-                base = baseUrl,
-                deviceToken = tokenProvider,
-                e2eeCodec = codec,
-                client = httpClient,
-                allowDebugLoopbackHttp = allowLoopback,
-            )
-            val unifiedInbox = UnifiedConflictInbox(
-                syncInbox = triageInbox,
-                trainingTransport = trainingFieldTransport,
-            )
-
-            return AndroidTrainingSyncController(
-                store = store,
-                queueFile = queueFile,
-                transport = trainingClient,
-                conflictInbox = unifiedInbox,
-                scope = scope,
-                now = now,
-                applyOnStoreThread = applyOnStoreThread,
-            )
         }
     }
 }
@@ -399,6 +495,7 @@ private fun summarizeConflictValue(element: JsonElement): String = when (element
         "rest" -> "Rest"
         "pair" -> "Merge"
         "keep_separate" -> "Keep separate"
+        "undo" -> "Undo"
         else -> raw.ifEmpty { "Empty" }
     }
     else -> element.toString()

@@ -10,6 +10,8 @@ import app.hearthfit.core.SetTarget
 import app.hearthfit.core.Split
 import app.hearthfit.core.TrainingGoal
 import app.hearthfit.core.TrainingSetup
+import app.hearthfit.core.TrainingSyncQueueStore
+import app.hearthfit.core.TriageDecisionEntry
 import app.hearthfit.core.WorkoutPlan
 import app.hearthfit.core.WorkoutStore
 import java.io.File
@@ -410,5 +412,460 @@ class AndroidTrainingSyncControllerTest {
         // Debug loopback HTTP is permitted when explicitly opted in for debug E2EE tests
         validateVaultBaseUrl("http://127.0.0.1:8787/".toHttpUrl(), allowDebugLoopbackHttp = true)
         validateVaultBaseUrl("http://localhost:8787/".toHttpUrl(), allowDebugLoopbackHttp = true)
+    }
+
+    @Test
+    fun triageDecisionsRecordLocallyEnqueueUploadAndApplyPulledToHealthViewState() = runBlocking {
+        val deviceIdA = "android-a"
+        val deviceIdB = "android-b"
+        val keyA = E2eeKeypair.generate()
+        val keyB = E2eeKeypair.generate()
+        val vaultKey = E2eeKeypair.generate()
+        val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
+        val codecs = mapOf(
+            "tok-a" to PulseBridgeE2eeV2Codec(vaultKey, keyA.publicHex(), deviceIdA),
+            "tok-b" to PulseBridgeE2eeV2Codec(vaultKey, keyB.publicHex(), deviceIdB),
+        )
+
+        var revision = 0L
+        val storedTriage = LinkedHashMap<String, Triple<String, String, Pair<String, Long>>>() // pairKey -> (ios, and, (dec, rev))
+
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val token = req.header("Authorization")!!.removePrefix("Bearer ")
+            val codec = codecs.getValue(token)
+            val path = req.url.encodedPath
+            when {
+                req.method == "POST" && path == "/api/v1/sync/training/push" -> {
+                    val buf = Buffer()
+                    req.body!!.writeTo(buf)
+                    val plain = codec.open("POST", path, buf.readByteArray()).decodeToString()
+                    val obj = Json.parseToJsonElement(plain).jsonObject
+                    val batchId = obj["batch_id"]!!.jsonPrimitive.content
+                    val outcomes = buildJsonArray {
+                        for (el in obj["mutations"]!!.jsonArray) {
+                            val m = el.jsonObject
+                            val mid = m["mutation_id"]!!.jsonPrimitive.content
+                            val op = m["op"]!!.jsonObject
+                            val kind = op["kind"]!!.jsonPrimitive.content
+                            revision += 1L
+                            if (kind == "triage_decision") {
+                                val iosId = op["ios_workout_id"]!!.jsonPrimitive.content
+                                val andId = op["android_workout_id"]!!.jsonPrimitive.content
+                                val dec = op["decision"]!!.jsonPrimitive.content
+                                val pk = "$iosId::$andId"
+                                storedTriage[pk] = Triple(iosId, andId, dec to revision)
+                                add(buildJsonObject {
+                                    put("mutation_id", JsonPrimitive(mid))
+                                    put("entity_type", JsonPrimitive("triage_decision"))
+                                    put("entity_id", JsonPrimitive(pk))
+                                    put("status", JsonPrimitive("applied"))
+                                    put("entity_revision", JsonPrimitive(revision))
+                                })
+                            } else {
+                                add(buildJsonObject {
+                                    put("mutation_id", JsonPrimitive(mid))
+                                    put("entity_type", JsonPrimitive(kind))
+                                    put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: "x"))
+                                    put("status", JsonPrimitive("applied"))
+                                    put("entity_revision", JsonPrimitive(revision))
+                                })
+                            }
+                        }
+                    }
+                    val resp = buildJsonObject {
+                        put("batch_id", JsonPrimitive(batchId))
+                        put("vault_revision", JsonPrimitive(revision))
+                        put("idempotent_replay", JsonPrimitive(false))
+                        put("outcomes", outcomes)
+                        put("conflicts", JsonArray(emptyList()))
+                    }.toString()
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(codec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
+                    val since = req.url.queryParameter("since_revision")!!.toLong()
+                    val resp = buildJsonObject {
+                        put("current_revision", JsonPrimitive(revision))
+                        put("since_revision", JsonPrimitive(since))
+                        put("workouts", JsonArray(emptyList()))
+                        put("sets", JsonArray(emptyList()))
+                        put("routines", JsonArray(emptyList()))
+                        put("gyms", JsonArray(emptyList()))
+                        put("preferences", JsonArray(emptyList()))
+                        put("reviews", JsonArray(emptyList()))
+                        put("triage_decisions", buildJsonArray {
+                            storedTriage.entries.filter { it.value.third.second > since }.forEach { (pk, triple) ->
+                                add(buildJsonObject {
+                                    put("pair_key", JsonPrimitive(pk))
+                                    put("ios_workout_id", JsonPrimitive(triple.first))
+                                    put("android_workout_id", JsonPrimitive(triple.second))
+                                    put("decision", JsonPrimitive(triple.third.first))
+                                    put("vault_revision", JsonPrimitive(triple.third.second))
+                                    put("decided_by_device_id", JsonPrimitive(deviceIdA))
+                                    put("updated_at", JsonPrimitive("2026-06-15T12:00:00Z"))
+                                })
+                            }
+                        })
+                        put("day_plan_overrides", JsonArray(emptyList()))
+                        put("tombstones", JsonArray(emptyList()))
+                        put("open_conflicts", JsonArray(emptyList()))
+                        put("resolved_conflicts", JsonArray(emptyList()))
+                    }.toString()
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
+                    val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                else -> error("Unexpected ${req.method} $path")
+            }
+        }.build()
+
+        // Verify pair ID resolution identifies iOS vs Android recordings deterministically
+        val iosRec = Recording("ios-watch-1", "Apple Watch Ultra", "08:00–08:45", 5, 45, watch = true)
+        val andRec = Recording("and-pixel-2", "Pixel Watch", "08:02–08:46", 4, 44)
+        val duplicate = UnifiedWorkout("Morning Ride", listOf(andRec, iosRec), needsReview = true)
+        val resolvedPair = resolveTriagePairIds(duplicate)
+        assertEquals("ios-watch-1" to "and-pixel-2", resolvedPair)
+
+        val (storeA, _) = seededStore("triage-ctrl-a")
+        val (storeB, _) = seededStore("triage-ctrl-b")
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            val credsA = VaultSyncCredentials(
+                baseUrl = "https://vault.invalid/",
+                deviceId = deviceIdA,
+                deviceToken = "tok-a",
+                vaultPublicKeyHex = vaultKey.publicHex(),
+                debugPrivateKeyHex = keyA.copySecretBytes().joinToString("") { "%02x".format(it) },
+            )
+            val credsB = VaultSyncCredentials(
+                baseUrl = "https://vault.invalid/",
+                deviceId = deviceIdB,
+                deviceToken = "tok-b",
+                vaultPublicKeyHex = vaultKey.publicHex(),
+                debugPrivateKeyHex = keyB.copySecretBytes().joinToString("") { "%02x".format(it) },
+            )
+            val ctrlA = AndroidTrainingSyncController.fromCredentials(
+                store = storeA,
+                queueFile = File(folder.root, "triage-ctrl-a.q"),
+                credentials = credsA,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+                localChangeDebounceMs = 0L,
+            )
+            val ctrlB = AndroidTrainingSyncController.fromCredentials(
+                store = storeB,
+                queueFile = File(folder.root, "triage-ctrl-b.q"),
+                credentials = credsB,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+                localChangeDebounceMs = 0L,
+            )
+
+            // 1. User taps Merge -> records locally, calls enqueueTriageDecision, uploads
+            ctrlA.enqueueTriageDecision(resolvedPair!!.first, resolvedPair.second, "pair")
+            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
+            assertEquals("pair", storedTriage["ios-watch-1::and-pixel-2"]?.third?.first)
+
+            // 2. Device B pulls -> applies to WorkoutStore AND HealthViewState
+            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            assertEquals(
+                TriageDecisionEntry("ios-watch-1", "and-pixel-2", "pair"),
+                storeB.triageDecisions["ios-watch-1::and-pixel-2"],
+            )
+            val initialHealth = HealthViewState(route = WorkoutRoute(listOf(duplicate)))
+            assertEquals(1, initialHealth.unresolved)
+            val afterMerge = initialHealth.applySyncedTriageDecisions(storeB.triageDecisions)
+            assertEquals(0, afterMerge.unresolved)
+            assertEquals(1, afterMerge.route.workouts.size)
+            assertTrue(afterMerge.route.workouts.single().manualPrimary)
+
+            // 3. Device A switches to keep_separate -> Device B pulls & splits into 2 entries
+            ctrlA.enqueueTriageDecision(resolvedPair.first, resolvedPair.second, "keep_separate")
+            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
+            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            val afterSeparate = afterMerge.applySyncedTriageDecisions(storeB.triageDecisions)
+            assertEquals(0, afterSeparate.unresolved)
+            assertEquals(2, afterSeparate.route.workouts.size)
+
+            // 4. Device A sends undo -> Device B restores duplicate to needsReview = true
+            ctrlA.enqueueTriageDecision(resolvedPair.first, resolvedPair.second, "undo")
+            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
+            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            val afterUndo = afterSeparate.applySyncedTriageDecisions(storeB.triageDecisions)
+            assertEquals(1, afterUndo.unresolved)
+            assertEquals(1, afterUndo.route.workouts.size)
+            assertTrue(afterUndo.route.workouts.single().needsReview)
+
+            ctrlA.close()
+            ctrlB.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun corruptWrongSchemaAndWriteFailQueuesNeverCrashControllerAndSurfaceInlineSyncError() = runBlocking {
+        val phoneKeypair = E2eeKeypair.generate()
+        val vaultKeypair = E2eeKeypair.generate()
+        val creds = VaultSyncCredentials(
+            baseUrl = "https://vault.invalid/",
+            deviceId = "android-resilience",
+            deviceToken = "tok",
+            vaultPublicKeyHex = vaultKeypair.publicHex(),
+            debugPrivateKeyHex = phoneKeypair.copySecretBytes().joinToString("") { "%02x".format(it) },
+        )
+        var networkCalls = 0
+        val failingClient = OkHttpClient.Builder().addInterceptor {
+            networkCalls += 1
+            error("Network must not be called when queue failed closed")
+        }.build()
+
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            // 1. Corrupt JSON at launch -> does NOT crash, quarantines bad file, surfaces inline syncError
+            val (store1, _) = seededStore("launch-corrupt")
+            val corruptQueue = File(folder.root, "launch-corrupt.sync-queue.json")
+            corruptQueue.writeText("{corrupt")
+
+            val ctrl1 = AndroidTrainingSyncController.fromCredentials(
+                store = store1,
+                queueFile = corruptQueue,
+                credentials = creds,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = failingClient,
+                now = { today },
+            )
+            assertTrue(ctrl1.syncError.value?.isNotBlank() == true)
+            assertNull("Never set WorkoutStore.message modal dialog", store1.message)
+            assertTrue(ctrl1.syncNow(TrainingSyncTrigger.Launch).isFailure)
+            assertEquals(0, networkCalls)
+            val quarantined = folder.root.listFiles().orEmpty()
+                .firstOrNull { it.name.startsWith("launch-corrupt.sync-queue.json.corrupt-") }
+            assertTrue(quarantined != null && quarantined.readText() == "{corrupt")
+            ctrl1.close()
+
+            // 2. Wrong schema version at launch -> does NOT crash, quarantines bad file, surfaces inline syncError
+            val (store2, _) = seededStore("launch-wrong-schema")
+            val wrongSchemaQueue = File(folder.root, "launch-wrong-schema.sync-queue.json")
+            wrongSchemaQueue.writeText("""{"schema_version":42,"last_pulled_revision":9}""")
+
+            val ctrl2 = AndroidTrainingSyncController.fromCredentials(
+                store = store2,
+                queueFile = wrongSchemaQueue,
+                credentials = creds,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = failingClient,
+                now = { today },
+            )
+            assertTrue(ctrl2.syncError.value?.contains("schema_version=42") == true)
+            assertTrue(ctrl2.syncNow(TrainingSyncTrigger.Launch).isFailure)
+            assertEquals(0, networkCalls)
+            ctrl2.close()
+
+            // 3. Failed queue write at runtime -> keeps pending upload, surfaces inline syncError, no modal
+            val (store3, _) = seededStore("runtime-write-fail")
+            val writeFailQueue = File(folder.root, "runtime-write-fail.sync-queue.json")
+            val customQueueStore = TrainingSyncQueueStore(
+                file = writeFailQueue,
+                now = { today },
+                atomicWriter = { _, _ -> throw IOException("Disk full") },
+            )
+            val ctrl3 = AndroidTrainingSyncController.fromCredentials(
+                store = store3,
+                queueFile = writeFailQueue,
+                credentials = creds,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = failingClient,
+                now = { today },
+                queueStoreOverride = customQueueStore,
+            )
+            assertTrue(store3.selectDayPlan(DayPlanKind.cardio))
+            assertNull(store3.message)
+            assertTrue(ctrl3.syncError.value?.contains("Disk full") == true)
+            assertTrue(ctrl3.pendingMutationCount.value >= 1)
+            assertTrue(ctrl3.syncNow(TrainingSyncTrigger.Manual).isFailure)
+            assertEquals(0, networkCalls)
+            ctrl3.close()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun unpairedEditsAndRepairEditsReseedAndUploadWithoutLosingData() = runBlocking {
+        val deviceId = "android-unpaired-flow"
+        val phoneKeypair = E2eeKeypair.generate()
+        val vaultKeypair = E2eeKeypair.generate()
+        val vaultCodec = PulseBridgeE2eeV2Codec(vaultKeypair, phoneKeypair.publicHex(), deviceId)
+        val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
+
+        var revision = 0L
+        var lastOverride: String? = null
+        val pushedKinds = ArrayList<String>()
+
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val path = req.url.encodedPath
+            when {
+                req.method == "POST" && path == "/api/v1/sync/training/push" -> {
+                    val buf = Buffer()
+                    req.body!!.writeTo(buf)
+                    val plain = vaultCodec.open("POST", path, buf.readByteArray()).decodeToString()
+                    val obj = Json.parseToJsonElement(plain).jsonObject
+                    val batchId = obj["batch_id"]!!.jsonPrimitive.content
+                    val outcomes = buildJsonArray {
+                        for (el in obj["mutations"]!!.jsonArray) {
+                            val m = el.jsonObject
+                            val mid = m["mutation_id"]!!.jsonPrimitive.content
+                            val op = m["op"]!!.jsonObject
+                            val kind = op["kind"]!!.jsonPrimitive.content
+                            pushedKinds.add(kind)
+                            revision += 1L
+                            if (kind == "upsert_day_plan_override") {
+                                lastOverride = op["day_plan_kind"]!!.jsonPrimitive.content
+                            }
+                            add(buildJsonObject {
+                                put("mutation_id", JsonPrimitive(mid))
+                                put("entity_type", JsonPrimitive(kind))
+                                put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: op["date"]?.jsonPrimitive?.content ?: "x"))
+                                put("status", JsonPrimitive("applied"))
+                                put("entity_revision", JsonPrimitive(revision))
+                            })
+                        }
+                    }
+                    val resp = buildJsonObject {
+                        put("batch_id", JsonPrimitive(batchId))
+                        put("vault_revision", JsonPrimitive(revision))
+                        put("idempotent_replay", JsonPrimitive(false))
+                        put("outcomes", outcomes)
+                        put("conflicts", JsonArray(emptyList()))
+                    }.toString()
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(vaultCodec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
+                    val since = req.url.queryParameter("since_revision")!!.toLong()
+                    val resp = buildJsonObject {
+                        put("current_revision", JsonPrimitive(revision))
+                        put("since_revision", JsonPrimitive(since))
+                        put("workouts", JsonArray(emptyList()))
+                        put("sets", JsonArray(emptyList()))
+                        put("routines", JsonArray(emptyList()))
+                        put("gyms", JsonArray(emptyList()))
+                        put("preferences", JsonArray(emptyList()))
+                        put("reviews", JsonArray(emptyList()))
+                        put("triage_decisions", JsonArray(emptyList()))
+                        put("day_plan_overrides", JsonArray(emptyList()))
+                        put("tombstones", JsonArray(emptyList()))
+                        put("open_conflicts", JsonArray(emptyList()))
+                        put("resolved_conflicts", JsonArray(emptyList()))
+                    }.toString()
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
+                    val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                        .code(200).message("OK")
+                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                        .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                }
+                else -> error("Unexpected ${req.method} $path")
+            }
+        }.build()
+
+        val (store, _) = seededStore("unpaired-reseed")
+        val queueFile = File(folder.root, "unpaired-reseed.sync-queue.json")
+        val creds = VaultSyncCredentials(
+            baseUrl = "https://vault.invalid/",
+            deviceId = deviceId,
+            deviceToken = "tok",
+            vaultPublicKeyHex = vaultKeypair.publicHex(),
+            debugPrivateKeyHex = phoneKeypair.copySecretBytes().joinToString("") { "%02x".format(it) },
+        )
+        val scope = CoroutineScope(SupervisorJob())
+        try {
+            // 1. Start unpaired -> make edits (override + triage decision) -> no queue file yet
+            val unpairedCtrl1 = AndroidTrainingSyncController.fromCredentials(
+                store = store,
+                queueFile = queueFile,
+                credentials = null,
+                keyStoreProvider = { error("never called") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+            )
+            assertTrue(store.selectDayPlan(DayPlanKind.cardio))
+            unpairedCtrl1.enqueueTriageDecision("ios-unp", "and-unp", "pair")
+            assertFalse(queueFile.exists())
+            unpairedCtrl1.close()
+
+            // 2. Pair -> reseed & upload uploads both unpaired edits!
+            val pairedCtrl1 = AndroidTrainingSyncController.fromCredentials(
+                store = store,
+                queueFile = queueFile,
+                credentials = creds,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+            )
+            assertTrue(pairedCtrl1.syncNow(TrainingSyncTrigger.Paired).isSuccess)
+            assertEquals("cardio", lastOverride)
+            assertTrue("triage_decision" in pushedKinds)
+            pairedCtrl1.close()
+
+            // 3. Unpair -> make NEW edits while unpaired -> re-pair -> reseed & upload without loss!
+            val unpairedCtrl2 = AndroidTrainingSyncController.fromCredentials(
+                store = store,
+                queueFile = queueFile,
+                credentials = null,
+                keyStoreProvider = { error("never called") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+            )
+            assertTrue(store.selectDayPlan(DayPlanKind.rest))
+            unpairedCtrl2.close()
+
+            pushedKinds.clear()
+            val pairedCtrl2 = AndroidTrainingSyncController.fromCredentials(
+                store = store,
+                queueFile = queueFile,
+                credentials = creds,
+                keyStoreProvider = { error("debug key") },
+                scope = scope,
+                httpClient = httpClient,
+                now = { today },
+            )
+            assertTrue(pairedCtrl2.syncNow(TrainingSyncTrigger.Paired).isSuccess)
+            assertEquals("rest", lastOverride)
+            assertTrue("upsert_day_plan_override" in pushedKinds)
+            pairedCtrl2.close()
+        } finally {
+            scope.cancel()
+        }
     }
 }

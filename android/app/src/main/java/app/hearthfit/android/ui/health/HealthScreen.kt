@@ -103,6 +103,8 @@ internal fun HealthV5Screen(
     onPermissions: () -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
     onRefreshConflicts: () -> Unit = {},
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
+    onUndoTriage: () -> Unit = {},
 ) {
     // Fail-safe: if persisted HealthSession failed to load, block edits so saved decisions stay safe.
     if (!state.sessionLoadError.isNullOrBlank()) {
@@ -183,6 +185,7 @@ internal fun HealthV5Screen(
                         onUiChange = onUiChange,
                         onCoreChange = onCoreChange,
                         onPermissions = onPermissions,
+                        onRefreshConflicts = onRefreshConflicts,
                         bottomPadding = bottomPadding,
                     )
                 } else {
@@ -225,6 +228,7 @@ internal fun HealthV5Screen(
                                             state = state,
                                             onUiChange = onUiChange,
                                             onCoreChange = onCoreChange,
+                                            onTriageDecision = onTriageDecision,
                                         )
                                     } else if (isTrends) {
                                         TrendsDetail(
@@ -238,6 +242,7 @@ internal fun HealthV5Screen(
                                                 onUiChange = onUiChange,
                                                 onCoreChange = onCoreChange,
                                                 onPermissions = onPermissions,
+                                                onRefreshConflicts = onRefreshConflicts,
                                             )
 
                                             HealthPage.Readiness -> ReadinessDetail(
@@ -269,6 +274,7 @@ internal fun HealthV5Screen(
                                                 onCoreChange = onCoreChange,
                                                 onResolveVaultConflict = onResolveVaultConflict,
                                                 onRefreshConflicts = onRefreshConflicts,
+                                                onTriageDecision = onTriageDecision,
                                             )
                                         }
                                     }
@@ -287,6 +293,7 @@ internal fun HealthV5Screen(
                 message = toast,
                 canUndo = state.canUndo,
                 onUndo = {
+                    onUndoTriage()
                     onCoreChange { it.undo() }
                     onUiChange(state.dismissToast())
                 },
@@ -387,6 +394,7 @@ private fun HealthWideOverviewLayout(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
+    onRefreshConflicts: () -> Unit,
     bottomPadding: Dp,
 ) {
     val leadingScroll = rememberScrollState()
@@ -416,6 +424,7 @@ private fun HealthWideOverviewLayout(
                     onUiChange = onUiChange,
                     onCoreChange = onCoreChange,
                     onPermissions = onPermissions,
+                    onRefreshConflicts = onRefreshConflicts,
                 )
             }
 
@@ -557,6 +566,7 @@ private fun HealthOverviewContent(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
+    onRefreshConflicts: () -> Unit = {},
 ) {
     val isEmptyState = !state.core.missingPermission &&
         state.core.day == null &&
@@ -578,6 +588,19 @@ private fun HealthOverviewContent(
     )
 
     // 2. Contextual State Banners
+    if (!state.syncError.isNullOrBlank()) {
+        InfoBanner(
+            title = "Vault sync paused",
+            message = state.syncError,
+            tone = HealthTone.Danger,
+            leadingIcon = Icons.Rounded.ErrorOutline,
+            actionLabel = "Retry",
+            onAction = onRefreshConflicts,
+            chamfered = true,
+            testTag = "health.banner.syncError",
+        )
+    }
+
     if (state.hasAnyConflict) {
         val conflictCount = state.vaultConflicts.size + state.core.conflicts.size
         InfoBanner(
@@ -712,6 +735,7 @@ private fun HealthOverviewHeader(
         state.scoreDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US))
     }
     val statusLabel = when {
+        !state.syncError.isNullOrBlank() -> "Sync paused"
         state.hasAnyConflict -> "${state.vaultConflicts.size + state.core.conflicts.size} conflict"
         state.core.missingPermission -> "Permission off"
         state.core.offline -> "Vault offline${state.lastSyncedLabel?.let { " · $it" }.orEmpty()}"
@@ -720,7 +744,7 @@ private fun HealthOverviewHeader(
         else -> "Not linked"
     }
     val statusTone = when {
-        state.hasAnyConflict -> HealthTone.Danger
+        !state.syncError.isNullOrBlank() || state.hasAnyConflict -> HealthTone.Danger
         state.core.missingPermission || state.core.offline || state.totalOpenAlerts > 0 -> HealthTone.Caution
         state.vaultConnected -> HealthTone.Success
         else -> HealthTone.Neutral

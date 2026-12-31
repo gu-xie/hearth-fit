@@ -31,6 +31,9 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 class HearthFitApplication : Application() {
@@ -52,6 +55,10 @@ class HearthFitApplication : Application() {
     @Volatile
     internal lateinit var trainingSyncController: AndroidTrainingSyncController
         private set
+
+    private val _trainingSyncControllerFlow = MutableStateFlow<AndroidTrainingSyncController?>(null)
+    internal val trainingSyncControllerFlow: StateFlow<AndroidTrainingSyncController?> =
+        _trainingSyncControllerFlow.asStateFlow()
 
     private var connectivityCallbackRegistered = false
 
@@ -106,9 +113,20 @@ class HearthFitApplication : Application() {
     }
 
     internal fun onForegroundSync(trigger: TrainingSyncTrigger) {
-        if (::trainingSyncController.isInitialized) {
-            trainingSyncController.triggerSyncAsync(trigger)
+        if (!::trainingSyncController.isInitialized) return
+        if (!trainingSyncController.isConfigured) {
+            val newlyPaired = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
+                ?: vaultCredentialsStore.loadOrNull()
+            if (newlyPaired != null && newlyPaired.isValid) {
+                wireTrainingSync(
+                    credentials = newlyPaired,
+                    queueFile = activeQueueFile(),
+                    trigger = TrainingSyncTrigger.Paired,
+                )
+                return
+            }
         }
+        trainingSyncController.triggerSyncAsync(trigger)
     }
 
     internal fun configureVaultCredentials(credentials: VaultSyncCredentials?) {
@@ -117,12 +135,17 @@ class HearthFitApplication : Application() {
         } else {
             vaultCredentialsStore.save(credentials)
         }
-        val queueFile = if (activeLogFile == defaultLogFile()) {
-            defaultSyncQueueFile()
-        } else {
-            File("${activeLogFile.path}.sync-queue.json")
-        }
-        wireTrainingSync(credentials = credentials, queueFile = queueFile)
+        wireTrainingSync(
+            credentials = credentials,
+            queueFile = activeQueueFile(),
+            trigger = if (credentials != null) TrainingSyncTrigger.Paired else TrainingSyncTrigger.Launch,
+        )
+    }
+
+    private fun activeQueueFile(): File = if (activeLogFile == defaultLogFile()) {
+        defaultSyncQueueFile()
+    } else {
+        File("${activeLogFile.path}.sync-queue.json")
     }
 
     /**
@@ -246,6 +269,7 @@ class HearthFitApplication : Application() {
     private fun wireTrainingSync(
         credentials: VaultSyncCredentials?,
         queueFile: File,
+        trigger: TrainingSyncTrigger = TrainingSyncTrigger.Launch,
     ) {
         if (::trainingSyncController.isInitialized) {
             trainingSyncController.close()
@@ -260,7 +284,8 @@ class HearthFitApplication : Application() {
                 withContext(Dispatchers.Main.immediate) { block() }
             },
         )
-        trainingSyncController.triggerSyncAsync(TrainingSyncTrigger.Launch)
+        _trainingSyncControllerFlow.value = trainingSyncController
+        trainingSyncController.triggerSyncAsync(trigger)
     }
 
     private fun registerReconnectCallback() {

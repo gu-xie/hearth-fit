@@ -99,6 +99,7 @@ import app.hearthfit.android.ui.components.RatingControls
 import app.hearthfit.android.ui.components.description
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.UnifiedWorkout
 import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.motion.MovementThumbnail
@@ -172,6 +173,7 @@ internal fun WorkoutView(
     onUiChange: (HealthV5UiState) -> Unit = {},
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit = {},
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
     onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = {},
     onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit = {},
@@ -322,6 +324,7 @@ internal fun WorkoutView(
             onUiChange = onUiChange,
             onCoreChange = onCoreChange,
             onResolveVaultConflict = onResolveVaultConflict,
+            onTriageDecision = onTriageDecision,
             onEnableMorningReminder = onEnableMorningReminder,
             onDismissMorningReminder = onDismissMorningReminder,
             onOpenBodyDetails = onOpenBodyDetails,

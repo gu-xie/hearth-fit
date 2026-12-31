@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -166,6 +167,7 @@ class MainActivity : ComponentActivity() {
             val epoch = storeEpoch
             val activeStore = hearthApp.store
             val activeLiveAccess = hearthApp.liveAccess
+            val activeSyncController by hearthApp.trainingSyncControllerFlow.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val darkTheme = appearanceOverride ?: systemDark
 
@@ -212,7 +214,11 @@ class MainActivity : ComponentActivity() {
                             useApplicationHealthSession = !hasDebugHealthOverride,
                             trendRepository = debugHealthBundle?.trendRepository,
                             conflictInbox = debugHealthBundle?.conflictInbox,
-                            trainingSyncController = if (!hasDebugHealthOverride) hearthApp.trainingSyncController else null,
+                            trainingSyncController = if (!hasDebugHealthOverride) {
+                                activeSyncController ?: hearthApp.trainingSyncController
+                            } else {
+                                null
+                            },
                             initialHealthUi = debugHealthBundle?.uiState,
                             healthLaunchSignal = healthLaunchSignal,
                             onSecureWindowChange = ::applySecureWindowFlag,

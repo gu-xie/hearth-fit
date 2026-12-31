@@ -11,6 +11,7 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -143,6 +144,7 @@ data class SyncedTombstoneRecord(
     @SerialName("entity_id") val entityId: String,
     @SerialName("deleted_revision") val deletedRevision: Long,
     @SerialName("deleted_by_device_id") val deletedByDeviceId: String? = null,
+    @SerialName("pre_delete_snapshot") val preDeleteSnapshot: JsonElement? = null,
     @SerialName("deleted_at") val deletedAt: String? = null,
 )
 
@@ -305,6 +307,7 @@ class DayPlanOverrideSyncCoordinator(
     }
 
     suspend fun pullAndApply(): Long {
+        queueStore.ensureHealthyForSync()
         val sinceRev = queueStore.lastPulledRevision
         val rawJson = transport.pullTraining(sinceRev)
         val payload = TrainingSyncWireJson.decodeFromString(TrainingSyncPullPayload.serializer(), rawJson)
@@ -332,6 +335,7 @@ class DayPlanOverrideSyncCoordinator(
     }
 
     suspend fun sync(): Long {
+        queueStore.ensureHealthyForSync()
         if (!queueStore.hasCompletedInitialSync) {
             seedInitialLocalOverrideIfNeeded()
         }

@@ -1,13 +1,21 @@
 package app.hearthfit.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.Instant
 import java.util.UUID
 
 internal val TrainingSyncQueueJson: Json = Json {
@@ -15,6 +23,21 @@ internal val TrainingSyncQueueJson: Json = Json {
     encodeDefaults = true
     explicitNulls = false
 }
+
+/**
+ * Describes a fail-closed training sync queue error (corrupt JSON, unsupported schema version,
+ * or failed disk write). Never silently drops pending uploads or overwrites unreadable queue files.
+ */
+data class TrainingSyncQueueError(
+    val message: String,
+    val quarantinedFile: File? = null,
+    val isTransientWriteError: Boolean = false,
+    val cause: Throwable? = null,
+)
+
+class TrainingSyncQueueException(
+    val queueError: TrainingSyncQueueError,
+) : IOException(queueError.message, queueError.cause)
 
 /**
  * Single queued mutation persisted on disk with a stable [mutationId] and [entityKey].
@@ -47,32 +70,66 @@ data class InFlightTrainingBatch(
 
 /**
  * Crash-safe on-disk state for training sync: cursor, per-entity revisions,
- * first-start completion flag, in-flight batch, and pending mutation queue.
+ * first-start completion flag, in-flight batch, pending mutation queue, and
+ * unpaired-edit tracking metadata.
  */
 @Serializable
 data class TrainingSyncQueueState(
-    @SerialName("schema_version") val schemaVersion: Int = 1,
+    @SerialName("schema_version") val schemaVersion: Int = SUPPORTED_SCHEMA_VERSION,
     @SerialName("has_completed_initial_sync") val hasCompletedInitialSync: Boolean = false,
     @SerialName("last_pulled_revision") val lastPulledRevision: Long = 0L,
     @SerialName("entity_revisions") val entityRevisions: Map<String, Long> = emptyMap(),
     @SerialName("in_flight_batch") val inFlightBatch: InFlightTrainingBatch? = null,
     @SerialName("pending_mutations") val pendingMutations: List<QueuedTrainingMutation> = emptyList(),
-)
+    @SerialName("needs_reseed") val needsReseed: Boolean = false,
+    @SerialName("last_tracked_log_sha256") val lastTrackedLogSha256: String? = null,
+    @SerialName("synced_live_keys") val syncedLiveKeys: Set<String>? = null,
+    @SerialName("vault_identity") val vaultIdentity: String? = null,
+) {
+    companion object {
+        const val SUPPORTED_SCHEMA_VERSION: Int = 1
+    }
+}
 
 /**
  * Atomic disk-persisted queue and cursor store for Hearth Fit training sync.
  *
- * Writes use temp-file + `fd.sync()` + [LocalLog.replaceFile] so force-killing the app
- * immediately after any mutation never drops queued edits or corrupts the queue file.
+ * Fail-closed guarantees:
+ * - Never throws during construction if the on-disk queue file is corrupt or has an unsupported
+ *   `schema_version`. Instead quarantines the bad file to a `.corrupt-...` sibling (never deleting
+ *   or overwriting it), marks [isFailedClosed] = true, and exposes the error via [queueError] /
+ *   [errorFlow] so the UI can show an inline sync error without crashing at launch.
+ * - On any disk write error, preserves all pending / in-flight mutations in memory (never dropping
+ *   pending uploads), fails closed, and surfaces the error via [errorFlow].
  */
 class TrainingSyncQueueStore(
     val file: File?,
+    private val now: () -> Instant = { Instant.now() },
+    private val atomicWriter: ((File, ByteArray) -> Unit)? = null,
 ) {
     private val lock = Any()
-    private var _state: TrainingSyncQueueState = loadFromDisk(file)
+    private var _state: TrainingSyncQueueState
+    private var _queueError: TrainingSyncQueueError?
+    private val _errorFlow: MutableStateFlow<TrainingSyncQueueError?>
+
+    init {
+        val loaded = loadFromDiskSafely(file, now)
+        _state = loaded.state
+        _queueError = loaded.error
+        _errorFlow = MutableStateFlow(loaded.error)
+    }
 
     val state: TrainingSyncQueueState
         get() = synchronized(lock) { _state }
+
+    val queueError: TrainingSyncQueueError?
+        get() = synchronized(lock) { _queueError }
+
+    val errorFlow: StateFlow<TrainingSyncQueueError?>
+        get() = _errorFlow.asStateFlow()
+
+    val isFailedClosed: Boolean
+        get() = synchronized(lock) { _queueError != null }
 
     val hasCompletedInitialSync: Boolean
         get() = synchronized(lock) { _state.hasCompletedInitialSync }
@@ -89,6 +146,18 @@ class TrainingSyncQueueStore(
     val inFlightBatch: InFlightTrainingBatch?
         get() = synchronized(lock) { _state.inFlightBatch }
 
+    val needsReseed: Boolean
+        get() = synchronized(lock) { _state.needsReseed }
+
+    val lastTrackedLogSha256: String?
+        get() = synchronized(lock) { _state.lastTrackedLogSha256 }
+
+    val syncedLiveKeys: Set<String>?
+        get() = synchronized(lock) { _state.syncedLiveKeys }
+
+    val vaultIdentity: String?
+        get() = synchronized(lock) { _state.vaultIdentity }
+
     val totalQueuedCount: Int
         get() = synchronized(lock) {
             (_state.inFlightBatch?.mutations?.size ?: 0) + _state.pendingMutations.size
@@ -102,47 +171,175 @@ class TrainingSyncQueueStore(
     }
 
     /**
+     * Verifies the queue is healthy before starting a sync pass.
+     * - If the queue was quarantined due to corruption or unsupported schema version, fails closed.
+     * - If the last disk write failed transiently, retries persisting the preserved in-memory queue
+     *   first and clears the error only once persistence succeeds.
+     */
+    fun ensureHealthyForSync() = synchronized(lock) {
+        val err = _queueError ?: return@synchronized
+        if (!err.isTransientWriteError) {
+            throw TrainingSyncQueueException(err)
+        }
+        persistOrFailClosedLocked(_state, keepOnFailure = _state)
+    }
+
+    /**
+     * Reconciles the persisted Vault pairing identity (`baseUrl|deviceId`).
+     * When pairing switches to a different Vault/device pairing, resets cursor state for the new
+     * Vault while preserving any queued local edits (resetting their `baseRevision` to 0 so they
+     * upload cleanly to the new Vault).
+     */
+    fun reconcileVaultIdentity(identity: String?) = synchronized(lock) {
+        if (identity.isNullOrBlank()) return@synchronized
+        val err = _queueError
+        if (err != null && !err.isTransientWriteError) return@synchronized
+        val currentIdentity = _state.vaultIdentity
+        if (currentIdentity == identity) return@synchronized
+        val next = if (currentIdentity == null) {
+            _state.copy(vaultIdentity = identity)
+        } else {
+            _state.copy(
+                hasCompletedInitialSync = false,
+                lastPulledRevision = 0L,
+                entityRevisions = emptyMap(),
+                inFlightBatch = _state.inFlightBatch?.let { batch ->
+                    batch.copy(mutations = batch.mutations.map { it.copy(baseRevision = 0L) })
+                },
+                pendingMutations = _state.pendingMutations.map { it.copy(baseRevision = 0L) },
+                needsReseed = true,
+                lastTrackedLogSha256 = null,
+                syncedLiveKeys = null,
+                vaultIdentity = identity,
+            )
+        }
+        if (file != null && (currentIdentity != null || file.exists())) {
+            persistOrFailClosedLocked(next, keepOnFailure = next)
+        } else {
+            _state = next
+        }
+    }
+
+    /**
+     * Marks that local state should be reseeded before the next pull (e.g. after edits while unpaired).
+     */
+    fun markNeedsReseed() = synchronized(lock) {
+        val err = _queueError
+        if (err != null && !err.isTransientWriteError) return@synchronized
+        if (_state.needsReseed) return@synchronized
+        val next = _state.copy(needsReseed = true)
+        persistOrFailClosedLocked(next, keepOnFailure = next)
+    }
+
+    /**
      * Coalesces incoming mutations by `entity_key`, preserves strict Vault dependency ordering
      * (`gym -> routine -> workout -> set -> review -> preference -> day_plan_override -> triage -> deletes`),
      * and atomically persists to disk synchronously before returning.
+     *
+     * On write error or quarantined queue, NEVER drops [mutations]: preserves them in memory and
+     * throws [TrainingSyncQueueException] after publishing [errorFlow].
      */
-    fun enqueue(mutations: List<QueuedTrainingMutation>): TrainingSyncQueueState = synchronized(lock) {
-        if (mutations.isEmpty()) return _state
-        val byKey = LinkedHashMap<String, QueuedTrainingMutation>()
-        for (existing in _state.pendingMutations) {
-            byKey[existing.entityKey] = existing
-        }
-        for (incoming in mutations) {
-            val prev = byKey[incoming.entityKey]
-            // Preserve the first queued baseRevision when coalescing multiple offline edits to the same entity.
-            val merged = if (prev != null) {
-                incoming.copy(baseRevision = minOf(prev.baseRevision, incoming.baseRevision))
-            } else {
-                incoming
+    fun enqueue(
+        mutations: List<QueuedTrainingMutation>,
+        postLogSha256: String? = null,
+    ): TrainingSyncQueueState = synchronized(lock) {
+        val mergedPending = if (mutations.isEmpty()) {
+            _state.pendingMutations
+        } else {
+            val byKey = LinkedHashMap<String, QueuedTrainingMutation>()
+            for (existing in _state.pendingMutations) {
+                byKey[existing.entityKey] = existing
             }
-            byKey[incoming.entityKey] = merged
+            for (incoming in mutations) {
+                val prev = byKey[incoming.entityKey]
+                // Preserve the first queued baseRevision when coalescing multiple offline edits to the same entity.
+                val merged = if (prev != null) {
+                    incoming.copy(baseRevision = minOf(prev.baseRevision, incoming.baseRevision))
+                } else {
+                    incoming
+                }
+                byKey[incoming.entityKey] = merged
+            }
+            orderForVaultPush(byKey.values.toList())
         }
-        val ordered = orderForVaultPush(byKey.values.toList())
-        val next = _state.copy(pendingMutations = ordered)
-        persistLocked(next)
-        _state = next
-        next
+
+        if (mutations.isEmpty() && postLogSha256 == null) return _state
+
+        val quarantined = _queueError?.takeIf { !it.isTransientWriteError }
+        if (quarantined != null) {
+            // Keep pending mutations in memory (never drop!), do not overwrite quarantined queue on disk.
+            _state = _state.copy(pendingMutations = mergedPending)
+            throw TrainingSyncQueueException(quarantined)
+        }
+
+        val next = _state.copy(
+            pendingMutations = mergedPending,
+            lastTrackedLogSha256 = postLogSha256 ?: _state.lastTrackedLogSha256,
+        )
+        // If persistence fails, retain mergedPending in memory (never drop!) and keep old sha256 so relaunch reseeds.
+        val failureState = _state.copy(pendingMutations = mergedPending)
+        persistOrFailClosedLocked(next, keepOnFailure = failureState)
+        _state
     }
 
     /**
      * Seeds initial local mutations on first start (skipping any `entity_key` already pending
      * or in flight) and atomically persists them BEFORE the first pull can run.
      */
-    fun seedIfNeeded(buildMutations: (TrainingSyncQueueState, Set<String>) -> List<QueuedTrainingMutation>): TrainingSyncQueueState =
-        synchronized(lock) {
-            if (_state.hasCompletedInitialSync) return _state
-            val alreadyQueued = LinkedHashSet<String>()
-            _state.inFlightBatch?.mutations?.forEach { alreadyQueued.add(it.entityKey) }
-            _state.pendingMutations.forEach { alreadyQueued.add(it.entityKey) }
-            val seeded = buildMutations(_state, alreadyQueued)
-            if (seeded.isEmpty()) return _state
-            enqueue(seeded)
+    fun seedIfNeeded(
+        buildMutations: (TrainingSyncQueueState, Set<String>) -> List<QueuedTrainingMutation>,
+    ): TrainingSyncQueueState = synchronized(lock) {
+        ensureHealthyForSync()
+        if (_state.hasCompletedInitialSync) return _state
+        val alreadyQueued = pendingEntityKeys()
+        val seeded = buildMutations(_state, alreadyQueued)
+        if (seeded.isEmpty()) return _state
+        enqueue(seeded)
+    }
+
+    /**
+     * Reseeds unsynced local mutations (e.g. edits or deletions made while unpaired) skipping any
+     * `entity_key` already pending or in flight, and atomically persists them BEFORE the next pull.
+     */
+    fun reseedLocalState(
+        postLogSha256: String?,
+        buildMutations: (TrainingSyncQueueState, Set<String>) -> List<QueuedTrainingMutation>,
+    ): TrainingSyncQueueState = synchronized(lock) {
+        ensureHealthyForSync()
+        val alreadyQueued = pendingEntityKeys()
+        val seeded = buildMutations(_state, alreadyQueued)
+        if (seeded.isEmpty()) {
+            val next = _state.copy(
+                needsReseed = false,
+                lastTrackedLogSha256 = postLogSha256 ?: _state.lastTrackedLogSha256,
+            )
+            if (next != _state) {
+                persistOrFailClosedLocked(next, keepOnFailure = _state)
+            }
+            return _state
         }
+        val byKey = LinkedHashMap<String, QueuedTrainingMutation>()
+        for (existing in _state.pendingMutations) {
+            byKey[existing.entityKey] = existing
+        }
+        for (incoming in seeded) {
+            val prev = byKey[incoming.entityKey]
+            byKey[incoming.entityKey] = if (prev != null) {
+                incoming.copy(baseRevision = minOf(prev.baseRevision, incoming.baseRevision))
+            } else {
+                incoming
+            }
+        }
+        val ordered = orderForVaultPush(byKey.values.toList())
+        val next = _state.copy(
+            pendingMutations = ordered,
+            needsReseed = false,
+            lastTrackedLogSha256 = postLogSha256 ?: _state.lastTrackedLogSha256,
+        )
+        val failureState = _state.copy(pendingMutations = ordered)
+        persistOrFailClosedLocked(next, keepOnFailure = failureState)
+        _state
+    }
 
     /**
      * Returns the existing `in_flight_batch` if one crashed mid-flight (guaranteeing exact
@@ -150,6 +347,7 @@ class TrainingSyncQueueStore(
      * into a new `in_flight_batch` persisted to disk BEFORE the HTTP POST executes.
      */
     fun prepareInFlightBatch(clientSentAt: String): InFlightTrainingBatch? = synchronized(lock) {
+        ensureHealthyForSync()
         _state.inFlightBatch?.let { return it }
         if (_state.pendingMutations.isEmpty()) return null
         val batch = InFlightTrainingBatch(
@@ -161,8 +359,7 @@ class TrainingSyncQueueStore(
             inFlightBatch = batch,
             pendingMutations = emptyList(),
         )
-        persistLocked(next)
-        _state = next
+        persistOrFailClosedLocked(next, keepOnFailure = _state)
         batch
     }
 
@@ -177,6 +374,7 @@ class TrainingSyncQueueStore(
         updatedEntityRevisions: Map<String, Long>,
         cleanlyAppliedRevisions: Map<String, Long> = emptyMap(),
     ): TrainingSyncQueueState = synchronized(lock) {
+        ensureHealthyForSync()
         val currentInFlight = _state.inFlightBatch
         require(currentInFlight == null || currentInFlight.batchId == batchId) {
             "In-flight batch mismatch: expected=${currentInFlight?.batchId}, got=$batchId"
@@ -199,9 +397,8 @@ class TrainingSyncQueueStore(
             inFlightBatch = null,
             pendingMutations = updatedPending,
         )
-        persistLocked(next)
-        _state = next
-        next
+        persistOrFailClosedLocked(next, keepOnFailure = _state)
+        _state
     }
 
     /**
@@ -211,25 +408,63 @@ class TrainingSyncQueueStore(
         newRevision: Long,
         updatedEntityRevisions: Map<String, Long>,
         markInitialSyncComplete: Boolean = true,
+        postPullLogSha256: String? = null,
+        postPullLiveKeys: Set<String>? = null,
     ): TrainingSyncQueueState = synchronized(lock) {
+        ensureHealthyForSync()
         val mergedRevs = mergeRevisions(_state.entityRevisions, updatedEntityRevisions)
         val next = _state.copy(
             hasCompletedInitialSync = _state.hasCompletedInitialSync || markInitialSyncComplete,
             lastPulledRevision = maxOf(_state.lastPulledRevision, newRevision),
             entityRevisions = mergedRevs,
+            needsReseed = false,
+            lastTrackedLogSha256 = postPullLogSha256 ?: _state.lastTrackedLogSha256,
+            syncedLiveKeys = postPullLiveKeys ?: _state.syncedLiveKeys,
         )
-        persistLocked(next)
-        _state = next
-        next
+        persistOrFailClosedLocked(next, keepOnFailure = _state)
+        _state
+    }
+
+    private fun persistOrFailClosedLocked(
+        next: TrainingSyncQueueState,
+        keepOnFailure: TrainingSyncQueueState,
+    ) {
+        try {
+            persistLocked(next)
+            _state = next
+            if (_queueError != null) {
+                _queueError = null
+                _errorFlow.value = null
+            }
+        } catch (t: Throwable) {
+            if (t is Error) throw t
+            _state = keepOnFailure
+            val detail = t.message?.takeIf { it.isNotBlank() } ?: t::class.simpleName ?: "unknown I/O error"
+            val err = TrainingSyncQueueError(
+                message = "Couldn't save sync queue ($detail). Pending uploads are kept in memory until storage is available.",
+                quarantinedFile = null,
+                isTransientWriteError = true,
+                cause = t,
+            )
+            _queueError = err
+            _errorFlow.value = err
+            throw TrainingSyncQueueException(err)
+        }
     }
 
     private fun persistLocked(next: TrainingSyncQueueState) {
         val target = file ?: return
         val bytes = TrainingSyncQueueJson.encodeToString(TrainingSyncQueueState.serializer(), next)
             .toByteArray(StandardCharsets.UTF_8)
+        if (atomicWriter != null) {
+            atomicWriter.invoke(target, bytes)
+            return
+        }
         val parent = target.absoluteFile.parentFile
         if (parent != null && !parent.exists()) {
-            parent.mkdirs()
+            if (!parent.mkdirs() && !parent.exists()) {
+                throw IOException("Couldn't create queue directory: ${parent.path}")
+            }
         }
         val tmp = File.createTempFile(".training-sync-queue-", ".tmp", parent)
         try {
@@ -245,12 +480,83 @@ class TrainingSyncQueueStore(
         }
     }
 
+    private data class LoadOutcome(
+        val state: TrainingSyncQueueState,
+        val error: TrainingSyncQueueError?,
+    )
+
     companion object {
-        private fun loadFromDisk(file: File?): TrainingSyncQueueState {
-            if (file == null || !file.exists()) return TrainingSyncQueueState()
-            val text = file.readText(StandardCharsets.UTF_8)
-            if (text.isBlank()) return TrainingSyncQueueState()
-            return TrainingSyncQueueJson.decodeFromString(TrainingSyncQueueState.serializer(), text)
+        const val SUPPORTED_SCHEMA_VERSION: Int = TrainingSyncQueueState.SUPPORTED_SCHEMA_VERSION
+
+        private fun loadFromDiskSafely(file: File?, now: () -> Instant): LoadOutcome {
+            if (file == null || !file.exists()) {
+                return LoadOutcome(TrainingSyncQueueState(), null)
+            }
+            return try {
+                val text = file.readText(StandardCharsets.UTF_8)
+                if (text.isBlank()) {
+                    throw IllegalStateException("Sync queue file is empty")
+                }
+                val parsed = TrainingSyncQueueJson.parseToJsonElement(text)
+                val obj = parsed as? JsonObject
+                    ?: throw IllegalStateException("Sync queue root must be a JSON object")
+                val schemaVersionElement = obj["schema_version"]
+                    ?: throw IllegalStateException("Sync queue is missing required schema_version")
+                val schemaVersion = schemaVersionElement.jsonPrimitive.intOrNull
+                    ?: throw IllegalStateException("Sync queue schema_version is not an integer")
+                if (schemaVersion != SUPPORTED_SCHEMA_VERSION) {
+                    throw IllegalStateException(
+                        "Unsupported sync queue schema_version=$schemaVersion (supported=$SUPPORTED_SCHEMA_VERSION)",
+                    )
+                }
+                val state = TrainingSyncQueueJson.decodeFromJsonElement(
+                    TrainingSyncQueueState.serializer(),
+                    obj,
+                )
+                if (state.lastPulledRevision < 0L) {
+                    throw IllegalStateException("Invalid negative last_pulled_revision=${state.lastPulledRevision}")
+                }
+                LoadOutcome(state, null)
+            } catch (t: Throwable) {
+                if (t is Error) throw t
+                val quarantined = quarantineCorruptFile(file, now())
+                val detail = t.message?.takeIf { it.isNotBlank() } ?: t::class.simpleName ?: "unreadable file"
+                val keptNote = quarantined?.let { " Kept aside as ${it.name}." } ?: " Original file left untouched."
+                LoadOutcome(
+                    state = TrainingSyncQueueState(),
+                    error = TrainingSyncQueueError(
+                        message = "Sync paused: saved sync queue couldn't be read ($detail).$keptNote Local workouts stay safe on this device.",
+                        quarantinedFile = quarantined,
+                        isTransientWriteError = false,
+                        cause = t,
+                    ),
+                )
+            }
+        }
+
+        private fun quarantineCorruptFile(file: File, timestamp: Instant): File? {
+            if (!file.exists()) return null
+            val parent = file.absoluteFile.parentFile ?: return null
+            val baseName = "${file.name}.corrupt-${timestamp.toEpochMilli()}"
+            var candidate = File(parent, baseName)
+            var suffix = 1
+            while (candidate.exists()) {
+                candidate = File(parent, "$baseName-$suffix")
+                suffix += 1
+            }
+            val moved = runCatching {
+                try {
+                    Files.move(
+                        file.toPath(),
+                        candidate.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Exception) {
+                    Files.move(file.toPath(), candidate.toPath())
+                }
+                candidate
+            }.getOrNull()
+            return moved?.takeIf { it.exists() }
         }
 
         private fun mergeRevisions(

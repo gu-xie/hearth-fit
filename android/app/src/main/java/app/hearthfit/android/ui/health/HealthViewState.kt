@@ -1,5 +1,8 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.core.TriageDecisionEntry
+import java.util.Locale
+
 internal enum class HealthPage(val title: String) {
     Overview("Health"),
     Readiness("Readiness"),
@@ -60,6 +63,108 @@ internal data class WorkoutRoute(
         }.map { it.copy(reviewedEffort = reviews[it.ids] ?: it.reviewedEffort) }
         val updated = refreshed + retained
         return copy(workouts = updated, selected = updated.find { it.ids == selected?.ids })
+    }
+
+    fun applySyncedTriageDecisions(decisions: Map<String, TriageDecisionEntry>): WorkoutRoute {
+        if (decisions.isEmpty()) return this
+        var updatedWorkouts = workouts
+        var updatedEdits = edits
+        var changed = false
+        for (entry in decisions.values) {
+            if (!entry.isValid) continue
+            val pairIds = setOf(entry.iosWorkoutId, entry.androidWorkoutId)
+            if (pairIds.size != 2) continue
+            when (entry.decision) {
+                "pair" -> {
+                    val grouped = updatedWorkouts.firstOrNull { it.ids == pairIds }
+                    if (grouped != null) {
+                        val edit = WorkoutEdit(Decision.Merge(grouped.primary.id), grouped.conflict)
+                        val replacements = grouped.applyDecision(edit.decision)
+                        if (grouped.needsReview || grouped.conflict != null || updatedEdits[pairIds] != edit) {
+                            updatedWorkouts = updatedWorkouts.flatMap { if (it == grouped) replacements else listOf(it) }
+                            updatedEdits = updatedEdits + (pairIds to edit)
+                            changed = true
+                        }
+                    } else {
+                        val firstSingle = updatedWorkouts.firstOrNull { it.ids == setOf(entry.iosWorkoutId) }
+                        val secondSingle = updatedWorkouts.firstOrNull { it.ids == setOf(entry.androidWorkoutId) }
+                        if (firstSingle != null && secondSingle != null) {
+                            val merged = UnifiedWorkout(
+                                title = firstSingle.title.ifBlank { secondSingle.title },
+                                recordings = listOf(firstSingle.primary, secondSingle.primary),
+                                needsReview = false,
+                                manualPrimary = true,
+                                reviewedEffort = firstSingle.reviewedEffort ?: secondSingle.reviewedEffort,
+                            )
+                            val edit = WorkoutEdit(Decision.Merge(merged.primary.id))
+                            updatedWorkouts = updatedWorkouts.mapNotNull { w ->
+                                when (w) {
+                                    firstSingle -> merged
+                                    secondSingle -> null
+                                    else -> w
+                                }
+                            }
+                            updatedEdits = updatedEdits + (pairIds to edit)
+                            changed = true
+                        } else if (updatedEdits[pairIds]?.decision !is Decision.Merge) {
+                            updatedEdits = updatedEdits + (pairIds to WorkoutEdit(Decision.Merge(entry.iosWorkoutId)))
+                            changed = true
+                        }
+                    }
+                }
+                "keep_separate" -> {
+                    val grouped = updatedWorkouts.firstOrNull { it.ids == pairIds }
+                    if (grouped != null) {
+                        val edit = WorkoutEdit(Decision.Separate, grouped.conflict)
+                        val replacements = grouped.applyDecision(Decision.Separate)
+                        updatedWorkouts = updatedWorkouts.flatMap { if (it == grouped) replacements else listOf(it) }
+                        updatedEdits = updatedEdits + (pairIds to edit)
+                        changed = true
+                    } else if (updatedEdits[pairIds]?.decision != Decision.Separate) {
+                        updatedEdits = updatedEdits + (pairIds to WorkoutEdit(Decision.Separate))
+                        changed = true
+                    }
+                }
+                "undo" -> {
+                    val hadEdit = pairIds in updatedEdits
+                    if (hadEdit) {
+                        updatedEdits = updatedEdits.filterKeys { it != pairIds }
+                        changed = true
+                    }
+                    val grouped = updatedWorkouts.firstOrNull { it.ids == pairIds }
+                    if (grouped != null && (!grouped.needsReview || grouped.manualPrimary)) {
+                        val restored = grouped.copy(needsReview = true, manualPrimary = false)
+                        updatedWorkouts = updatedWorkouts.map { if (it == grouped) restored else it }
+                        changed = true
+                    } else if (hadEdit) {
+                        val firstSingle = updatedWorkouts.firstOrNull { it.ids == setOf(entry.iosWorkoutId) }
+                        val secondSingle = updatedWorkouts.firstOrNull { it.ids == setOf(entry.androidWorkoutId) }
+                        if (firstSingle != null && secondSingle != null) {
+                            val restored = UnifiedWorkout(
+                                title = firstSingle.title.ifBlank { secondSingle.title },
+                                recordings = listOf(firstSingle.primary, secondSingle.primary),
+                                needsReview = true,
+                                reviewedEffort = firstSingle.reviewedEffort ?: secondSingle.reviewedEffort,
+                            )
+                            updatedWorkouts = updatedWorkouts.mapNotNull { w ->
+                                when (w) {
+                                    firstSingle -> restored
+                                    secondSingle -> null
+                                    else -> w
+                                }
+                            }
+                            changed = true
+                        }
+                    }
+                }
+            }
+        }
+        if (!changed) return this
+        val nextSelected = selected?.let { sel ->
+            updatedWorkouts.find { it.ids == sel.ids }
+                ?: updatedWorkouts.find { it.ids.containsAll(sel.ids) }
+        }
+        return copy(workouts = updatedWorkouts, selected = nextSelected, edits = updatedEdits)
     }
 }
 
@@ -145,5 +250,67 @@ internal data class HealthViewState(
     }
 
     fun resync(workouts: List<UnifiedWorkout>) = copy(route = route.refresh(workouts), previous = null)
+    fun applySyncedTriageDecisions(decisions: Map<String, TriageDecisionEntry>): HealthViewState {
+        val nextRoute = route.applySyncedTriageDecisions(decisions)
+        return if (nextRoute == route) this else copy(route = nextRoute)
+    }
     fun undo() = previous?.let { copy(route = it, previous = null) } ?: this
+}
+
+internal fun resolveTriagePairIds(
+    workout: UnifiedWorkout,
+    existingDecisions: Map<String, TriageDecisionEntry>? = null,
+): Pair<String, String>? {
+    if (workout.recordings.size < 2) return null
+    val ids = workout.ids
+    existingDecisions?.values?.firstOrNull {
+        setOf(it.iosWorkoutId, it.androidWorkoutId) == ids
+    }?.let { return it.iosWorkoutId to it.androidWorkoutId }
+
+    val iosLike = workout.recordings.filter { isIosLikeRecording(it) }
+    val nonIosLike = workout.recordings.filterNot { isIosLikeRecording(it) }
+    if (iosLike.size == 1 && nonIosLike.isNotEmpty()) {
+        return iosLike.first().id to nonIosLike.first().id
+    }
+    val sorted = workout.recordings.map { it.id }.distinct().sorted()
+    return if (sorted.size >= 2) sorted[0] to sorted[1] else null
+}
+
+internal fun resolveTriagePairIds(
+    ids: Set<String>,
+    workouts: List<UnifiedWorkout>,
+    existingDecisions: Map<String, TriageDecisionEntry>? = null,
+): Pair<String, String>? {
+    if (ids.size < 2) return null
+    existingDecisions?.values?.firstOrNull {
+        setOf(it.iosWorkoutId, it.androidWorkoutId) == ids
+    }?.let { return it.iosWorkoutId to it.androidWorkoutId }
+
+    val recordings = workouts.flatMap { it.recordings }
+        .filter { it.id in ids }
+        .distinctBy { it.id }
+    if (recordings.size >= 2) {
+        val iosLike = recordings.filter { isIosLikeRecording(it) }
+        val nonIosLike = recordings.filterNot { isIosLikeRecording(it) }
+        if (iosLike.size == 1 && nonIosLike.isNotEmpty()) {
+            return iosLike.first().id to nonIosLike.first().id
+        }
+    }
+    val sorted = ids.sorted()
+    return sorted[0] to sorted[1]
+}
+
+private fun isIosLikeRecording(recording: Recording): Boolean {
+    val haystack = "${recording.id} ${recording.source}".lowercase(Locale.US)
+    val mentionsAndroid = haystack.contains("android") ||
+        haystack.contains("pixel") ||
+        haystack.contains("health connect") ||
+        haystack.contains("samsung") ||
+        haystack.contains("wear os")
+    if (mentionsAndroid) return false
+    return haystack.contains("ios") ||
+        haystack.contains("iphone") ||
+        haystack.contains("apple") ||
+        haystack.contains("ultra") ||
+        haystack.contains("healthkit")
 }
