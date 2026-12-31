@@ -265,6 +265,38 @@ fn seed_comprehensive_v5_vault_dir(data_dir: &Path, master_key: &MasterKey) {
 
     db.conn()
         .execute(
+            "INSERT INTO raw_vital_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, end_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES (
+                'vit_cli_1', 'ios', 'hk-cli-rr-1', 'watch_cli_ios', 'watch_or_wearable', 'Synthetic Health',
+                'respiratory_rate', 'point', 14.5, NULL, 'breaths/min', '2026-12-30',
+                1798615600000, NULL, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1
+             )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO raw_body_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES (
+                'body_cli_1', 'android', 'hc-cli-wt-1', 'phone_cli_and', 'phone', 'Synthetic Scale',
+                'body_mass', 'point', 71.8, NULL, 'kg', '2026-12-30',
+                1798615700000, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1
+             )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
             "INSERT INTO health_sample_tombstones (
                 ecosystem, entity_type, origin_record_id, revision, deleted_at
              ) VALUES
@@ -658,6 +690,8 @@ fn cli_export_backup_restore_clean_vault_roundtrip_is_identical_and_excludes_sec
     assert_eq!(exp1_summary["counts"]["raw_sleep_sessions"], 3);
     assert_eq!(exp1_summary["counts"]["raw_hrv_samples"], 2);
     assert_eq!(exp1_summary["counts"]["raw_rhr_samples"], 2);
+    assert_eq!(exp1_summary["counts"]["raw_vital_samples"], 1);
+    assert_eq!(exp1_summary["counts"]["raw_body_samples"], 1);
     assert_eq!(exp1_summary["counts"]["health_sample_tombstones"], 3);
 
     // Stdout MUST be counts-only with ZERO health data, titles, GPS coordinates, or secrets.

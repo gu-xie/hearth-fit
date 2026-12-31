@@ -119,6 +119,14 @@ pub struct ExportWorkoutStream {
     pub updated_at: String,
 }
 
+fn default_device_kind() -> String {
+    "unknown".to_string()
+}
+
+fn default_metadata_object() -> Value {
+    serde_json::json!({})
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRawActivitySample {
     pub id: String,
@@ -126,6 +134,10 @@ pub struct ExportRawActivitySample {
     pub origin_record_id: String,
     pub device_id: String,
     pub device_tier: String,
+    #[serde(default = "default_device_kind")]
+    pub device_kind: String,
+    #[serde(default)]
+    pub originating_app: Option<String>,
     pub metric_type: String,
     pub start_time: String,
     pub end_time: String,
@@ -134,10 +146,16 @@ pub struct ExportRawActivitySample {
     pub tz_name: Option<String>,
     pub int_value: Option<i64>,
     pub real_value: Option<f64>,
+    #[serde(default)]
+    pub unit: Option<String>,
     pub recording_method: String,
+    #[serde(default = "default_metadata_object")]
+    pub metadata: Value,
     pub source_revision: i64,
     pub is_deleted: bool,
     pub ingested_at: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,10 +165,24 @@ pub struct ExportRawHrSample {
     pub origin_record_id: String,
     pub workout_origin_id: Option<String>,
     pub device_id: String,
+    #[serde(default = "default_device_kind")]
+    pub device_kind: String,
+    #[serde(default)]
+    pub originating_app: Option<String>,
     pub sample_time: String,
     pub bpm: f64,
+    #[serde(default)]
+    pub zone_offset_sec: i32,
+    #[serde(default)]
+    pub tz_name: Option<String>,
+    #[serde(default = "default_metadata_object")]
+    pub metadata: Value,
+    #[serde(default = "default_source_revision")]
+    pub source_revision: i64,
     pub is_deleted: bool,
     pub ingested_at: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163,9 +195,79 @@ pub struct ExportRawSleepSession {
     pub originating_app: Option<String>,
     pub start_ms: i64,
     pub end_ms: i64,
+    #[serde(default)]
+    pub start_zone_offset_sec: i32,
+    #[serde(default)]
+    pub end_zone_offset_sec: i32,
+    #[serde(default)]
+    pub tz_name: Option<String>,
     pub asleep_duration_ms: i64,
     pub in_bed_duration_ms: Option<i64>,
     pub stages: Value,
+    pub source_revision: i64,
+    pub is_deleted: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportRawVitalSample {
+    pub id: String,
+    pub ecosystem: String,
+    pub origin_record_id: String,
+    pub device_id: String,
+    #[serde(default = "default_device_kind")]
+    pub device_kind: String,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    pub metric_type: String,
+    pub value_kind: String,
+    pub value: f64,
+    #[serde(default)]
+    pub secondary_value: Option<f64>,
+    pub unit: String,
+    pub recorded_date: String,
+    pub recorded_at_ms: i64,
+    #[serde(default)]
+    pub end_at_ms: Option<i64>,
+    #[serde(default)]
+    pub zone_offset_sec: i32,
+    #[serde(default)]
+    pub tz_name: Option<String>,
+    pub recording_method: String,
+    #[serde(default = "default_metadata_object")]
+    pub metadata: Value,
+    #[serde(default = "default_source_revision")]
+    pub source_revision: i64,
+    pub is_deleted: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportRawBodySample {
+    pub id: String,
+    pub ecosystem: String,
+    pub origin_record_id: String,
+    pub device_id: String,
+    #[serde(default = "default_device_kind")]
+    pub device_kind: String,
+    #[serde(default)]
+    pub originating_app: Option<String>,
+    pub metric_type: String,
+    pub value_kind: String,
+    pub value: f64,
+    #[serde(default)]
+    pub secondary_value: Option<f64>,
+    pub unit: String,
+    pub recorded_date: String,
+    pub recorded_at_ms: i64,
+    #[serde(default)]
+    pub zone_offset_sec: i32,
+    #[serde(default)]
+    pub tz_name: Option<String>,
+    pub recording_method: String,
+    #[serde(default = "default_metadata_object")]
+    pub metadata: Value,
+    #[serde(default = "default_source_revision")]
     pub source_revision: i64,
     pub is_deleted: bool,
     pub updated_at: String,
@@ -517,6 +619,10 @@ pub struct FullVaultExport {
     pub raw_sleep_sessions: Vec<ExportRawSleepSession>,
     pub raw_hrv_samples: Vec<ExportRawHrvSample>,
     pub raw_rhr_samples: Vec<ExportRawRhrSample>,
+    #[serde(default)]
+    pub raw_vital_samples: Vec<ExportRawVitalSample>,
+    #[serde(default)]
+    pub raw_body_samples: Vec<ExportRawBodySample>,
 
     // Hearth Fit training data
     pub training_gyms: Vec<ExportTrainingGym>,
@@ -606,6 +712,8 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     let raw_sleep_sessions = query_raw_sleep_sessions(conn)?;
     let raw_hrv_samples = query_raw_hrv_samples(conn)?;
     let raw_rhr_samples = query_raw_rhr_samples(conn)?;
+    let raw_vital_samples = query_raw_vital_samples(conn)?;
+    let raw_body_samples = query_raw_body_samples(conn)?;
 
     let training_gyms = query_training_gyms(conn)?;
     let training_routines = query_training_routines(conn)?;
@@ -655,6 +763,8 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     counts.insert("raw_sleep_sessions".to_string(), raw_sleep_sessions.len());
     counts.insert("raw_hrv_samples".to_string(), raw_hrv_samples.len());
     counts.insert("raw_rhr_samples".to_string(), raw_rhr_samples.len());
+    counts.insert("raw_vital_samples".to_string(), raw_vital_samples.len());
+    counts.insert("raw_body_samples".to_string(), raw_body_samples.len());
     counts.insert("training_gyms".to_string(), training_gyms.len());
     counts.insert("training_routines".to_string(), training_routines.len());
     counts.insert("training_workouts".to_string(), training_workouts.len());
@@ -714,6 +824,8 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
         raw_sleep_sessions,
         raw_hrv_samples,
         raw_rhr_samples,
+        raw_vital_samples,
+        raw_body_samples,
         training_gyms,
         training_routines,
         training_workouts,
@@ -996,13 +1108,41 @@ fn query_raw_activity_samples(conn: &Connection) -> Result<Vec<ExportRawActivity
     if !table_exists(conn, "raw_activity_samples")? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
-        "SELECT id, ecosystem, origin_record_id, device_id, device_tier, metric_type,
-                start_time, end_time, start_zone_offset_sec, end_zone_offset_sec, tz_name,
-                int_value, real_value, recording_method, source_revision, is_deleted, ingested_at
+    let dev_kind_expr = if column_exists(conn, "raw_activity_samples", "device_kind")? {
+        "device_kind"
+    } else {
+        "'unknown'"
+    };
+    let orig_app_expr = if column_exists(conn, "raw_activity_samples", "originating_app")? {
+        "originating_app"
+    } else {
+        "NULL"
+    };
+    let unit_expr = if column_exists(conn, "raw_activity_samples", "unit")? {
+        "unit"
+    } else {
+        "NULL"
+    };
+    let metadata_expr = if column_exists(conn, "raw_activity_samples", "metadata_json")? {
+        "metadata_json"
+    } else {
+        "'{}'"
+    };
+    let updated_at_expr = if column_exists(conn, "raw_activity_samples", "updated_at")? {
+        "updated_at"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
+        "SELECT id, ecosystem, origin_record_id, device_id, device_tier, {dev_kind_expr},
+                {orig_app_expr}, metric_type, start_time, end_time, start_zone_offset_sec,
+                end_zone_offset_sec, tz_name, int_value, real_value, {unit_expr},
+                recording_method, {metadata_expr}, source_revision, is_deleted, ingested_at,
+                {updated_at_expr}
          FROM raw_activity_samples
-         ORDER BY start_time ASC, id ASC",
-    )?;
+         ORDER BY start_time ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawActivitySample {
             id: r.get(0)?,
@@ -1010,18 +1150,23 @@ fn query_raw_activity_samples(conn: &Connection) -> Result<Vec<ExportRawActivity
             origin_record_id: r.get(2)?,
             device_id: r.get(3)?,
             device_tier: r.get(4)?,
-            metric_type: r.get(5)?,
-            start_time: r.get(6)?,
-            end_time: r.get(7)?,
-            start_zone_offset_sec: r.get(8)?,
-            end_zone_offset_sec: r.get(9)?,
-            tz_name: r.get(10)?,
-            int_value: r.get(11)?,
-            real_value: r.get(12)?,
-            recording_method: r.get(13)?,
-            source_revision: r.get(14)?,
-            is_deleted: r.get::<_, i64>(15)? != 0,
-            ingested_at: r.get(16)?,
+            device_kind: r.get(5)?,
+            originating_app: r.get(6)?,
+            metric_type: r.get(7)?,
+            start_time: r.get(8)?,
+            end_time: r.get(9)?,
+            start_zone_offset_sec: r.get(10)?,
+            end_zone_offset_sec: r.get(11)?,
+            tz_name: r.get(12)?,
+            int_value: r.get(13)?,
+            real_value: r.get(14)?,
+            unit: r.get(15)?,
+            recording_method: r.get(16)?,
+            metadata: parse_json_or_string(r.get::<_, String>(17)?),
+            source_revision: r.get(18)?,
+            is_deleted: r.get::<_, i64>(19)? != 0,
+            ingested_at: r.get(20)?,
+            updated_at: r.get(21)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1032,12 +1177,49 @@ fn query_raw_hr_samples(conn: &Connection) -> Result<Vec<ExportRawHrSample>> {
     if !table_exists(conn, "raw_hr_samples")? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
+    let dev_kind_expr = if column_exists(conn, "raw_hr_samples", "device_kind")? {
+        "device_kind"
+    } else {
+        "'unknown'"
+    };
+    let orig_app_expr = if column_exists(conn, "raw_hr_samples", "originating_app")? {
+        "originating_app"
+    } else {
+        "NULL"
+    };
+    let zone_expr = if column_exists(conn, "raw_hr_samples", "zone_offset_sec")? {
+        "zone_offset_sec"
+    } else {
+        "0"
+    };
+    let tz_expr = if column_exists(conn, "raw_hr_samples", "tz_name")? {
+        "tz_name"
+    } else {
+        "NULL"
+    };
+    let metadata_expr = if column_exists(conn, "raw_hr_samples", "metadata_json")? {
+        "metadata_json"
+    } else {
+        "'{}'"
+    };
+    let rev_expr = if column_exists(conn, "raw_hr_samples", "source_revision")? {
+        "source_revision"
+    } else {
+        "1"
+    };
+    let updated_at_expr = if column_exists(conn, "raw_hr_samples", "updated_at")? {
+        "updated_at"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
         "SELECT id, ecosystem, origin_record_id, workout_origin_id, device_id,
-                sample_time, bpm, is_deleted, ingested_at
+                {dev_kind_expr}, {orig_app_expr}, sample_time, bpm, {zone_expr}, {tz_expr},
+                {metadata_expr}, {rev_expr}, is_deleted, ingested_at, {updated_at_expr}
          FROM raw_hr_samples
-         ORDER BY sample_time ASC, id ASC",
-    )?;
+         ORDER BY sample_time ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawHrSample {
             id: r.get(0)?,
@@ -1045,10 +1227,17 @@ fn query_raw_hr_samples(conn: &Connection) -> Result<Vec<ExportRawHrSample>> {
             origin_record_id: r.get(2)?,
             workout_origin_id: r.get(3)?,
             device_id: r.get(4)?,
-            sample_time: r.get(5)?,
-            bpm: r.get(6)?,
-            is_deleted: r.get::<_, i64>(7)? != 0,
-            ingested_at: r.get(8)?,
+            device_kind: r.get(5)?,
+            originating_app: r.get(6)?,
+            sample_time: r.get(7)?,
+            bpm: r.get(8)?,
+            zone_offset_sec: r.get(9)?,
+            tz_name: r.get(10)?,
+            metadata: parse_json_or_string(r.get::<_, String>(11)?),
+            source_revision: r.get(12)?,
+            is_deleted: r.get::<_, i64>(13)? != 0,
+            ingested_at: r.get(14)?,
+            updated_at: r.get(15)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1059,13 +1248,30 @@ fn query_raw_sleep_sessions(conn: &Connection) -> Result<Vec<ExportRawSleepSessi
     if !table_exists(conn, "raw_sleep_sessions")? {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(
+    let start_zone_expr = if column_exists(conn, "raw_sleep_sessions", "start_zone_offset_sec")? {
+        "start_zone_offset_sec"
+    } else {
+        "0"
+    };
+    let end_zone_expr = if column_exists(conn, "raw_sleep_sessions", "end_zone_offset_sec")? {
+        "end_zone_offset_sec"
+    } else {
+        "0"
+    };
+    let tz_expr = if column_exists(conn, "raw_sleep_sessions", "tz_name")? {
+        "tz_name"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
         "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json,
+                start_ms, end_ms, {start_zone_expr}, {end_zone_expr}, {tz_expr},
+                asleep_duration_ms, in_bed_duration_ms, stages_json,
                 source_revision, is_deleted, updated_at
          FROM raw_sleep_sessions
-         ORDER BY start_ms ASC, id ASC",
-    )?;
+         ORDER BY start_ms ASC, id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawSleepSession {
             id: r.get(0)?,
@@ -1076,16 +1282,100 @@ fn query_raw_sleep_sessions(conn: &Connection) -> Result<Vec<ExportRawSleepSessi
             originating_app: r.get(5)?,
             start_ms: r.get(6)?,
             end_ms: r.get(7)?,
-            asleep_duration_ms: r.get(8)?,
-            in_bed_duration_ms: r.get(9)?,
-            stages: parse_json_or_string(r.get::<_, String>(10)?),
-            source_revision: r.get(11)?,
-            is_deleted: r.get::<_, i64>(12)? != 0,
-            updated_at: r.get(13)?,
+            start_zone_offset_sec: r.get(8)?,
+            end_zone_offset_sec: r.get(9)?,
+            tz_name: r.get(10)?,
+            asleep_duration_ms: r.get(11)?,
+            in_bed_duration_ms: r.get(12)?,
+            stages: parse_json_or_string(r.get::<_, String>(13)?),
+            source_revision: r.get(14)?,
+            is_deleted: r.get::<_, i64>(15)? != 0,
+            updated_at: r.get(16)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("querying raw_sleep_sessions for full export")
+}
+
+fn query_raw_vital_samples(conn: &Connection) -> Result<Vec<ExportRawVitalSample>> {
+    if !table_exists(conn, "raw_vital_samples")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, end_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+         FROM raw_vital_samples
+         ORDER BY metric_type ASC, recorded_date ASC, recorded_at_ms ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ExportRawVitalSample {
+            id: r.get(0)?,
+            ecosystem: r.get(1)?,
+            origin_record_id: r.get(2)?,
+            device_id: r.get(3)?,
+            device_kind: r.get(4)?,
+            originating_app: r.get(5)?,
+            metric_type: r.get(6)?,
+            value_kind: r.get(7)?,
+            value: r.get(8)?,
+            secondary_value: r.get(9)?,
+            unit: r.get(10)?,
+            recorded_date: r.get(11)?,
+            recorded_at_ms: r.get(12)?,
+            end_at_ms: r.get(13)?,
+            zone_offset_sec: r.get(14)?,
+            tz_name: r.get(15)?,
+            recording_method: r.get(16)?,
+            metadata: parse_json_or_string(r.get::<_, String>(17)?),
+            source_revision: r.get(18)?,
+            is_deleted: r.get::<_, i64>(19)? != 0,
+            updated_at: r.get(20)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("querying raw_vital_samples for full export")
+}
+
+fn query_raw_body_samples(conn: &Connection) -> Result<Vec<ExportRawBodySample>> {
+    if !table_exists(conn, "raw_body_samples")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+         FROM raw_body_samples
+         ORDER BY metric_type ASC, recorded_date ASC, recorded_at_ms ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ExportRawBodySample {
+            id: r.get(0)?,
+            ecosystem: r.get(1)?,
+            origin_record_id: r.get(2)?,
+            device_id: r.get(3)?,
+            device_kind: r.get(4)?,
+            originating_app: r.get(5)?,
+            metric_type: r.get(6)?,
+            value_kind: r.get(7)?,
+            value: r.get(8)?,
+            secondary_value: r.get(9)?,
+            unit: r.get(10)?,
+            recorded_date: r.get(11)?,
+            recorded_at_ms: r.get(12)?,
+            zone_offset_sec: r.get(13)?,
+            tz_name: r.get(14)?,
+            recording_method: r.get(15)?,
+            metadata: parse_json_or_string(r.get::<_, String>(16)?),
+            source_revision: r.get(17)?,
+            is_deleted: r.get::<_, i64>(18)? != 0,
+            updated_at: r.get(19)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("querying raw_body_samples for full export")
 }
 
 fn query_raw_hrv_samples(conn: &Connection) -> Result<Vec<ExportRawHrvSample>> {

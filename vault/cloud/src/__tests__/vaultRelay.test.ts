@@ -129,6 +129,10 @@ describe("PulseBridge Cloudflare Relay", () => {
       "/api/v1/sync/canonical/triage",
       "/api/v1/sync/canonical/triage/conflicts/conflict-42/resolve",
       "/api/v1/sync/canonical/health",
+      "/api/v1/sync/canonical/health/sleep",
+      "/api/v1/sync/canonical/health/hrv",
+      "/api/v1/sync/canonical/health/rhr",
+      "/api/v1/sync/canonical/debug/health-inventory",
     ];
     for (const path of canonicalPaths) {
       expect(isCanonicalSyncRoute(path)).toBe(true);
@@ -223,12 +227,32 @@ describe("PulseBridge Cloudflare Relay", () => {
     );
     expect(healthResp.status).toBe(200);
 
+    for (const extraGet of [
+      "/api/v1/sync/canonical/health/sleep?days=7",
+      "/api/v1/sync/canonical/health/hrv?days=7",
+      "/api/v1/sync/canonical/health/rhr?days=7",
+      "/api/v1/sync/canonical/debug/health-inventory",
+    ]) {
+      const resp = await worker.fetch(
+        new Request(`https://pulsebridge.example${extraGet}`, {
+          method: "GET",
+          headers: { authorization: deviceAuth },
+        }),
+        env,
+      );
+      expect(resp.status).toBe(200);
+    }
+
     expect(stubFetchCalls).toEqual([
       { method: "GET", pathname: "/api/v1/sync/canonical/feed" },
       { method: "GET", pathname: "/api/v1/sync/canonical/trends" },
       { method: "POST", pathname: "/api/v1/sync/canonical/triage" },
       { method: "POST", pathname: "/api/v1/sync/canonical/triage/conflicts/c-1/resolve" },
       { method: "POST", pathname: "/api/v1/sync/canonical/health" },
+      { method: "GET", pathname: "/api/v1/sync/canonical/health/sleep" },
+      { method: "GET", pathname: "/api/v1/sync/canonical/health/hrv" },
+      { method: "GET", pathname: "/api/v1/sync/canonical/health/rhr" },
+      { method: "GET", pathname: "/api/v1/sync/canonical/debug/health-inventory" },
     ]);
   });
 

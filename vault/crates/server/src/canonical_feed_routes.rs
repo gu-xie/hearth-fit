@@ -28,6 +28,10 @@ use pulsebridge_core::canonical_triage::{
 use pulsebridge_core::e2ee::{
     open_authenticated_envelope, seal_authenticated_envelope, E2eeEnvelope,
 };
+use pulsebridge_core::health_read_set_store::{
+    build_canonical_health_hrv, build_canonical_health_rhr, build_canonical_health_sleep,
+    build_debug_health_inventory,
+};
 use pulsebridge_core::health_summary::{date_from_timestamp_ms, DEFAULT_SLEEP_GOAL_HOURS};
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +47,22 @@ pub fn device_routes() -> Router<AppState> {
             post(canonical_triage_resolve_post),
         )
         .route("/api/v1/sync/canonical/health", post(canonical_health_post))
+        .route(
+            "/api/v1/sync/canonical/health/sleep",
+            get(canonical_health_sleep_get),
+        )
+        .route(
+            "/api/v1/sync/canonical/health/hrv",
+            get(canonical_health_hrv_get),
+        )
+        .route(
+            "/api/v1/sync/canonical/health/rhr",
+            get(canonical_health_rhr_get),
+        )
+        .route(
+            "/api/v1/sync/canonical/debug/health-inventory",
+            get(canonical_debug_health_inventory_get),
+        )
 }
 
 fn reject_dashboard_or_owner_access(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
@@ -259,7 +279,7 @@ async fn canonical_feed_get(
 }
 
 #[derive(Deserialize, Default)]
-struct CanonicalTrendsQuery {
+struct CanonicalRangeQuery {
     #[serde(default)]
     from: Option<String>,
     #[serde(default)]
@@ -272,10 +292,111 @@ struct CanonicalTrendsQuery {
     sleep_goal_hours: Option<f64>,
 }
 
+fn parse_range_query(q: &CanonicalRangeQuery) -> Result<(NaiveDate, NaiveDate, i32, f64), Response> {
+    let tz_offset_minutes = match q.tz_offset_minutes {
+        Some(v) if !(MIN_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&v) => {
+            return Err(json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_tz_offset",
+                "Query parameter 'tz_offset_minutes' must be between -840 and 840",
+            ));
+        }
+        Some(v) => v,
+        None => 0,
+    };
+
+    let sleep_goal_hours = match q.sleep_goal_hours {
+        Some(v) if !v.is_finite() || v <= 0.0 => {
+            return Err(json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_sleep_goal",
+                "Query parameter 'sleep_goal_hours' must be a finite positive number",
+            ));
+        }
+        Some(v) => v,
+        None => DEFAULT_SLEEP_GOAL_HOURS,
+    };
+
+    let through = match q
+        .through
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            Ok(d) => d,
+            Err(_) => {
+                return Err(json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date",
+                    "Query parameter 'through' must be formatted as YYYY-MM-DD",
+                ));
+            }
+        },
+        None => date_from_timestamp_ms(Utc::now().timestamp_millis(), tz_offset_minutes),
+    };
+
+    if let Some(days) = q.days {
+        if !(1..=MAX_TRENDS_DAYS).contains(&days) {
+            return Err(json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_date_range",
+                "Query parameter 'days' must be between 1 and 90",
+            ));
+        }
+    }
+
+    let from = match q.from.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let parsed = match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+                Ok(d) => d,
+                Err(_) => {
+                    return Err(json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_date",
+                        "Query parameter 'from' must be formatted as YYYY-MM-DD",
+                    ));
+                }
+            };
+            if parsed > through {
+                return Err(json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date_range",
+                    "Query parameter 'from' must be on or before 'through'",
+                ));
+            }
+            let span = (through - parsed).num_days() + 1;
+            if !(1..=MAX_TRENDS_DAYS).contains(&span) {
+                return Err(json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date_range",
+                    "Requested date range must be between 1 and 90 inclusive days",
+                ));
+            }
+            if let Some(req_days) = q.days {
+                if req_days != span {
+                    return Err(json_err(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_date_range",
+                        "Query parameter 'days' must match the inclusive span of 'from' and 'through'",
+                    ));
+                }
+            }
+            parsed
+        }
+        None => {
+            let span = q.days.unwrap_or(DEFAULT_TRENDS_DAYS);
+            through - Duration::days(span - 1)
+        }
+    };
+
+    Ok((from, through, tz_offset_minutes, sleep_goal_hours))
+}
+
 async fn canonical_trends_get(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<CanonicalTrendsQuery>,
+    Query(q): Query<CanonicalRangeQuery>,
 ) -> Response {
     if state.is_paused() {
         return json_err(
@@ -292,101 +413,9 @@ async fn canonical_trends_get(
         return resp;
     }
 
-    let tz_offset_minutes = match q.tz_offset_minutes {
-        Some(v) if !(MIN_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&v) => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_tz_offset",
-                "Query parameter 'tz_offset_minutes' must be between -840 and 840",
-            );
-        }
-        Some(v) => v,
-        None => 0,
-    };
-
-    let sleep_goal_hours = match q.sleep_goal_hours {
-        Some(v) if !v.is_finite() || v <= 0.0 => {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_sleep_goal",
-                "Query parameter 'sleep_goal_hours' must be a finite positive number",
-            );
-        }
-        Some(v) => v,
-        None => DEFAULT_SLEEP_GOAL_HOURS,
-    };
-
-    let through = match q
-        .through
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-            Ok(d) => d,
-            Err(_) => {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_date",
-                    "Query parameter 'through' must be formatted as YYYY-MM-DD",
-                );
-            }
-        },
-        None => date_from_timestamp_ms(Utc::now().timestamp_millis(), tz_offset_minutes),
-    };
-
-    if let Some(days) = q.days {
-        if !(1..=MAX_TRENDS_DAYS).contains(&days) {
-            return json_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_date_range",
-                "Query parameter 'days' must be between 1 and 90",
-            );
-        }
-    }
-
-    let from = match q.from.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let parsed = match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
-                Ok(d) => d,
-                Err(_) => {
-                    return json_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_date",
-                        "Query parameter 'from' must be formatted as YYYY-MM-DD",
-                    );
-                }
-            };
-            if parsed > through {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_date_range",
-                    "Query parameter 'from' must be on or before 'through'",
-                );
-            }
-            let span = (through - parsed).num_days() + 1;
-            if !(1..=MAX_TRENDS_DAYS).contains(&span) {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_date_range",
-                    "Requested date range must be between 1 and 90 inclusive days",
-                );
-            }
-            if let Some(req_days) = q.days {
-                if req_days != span {
-                    return json_err(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_date_range",
-                        "Query parameter 'days' must match the inclusive span of 'from' and 'through'",
-                    );
-                }
-            }
-            parsed
-        }
-        None => {
-            let span = q.days.unwrap_or(DEFAULT_TRENDS_DAYS);
-            through - Duration::days(span - 1)
-        }
+    let (from, through, tz_offset_minutes, sleep_goal_hours) = match parse_range_query(&q) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
 
     let Ok(db) = state.db.lock() else {
@@ -409,6 +438,207 @@ async fn canonical_trends_get(
         Err(e) => json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "canonical_trends_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn canonical_health_sleep_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanonicalRangeQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
+
+    let (from, through, tz_offset_minutes, sleep_goal_hours) = match parse_range_query(&q) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_canonical_health_sleep(&db, from, through, tz_offset_minutes, sleep_goal_hours) {
+        Ok(payload) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/health/sleep",
+            &payload,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_health_sleep_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn canonical_health_hrv_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanonicalRangeQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
+
+    let (from, through, tz_offset_minutes, _) = match parse_range_query(&q) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_canonical_health_hrv(&db, from, through, tz_offset_minutes) {
+        Ok(payload) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/health/hrv",
+            &payload,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_health_hrv_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn canonical_health_rhr_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanonicalRangeQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
+
+    let (from, through, tz_offset_minutes, _) = match parse_range_query(&q) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_canonical_health_rhr(&db, from, through, tz_offset_minutes) {
+        Ok(payload) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/health/rhr",
+            &payload,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_health_rhr_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn canonical_debug_health_inventory_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
+        return resp;
+    }
+    if !state.debug_health_inventory_enabled {
+        return json_err(
+            StatusCode::NOT_FOUND,
+            "debug_endpoint_disabled",
+            "Debug health inventory endpoint is disabled",
+        );
+    }
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_debug_health_inventory(&db) {
+        Ok(payload) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/debug/health-inventory",
+            &payload,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_debug_inventory_failed",
             e.to_string(),
         ),
     }
@@ -590,11 +820,17 @@ async fn canonical_health_post(
                 "ok",
                 "canonical_health",
                 &format!(
-                    "{} ingested read-only health batch (sleep={}, hrv={}, rhr={}) -> rev {}",
+                    "{} ingested read-only health batch (sleep={}, hrv={}, rhr={}, hr={}, vitals={}, body={}, activity={}, stale={}, tombstoned={}) -> rev {}",
                     dev.device_id,
                     resp.accepted_sleep,
                     resp.accepted_hrv,
                     resp.accepted_rhr,
+                    resp.accepted_heart_rate,
+                    resp.accepted_vitals,
+                    resp.accepted_body,
+                    resp.accepted_activity,
+                    resp.ignored_stale,
+                    resp.blocked_tombstoned,
                     resp.vault_revision
                 ),
             );
@@ -606,14 +842,24 @@ async fn canonical_health_post(
                     "sleep": resp.accepted_sleep,
                     "hrv": resp.accepted_hrv,
                     "rhr": resp.accepted_rhr,
+                    "heart_rate": resp.accepted_heart_rate,
+                    "vitals": resp.accepted_vitals,
+                    "body": resp.accepted_body,
+                    "activity": resp.accepted_activity,
                 }),
             );
             encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", path, &resp)
         }
-        Err(e) => json_err(
-            StatusCode::BAD_REQUEST,
-            "canonical_health_ingest_failed",
-            e.to_string(),
-        ),
+        Err(e) => {
+            let msg = e.to_string();
+            let code = if msg.starts_with("deferred_metric_excluded") {
+                "deferred_metric_excluded"
+            } else if msg.starts_with("invalid_metric_type") {
+                "invalid_metric_type"
+            } else {
+                "canonical_health_ingest_failed"
+            };
+            json_err(StatusCode::BAD_REQUEST, code, msg)
+        }
     }
 }

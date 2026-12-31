@@ -200,6 +200,38 @@ fn seed_comprehensive_v5_db(master_key: &MasterKey) -> Database {
 
     db.conn()
         .execute(
+            "INSERT INTO raw_vital_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, end_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES (
+                'vit_srv_1', 'ios', 'hk-srv-spo2-1', 'watch_srv_ios', 'watch_or_wearable', 'Synthetic Health',
+                'oxygen_saturation', 'point', 98.4, NULL, 'percent', '2026-12-30',
+                1798615300000, NULL, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1
+             )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
+            "INSERT INTO raw_body_samples (
+                id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
+                metric_type, value_kind, value, secondary_value, unit, recorded_date,
+                recorded_at_ms, zone_offset_sec, tz_name, recording_method,
+                metadata_json, source_revision, is_deleted, updated_at
+             ) VALUES (
+                'body_srv_1', 'ios', 'hk-srv-wt-1', 'watch_srv_ios', 'watch_or_wearable', 'Synthetic Health',
+                'body_mass', 'point', 73.1, NULL, 'kg', '2026-12-30',
+                1798615400000, -28800, 'America/Los_Angeles', 'auto', '{}', 2, 0, ?1
+             )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
             "INSERT INTO health_sample_tombstones (
                 ecosystem, entity_type, origin_record_id, revision, deleted_at
              ) VALUES
@@ -644,6 +676,10 @@ async fn export_full_requires_owner_auth_rejects_device_token_returns_no_store_a
         .any(|s| s.origin_record_id == "hk-srv-hrv-1" && s.source_revision == 4));
     assert_eq!(exported.raw_rhr_samples.len(), 1);
     assert_eq!(exported.raw_rhr_samples[0].source_revision, 5);
+    assert_eq!(exported.raw_vital_samples.len(), 1);
+    assert_eq!(exported.raw_vital_samples[0].metric_type, "oxygen_saturation");
+    assert_eq!(exported.raw_body_samples.len(), 1);
+    assert_eq!(exported.raw_body_samples[0].metric_type, "body_mass");
 
     assert_eq!(exported.training_gyms.len(), 1);
     assert_eq!(exported.training_routines.len(), 1);
@@ -752,6 +788,8 @@ async fn export_full_requires_owner_auth_rejects_device_token_returns_no_store_a
             "64.2",
             "52.8",
             "51.0",
+            "98.4",
+            "73.1",
             SENTINEL_SECRET_PLAINTEXT,
             owner_tok.as_str(),
         ] {

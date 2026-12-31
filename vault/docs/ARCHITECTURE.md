@@ -54,11 +54,13 @@ Both phones can triage ambiguous workout clusters while offline. Triage decision
 
 ## 5. Schema Evolution & Encrypted Rollback
 
-The SQLCipher database uses strictly additive, backward-compatible migrations from **Schema v2 → v3 → v4 → v5 → v6**:
+The SQLCipher database uses strictly additive, backward-compatible migrations from **Schema v2 → v3 → v4 → v5 → v6 → v7 → v8**:
 - **Schema v3:** Hearth Fit training tables (`training_gyms`, `training_routines`, `training_workouts`, `training_sets`, `training_preferences`, `training_reviews`, `healthkit_workout_links`, `migration_runs`).
 - **Schema v4:** Serialized Vault revision counter, per-field revision tracking, deletion tombstones, and training sync conflicts (`vault_revision_state`, `training_entity_revisions`, `training_tombstones`, `sync_conflicts`, `training_sync_batches`, `triage_decision_log`).
 - **Schema v5:** Additive deduplication, read-only health, and canonical triage conflict tables (`dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `canonical_triage_decisions`, `canonical_triage_conflicts`, `canonical_triage_mutations`) plus `raw_workouts.originating_app` and `raw_workouts.device_kind`.
 - **Schema v6:** Durable tombstones (`health_sample_tombstones`) and `source_revision` guards for sleep, HRV, and RHR samples so delayed or stale uploads never resurrect deleted health samples.
+- **Schema v7:** Hearth Fit per-date non-strength day plan overrides (`training_day_plan_overrides`).
+- **Schema v8:** Shared Bevel-parity Health Read Set contract (`vault/contracts/health-read-set.json`), encrypted `raw_vital_samples` and `raw_body_samples` tables, extended provenance/timezone columns on `raw_activity_samples`/`raw_sleep_sessions`/`raw_hr_samples`, expanded multi-family `health_sample_tombstones`, fail-closed Phase A debug inventory (`GET /api/v1/sync/canonical/debug/health-inventory`), and Phase B Sleep/HRV/RHR detail routes (`GET /api/v1/sync/canonical/health/{sleep,hrv,rhr}`).
 - **Encrypted rollback:** Pre-migration backups remain SQLCipher-encrypted (zero plaintext health or training data written to disk) and can be verified and restored losslessly if a rollback is ever needed.
 
 ---

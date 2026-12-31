@@ -7,6 +7,13 @@ use crate::dedupe_bridge::{
     deserialize_engine_snapshot, get_canonical_revision, load_dedupe_engine,
     serialize_engine_snapshot, sync_vault_to_dedupe_engine,
 };
+pub use crate::health_read_set_store::{
+    CanonicalActivityIngestItem, CanonicalBodyIngestItem, CanonicalHeartRateIngestItem,
+    CanonicalVitalIngestItem,
+};
+use crate::health_read_set_store::{
+    apply_extended_health_ingest_in_tx, validate_extended_health_ingest_items,
+};
 use crate::health_summary::{
     compute_health_summary, compute_median, date_from_timestamp_ms, normalize_hrv_method,
     CanonicalWorkoutSummaryInput, DailyActivityInput, HealthDeviceKind, HealthSummary,
@@ -138,7 +145,7 @@ pub struct ResolveCanonicalTriageConflictResponse {
     pub applied_decision_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CanonicalSleepIngestItem {
     pub origin_record_id: String,
     #[serde(default)]
@@ -149,6 +156,12 @@ pub struct CanonicalSleepIngestItem {
     pub originating_app: Option<String>,
     pub start_ms: i64,
     pub end_ms: i64,
+    #[serde(default)]
+    pub start_zone_offset_sec: Option<i32>,
+    #[serde(default)]
+    pub end_zone_offset_sec: Option<i32>,
+    #[serde(default)]
+    pub tz_name: Option<String>,
     pub asleep_duration_ms: i64,
     #[serde(default)]
     pub in_bed_duration_ms: Option<i64>,
@@ -207,6 +220,14 @@ pub struct CanonicalHealthIngestRequest {
     pub hrv_samples: Vec<CanonicalHrvIngestItem>,
     #[serde(default)]
     pub rhr_samples: Vec<CanonicalRhrIngestItem>,
+    #[serde(default)]
+    pub heart_rate_samples: Vec<CanonicalHeartRateIngestItem>,
+    #[serde(default)]
+    pub vital_samples: Vec<CanonicalVitalIngestItem>,
+    #[serde(default)]
+    pub body_samples: Vec<CanonicalBodyIngestItem>,
+    #[serde(default)]
+    pub activity_samples: Vec<CanonicalActivityIngestItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +237,14 @@ pub struct CanonicalHealthIngestResponse {
     pub accepted_sleep: usize,
     pub accepted_hrv: usize,
     pub accepted_rhr: usize,
+    #[serde(default)]
+    pub accepted_heart_rate: usize,
+    #[serde(default)]
+    pub accepted_vitals: usize,
+    #[serde(default)]
+    pub accepted_body: usize,
+    #[serde(default)]
+    pub accepted_activity: usize,
     #[serde(default)]
     pub ignored_stale: usize,
     #[serde(default)]
@@ -1165,7 +1194,7 @@ fn parse_dedupe_ecosystem(raw: &str) -> Option<DedupeEcosystem> {
     }
 }
 
-fn query_health_sample_tombstone_rev(
+pub(crate) fn query_health_sample_tombstone_rev(
     conn: &Connection,
     ecosystem: &str,
     entity_type: &str,
@@ -1182,7 +1211,7 @@ fn query_health_sample_tombstone_rev(
     Ok(rev)
 }
 
-fn record_health_sample_tombstone(
+pub(crate) fn record_health_sample_tombstone(
     conn: &Connection,
     ecosystem: &str,
     entity_type: &str,
@@ -1218,6 +1247,15 @@ pub fn ingest_canonical_health_batch(
     default_device_id: &str,
     req: &CanonicalHealthIngestRequest,
 ) -> Result<CanonicalHealthIngestResponse> {
+    // Pre-validate all extended read-set families BEFORE opening/mutating DB so deferred/excluded
+    // or invalid metric types fail atomically with zero rows written.
+    validate_extended_health_ingest_items(
+        &req.heart_rate_samples,
+        &req.vital_samples,
+        &req.body_samples,
+        &req.activity_samples,
+    )?;
+
     let now_dt = Utc::now();
     let now = now_dt.to_rfc3339();
     let now_ms = now_dt.timestamp_millis();
@@ -1227,6 +1265,7 @@ pub fn ingest_canonical_health_batch(
     let mut ignored_stale = 0usize;
     let mut blocked_tombstoned = 0usize;
     let dedupe_eco = parse_dedupe_ecosystem(ecosystem);
+    let ext_counts;
 
     {
         let tx = db.conn_mut().transaction()?;
@@ -1244,17 +1283,10 @@ pub fn ingest_canonical_health_batch(
                 bail!("invalid_sleep_session: origin_record_id must not be empty");
             }
             if !item.is_deleted && item.end_ms <= item.start_ms {
-                bail!(
-                    "invalid_sleep_session: end_ms ({}) must be greater than start_ms ({})",
-                    item.end_ms,
-                    item.start_ms
-                );
+                bail!("invalid_sleep_session: end_ms must be greater than start_ms");
             }
             if !item.is_deleted && item.asleep_duration_ms < 0 {
-                bail!(
-                    "invalid_sleep_session: asleep_duration_ms ({}) must not be negative",
-                    item.asleep_duration_ms
-                );
+                bail!("invalid_sleep_session: asleep_duration_ms must not be negative");
             }
             let incoming_rev = item.source_revision.unwrap_or(1).max(1);
             let tomb_rev = query_health_sample_tombstone_rev(&tx, ecosystem, "sleep", origin)?;
@@ -1334,15 +1366,19 @@ pub fn ingest_canonical_health_batch(
             tx.execute(
                 "INSERT INTO raw_sleep_sessions (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
-                    start_ms, end_ms, asleep_duration_ms, in_bed_duration_ms, stages_json,
+                    start_ms, end_ms, start_zone_offset_sec, end_zone_offset_sec, tz_name,
+                    asleep_duration_ms, in_bed_duration_ms, stages_json,
                     source_revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_kind = excluded.device_kind,
                     originating_app = excluded.originating_app,
                     start_ms = excluded.start_ms,
                     end_ms = excluded.end_ms,
+                    start_zone_offset_sec = excluded.start_zone_offset_sec,
+                    end_zone_offset_sec = excluded.end_zone_offset_sec,
+                    tz_name = excluded.tz_name,
                     asleep_duration_ms = excluded.asleep_duration_ms,
                     in_bed_duration_ms = excluded.in_bed_duration_ms,
                     stages_json = excluded.stages_json,
@@ -1358,6 +1394,9 @@ pub fn ingest_canonical_health_batch(
                     item.originating_app,
                     item.start_ms,
                     item.end_ms,
+                    item.start_zone_offset_sec.unwrap_or(0),
+                    item.end_zone_offset_sec.unwrap_or(0),
+                    item.tz_name,
                     item.asleep_duration_ms,
                     item.in_bed_duration_ms,
                     stages_json,
@@ -1593,11 +1632,30 @@ pub fn ingest_canonical_health_batch(
             accepted_rhr += 1;
         }
 
+        ext_counts = apply_extended_health_ingest_in_tx(
+            &tx,
+            ecosystem,
+            default_device_id,
+            &now,
+            &req.heart_rate_samples,
+            &req.vital_samples,
+            &req.body_samples,
+            &req.activity_samples,
+        )?;
+        ignored_stale += ext_counts.ignored_stale;
+        blocked_tombstoned += ext_counts.blocked_tombstoned;
+
         tx.commit()?;
     }
 
     let sync_summary = sync_vault_to_dedupe_engine(db)?;
-    let vault_revision = if !sync_summary.state_changed && (accepted_hrv > 0 || accepted_rhr > 0) {
+    let any_non_dedupe_accepted = accepted_hrv > 0
+        || accepted_rhr > 0
+        || ext_counts.accepted_heart_rate > 0
+        || ext_counts.accepted_vitals > 0
+        || ext_counts.accepted_body > 0
+        || ext_counts.accepted_activity > 0;
+    let vault_revision = if !sync_summary.state_changed && any_non_dedupe_accepted {
         bump_revision_without_snapshot_change(db.conn(), &now)?
     } else {
         sync_summary.canonical_revision
@@ -1609,6 +1667,10 @@ pub fn ingest_canonical_health_batch(
         accepted_sleep,
         accepted_hrv,
         accepted_rhr,
+        accepted_heart_rate: ext_counts.accepted_heart_rate,
+        accepted_vitals: ext_counts.accepted_vitals,
+        accepted_body: ext_counts.accepted_body,
+        accepted_activity: ext_counts.accepted_activity,
         ignored_stale,
         blocked_tombstoned,
     })
@@ -1624,7 +1686,7 @@ fn map_sleep_stage_kind(kind: DedupeSleepStageKind) -> SummarySleepStageKind {
     }
 }
 
-fn format_sample_source_label(originating_app: Option<&str>, device_id: &str) -> String {
+pub(crate) fn format_sample_source_label(originating_app: Option<&str>, device_id: &str) -> String {
     match originating_app.map(str::trim).filter(|s| !s.is_empty()) {
         Some(app) => format!("{app} ({device_id})"),
         None => device_id.to_string(),
@@ -1655,7 +1717,7 @@ fn load_active_duration_ms_map(db: &Database) -> Result<BTreeMap<(String, String
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_health_summary_input(
+pub(crate) fn build_health_summary_input(
     db: &Database,
     engine: &DedupeEngine<MemoryStore>,
     canonical_workouts: &[CanonicalWorkout],
@@ -1918,6 +1980,7 @@ fn build_health_summary_input(
                 | "distance_meters"
                 | "distance_cycling_m"
                 | "distance_swimming_m"
+                | "distance"
                     if real_val == Some(0.0) || int_val == Some(0) =>
                 {
                     let entry = activity_by_date.entry(d).or_insert_with(|| ActivityAccum {
@@ -1933,7 +1996,8 @@ fn build_health_summary_input(
                         false
                     }
                 }
-                "active_calories_kcal" if real_val == Some(0.0) || int_val == Some(0) => {
+                "active_calories_kcal" | "active_energy_burned"
+                    if real_val == Some(0.0) || int_val == Some(0) => {
                     let entry = activity_by_date.entry(d).or_insert_with(|| ActivityAccum {
                         steps: None,
                         distance_meters: None,
@@ -2650,6 +2714,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(2),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-rev-test".to_string(),
@@ -2674,6 +2739,7 @@ mod tests {
                     source_revision: Some(2),
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2702,6 +2768,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-rev-test".to_string(),
@@ -2726,6 +2793,7 @@ mod tests {
                     source_revision: Some(1),
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2782,6 +2850,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(3),
                     is_deleted: true,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-rev-test".to_string(),
@@ -2806,6 +2875,7 @@ mod tests {
                     source_revision: Some(3),
                     is_deleted: true,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2833,6 +2903,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(99),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-rev-test".to_string(),
@@ -2857,6 +2928,7 @@ mod tests {
                     source_revision: Some(99),
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2885,6 +2957,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: true,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-dbi".to_string(),
@@ -2909,6 +2982,7 @@ mod tests {
                     source_revision: Some(1),
                     is_deleted: true,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2934,6 +3008,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(50),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![CanonicalHrvIngestItem {
                     origin_record_id: "hrv-dbi".to_string(),
@@ -2958,6 +3033,7 @@ mod tests {
                     source_revision: Some(50),
                     is_deleted: false,
                 }],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3021,6 +3097,7 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }
             })
             .collect();
@@ -3033,6 +3110,7 @@ mod tests {
                 sleep_sessions: prior_sleep,
                 hrv_samples: vec![],
                 rhr_samples: vec![],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3056,9 +3134,11 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![],
                 rhr_samples: vec![],
+                ..Default::default()
             },
         );
         assert!(neg_err.is_err());
@@ -3083,9 +3163,11 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![],
                 rhr_samples: vec![],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3132,9 +3214,11 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![],
                 rhr_samples: vec![],
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3234,6 +3318,7 @@ mod tests {
                 stages: vec![],
                 source_revision: Some(1),
                 is_deleted: false,
+                ..Default::default()
             });
             hrvs.push(CanonicalHrvIngestItem {
                 origin_record_id: format!("tr-hrv-sdnn-{day}"),
@@ -3280,6 +3365,7 @@ mod tests {
                 sleep_sessions: sleeps,
                 hrv_samples: hrvs,
                 rhr_samples: rhrs,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -3392,6 +3478,7 @@ mod tests {
                         stages: vec![],
                         source_revision: Some(rev),
                         is_deleted: false,
+                        ..Default::default()
                     }],
                     hrv_samples,
                     rhr_samples: vec![CanonicalRhrIngestItem {
@@ -3405,6 +3492,7 @@ mod tests {
                         source_revision: Some(rev),
                         is_deleted: false,
                     }],
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -3548,9 +3636,11 @@ mod tests {
                     stages: vec![],
                     source_revision: Some(1),
                     is_deleted: false,
+                    ..Default::default()
                 }],
                 hrv_samples: vec![],
                 rhr_samples: vec![],
+                ..Default::default()
             },
         )
         .unwrap();

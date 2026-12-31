@@ -350,13 +350,13 @@ fn normalize_workout_subtype(
 fn map_passive_metric(metric_type: &str) -> Option<PassiveMetricKind> {
     match metric_type {
         "steps" => Some(PassiveMetricKind::Steps),
-        "active_calories_kcal" => Some(PassiveMetricKind::ActiveEnergyKcal),
-        "distance_walk_run_m" | "distance_meters" => {
+        "active_calories_kcal" | "active_energy_burned" => Some(PassiveMetricKind::ActiveEnergyKcal),
+        "distance_walk_run_m" | "distance_meters" | "distance" => {
             Some(PassiveMetricKind::DistanceWalkingRunningMeters)
         }
         "distance_cycling_m" => Some(PassiveMetricKind::DistanceCyclingMeters),
         "distance_swimming_m" => Some(PassiveMetricKind::DistanceSwimmingMeters),
-        "heart_rate_bpm" => Some(PassiveMetricKind::HeartRateBpm),
+        "heart_rate_bpm" | "heart_rate" => Some(PassiveMetricKind::HeartRateBpm),
         _ => None,
     }
 }
@@ -1088,6 +1088,29 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
     }
 
     // 8. Sync `raw_activity_samples` + `raw_hr_samples` (passive interval samples).
+    {
+        // Also tombstone any soft-deleted activity samples so deleted records are purged from engine state.
+        let mut dstmt = db.conn().prepare(
+            "SELECT ecosystem, origin_record_id, ingested_at
+             FROM raw_activity_samples
+             WHERE is_deleted = 1",
+        )?;
+        let drows = dstmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for drow in drows {
+            let (eco_s, origin_id, ts_str) = drow?;
+            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
+                continue;
+            };
+            let ts_ms = parse_rfc3339_ms(&ts_str).unwrap_or(0);
+            let _ = engine.delete_passive_by_prefix(eco, origin_id, ts_ms);
+        }
+    }
     {
         let mut stmt = db.conn().prepare(
             "SELECT ecosystem, origin_record_id, device_id, device_tier, metric_type,
