@@ -1,4 +1,4 @@
-//! Native macOS Menu Bar app (`PulseBridge Vault`) using `tao` + `tray-icon` + `wry`.
+//! Native macOS Menu Bar app (`Hearth Fit Vault`) using `tao` + `tray-icon` + `wry`.
 
 use crate::storage::{launch_agent_plist_path, render_launch_agent_plist, VaultPaths};
 use crate::tunnel::run_tunnel_with_shutdown;
@@ -75,7 +75,7 @@ fn resolve_bundled_static_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
         return Some(dir);
     }
     let exe = std::env::current_exe().ok()?;
-    // Inside `PulseBridge Vault.app/Contents/MacOS/pulsebridge-vault` -> `../Resources/web`
+    // Inside `Hearth Fit Vault.app/Contents/MacOS/pulsebridge-vault` -> `../Resources/web`
     let candidate = exe.parent()?.parent()?.join("Resources").join("web");
     if candidate.join("index.html").exists() {
         return Some(candidate);
@@ -109,13 +109,13 @@ pub fn run_gui(
     // so a port conflict fails cleanly and never sends `#token=...` to another local process.
     let addr = format!("127.0.0.1:{port}");
     let std_listener = std::net::TcpListener::bind(&addr)
-        .with_context(|| format!("failed to bind local PulseBridge Vault port {addr}"))?;
+        .with_context(|| format!("failed to bind local Hearth Fit Vault port {addr}"))?;
     std_listener.set_nonblocking(true)?;
     let local_router = router.clone();
     rt.spawn(async move {
         match tokio::net::TcpListener::from_std(std_listener) {
             Ok(listener) => {
-                tracing::info!(%addr, "PulseBridge Vault local HTTP server listening");
+                tracing::info!(%addr, "Hearth Fit Vault local HTTP server listening");
                 let _ = axum::serve(listener, local_router).await;
             }
             Err(err) => tracing::error!(%addr, %err, "failed to convert local vault listener"),
@@ -142,14 +142,14 @@ pub fn run_gui(
         let _ = proxy.send_event(GuiEvent::Menu(ev));
     }));
 
-    let item_status = MenuItem::new(format!("✓ Vault running · 127.0.0.1:{port}"), false, None);
-    let item_open_dash = MenuItem::new("Open PulseBridge Dashboard", true, None);
+    let item_status = MenuItem::new(format!("✓ Hearth Fit Vault running · 127.0.0.1:{port}"), false, None);
+    let item_open_dash = MenuItem::new("Open Hearth Fit Vault Dashboard", true, None);
     let item_open_panel = MenuItem::new("Vault Control Panel…", true, None);
     let item_pause = MenuItem::new("Pause Sync", true, None);
     let item_copy_key = MenuItem::new("Copy Recovery Key", true, None);
     let item_open_data = MenuItem::new("Open Data Folder", true, None);
     let item_login = CheckMenuItem::new("Launch at Login", true, is_launch_at_login_enabled(), None);
-    let item_quit = MenuItem::new("Quit PulseBridge Vault", true, None);
+    let item_quit = MenuItem::new("Quit Hearth Fit Vault", true, None);
 
     let menu = Menu::new();
     let _ = menu.append(&item_status);
@@ -177,7 +177,7 @@ pub fn run_gui(
             return;
         }
         if let Ok(window) = WindowBuilder::new()
-            .with_title("PulseBridge Vault — Mac mini")
+            .with_title("Hearth Fit Vault")
             .with_inner_size(LogicalSize::new(1120.0, 760.0))
             .with_min_inner_size(LogicalSize::new(760.0, 540.0))
             .with_theme(Some(Theme::Dark))
@@ -198,7 +198,7 @@ pub fn run_gui(
                 if let Ok(icon) = load_tray_icon().and_then(|ic| {
                     TrayIconBuilder::new()
                         .with_menu(Box::new(menu.clone()))
-                        .with_tooltip("PulseBridge Vault")
+                        .with_tooltip("Hearth Fit Vault")
                         .with_icon(ic)
                         .with_icon_as_template(true)
                         .build()
@@ -225,7 +225,7 @@ pub fn run_gui(
                     item_status.set_text(if next {
                         "Ⅱ Sync Paused".to_string()
                     } else {
-                        format!("✓ Vault running · 127.0.0.1:{port}")
+                        format!("✓ Hearth Fit Vault running · 127.0.0.1:{port}")
                     });
                 } else if ev.id == item_copy_key.id() {
                     let _ = copy_to_clipboard(master_hex.as_str());

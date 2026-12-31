@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Submit a macOS artifact (.zip, .dmg, or .pkg) to Apple notarization and wait for the verdict.
+# Submit a macOS Hearth Fit Vault artifact (e.g. Hearth-Fit-Vault-<ver>-build<n>-arm64.dmg, .zip, or .pkg)
+# to Apple notarization and wait for the verdict.
 #
 # Usage: scripts/notarize-macos.sh <artifact>
 # Required env: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
@@ -20,7 +21,7 @@ if [ ! -f "$ARTIFACT" ]; then
   exit 1
 fi
 
-RESULT_JSON="$(mktemp -t pulsebridge-notarize-result)"
+RESULT_JSON="$(mktemp -t hearth-fit-vault-notarize-result)"
 trap 'rm -f "$RESULT_JSON"' EXIT
 
 echo "Submitting $(basename "$ARTIFACT") for notarization (timeout ${TIMEOUT})..."

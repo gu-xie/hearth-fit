@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Package a compiled macOS `pulsebridge-vault` binary into `PulseBridge Vault.app` (and optionally a `.dmg`).
+# Package a compiled macOS `pulsebridge-vault` binary into `Hearth Fit Vault.app` (and optionally a `.dmg`).
 #
 # Usage:
-#   scripts/package-macos-vault.sh app --binary PATH --version VER --out-dir DIR
-#   scripts/package-macos-vault.sh dmg --app PATH --out PATH
+#   scripts/package-macos-vault.sh app --binary PATH --version VER [--build BUILD] --out-dir DIR [--web-dist DIR]
+#   scripts/package-macos-vault.sh dmg --app PATH (--out PATH | --out-dir DIR [--version VER] [--build BUILD] [--arch ARCH])
 set -euo pipefail
 
 SUBCMD="${1:-}"
 shift || true
 
 BUNDLE_ID="app.pulsebridge.vault"
-APP_NAME="PulseBridge Vault"
+APP_NAME="Hearth Fit Vault"
+DMG_NAME_PREFIX="Hearth-Fit-Vault"
 EXEC_NAME="pulsebridge-vault"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -20,7 +21,7 @@ build_icns() {
   local src_png="$1"
   local out_icns="$2"
   local tmp_dir
-  tmp_dir="$(mktemp -d -t pulsebridge-iconset)"
+  tmp_dir="$(mktemp -d -t hearth-fit-vault-iconset)"
   local iconset="${tmp_dir}/AppIcon.iconset"
   mkdir -p "${iconset}"
 
@@ -43,12 +44,14 @@ case "${SUBCMD}" in
   app)
     BINARY=""
     VERSION=""
+    BUILD_NUMBER=""
     OUT_DIR=""
     WEB_DIST=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --binary) BINARY="$2"; shift 2 ;;
         --version) VERSION="$2"; shift 2 ;;
+        --build) BUILD_NUMBER="$2"; shift 2 ;;
         --out-dir) OUT_DIR="$2"; shift 2 ;;
         --web-dist) WEB_DIST="$2"; shift 2 ;;
         *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -61,6 +64,7 @@ case "${SUBCMD}" in
     test -f "${ICON_SRC}" || { echo "Icon not found: ${ICON_SRC}" >&2; exit 1; }
 
     CLEAN_VERSION="${VERSION#v}"
+    BUNDLE_VERSION="${BUILD_NUMBER:-${CLEAN_VERSION}}"
     APP_DIR="${OUT_DIR}/${APP_NAME}.app"
     rm -rf "${APP_DIR}"
     mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
@@ -102,7 +106,7 @@ case "${SUBCMD}" in
   <key>CFBundleShortVersionString</key>
   <string>${CLEAN_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${CLEAN_VERSION}</string>
+  <string>${BUNDLE_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
@@ -110,7 +114,7 @@ case "${SUBCMD}" in
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>PulseBridge Vault accepts direct local-network sync connections from your paired iPhone and Pixel devices.</string>
+  <string>Hearth Fit Vault accepts direct local-network sync connections from your paired iPhone and Pixel devices.</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>
@@ -119,24 +123,50 @@ case "${SUBCMD}" in
 </dict>
 </plist>
 EOF
-    echo "Packaged ${APP_DIR} (version ${CLEAN_VERSION})"
+    echo "Packaged ${APP_DIR} (version ${CLEAN_VERSION}, build ${BUNDLE_VERSION})"
     ;;
 
   dmg)
     APP_PATH=""
     OUT_DMG=""
+    OUT_DIR=""
+    DMG_VERSION=""
+    DMG_BUILD=""
+    DMG_ARCH=""
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --app) APP_PATH="$2"; shift 2 ;;
         --out) OUT_DMG="$2"; shift 2 ;;
+        --out-dir) OUT_DIR="$2"; shift 2 ;;
+        --version) DMG_VERSION="$2"; shift 2 ;;
+        --build) DMG_BUILD="$2"; shift 2 ;;
+        --arch) DMG_ARCH="$2"; shift 2 ;;
         *) echo "Unknown arg: $1" >&2; exit 1 ;;
       esac
     done
     : "${APP_PATH:?--app is required}"
-    : "${OUT_DMG:?--out is required}"
     test -d "${APP_PATH}" || { echo "App bundle not found: ${APP_PATH}" >&2; exit 1; }
 
-    STAGE_DIR="$(mktemp -d -t pulsebridge-dmg)"
+    if [ -z "${OUT_DMG}" ]; then
+      : "${OUT_DIR:?--out or --out-dir is required}"
+      PLIST_PATH="${APP_PATH}/Contents/Info.plist"
+      if [ -z "${DMG_VERSION}" ] && [ -f "${PLIST_PATH}" ]; then
+        DMG_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${PLIST_PATH}")"
+      fi
+      if [ -z "${DMG_BUILD}" ] && [ -f "${PLIST_PATH}" ]; then
+        DMG_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${PLIST_PATH}")"
+      fi
+      CLEAN_DMG_VERSION="${DMG_VERSION#v}"
+      : "${CLEAN_DMG_VERSION:?--version or Info.plist CFBundleShortVersionString is required}"
+      ARCH_SUFFIX="${DMG_ARCH:-$(uname -m)}"
+      if [ -n "${DMG_BUILD}" ] && [ "${DMG_BUILD}" != "${CLEAN_DMG_VERSION}" ]; then
+        OUT_DMG="${OUT_DIR}/${DMG_NAME_PREFIX}-${CLEAN_DMG_VERSION}-build${DMG_BUILD}-${ARCH_SUFFIX}.dmg"
+      else
+        OUT_DMG="${OUT_DIR}/${DMG_NAME_PREFIX}-${CLEAN_DMG_VERSION}-${ARCH_SUFFIX}.dmg"
+      fi
+    fi
+
+    STAGE_DIR="$(mktemp -d -t hearth-fit-vault-dmg)"
     trap 'rm -rf "${STAGE_DIR}"' EXIT
     COPYFILE_DISABLE=1 ditto "${APP_PATH}" "${STAGE_DIR}/${APP_NAME}.app"
     ln -s /Applications "${STAGE_DIR}/Applications"
