@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Privacy Policy — Hearth Fit</title>
+  <meta name="description" content="Plain-language privacy policy for Hearth Fit: local-first Mac vault storage, end-to-end encrypted phone sync, web dashboard transport encryption, and minimal account control-plane metadata.">
+  <link rel="canonical" href="https://hearthfit.app/privacy">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css?v=7">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/" aria-label="Hearth Fit home">
+        <img class="brand-logo logo-dark" src="/assets/brand/reverse.svg" alt="Hearth Fit" width="154" height="30">
+        <img class="brand-logo logo-light" src="/assets/brand/lockup.svg" alt="Hearth Fit" width="154" height="30">
+      </a>
+      <nav class="main-nav" aria-label="Legal navigation">
+        <a href="/">Home</a>
+        <a href="/privacy" aria-current="page">Privacy</a>
+        <a href="/terms">Terms</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="plate-btn plate-btn--sm plate-btn--ghost" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="legal-page">
+    <div class="container">
+      <article class="legal-article plate-surface">
+        <p class="section-kicker mono">PRIVACY POLICY</p>
+        <h1>How Hearth Fit handles your data.</h1>
+        <p class="legal-meta mono">Effective December 31, 2026 · Applies to hearthfit.app, app.hearthfit.app, the Hearth Fit Mac Vault, and the iOS / Android apps</p>
+
+        <section class="legal-section">
+          <h2>1. The short version</h2>
+          <p>
+            Hearth Fit is local-first software. Your workouts, training logs, and health metrics
+            stay on your phone and, when linked, on your own Mac Vault. Hearth Fit has no ads,
+            no visitor analytics scripts, no third-party ad SDKs, and never sells your data.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>2. Where each kind of data lives</h2>
+          <div class="legal-table-wrap">
+            <table class="legal-table">
+              <thead>
+                <tr>
+                  <th>System</th>
+                  <th>What it stores or sees</th>
+                  <th>Health values?</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Your phones (iOS / Android)</strong></td>
+                  <td>Local strength training logs, equipment profiles, and optional read-only health observations synced from Apple Health or Android Health Connect.</td>
+                  <td>Yes (on your device)</td>
+                </tr>
+                <tr>
+                  <td><strong>Your Mac Vault</strong></td>
+                  <td>Your private SQLite database of workouts, training history, and deduplicated health summaries. Stored locally on your Mac.</td>
+                  <td>Yes (on your Mac)</td>
+                </tr>
+                <tr>
+                  <td><strong>Account control plane (<code>app.hearthfit.app</code>)</strong></td>
+                  <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names, X25519 public keys, link/approval/revocation status, and request timing/sizes.</td>
+                  <td><strong>No (zero health values)</strong></td>
+                </tr>
+                <tr>
+                  <td><strong>Phone sync relay (Cloudflare)</strong></td>
+                  <td>End-to-end encrypted (E2EE v2) ciphertext envelopes, routing metadata, and request timing/sizes.</td>
+                  <td><strong>No readable health values</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="legal-section">
+          <h2>3. Phone sync encryption vs. web dashboard encryption</h2>
+          <ul class="legal-list">
+            <li>
+              <strong>Phone sync is end-to-end encrypted (E2EE v2):</strong> Traffic between your
+              iOS or Android phone and your Mac Vault is encrypted and authenticated on your devices
+              using X25519 key agreement and XChaCha20-Poly1305. The Cloudflare relay and account
+              control plane never receive phone private keys, raw device sync tokens, or readable
+              phone health data.
+            </li>
+            <li>
+              <strong>Web dashboard traffic is encrypted in transit over TLS:</strong> When you open
+              the optional read-only web dashboard on <code>app.hearthfit.app</code>, your Mac Vault
+              serves dashboard responses over HTTPS/TLS through Cloudflare. Because web dashboard
+              responses are not end-to-end encrypted to the browser, Cloudflare and the relay can
+              read web dashboard data in transit. The account control plane database still stores
+              zero health values.
+            </li>
+          </ul>
+        </section>
+
+        <section class="legal-section">
+          <h2>4. Google Sign-In</h2>
+          <p>
+            Signing in with Google on <code>app.hearthfit.app</code> or in the mobile apps is
+            optional; offline workout logging and manual QR/code pairing work without a Google
+            account. When you sign in with Google, Hearth Fit requests only the basic identity
+            scopes <code>openid</code>, <code>email</code>, and <code>profile</code>. Hearth Fit
+            does not request Google Fit, Google Health, Fitbit, or any other Google API access.
+          </p>
+          <p>
+            Google knows that you signed in to Hearth Fit. The account service uses your Google
+            <code>sub</code> identifier to key your account and restricts access to the single
+            allowlisted account configured by the deployment operator.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>5. Optional Apple Health, Android Health Connect, and Live Coach</h2>
+          <ul class="legal-list">
+            <li>
+              <strong>Apple Health &amp; Android Health Connect:</strong> Access is strictly opt-in
+              and read-only. Hearth Fit never writes, edits, or deletes records in Apple Health or
+              Health Connect.
+            </li>
+            <li>
+              <strong>Live Coach:</strong> Optional voice coaching sends microphone audio to Google
+              only while you explicitly start a session, using your own paid Gemini project under
+              Google’s terms.
+            </li>
+          </ul>
+        </section>
+
+        <section class="legal-section">
+          <h2>6. Security, sessions, and retention</h2>
+          <p>
+            Browser sessions use a host-only, <code>HttpOnly</code>, <code>Secure</code>,
+            <code>SameSite=Lax</code> cookie on <code>app.hearthfit.app</code> with a 14-day
+            lifetime. Mobile sessions are stored in iOS Keychain or Android Keystore. Server-side
+            session tokens, vault link tokens, and single-use pairing codes are stored only as
+            SHA-256 hashes, never in plaintext.
+          </p>
+          <p>
+            Enrolling a new phone via your Google account requires explicit approval on your Mac
+            Vault (or an already paired phone) with a matching verification code. You can revoke a
+            phone, sign out of one browser, sign out everywhere, or unlink your Mac Vault at any
+            time.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>7. Contact &amp; source code</h2>
+          <p>
+            Hearth Fit is open source under AGPL-3.0. You can inspect the exact client, vault, and
+            Cloudflare Worker code or report a privacy or security question on
+            <a class="legal-link" href="https://github.com/gu-xie/hearth-fit/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.
+          </p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img class="footer-mark" src="/assets/brand/mark.svg" alt="" width="24" height="24" aria-hidden="true">
+        <span><strong>Hearth Fit</strong> · Blue Steel identity</span>
+      </div>
+      <div class="footer-links mono">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+      <p class="footer-note">No ad trackers · No analytics scripts · Hosted on Cloudflare</p>
+    </div>
+  </footer>
+</body>
+</html>
