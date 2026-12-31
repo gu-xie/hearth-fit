@@ -2,15 +2,7 @@ name: Public repo guard
 
 on:
   push:
-    branches:
-      - main
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
   pull_request:
-    paths:
-      - .github/workflows/public-repo-guard.yml
-      - .github/scripts/**
-      - .gitleaks.toml
   workflow_dispatch:
 
 permissions:
@@ -21,9 +13,7 @@ jobs:
     name: Secrets, personal data, and tracked-file checks
     runs-on: ubuntu-latest
     steps:
-      # On pull_request_target this checks out the trusted default branch (main).
-      # On pull_request (guard-file edits only), push, and workflow_dispatch it checks out the event ref.
-      - name: Checkout trusted repository
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -32,22 +22,7 @@ jobs:
       - name: Verify guard script self-tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Checkout PR head for scanning
-        if: github.event_name == 'pull_request_target'
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: pr-head
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check emails, private IPv4 ranges, and banned agent files (PR head)
-        if: github.event_name == 'pull_request_target'
-        run: python3 .github/scripts/public-repo-guard.py --repo-root pr-head
-
       - name: Check emails, private IPv4 ranges, and banned agent files
-        if: github.event_name != 'pull_request_target'
         run: python3 .github/scripts/public-repo-guard.py
 
       - name: Install gitleaks
@@ -63,18 +38,8 @@ jobs:
           tar -xzf "/tmp/${archive}" -C /usr/local/bin gitleaks
           gitleaks version
 
-      - name: Scan PR head working tree for secrets
-        if: github.event_name == 'pull_request_target'
-        run: gitleaks dir pr-head --config .gitleaks.toml --redact --verbose
-
-      - name: Scan PR head git history for secrets
-        if: github.event_name == 'pull_request_target'
-        run: gitleaks git pr-head --config .gitleaks.toml --redact --verbose --log-opts="HEAD"
-
       - name: Scan working tree for secrets
-        if: github.event_name != 'pull_request_target'
         run: gitleaks dir . --config .gitleaks.toml --redact --verbose
 
       - name: Scan git history for secrets
-        if: github.event_name != 'pull_request_target'
         run: gitleaks git . --config .gitleaks.toml --redact --verbose --log-opts="HEAD"

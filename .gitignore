@@ -45,6 +45,7 @@ android/**/.cxx/
 android/**/.externalNativeBuild/
 android/**/captures/
 android/**/release/
+!android/app/src/release/
 android/**/*.tmp.mp4
 android/**/*.log
 android/**/*.pass

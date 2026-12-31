@@ -1,0 +1,460 @@
+//! Device-authenticated, mandatory sender-authenticated v2 E2EE HTTP routes for the
+//! canonical phone feed (§9), §11 local health summaries, read-only health ingest
+//! (sleep, HRV, RHR), and serialized canonical triage decisions + conflict resolution.
+//!
+//! Security invariants:
+//! - Mounted ONLY on the phone sync router (`sync_routes`), NEVER on `owner_routes` or dashboard paths.
+//! - Rejects any request carrying `x-pulsebridge-owner-token` or using the owner token as Bearer (`403 dashboard_path_forbidden`).
+//! - Fails closed (`403 missing_device_pubkey`) if the enrolled device lacks a verified X25519 public key.
+//! - Requires sender-authenticated v2 E2EE (`application/vnd.pulsebridge.e2ee+json`) on ALL POST requests (both LAN and relay; rejects plaintext with `415 e2ee_required`).
+//! - ALWAYS seals success responses as Vault-authenticated v2 E2EE envelopes (NEVER returns plaintext JSON).
+
+use crate::routes::{authenticate_device, json_err, AuthedDevice};
+use crate::state::AppState;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{NaiveDate, Utc};
+use pulsebridge_core::canonical_triage::{
+    build_canonical_feed, ingest_canonical_health_batch, resolve_canonical_triage_conflict,
+    submit_canonical_triage_decision, CanonicalHealthIngestRequest, CanonicalTriageSubmitRequest,
+    ResolveCanonicalTriageConflictRequest,
+};
+use pulsebridge_core::e2ee::{
+    open_authenticated_envelope, seal_authenticated_envelope, E2eeEnvelope,
+};
+use pulsebridge_core::health_summary::DEFAULT_SLEEP_GOAL_HOURS;
+use serde::{Deserialize, Serialize};
+
+const E2EE_CONTENT_TYPE: &str = "application/vnd.pulsebridge.e2ee+json";
+
+pub fn device_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/sync/canonical/feed", get(canonical_feed_get))
+        .route("/api/v1/sync/canonical/triage", post(canonical_triage_post))
+        .route(
+            "/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve",
+            post(canonical_triage_resolve_post),
+        )
+        .route("/api/v1/sync/canonical/health", post(canonical_health_post))
+}
+
+fn reject_dashboard_or_owner_access(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if headers.contains_key("x-pulsebridge-owner-token") {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "dashboard_path_forbidden",
+            "Canonical phone feed cannot be accessed with owner/dashboard credentials",
+        ));
+    }
+    if let Some(bearer) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    {
+        if state.verify_owner_token(bearer.trim()) {
+            return Err(json_err(
+                StatusCode::FORBIDDEN,
+                "dashboard_path_forbidden",
+                "Canonical phone feed cannot be accessed with owner/dashboard credentials",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn authenticate_canonical_device(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(AuthedDevice, String), Response> {
+    reject_dashboard_or_owner_access(state, headers)?;
+    let dev = authenticate_device(state, headers)?;
+    let Some(pubkey) = dev
+        .e2ee_pubkey_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "missing_device_pubkey",
+            "Enrolled device must have a verified X25519 public key for canonical E2EE sync",
+        ));
+    };
+    Ok((dev, pubkey))
+}
+
+fn decode_mandatory_e2ee_v2<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    expected_sender_pub: &str,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &Bytes,
+) -> Result<T, Response> {
+    let is_e2ee = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.starts_with(E2EE_CONTENT_TYPE));
+    if !is_e2ee {
+        return Err(json_err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "e2ee_required",
+            "Authenticated v2 E2EE envelope (application/vnd.pulsebridge.e2ee+json) is mandatory on canonical sync endpoints",
+        ));
+    }
+
+    let env: E2eeEnvelope = serde_json::from_slice(body)
+        .map_err(|e| json_err(StatusCode::BAD_REQUEST, "bad_envelope", e.to_string()))?;
+    if env.version != 2 {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            "e2ee_v2_required",
+            format!(
+                "Canonical sync requires E2EE envelope v2, got v{}",
+                env.version
+            ),
+        ));
+    }
+    if env.device_id != dev.device_id {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "device_mismatch",
+            "Envelope device_id does not match authenticated token",
+        ));
+    }
+    let plain = open_authenticated_envelope(&state.e2ee, expected_sender_pub, method, path, &env)
+        .map_err(|e| {
+        json_err(
+            StatusCode::BAD_REQUEST,
+            "e2ee_decrypt_failed",
+            e.to_string(),
+        )
+    })?;
+    serde_json::from_slice(&plain)
+        .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))
+}
+
+fn encode_mandatory_e2ee_v2<T: Serialize>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    peer_pubkey: &str,
+    method: &str,
+    path: &str,
+    payload: &T,
+) -> Response {
+    let Ok(bytes) = serde_json::to_vec(payload) else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "e2ee_serialize_failed",
+            "Failed to serialize canonical response for E2EE",
+        );
+    };
+    match seal_authenticated_envelope(
+        &state.e2ee,
+        peer_pubkey,
+        &dev.device_id,
+        method,
+        path,
+        &bytes,
+    ) {
+        Ok(env) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, E2EE_CONTENT_TYPE)],
+            Json(env),
+        )
+            .into_response(),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "e2ee_seal_failed",
+            "Failed to seal canonical E2EE response envelope",
+        ),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CanonicalFeedQuery {
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    tz_offset_minutes: Option<i32>,
+    #[serde(default)]
+    sleep_goal_hours: Option<f64>,
+}
+
+async fn canonical_feed_get(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<CanonicalFeedQuery>,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let target_date = match q.date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            Ok(d) => d,
+            Err(_) => {
+                return json_err(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_date",
+                    "Query parameter 'date' must be formatted as YYYY-MM-DD",
+                );
+            }
+        },
+        None => Utc::now().date_naive(),
+    };
+    let tz_offset_minutes = q.tz_offset_minutes.unwrap_or(0);
+    let sleep_goal_hours = match q.sleep_goal_hours {
+        Some(v) if !v.is_finite() || v <= 0.0 => {
+            return json_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_sleep_goal",
+                "Query parameter 'sleep_goal_hours' must be a finite positive number",
+            );
+        }
+        Some(v) => v,
+        None => DEFAULT_SLEEP_GOAL_HOURS,
+    };
+
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match build_canonical_feed(&db, target_date, tz_offset_minutes, sleep_goal_hours) {
+        Ok(feed) => encode_mandatory_e2ee_v2(
+            &state,
+            &dev,
+            &peer_pub,
+            "GET",
+            "/api/v1/sync/canonical/feed",
+            &feed,
+        ),
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "canonical_feed_failed",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn canonical_triage_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let path = "/api/v1/sync/canonical/triage";
+    let req: CanonicalTriageSubmitRequest =
+        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", path, &body) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match submit_canonical_triage_decision(&mut db, &dev.device_id, &req) {
+        Ok(resp) => {
+            let _ = db.append_audit(
+                if resp.conflict.is_some() {
+                    "warn"
+                } else {
+                    "ok"
+                },
+                "canonical_triage",
+                &format!(
+                    "{} submitted canonical triage mutation {} -> {:?} (rev {})",
+                    dev.device_id, resp.mutation_id, resp.outcome, resp.vault_revision
+                ),
+            );
+            state.emit_event(
+                "canonical_triage_updated",
+                serde_json::json!({
+                    "device_id": dev.device_id,
+                    "outcome": resp.outcome,
+                    "vault_revision": resp.vault_revision,
+                    "conflict_id": resp.conflict.as_ref().map(|c| c.conflict_id.clone()),
+                }),
+            );
+            encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", path, &resp)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let status =
+                if msg.starts_with("stale_revision") || msg.starts_with("mutation_id_conflict") {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+            json_err(status, "canonical_triage_failed", msg)
+        }
+    }
+}
+
+async fn canonical_triage_resolve_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(conflict_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let path = format!("/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve");
+    let req: ResolveCanonicalTriageConflictRequest =
+        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", &path, &body) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match resolve_canonical_triage_conflict(&mut db, &conflict_id, &dev.device_id, &req) {
+        Ok(resp) => {
+            let _ = db.append_audit(
+                "info",
+                "canonical_triage",
+                &format!(
+                    "{} resolved canonical triage conflict {} ({:?}) -> rev {}",
+                    dev.device_id, conflict_id, resp.conflict.status, resp.vault_revision
+                ),
+            );
+            state.emit_event(
+                "canonical_triage_conflict_resolved",
+                serde_json::json!({
+                    "device_id": dev.device_id,
+                    "conflict_id": conflict_id,
+                    "status": resp.conflict.status,
+                    "vault_revision": resp.vault_revision,
+                }),
+            );
+            encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", &path, &resp)
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let (status, code) = if msg.starts_with("conflict_not_found") {
+                (StatusCode::NOT_FOUND, "conflict_not_found")
+            } else if msg.starts_with("conflict_already_resolved") {
+                (StatusCode::CONFLICT, "conflict_already_resolved")
+            } else {
+                (StatusCode::BAD_REQUEST, "canonical_triage_resolve_failed")
+            };
+            json_err(status, code, msg)
+        }
+    }
+}
+
+async fn canonical_health_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let path = "/api/v1/sync/canonical/health";
+    let req: CanonicalHealthIngestRequest =
+        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", path, &body) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    match ingest_canonical_health_batch(&mut db, dev.ecosystem.as_str(), &dev.device_id, &req) {
+        Ok(resp) => {
+            let _ = db.append_audit(
+                "ok",
+                "canonical_health",
+                &format!(
+                    "{} ingested read-only health batch (sleep={}, hrv={}, rhr={}) -> rev {}",
+                    dev.device_id,
+                    resp.accepted_sleep,
+                    resp.accepted_hrv,
+                    resp.accepted_rhr,
+                    resp.vault_revision
+                ),
+            );
+            state.emit_event(
+                "canonical_health_ingested",
+                serde_json::json!({
+                    "device_id": dev.device_id,
+                    "vault_revision": resp.vault_revision,
+                    "sleep": resp.accepted_sleep,
+                    "hrv": resp.accepted_hrv,
+                    "rhr": resp.accepted_rhr,
+                }),
+            );
+            encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", path, &resp)
+        }
+        Err(e) => json_err(
+            StatusCode::BAD_REQUEST,
+            "canonical_health_ingest_failed",
+            e.to_string(),
+        ),
+    }
+}
