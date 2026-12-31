@@ -3,7 +3,6 @@ package app.hearthfit.android.ui.health
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.floor
 import kotlin.math.round
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -169,9 +168,12 @@ internal data class HealthV5TrendSeries(
     val unit: String,
     val sourceLabel: String?,
     val directionalReadout: String,
+    val baselineDaysCount: Int? = null,
+    val baselineDaysNeeded: Int? = null,
     val disclaimer: String = HealthV5Copy.TREND_DISCLAIMER,
 ) {
     val hasData: Boolean get() = points.any { it.value != null }
+    val hasBaseline: Boolean get() = median != null
 }
 
 internal data class ResolvedReading<T>(
@@ -221,6 +223,7 @@ internal data class HealthV5UiState(
     val showTrends: Boolean = false,
     val trendWindow: TrendWindow = TrendWindow.Days90,
     val trendPoints: List<TrendPoint> = emptyList(),
+    val trendBaselines: VaultTrendBaselines? = null,
     val trendLoading: Boolean = false,
     val trendError: String? = null,
     val vaultConflicts: List<VaultConflict> = emptyList(),
@@ -236,10 +239,13 @@ internal data class HealthV5UiState(
     val vaultConnected: Boolean = false,
     val lastSyncedLabel: String? = null,
 ) {
+    val isVaultUnreachable: Boolean
+        get() = core.offline || !trendError.isNullOrBlank() || !syncError.isNullOrBlank()
+
     val readinessScore: Int? get() = core.metrics?.readiness
     val readinessText: String get() = core.readinessText
     val readinessMissingReason: String?
-        get() = if (readinessScore == null) core.missingReason(Metric.Readiness) else null
+        get() = if (readinessScore == null) emptyReadinessReason() else null
 
     val effectiveBaselineNights: Int
         get() = firstWeek?.recordedNights ?: core.day?.baselineNights ?: 0
@@ -330,8 +336,9 @@ internal data class HealthV5UiState(
             val fromDay = if (core.missingPermission) emptySet() else core.day?.hrvMs?.keys.orEmpty()
             val fromMeta = if (core.missingPermission) emptySet() else feedMeta?.hrvBaselines?.keys.orEmpty()
             val fromTrends = trendPoints.flatMap { it.day?.hrv?.keys.orEmpty() }.toSet()
+            val fromTrendBaselines = trendBaselines?.hrv?.keys.orEmpty()
             val fromHistory = if (core.missingPermission) emptySet() else core.day?.history.orEmpty().flatMap { it.hrvMs.keys }.toSet()
-            return (fromDay + fromMeta + fromTrends + fromHistory).sortedWith(
+            return (fromDay + fromMeta + fromTrends + fromTrendBaselines + fromHistory).sortedWith(
                 compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId },
             )
         }
@@ -344,10 +351,49 @@ internal data class HealthV5UiState(
     fun availableHrvKeys(): List<HrvKey> {
         val fromDay = core.day?.hrvMs?.keys.orEmpty()
         val fromTrends = trendPoints.flatMap { it.day?.hrv?.keys.orEmpty() }
+        val fromTrendBaselines = trendBaselines?.hrv?.keys.orEmpty()
         val fromHistory = core.day?.history.orEmpty().flatMap { it.hrvMs.keys }
-        return (fromDay + fromTrends + fromHistory)
+        return (fromDay + fromTrends + fromTrendBaselines + fromHistory)
             .distinct()
             .sortedWith(compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId })
+    }
+
+    /**
+     * Picks the single primary HRV device for [method] by **most recently used** calendar day
+     * with a valid (`> 0`) reading, with deterministic tie-break by ascending `deviceId`.
+     * Matches iOS `VaultTrendsRepository.selectPrimaryHRVDevice` so trends never merge devices
+     * or pick an obsolete device purely because its ID sorts first alphabetically.
+     */
+    fun selectPrimaryHrvKey(method: HrvMethod): HrvKey? {
+        val latestDayByDevice = LinkedHashMap<String, LocalDate>()
+        for (point in trendPoints) {
+            val day = point.day ?: continue
+            for ((key, value) in day.hrv) {
+                if (key.method != method || key.deviceId.isBlank() || value <= 0) continue
+                val existing = latestDayByDevice[key.deviceId]
+                if (existing == null || point.date.isAfter(existing)) {
+                    latestDayByDevice[key.deviceId] = point.date
+                }
+            }
+        }
+        if (!core.missingPermission) {
+            core.day?.hrvMs?.forEach { (key, value) ->
+                if (key.method == method && key.deviceId.isNotBlank() && value > 0) {
+                    val existing = latestDayByDevice[key.deviceId]
+                    if (existing == null || scoreDate.isAfter(existing)) {
+                        latestDayByDevice[key.deviceId] = scoreDate
+                    }
+                }
+            }
+        }
+        val bestDeviceId = latestDayByDevice.entries.minWithOrNull(
+            compareByDescending<Map.Entry<String, LocalDate>> { it.value }
+                .thenBy { it.key },
+        )?.key
+        if (bestDeviceId != null) {
+            return HrvKey(deviceId = bestDeviceId, method = method)
+        }
+        return hrvKeys.firstOrNull { it.method == method }
     }
 
     fun effectiveHrvKey(): HrvKey? {
@@ -365,13 +411,61 @@ internal data class HealthV5UiState(
         return activeHrvKey ?: keys.firstOrNull()
     }
 
+    fun emptyReadinessReason(): String {
+        if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
+        if (firstWeek != null && effectiveBaselineNights < 7) return firstWeek.subtitle
+        val day = core.day
+        if (day != null) {
+            if (day.components.missingReasons.isNotEmpty()) {
+                return requireNotNull(day.readinessReason)
+            }
+            val dayIsBlank = day.sleep.isEmpty() &&
+                day.hrvMs.isEmpty() &&
+                day.restingBpm == null &&
+                day.history.isEmpty()
+            if (dayIsBlank) {
+                if (isVaultUnreachable) return HealthV5Copy.VAULT_UNREACHABLE
+                if (!vaultConnected && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
+                trendBaselines?.readiness?.takeIf { !it.isReady }?.let {
+                    return HealthV5Copy.baselineCountdown(it.effectiveDaysCount)
+                }
+                return HealthV5Copy.baselineCountdown(effectiveBaselineNights)
+            }
+            if (day.mainSleep != null &&
+                (day.hrvMs[day.readinessKey] ?: 0) > 0 &&
+                (day.restingBpm ?: 0) > 0 &&
+                day.baselineNights < 7
+            ) {
+                return HealthV5Copy.baselineCountdown(day.baselineNights)
+            }
+            day.readinessReason?.let { return it }
+            if (core.goalMinutes != day.components.goalMinutes) return "Waiting for updated sleep goal"
+        }
+        if (isVaultUnreachable) return HealthV5Copy.VAULT_UNREACHABLE
+        if (!vaultConnected && day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
+        val effectiveNights = maxOf(
+            effectiveBaselineNights,
+            trendBaselines?.readiness?.effectiveDaysCount ?: 0,
+        )
+        if (effectiveNights < 7) return HealthV5Copy.baselineCountdown(effectiveNights)
+        return HealthV5Copy.FIRST_WEEK_MISSED_NIGHT
+    }
+
+    fun emptySleepReason(): String {
+        if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
+        if (isVaultUnreachable && core.day?.mainSleep == null) return HealthV5Copy.VAULT_UNREACHABLE
+        if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
+        if (firstWeek != null && effectiveBaselineNights == 0) return HealthV5Copy.FIRST_WEEK_WAITING_FIRST_NIGHT
+        return HealthV5Copy.FIRST_WEEK_MISSED_NIGHT
+    }
+
     fun emptyHrvReason(key: HrvKey? = effectiveHrvKey()): String {
         if (core.missingPermission) return HealthV5Copy.VITALS_PERMISSION_REQUIRED
         val storedReason = key?.let {
             feedMeta?.hrvBaselines?.get(it)?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
         } ?: feedMeta?.hrvUnavailableReason?.trim()?.takeIf(String::isNotEmpty)
         if (storedReason != null) return storedReason
-        if (core.offline) return HealthV5Copy.VITALS_NO_CACHED_DATA
+        if (isVaultUnreachable) return HealthV5Copy.VAULT_UNREACHABLE
         if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
         if (firstWeek != null && effectiveBaselineNights < 7) return HealthV5Copy.VITALS_COLLECTING_BASELINE
         return HealthV5Copy.VITALS_NO_READINGS_YET
@@ -382,11 +476,17 @@ internal data class HealthV5UiState(
         val storedReason = feedMeta?.rhrMeta?.unavailableReason?.trim()?.takeIf(String::isNotEmpty)
             ?: feedMeta?.rhrUnavailableReason?.trim()?.takeIf(String::isNotEmpty)
         if (storedReason != null) return storedReason
-        if (core.offline) return HealthV5Copy.VITALS_NO_CACHED_DATA
+        if (isVaultUnreachable) return HealthV5Copy.VAULT_UNREACHABLE
         if (!vaultConnected && core.day == null && trendPoints.isEmpty()) return HealthV5Copy.VITALS_NOT_LINKED
         if (firstWeek != null && effectiveBaselineNights < 7) return HealthV5Copy.VITALS_COLLECTING_BASELINE
         return HealthV5Copy.VITALS_NO_READINGS_YET
     }
+
+    fun trendBaselineMedianForHrv(key: HrvKey?): Double? =
+        key?.let { trendBaselines?.hrvBaselineFor(it)?.effectiveMedian }
+
+    fun trendBaselineMedianForRhr(): Double? =
+        trendBaselines?.restingBpm?.effectiveMedian
 
     fun trendDayFor(date: LocalDate): VaultTrendDay? =
         trendPoints.firstOrNull { it.date == date }?.day
@@ -547,6 +647,7 @@ internal data class HealthV5UiState(
             ?: trendPoints.asReversed().firstNotNullOfOrNull {
                 it.day?.hrvSourceLabels?.get(key)?.takeIf(String::isNotBlank)
             }
+            ?: trendBaselines?.hrv?.get(key)?.sourceLabel?.takeIf { it.isNotBlank() }
             ?: key.deviceId
 
     fun hrvSourceLabel(key: HrvKey? = effectiveHrvKey()): String? =
@@ -577,16 +678,31 @@ internal data class HealthV5UiState(
             trendChartSeries(metric, trendWindow).hasData
         }
 
+    fun trendsSubtitle(): String = when {
+        !vaultConnected && !isVaultUnreachable && trendPoints.isEmpty() ->
+            HealthV5Copy.TRENDS_SUBTITLE_UNPAIRED
+        isVaultUnreachable ->
+            if (hasAnyTrendData) HealthV5Copy.TRENDS_SUBTITLE_OFFLINE_SAVED else HealthV5Copy.TRENDS_SUBTITLE_OFFLINE
+        trendBaselines?.hasAnyReadyBaseline == true ->
+            HealthV5Copy.TRENDS_SUBTITLE_BASELINES_READY
+        else ->
+            HealthV5Copy.TRENDS_SUBTITLE_BUILDING
+    }
+
     fun emptyTrendsReason(): String = when {
         !trendError.isNullOrBlank() -> trendError
-        core.offline -> "Vault offline. 7D, 30D, and 90D trends will load when your local Vault is reachable."
+        core.offline -> "${HealthV5Copy.VAULT_UNREACHABLE}. 7D, 30D, and 90D trends will load when your Mac vault is reachable."
         !vaultConnected -> "${HealthV5Copy.VITALS_NOT_LINKED}. Pair your local Vault to load 7D, 30D, and 90D trends — never generated from phone-only workout logs."
         else -> "No health history recorded in your local Vault yet. Missing days stay blank and are never filled with zeros."
     }
 
     /**
      * Slices the last [window].days from Vault-backed [trendPoints], preserving every `null`
-     * calendar gap as `ChartPoint(label, null)`. Never fabricates baselines or claims "synced from vault".
+     * calendar gap as `ChartPoint(label, null)`.
+     *
+     * Baselines come strictly from the Vault's 28-day median (`[through - 28, through - 1]`,
+     * excluding today, minimum 7 prior days, per HRV `(device_id, method)`). Never computes a
+     * local window median or IQR band from `points` or includes today's reading as "usual".
      */
     fun trendChartSeries(
         metric: TrendMetricKey,
@@ -596,9 +712,9 @@ internal data class HealthV5UiState(
         val slice = trendPoints.takeLast(window.days)
         val targetHrvKey = when (metric) {
             TrendMetricKey.HrvSdnn -> hrvKeyOverride?.takeIf { it.method == HrvMethod.SDNN }
-                ?: hrvKeys.firstOrNull { it.method == HrvMethod.SDNN }
+                ?: selectPrimaryHrvKey(HrvMethod.SDNN)
             TrendMetricKey.HrvRmssd -> hrvKeyOverride?.takeIf { it.method == HrvMethod.RMSSD }
-                ?: hrvKeys.firstOrNull { it.method == HrvMethod.RMSSD }
+                ?: selectPrimaryHrvKey(HrvMethod.RMSSD)
             else -> null
         }
 
@@ -615,11 +731,24 @@ internal data class HealthV5UiState(
         }
 
         val nonNullValues = points.mapNotNull { it.value }
-        val sorted = nonNullValues.sorted()
-        val iqrLow = percentile(sorted, 0.25)?.let(::roundOneDecimal)
-        val iqrHigh = percentile(sorted, 0.75)?.let(::roundOneDecimal)
-        val median = percentile(sorted, 0.50)?.let(::roundOneDecimal)
         val latest = nonNullValues.lastOrNull()?.let(::roundOneDecimal)
+
+        val vaultBaseline: VaultMetricBaseline? = trendBaselines?.let { baselines ->
+            when (metric) {
+                TrendMetricKey.Readiness -> baselines.readiness
+                TrendMetricKey.Sleep -> baselines.sleepMinutes
+                TrendMetricKey.Strain -> baselines.strain
+                TrendMetricKey.RestingHr -> baselines.restingBpm
+                TrendMetricKey.HrvSdnn, TrendMetricKey.HrvRmssd ->
+                    targetHrvKey?.let { baselines.hrvBaselineFor(it) }
+            }
+        }
+
+        val median: Double? = vaultBaseline?.effectiveMedian?.let { raw ->
+            if (metric == TrendMetricKey.Sleep) raw / 60.0 else raw
+        }
+        val baselineDaysCount = vaultBaseline?.effectiveDaysCount
+        val baselineDaysNeeded = vaultBaseline?.effectiveDaysNeeded
 
         val sourceLabel = when (metric) {
             TrendMetricKey.HrvSdnn -> targetHrvKey?.let(::sourceLabelFor)
@@ -630,19 +759,27 @@ internal data class HealthV5UiState(
             TrendMetricKey.Strain -> if (nonNullValues.isNotEmpty()) "Lifting + Cardio + Steps" else null
         }
 
-        val readout = buildDirectionalReadout(metric, window, latest, median, nonNullValues.size)
+        val readout = buildBaselineReadout(
+            metric = metric,
+            window = window,
+            median = median,
+            baselineDaysNeeded = baselineDaysNeeded,
+            recordedCount = nonNullValues.size,
+        )
 
         return HealthV5TrendSeries(
             metric = metric,
             window = window,
             points = points,
-            iqrLow = iqrLow,
-            iqrHigh = iqrHigh,
+            iqrLow = null,
+            iqrHigh = null,
             median = median,
             latestValue = latest,
             unit = metric.unit,
             sourceLabel = sourceLabel,
             directionalReadout = readout,
+            baselineDaysCount = baselineDaysCount,
+            baselineDaysNeeded = baselineDaysNeeded,
         )
     }
 
@@ -664,10 +801,12 @@ internal data class HealthV5UiState(
                 else -> key?.let { day?.hrvMs?.get(it) }
             }
             val hrvMed = if (core.missingPermission) null else key?.let {
-                feedMeta?.hrvBaselines?.get(it)?.baselineMedianMs ?: day?.hrvMedian(it)
+                feedMeta?.hrvBaselines?.get(it)?.baselineMedianMs
+                    ?: day?.hrvMedian(it)
+                    ?: trendBaselineMedianForHrv(it)
             }
             val rhr = if (fallbackDay != null) fallbackDay.restingBpm else day?.restingBpm
-            val rhrMed = feedMeta?.rhrMeta?.baselineMedianBpm
+            val rhrMed = feedMeta?.rhrMeta?.baselineMedianBpm ?: trendBaselineMedianForRhr()
             val sleepLabel = when {
                 core.missingPermission -> null
                 fallbackDay != null -> fallbackDay.sleepMinutes?.takeIf { it > 0 }?.let(::formatDurationMinutes)
@@ -750,7 +889,7 @@ internal data class HealthV5UiState(
                     value = mainText,
                     detail = when {
                         core.missingPermission -> "Health Connect permission required"
-                        resolved == null -> core.missingReason(Metric.Sleep)
+                        resolved == null -> emptySleepReason()
                         isFallback && dateLabel != null -> HealthV5Copy.latestCompletedReadingNote(dateLabel)
                         else -> listOfNotNull(
                             efficiency?.let { "$it% efficiency" },
@@ -851,7 +990,8 @@ internal data class HealthV5UiState(
             val valueMs = resolved?.value
             val valueText = valueMs?.let { "$it ms" } ?: "—"
             val meta = key?.let { feedMeta?.hrvBaselines?.get(it) }
-            val median = meta?.baselineMedianMs ?: key?.let { day?.hrvMedian(it) }
+            val median = meta?.baselineMedianMs
+                ?: key?.let { day?.hrvMedian(it) ?: trendBaselineMedianForHrv(it) }
             val otherKeys = availableHrvKeys().filter { it != key }
             val readingLabel = dateLabel ?: "Last night"
             val rows = buildList {
@@ -902,7 +1042,7 @@ internal data class HealthV5UiState(
             val rhr = resolved?.value
             val rhrText = rhr?.let { "$it bpm" } ?: "—"
             val meta = feedMeta?.rhrMeta
-            val median = meta?.baselineMedianBpm
+            val median = meta?.baselineMedianBpm ?: trendBaselineMedianForRhr()
             val deltaText = if (rhr != null && median != null) {
                 val delta = rhr - median.toInt()
                 "${if (delta >= 0) "+" else ""}$delta bpm"
@@ -1119,40 +1259,23 @@ private fun extractTrendValue(
         TrendMetricKey.Sleep -> day.sleepMinutes?.let { roundOneDecimal(it / 60.0) }
         TrendMetricKey.Strain -> day.strain?.let(::roundOneDecimal)
         TrendMetricKey.HrvSdnn -> hrvKey?.let { day.hrv[it]?.toDouble() }
-            ?: day.hrv.entries.firstOrNull { it.key.method == HrvMethod.SDNN }?.value?.toDouble()
         TrendMetricKey.HrvRmssd -> hrvKey?.let { day.hrv[it]?.toDouble() }
-            ?: day.hrv.entries.firstOrNull { it.key.method == HrvMethod.RMSSD }?.value?.toDouble()
         TrendMetricKey.RestingHr -> day.restingBpm?.toDouble()
     }
 }
 
-private fun percentile(sorted: List<Double>, p: Double): Double? {
-    if (sorted.isEmpty()) return null
-    if (sorted.size == 1) return sorted.first()
-    val index = p * (sorted.size - 1)
-    val low = floor(index).toInt()
-    val high = (low + 1).coerceAtMost(sorted.lastIndex)
-    val fraction = index - low
-    return sorted[low] + (sorted[high] - sorted[low]) * fraction
-}
-
-private fun buildDirectionalReadout(
+private fun buildBaselineReadout(
     metric: TrendMetricKey,
     window: TrendWindow,
-    latest: Double?,
     median: Double?,
-    count: Int,
-): String {
-    if (count == 0 || latest == null) return "No history recorded in this ${window.label} window."
-    if (median == null) return "Showing $count recorded days in this ${window.label} window."
-    val delta = roundOneDecimal(latest - median)
-    val sign = if (delta >= 0) "+" else ""
-    val formattedDelta = if (metric == TrendMetricKey.Sleep || metric == TrendMetricKey.Strain) {
-        "$sign${formatOneDecimal(delta)}"
-    } else {
-        "$sign${delta.toInt()}"
-    }
-    return "Latest sits $formattedDelta ${metric.unit} vs ${window.label} usual across $count recorded days."
+    baselineDaysNeeded: Int?,
+    recordedCount: Int,
+): String = when {
+    median != null -> HealthV5Copy.usualBaselineLabel(metric, median)
+    baselineDaysNeeded != null && baselineDaysNeeded > 0 ->
+        HealthV5Copy.baselineDaysNeeded(baselineDaysNeeded)
+    recordedCount == 0 -> "No history recorded in this ${window.label} window."
+    else -> "Showing $recordedCount recorded ${if (recordedCount == 1) "day" else "days"} in this ${window.label} window."
 }
 
 private fun formatGoalHours(minutes: Int): String {

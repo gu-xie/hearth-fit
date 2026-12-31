@@ -32,6 +32,39 @@ private data class VaultTrendsResponseWire(
     @SerialName("sleep_goal_hours") val sleepGoalHours: Double = DEFAULT_SLEEP_GOAL / 60.0,
     @SerialName("is_estimate") val isEstimate: Boolean = true,
     val days: List<VaultTrendDayWire> = emptyList(),
+    val baselines: VaultTrendsBaselinesWire? = null,
+)
+
+@Serializable
+private data class VaultTrendsBaselinesWire(
+    @SerialName("window_days") val windowDays: Int = 28,
+    @SerialName("min_days") val minDays: Int = 7,
+    val from: String? = null,
+    val through: String? = null,
+    val readiness: VaultMetricBaselineWire? = null,
+    @SerialName("sleep_minutes") val sleepMinutes: VaultMetricBaselineWire? = null,
+    val strain: VaultMetricBaselineWire? = null,
+    @SerialName("resting_bpm") val restingBpm: VaultMetricBaselineWire? = null,
+    val hrv: List<VaultHrvBaselineWire> = emptyList(),
+)
+
+@Serializable
+private data class VaultMetricBaselineWire(
+    val median: Double? = null,
+    @SerialName("days_count") val daysCount: Int = 0,
+    @SerialName("min_days") val minDays: Int = 7,
+    @SerialName("days_needed") val daysNeeded: Int? = null,
+)
+
+@Serializable
+private data class VaultHrvBaselineWire(
+    @SerialName("device_id") val deviceId: String,
+    val method: String,
+    @SerialName("source_label") val sourceLabel: String = "",
+    @SerialName("median_ms") val medianMs: Double? = null,
+    @SerialName("days_count") val daysCount: Int = 0,
+    @SerialName("min_days") val minDays: Int = 7,
+    @SerialName("days_needed") val daysNeeded: Int? = null,
 )
 
 @Serializable
@@ -83,7 +116,18 @@ internal fun parseVaultTrendsPayload(
     payloadJson: String,
     from: LocalDate,
     through: LocalDate,
-): Map<LocalDate, VaultTrendDay> {
+): Map<LocalDate, VaultTrendDay> =
+    parseVaultTrendsSnapshot(payloadJson, from = from, through = through).days
+
+/**
+ * Parses a decrypted `GET /api/v1/sync/canonical/trends` JSON payload into daily readings plus
+ * Vault-computed 28-day median baselines (strictly excluding `through`, minimum 7 prior days).
+ */
+internal fun parseVaultTrendsSnapshot(
+    payloadJson: String,
+    from: LocalDate,
+    through: LocalDate,
+): VaultTrendsSnapshot {
     val response = vaultTrendsJson.decodeFromString<VaultTrendsResponseWire>(payloadJson)
     val result = LinkedHashMap<LocalDate, VaultTrendDay>(response.days.size)
     for (entry in response.days) {
@@ -142,7 +186,70 @@ internal fun parseVaultTrendsPayload(
             hrvSourceLabels = hrvLabels,
         )
     }
-    return result
+    val baselines = response.baselines?.let(::parseVaultTrendBaselines)
+    return VaultTrendsSnapshot(days = result, baselines = baselines)
+}
+
+private fun parseVaultTrendBaselines(wire: VaultTrendsBaselinesWire): VaultTrendBaselines {
+    val windowDays = wire.windowDays.coerceAtLeast(1)
+    val defaultMinDays = wire.minDays.coerceAtLeast(1)
+    val hrvBaselines = LinkedHashMap<HrvKey, VaultHrvBaseline>(wire.hrv.size)
+    for (entry in wire.hrv) {
+        val deviceId = entry.deviceId.trim()
+        if (deviceId.isEmpty()) continue
+        val method = parseHrvMethod(entry.method) ?: continue
+        val key = HrvKey(deviceId = deviceId, method = method)
+        val minDays = entry.minDays.coerceAtLeast(1)
+        val daysCount = entry.daysCount.coerceAtLeast(0)
+        val daysNeeded = entry.daysNeeded?.coerceAtLeast(0) ?: (minDays - daysCount).coerceAtLeast(0)
+        val median = if (daysCount >= minDays) {
+            entry.medianMs?.takeIf { it.isFinite() && it > 0.0 }
+        } else {
+            null
+        }
+        hrvBaselines[key] = VaultHrvBaseline(
+            key = key,
+            sourceLabel = entry.sourceLabel.trim(),
+            baseline = VaultMetricBaseline(
+                median = median,
+                daysCount = daysCount,
+                minDays = minDays,
+                daysNeeded = if (median != null) 0 else maxOf(daysNeeded, (minDays - daysCount).coerceAtLeast(1)),
+            ),
+        )
+    }
+    return VaultTrendBaselines(
+        windowDays = windowDays,
+        minDays = defaultMinDays,
+        from = wire.from?.trim()?.takeIf(String::isNotEmpty)?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+        through = wire.through?.trim()?.takeIf(String::isNotEmpty)?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+        readiness = parseMetricBaseline(wire.readiness, defaultMinDays) { it in 0.0..100.0 },
+        sleepMinutes = parseMetricBaseline(wire.sleepMinutes, defaultMinDays) { it > 0.0 },
+        strain = parseMetricBaseline(wire.strain, defaultMinDays) { it >= 0.0 },
+        restingBpm = parseMetricBaseline(wire.restingBpm, defaultMinDays) { it > 0.0 },
+        hrv = hrvBaselines,
+    )
+}
+
+private fun parseMetricBaseline(
+    wire: VaultMetricBaselineWire?,
+    defaultMinDays: Int,
+    validMedian: (Double) -> Boolean,
+): VaultMetricBaseline {
+    val minDays = (wire?.minDays ?: defaultMinDays).coerceAtLeast(1)
+    val daysCount = (wire?.daysCount ?: 0).coerceAtLeast(0)
+    val daysNeeded = wire?.daysNeeded?.coerceAtLeast(0) ?: (minDays - daysCount).coerceAtLeast(0)
+    val median = if (daysCount >= minDays) {
+        wire?.median?.takeIf { it.isFinite() && validMedian(it) }
+    } else {
+        null
+    }
+    return VaultMetricBaseline(
+        median = median,
+        daysCount = daysCount,
+        minDays = minDays,
+        daysNeeded = if (median != null) 0 else maxOf(daysNeeded, (minDays - daysCount).coerceAtLeast(1)),
+    )
 }
 
 private fun parseHrvMethod(raw: String): HrvMethod? = when (raw.trim().lowercase(Locale.ROOT)) {
@@ -240,7 +347,12 @@ internal class VaultTrendsClient(
     override suspend fun history(
         from: LocalDate,
         through: LocalDate,
-    ): Map<LocalDate, VaultTrendDay> = withContext(Dispatchers.IO) {
+    ): Map<LocalDate, VaultTrendDay> = historyWithBaselines(from, through).days
+
+    override suspend fun historyWithBaselines(
+        from: LocalDate,
+        through: LocalDate,
+    ): VaultTrendsSnapshot = withContext(Dispatchers.IO) {
         require(!from.isAfter(through)) { "from ($from) must not be after through ($through)" }
         val spanDays = ChronoUnit.DAYS.between(from, through) + 1L
         require(spanDays in 1L..MAX_VAULT_TREND_SPAN_DAYS) {
@@ -295,7 +407,7 @@ internal class VaultTrendsClient(
             }
             val bodyBytes = rawBody ?: throw IOException("Missing vault trends response body")
             val decrypted = e2eeCodec.open("GET", VAULT_CANONICAL_TRENDS_PATH, bodyBytes).decodeToString()
-            parseVaultTrendsPayload(decrypted, from = from, through = through)
+            parseVaultTrendsSnapshot(decrypted, from = from, through = through)
         }
     }
 

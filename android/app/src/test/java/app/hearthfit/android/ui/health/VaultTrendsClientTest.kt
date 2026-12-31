@@ -545,4 +545,325 @@ class VaultTrendsClientTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun vaultBaselinesRenderExact28DayMedianWhenReadyAndNeverInventWindowMedianWhenUnder7Days() = runBlocking {
+        val deviceId = "android-baselines-test"
+        val phoneKeypair = E2eeKeypair.generate()
+        val vaultKeypair = E2eeKeypair.generate()
+        val vaultCodec = PulseBridgeE2eeV2Codec(vaultKeypair, phoneKeypair.publicHex(), deviceId)
+
+        val sdnnKey = HrvKey("apple_watch_ultra_3", HrvMethod.SDNN)
+        val rmssdKey = HrvKey("pixel_watch_3", HrvMethod.RMSSD)
+        val oldRmssdKey = HrvKey("fitbit_old", HrvMethod.RMSSD)
+
+        val baselineFrom = throughDate.minusDays(28)
+        val baselineThrough = throughDate.minusDays(1)
+
+        // Case A: >= 7 prior days ready for readiness, sleep, strain, rhr, sdnn;
+        //         < 7 prior days (2 days, 5 needed) for pixel_watch_3 rmssd;
+        //         today has skewed readings (readiness=99, sleep=600, rhr=42, sdnn=95) that MUST NOT affect usual median!
+        val payloadReadyAndBuilding = """
+            {
+              "vault_revision": 88,
+              "read_only_health": true,
+              "from": "$fromDate",
+              "through": "$throughDate",
+              "tz_offset_minutes": 0,
+              "sleep_goal_hours": 8.0,
+              "is_estimate": true,
+              "days": [
+                {
+                  "date": "${throughDate.minusDays(2)}",
+                  "readiness": 70,
+                  "sleep_minutes": 420,
+                  "strain": 50.0,
+                  "hrv": [
+                    { "device_id": "apple_watch_ultra_3", "method": "sdnn", "value_ms": 58.0, "source_label": "Apple Watch Ultra 3" },
+                    { "device_id": "pixel_watch_3", "method": "rmssd", "value_ms": 68.0, "source_label": "Pixel Watch 3" }
+                  ],
+                  "resting_bpm": 54.0,
+                  "steps": 6000
+                },
+                {
+                  "date": "$throughDate",
+                  "readiness": 99,
+                  "sleep_minutes": 600,
+                  "strain": 120.0,
+                  "hrv": [
+                    { "device_id": "apple_watch_ultra_3", "method": "sdnn", "value_ms": 95.0, "source_label": "Apple Watch Ultra 3" },
+                    { "device_id": "pixel_watch_3", "method": "rmssd", "value_ms": 90.0, "source_label": "Pixel Watch 3" }
+                  ],
+                  "resting_bpm": 42.0,
+                  "steps": 18000
+                }
+              ],
+              "baselines": {
+                "window_days": 28,
+                "min_days": 7,
+                "from": "$baselineFrom",
+                "through": "$baselineThrough",
+                "readiness":     { "median": 82.5,  "days_count": 14, "min_days": 7, "days_needed": 0 },
+                "sleep_minutes": { "median": 456.0, "days_count": 21, "min_days": 7, "days_needed": 0 },
+                "strain":        { "median": 64.25, "days_count": 18, "min_days": 7, "days_needed": 0 },
+                "resting_bpm":   { "median": 53.0,  "days_count": 28, "min_days": 7, "days_needed": 0 },
+                "hrv": [
+                  {
+                    "device_id": "apple_watch_ultra_3",
+                    "method": "sdnn",
+                    "source_label": "Apple Watch Ultra 3",
+                    "median_ms": 60.0,
+                    "days_count": 28,
+                    "min_days": 7,
+                    "days_needed": 0
+                  },
+                  {
+                    "device_id": "pixel_watch_3",
+                    "method": "rmssd",
+                    "source_label": "Pixel Watch 3",
+                    "median_ms": null,
+                    "days_count": 2,
+                    "min_days": 7,
+                    "days_needed": 5
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val sealed = vaultCodec.seal("GET", VAULT_CANONICAL_TRENDS_PATH, payloadReadyAndBuilding.encodeToByteArray())
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                .body(sealed.toResponseBody(e2eeMediaType))
+                .build()
+        }.build()
+
+        val client = VaultTrendsClient(
+            base = "https://vault.invalid/".toHttpUrl(),
+            deviceToken = { "tok" },
+            localKeypair = phoneKeypair,
+            vaultPublicKeyHex = vaultKeypair.publicHex(),
+            deviceId = deviceId,
+            client = httpClient,
+        )
+
+        var ui = HealthV5UiState(scoreDate = throughDate, vaultConnected = true)
+        assertTrue(reloadTrends(client, throughDate) { ui = it(ui) })
+        assertNotNull(ui.trendBaselines)
+        assertEquals(baselineFrom, ui.trendBaselines?.from)
+        assertEquals(baselineThrough, ui.trendBaselines?.through)
+        assertEquals(HealthV5Copy.TRENDS_SUBTITLE_BASELINES_READY, ui.trendsSubtitle())
+
+        // Readiness: uses Vault's exact 28-day median (82.5, NOT window median of [70, 99] = 84.5), NO fake IQR band
+        val readiness = ui.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days7)
+        assertEquals(82.5, readiness.median!!, 0.001)
+        assertNull(readiness.iqrLow)
+        assertNull(readiness.iqrHigh)
+        assertEquals("Usual 82.5 (28-day median)", readiness.directionalReadout)
+        assertEquals(0, readiness.baselineDaysNeeded)
+
+        // Sleep: converts 456.0 min -> 7.6h
+        val sleep = ui.trendChartSeries(TrendMetricKey.Sleep, TrendWindow.Days30)
+        assertEquals(7.6, sleep.median!!, 0.001)
+        assertNull(sleep.iqrLow)
+        assertNull(sleep.iqrHigh)
+        assertEquals("Usual 7.6h (28-day median)", sleep.directionalReadout)
+
+        // Activity load (strain)
+        val strain = ui.trendChartSeries(TrendMetricKey.Strain, TrendWindow.Days90)
+        assertEquals(64.25, strain.median!!, 0.001)
+        assertNull(strain.iqrLow)
+        assertNull(strain.iqrHigh)
+        assertEquals("Usual 64.3 (28-day median)", strain.directionalReadout)
+
+        // RHR
+        val rhr = ui.trendChartSeries(TrendMetricKey.RestingHr, TrendWindow.Days7)
+        assertEquals(53.0, rhr.median!!, 0.001)
+        assertNull(rhr.iqrLow)
+        assertNull(rhr.iqrHigh)
+        assertEquals("Usual 53 bpm (28-day median)", rhr.directionalReadout)
+
+        // HRV SDNN (28 days ready) -> Vault median 60.0 ms
+        val sdnn = ui.trendChartSeries(TrendMetricKey.HrvSdnn, TrendWindow.Days7)
+        assertEquals(60.0, sdnn.median!!, 0.001)
+        assertNull(sdnn.iqrLow)
+        assertNull(sdnn.iqrHigh)
+        assertEquals("Usual 60 ms (28-day median)", sdnn.directionalReadout)
+
+        // HRV RMSSD (only 2 prior days -> < 7) -> NO median, NO IQR, single-line "5 more days needed for usual baseline"
+        val rmssd = ui.trendChartSeries(TrendMetricKey.HrvRmssd, TrendWindow.Days7)
+        assertNull(rmssd.median)
+        assertNull(rmssd.iqrLow)
+        assertNull(rmssd.iqrHigh)
+        assertEquals(5, rmssd.baselineDaysNeeded)
+        assertEquals("5 more days needed for usual baseline", rmssd.directionalReadout)
+        assertEquals(60.0, ui.trendBaselineMedianForHrv(sdnnKey)!!, 0.001)
+        assertNull(ui.trendBaselineMedianForHrv(rmssdKey))
+
+        // Device absent from baselines.hrv (only existed before through - 28) -> 7 more days needed, median null
+        val oldRmssdSeries = ui.trendChartSeries(TrendMetricKey.HrvRmssd, TrendWindow.Days90, hrvKeyOverride = oldRmssdKey)
+        assertNull(oldRmssdSeries.median)
+        assertEquals(7, oldRmssdSeries.baselineDaysNeeded)
+        assertEquals("7 more days needed for usual baseline", oldRmssdSeries.directionalReadout)
+
+        // Case B: < 7 prior days across ALL metrics (including 6 prior days -> singular "1 more day" &
+        //         0 prior days with today present -> "7 more days", NEVER treating today as usual!)
+        //         Also tests defensive rejection if wire erroneously supplies a median when days_count < 7.
+        val payloadUnder7 = """
+            {
+              "vault_revision": 89,
+              "read_only_health": true,
+              "from": "$fromDate",
+              "through": "$throughDate",
+              "days": [
+                {
+                  "date": "$throughDate",
+                  "readiness": 88,
+                  "sleep_minutes": 480,
+                  "strain": 55.0,
+                  "resting_bpm": 50.0,
+                  "steps": 9000
+                }
+              ],
+              "baselines": {
+                "window_days": 28,
+                "min_days": 7,
+                "from": "$baselineFrom",
+                "through": "$baselineThrough",
+                "readiness":     { "median": 80.0, "days_count": 6, "min_days": 7, "days_needed": 1 },
+                "sleep_minutes": { "median": null, "days_count": 0, "min_days": 7, "days_needed": 7 },
+                "strain":        { "median": null, "days_count": 3, "min_days": 7, "days_needed": 4 },
+                "resting_bpm":   { "median": null, "days_count": 1, "min_days": 7, "days_needed": 6 },
+                "hrv": []
+              }
+            }
+        """.trimIndent()
+
+        val under7Snap = parseVaultTrendsSnapshot(payloadUnder7, fromDate, throughDate)
+        val under7Ui = HealthV5UiState(
+            scoreDate = throughDate,
+            vaultConnected = true,
+            trendPoints = listOf(TrendPoint(throughDate, under7Snap.days[throughDate])),
+            trendBaselines = under7Snap.baselines,
+        )
+        assertEquals(HealthV5Copy.TRENDS_SUBTITLE_BUILDING, under7Ui.trendsSubtitle())
+
+        val under7Readiness = under7Ui.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days7)
+        assertNull(under7Readiness.median)
+        assertNull(under7Readiness.iqrLow)
+        assertNull(under7Readiness.iqrHigh)
+        assertEquals("1 more day needed for usual baseline", under7Readiness.directionalReadout)
+        // Readiness delta on today's score must NOT fabricate a usual median when < 7 prior days
+        assertEquals("Personal baseline", readinessDeltaOrReasonText(under7Ui, ResolvedReading(88, throughDate, false)))
+
+        val under7Sleep = under7Ui.trendChartSeries(TrendMetricKey.Sleep, TrendWindow.Days7)
+        assertNull(under7Sleep.median)
+        assertEquals("7 more days needed for usual baseline", under7Sleep.directionalReadout)
+
+        val under7Strain = under7Ui.trendChartSeries(TrendMetricKey.Strain, TrendWindow.Days7)
+        assertNull(under7Strain.median)
+        assertEquals("4 more days needed for usual baseline", under7Strain.directionalReadout)
+
+        val under7Rhr = under7Ui.trendChartSeries(TrendMetricKey.RestingHr, TrendWindow.Days7)
+        assertNull(under7Rhr.median)
+        assertEquals("6 more days needed for usual baseline", under7Rhr.directionalReadout)
+    }
+
+    @Test
+    fun hrvDeviceSelectionPicksMostRecentlyUsedPerMethodWithDeterministicAscendingTieBreak() {
+        val olderAlpha = HrvKey("apple_watch_old", HrvMethod.SDNN)
+        val newerOmega = HrvKey("z_watch_new", HrvMethod.SDNN)
+        val tieA = HrvKey("band_a", HrvMethod.RMSSD)
+        val tieB = HrvKey("band_b", HrvMethod.RMSSD)
+
+        val day15Ago = throughDate.minusDays(15)
+        val day2Ago = throughDate.minusDays(2)
+        val day1Ago = throughDate.minusDays(1)
+
+        val baselines = VaultTrendBaselines(
+            hrv = mapOf(
+                olderAlpha to VaultHrvBaseline(olderAlpha, "Old Watch", VaultMetricBaseline(median = 52.0, daysCount = 10, minDays = 7, daysNeeded = 0)),
+                newerOmega to VaultHrvBaseline(newerOmega, "New Watch", VaultMetricBaseline(median = 67.0, daysCount = 12, minDays = 7, daysNeeded = 0)),
+                tieA to VaultHrvBaseline(tieA, "Band A", VaultMetricBaseline(median = 71.0, daysCount = 9, minDays = 7, daysNeeded = 0)),
+                tieB to VaultHrvBaseline(tieB, "Band B", VaultMetricBaseline(median = 79.0, daysCount = 9, minDays = 7, daysNeeded = 0)),
+            ),
+        )
+
+        val ui = HealthV5UiState(
+            scoreDate = throughDate,
+            vaultConnected = true,
+            trendBaselines = baselines,
+            trendPoints = listOf(
+                TrendPoint(
+                    date = day15Ago,
+                    day = VaultTrendDay(
+                        hrv = mapOf(olderAlpha to 50),
+                        hrvSourceLabels = mapOf(olderAlpha to "Old Watch"),
+                    ),
+                ),
+                TrendPoint(
+                    date = day2Ago,
+                    day = VaultTrendDay(
+                        hrv = mapOf(newerOmega to 66, tieB to 78),
+                        hrvSourceLabels = mapOf(newerOmega to "New Watch", tieB to "Band B"),
+                    ),
+                ),
+                TrendPoint(
+                    date = day1Ago,
+                    day = VaultTrendDay(
+                        hrv = mapOf(newerOmega to 68, tieA to 72, tieB to 80),
+                        hrvSourceLabels = mapOf(newerOmega to "New Watch", tieA to "Band A", tieB to "Band B"),
+                    ),
+                ),
+            ),
+        )
+
+        // SDNN: z_watch_new was used yesterday (day1Ago) vs apple_watch_old 15 days ago -> picks z_watch_new!
+        assertEquals(newerOmega, ui.selectPrimaryHrvKey(HrvMethod.SDNN))
+        val sdnnSeries = ui.trendChartSeries(TrendMetricKey.HrvSdnn, TrendWindow.Days30)
+        assertEquals("New Watch", sdnnSeries.sourceLabel)
+        assertEquals(67.0, sdnnSeries.median!!, 0.001)
+        // Must NEVER mix olderAlpha's day15Ago value (50) into newerOmega's series!
+        assertEquals(listOf(null, 66.0, 68.0), sdnnSeries.points.map { it.value })
+
+        // RMSSD: tieA and tieB both have readings on day1Ago -> deterministic ascending device_id picks band_a!
+        assertEquals(tieA, ui.selectPrimaryHrvKey(HrvMethod.RMSSD))
+        val rmssdSeries = ui.trendChartSeries(TrendMetricKey.HrvRmssd, TrendWindow.Days30)
+        assertEquals("Band A", rmssdSeries.sourceLabel)
+        assertEquals(71.0, rmssdSeries.median!!, 0.001)
+        // Must NEVER mix tieB's day2Ago value (78) into tieA's series!
+        assertEquals(listOf(null, null, 72.0), rmssdSeries.points.map { it.value })
+    }
+
+    @Test
+    fun trendsSubtitleCoversUnpairedOfflineBuildingAndBaselinesReady() {
+        val unpaired = HealthV5UiState(scoreDate = throughDate, vaultConnected = false)
+        assertEquals(HealthV5Copy.TRENDS_SUBTITLE_UNPAIRED, unpaired.trendsSubtitle())
+
+        val offlineEmpty = HealthV5UiState(
+            scoreDate = throughDate,
+            vaultConnected = true,
+            core = HealthViewState(offline = true),
+        )
+        assertEquals("Can't reach your Mac vault", offlineEmpty.trendsSubtitle())
+
+        val offlineWithSaved = offlineEmpty.copy(
+            trendPoints = listOf(TrendPoint(throughDate.minusDays(1), VaultTrendDay(readiness = 80))),
+        )
+        assertEquals("Can't reach your Mac vault · showing saved history", offlineWithSaved.trendsSubtitle())
+
+        val building = HealthV5UiState(
+            scoreDate = throughDate,
+            vaultConnected = true,
+            trendBaselines = VaultTrendBaselines(
+                readiness = VaultMetricBaseline(median = null, daysCount = 4, minDays = 7, daysNeeded = 3),
+            ),
+        )
+        assertEquals("7D, 30D, and 90D history from your Mac vault", building.trendsSubtitle())
+    }
 }

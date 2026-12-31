@@ -99,7 +99,7 @@ import app.hearthfit.android.ui.health.WhyBottomSheet
 import app.hearthfit.android.ui.health.formatVaultConflictChoice
 import app.hearthfit.android.ui.health.resolveTriagePairIds
 import app.hearthfit.android.ui.health.reviewWorkout
-import app.hearthfit.android.ui.health.trends90
+import app.hearthfit.android.ui.health.trends90WithBaselines
 import app.hearthfit.android.ui.journal.JournalView
 import app.hearthfit.android.ui.motion.MovementLibrary
 import app.hearthfit.android.ui.motion.RoutinePreviewSheet
@@ -346,11 +346,12 @@ internal suspend fun reloadTrends(
     if (repo == null) {
         if (clearWhenUnbound) {
             updateState { current ->
-                if (current.trendPoints.isEmpty() && !current.trendLoading && current.trendError == null) {
+                if (current.trendPoints.isEmpty() && current.trendBaselines == null && !current.trendLoading && current.trendError == null) {
                     current
                 } else {
                     current.copy(
                         trendPoints = emptyList(),
+                        trendBaselines = null,
                         trendLoading = false,
                         trendError = null,
                     )
@@ -360,15 +361,16 @@ internal suspend fun reloadTrends(
         return false
     }
     updateState { it.copy(trendLoading = true, trendError = null) }
-    return runCatching { repo.trends90(scoreDate) }
+    return runCatching { repo.trends90WithBaselines(scoreDate) }
         .fold(
-            onSuccess = { points ->
+            onSuccess = { result ->
                 updateState { current ->
                     if (current.scoreDate != scoreDate) {
                         current
                     } else {
                         current.copy(
-                            trendPoints = points,
+                            trendPoints = result.points,
+                            trendBaselines = result.baselines,
                             trendLoading = false,
                             trendError = null,
                         )
@@ -631,6 +633,7 @@ internal fun RootView(
                 vaultConnected = trainingSyncController.isConfigured,
                 lastSyncedLabel = if (trainingSyncController.isConfigured && !switchedVault) healthUi.lastSyncedLabel else null,
                 trendPoints = if (switchedVault) emptyList() else healthUi.trendPoints,
+                trendBaselines = if (switchedVault) null else healthUi.trendBaselines,
                 trendError = if (switchedVault) null else healthUi.trendError,
             )
             var previousSyncAt = trainingSyncController.lastSyncedAt.value
@@ -699,6 +702,7 @@ internal fun RootView(
             conflictError = healthUi.conflictError,
             syncError = healthUi.syncError,
             trendPoints = healthUi.trendPoints,
+            trendBaselines = healthUi.trendBaselines,
             trendLoading = healthUi.trendLoading,
             trendError = healthUi.trendError,
         )

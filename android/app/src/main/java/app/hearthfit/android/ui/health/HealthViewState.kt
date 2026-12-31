@@ -202,11 +202,15 @@ internal data class HealthViewState(
 
     fun missingReason(metric: Metric) = when {
         missingPermission && metric in setOf(Metric.Sleep, Metric.Hrv, Metric.Readiness) ->
-            "Health Connect permission required"
+            HealthV5Copy.VITALS_PERMISSION_REQUIRED
         metric == Metric.Readiness && day != null -> day.readinessReason ?:
-            if (goalMinutes != day.components.goalMinutes) "Waiting for updated sleep goal" else "No data recorded"
-        offline -> "No cached data"
-        else -> "No data recorded"
+            if (goalMinutes != day.components.goalMinutes) "Waiting for updated sleep goal"
+            else HealthV5Copy.baselineCountdown(day.baselineNights)
+        offline -> HealthV5Copy.VAULT_UNREACHABLE
+        metric == Metric.Readiness -> HealthV5Copy.baselineCountdown(0)
+        metric == Metric.Sleep -> HealthV5Copy.FIRST_WEEK_MISSED_NIGHT
+        metric == Metric.Hrv || metric == Metric.RestingHr -> HealthV5Copy.VITALS_NO_READINGS_YET
+        else -> "No activity recorded yet"
     }
 
     fun merge(primary: Recording? = route.selected?.primary) =

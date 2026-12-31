@@ -1122,7 +1122,7 @@ private fun OverviewSleepCard(
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
                 Text(
-                    text = state.core.missingReason(Metric.Sleep),
+                    text = state.emptySleepReason(),
                     style = HealthType.sub,
                     color = Brand.secondary,
                     modifier = Modifier.align(Alignment.CenterVertically),
@@ -1155,7 +1155,9 @@ private fun OverviewHeartSection(
     val primaryHrvMedian = if (state.core.missingPermission || primaryKey == null) {
         null
     } else {
-        state.feedMeta?.hrvBaselines?.get(primaryKey)?.baselineMedianMs ?: day?.hrvMedian(primaryKey)
+        state.feedMeta?.hrvBaselines?.get(primaryKey)?.baselineMedianMs
+            ?: day?.hrvMedian(primaryKey)
+            ?: state.trendBaselineMedianForHrv(primaryKey)
     }
     val secondaryHrvEntries = if (state.core.missingPermission) {
         emptyList()
@@ -1169,7 +1171,7 @@ private fun OverviewHeartSection(
     val rhrDateLabel = resolvedRhr?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
     val rhrBpm = resolvedRhr?.value
     val rhrSource = if (resolvedRhr != null && !resolvedRhr.isFallback) state.rhrSourceLabel() else null
-    val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm
+    val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm ?: state.trendBaselineMedianForRhr()
 
     @Composable
     fun HrvCard(modifier: Modifier) {
@@ -1456,10 +1458,10 @@ private fun OverviewTrendsCard(
     onClick: () -> Unit,
 ) {
     val window = state.trendWindow
-    val previewSeries = remember(state.trendPoints, window) {
+    val previewSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.Readiness, window)
     }
-    val hasAnyTrendData = remember(state.trendPoints, window) {
+    val hasAnyTrendData = remember(state.trendPoints, state.trendBaselines, window) {
         state.hasAnyTrendData
     }
 
@@ -1520,7 +1522,7 @@ private fun OverviewTrendsCard(
                 color = Brand.text,
             )
             Text(
-                text = "Vault history · Missing days stay blank",
+                text = state.trendsSubtitle(),
                 style = HealthType.caption,
                 color = Brand.secondary,
             )
@@ -1861,7 +1863,7 @@ internal fun v5DetailSubtitle(
     state: HealthV5UiState,
 ): String = when {
     workout != null -> if (workout.needsReview) "Possible duplicate review" else "Recorded workout details"
-    isTrends -> "7D · 30D · 90D baseline history"
+    isTrends -> state.trendsSubtitle()
     page == HealthPage.Readiness -> {
         val dateLabel = state.latestReadinessReading()
             ?.let { HealthV5Copy.readinessDateLabel(it.date, state.scoreDate) }
