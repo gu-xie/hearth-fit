@@ -1,11 +1,11 @@
-Hearth Fit 0.1.0 (21) · Internal testing
+Hearth Fit 0.1.0 (22) · Milestone 5 internal testing
 
-If you’re updating, keep the app installed. Check that your history, saved routines and any workout in progress are still there.
+If you’re updating, keep the app installed. Check that your workout history, saved routines, and any workout in progress stay intact, and that launch opens calmly with no automatic modals or permission popups.
 
-On Today, tap an exercise name while building your workout. Its demo should start right away above your weights and sets. After two loops it should pause. Tap Play to watch again.
+On Today, check the chronological Day Rail: Wake verdict, Workout card with 1-tap Customize controls (split, mode, swaps, warm-ups), Bedtime, and Tomorrow.
 
-Pause the demo, expand it to full screen, then close it. Check that it stays paused and that your weights and sets haven't changed.
+On Health, open Readiness, Sleep, HRV, Resting HR, and Daily Activity Load. Confirm detail views open on your latest completed dated reading, check 7D / 30D / 90D Vault-backed trends, and review any items in the triage queue.
 
-With Reduce Motion on, open an exercise and check that the demo waits for you to press Play.
+On iPhone Duo (closed and open), check the wide 45/55 split panes, the full-width 5-tab bar, and large text readability.
 
-If playback doesn't work, tell us the exercise, your iPhone model and whether Reduce Motion was on.
+If anything looks off or fails to sync with your Vault, note your iPhone model, orientation/Duo state, and the screen you were on.
