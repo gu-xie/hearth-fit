@@ -161,15 +161,25 @@ impl VaultPaths {
     }
 
     #[cfg(feature = "keychain")]
-    fn use_keychain() -> bool {
-        std::env::var("PULSEBRIDGE_NO_KEYCHAIN").ok().as_deref() != Some("1")
+    fn use_keychain(&self) -> bool {
+        if std::env::var("PULSEBRIDGE_NO_KEYCHAIN").ok().as_deref() == Some("1") {
+            return false;
+        }
+        let default_dir = default_data_dir();
+        if self.root == default_dir {
+            return true;
+        }
+        match (fs::canonicalize(&self.root), fs::canonicalize(&default_dir)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
     }
 
-    /// Loads an existing master key from macOS Keychain (when enabled) or `master.key`.
-    /// Never generates a replacement key.
+    /// Loads an existing master key from macOS Keychain (when enabled for the default data dir)
+    /// or `master.key`. Never generates a replacement key.
     pub fn load_existing_master_key(&self) -> Result<(MasterKey, Zeroizing<String>, bool)> {
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER)
                 .context("initializing macOS Keychain entry for master key")?;
             match entry.get_password() {
@@ -203,14 +213,14 @@ impl VaultPaths {
         );
     }
 
-    /// Persists a verified 64-character hex master key to macOS Keychain (when enabled) or
-    /// mode-0600 `master.key`.
+    /// Persists a verified 64-character hex master key to macOS Keychain (when enabled for the
+    /// default data dir) or mode-0600 `master.key`.
     pub fn save_master_key(&self, hex_key: &str) -> Result<bool> {
         let trimmed = Zeroizing::new(hex_key.trim().to_string());
         let _ = MasterKey::from_hex(&trimmed).context("invalid master recovery key")?;
 
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER) {
                 if entry.set_password(&trimmed).is_ok() {
                     return Ok(true);
@@ -225,7 +235,7 @@ impl VaultPaths {
 
     pub fn load_or_create_master_key(&self) -> Result<(MasterKey, Zeroizing<String>, bool)> {
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER)
                 .context("initializing macOS Keychain entry for master key")?;
             match entry.get_password() {
@@ -271,7 +281,7 @@ impl VaultPaths {
         let key = MasterKey::from_bytes(bytes);
 
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_MASTER_KEY_USER) {
                 if entry.set_password(&hex_key).is_ok() {
                     return Ok((key, hex_key, true));
@@ -286,7 +296,7 @@ impl VaultPaths {
 
     pub fn load_relay_token(&self) -> Result<Option<Zeroizing<String>>> {
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_RELAY_TOKEN_USER) {
                 if let Ok(tok) = entry.get_password() {
                     let trimmed = tok.trim().to_string();
@@ -309,7 +319,7 @@ impl VaultPaths {
 
     pub fn save_relay_token(&self, token: &str) -> Result<()> {
         #[cfg(feature = "keychain")]
-        if Self::use_keychain() {
+        if self.use_keychain() {
             if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_RELAY_TOKEN_USER) {
                 if entry.set_password(token).is_ok() {
                     return Ok(());
@@ -507,5 +517,27 @@ mod tests {
         ));
         assert!(plist.contains("app.pulsebridge.vault"));
         assert!(plist.contains("--gui"));
+    }
+
+    #[test]
+    fn custom_data_dir_never_uses_global_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path().to_path_buf());
+        let hex_key = "bb".repeat(32);
+
+        let used_keychain = paths.save_master_key(&hex_key).unwrap();
+        assert!(!used_keychain);
+        assert!(paths.master_key_path.exists());
+
+        let (_, loaded_hex, loaded_from_keychain) = paths.load_existing_master_key().unwrap();
+        assert!(!loaded_from_keychain);
+        assert_eq!(loaded_hex.as_str(), hex_key);
+
+        let (_, created_hex, created_from_keychain) = paths.load_or_create_master_key().unwrap();
+        assert!(!created_from_keychain);
+        assert_eq!(created_hex.as_str(), hex_key);
+
+        #[cfg(feature = "keychain")]
+        assert!(!paths.use_keychain());
     }
 }
