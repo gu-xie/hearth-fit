@@ -28,6 +28,7 @@ data class WorkoutStoreSnapshot(
     val lineupChangeLabel: String?,
     val message: String?,
     val dayPlanOverride: DayPlanKind? = null,
+    val restExpiryIssue: String? = null,
 )
 
 /**
@@ -113,6 +114,12 @@ class WorkoutStore(
      */
     var onLogCommitted: ((TrainingLog, TrainingLog) -> Unit)? = null
     /**
+     * Inline error message for an automatic rest expiration write failure so launch/background
+     * rest expiry never triggers the global error dialog.
+     */
+    var restExpiryIssue: String? = null
+        private set
+    /**
      * Callback invoked whenever a local user action updates or clears today's [TrainingLog.dayPlanOverride].
      * Not invoked when applying remote synced snapshots to avoid echo loops.
      */
@@ -155,6 +162,7 @@ class WorkoutStore(
         lineupChangeLabel = previousLineup?.label,
         message = _message,
         dayPlanOverride = activeDayPlanOverride,
+        restExpiryIssue = restExpiryIssue,
     )
 
     private fun bumpRevision() {
@@ -187,6 +195,7 @@ class WorkoutStore(
             log = file.load()
             loadFailed = false
             _message = null
+            restExpiryIssue = null
             completedSummarySessionID = null
             resetDraft()
             syncRestActivity()
@@ -196,12 +205,21 @@ class WorkoutStore(
         }
     }
 
-    fun save(update: (TrainingLog) -> TrainingLog): Boolean {
+    fun save(update: (TrainingLog) -> TrainingLog): Boolean =
+        commit(update) { _message = it }
+
+    private fun commit(
+        update: (TrainingLog) -> TrainingLog,
+        onFailure: (String) -> Unit,
+    ): Boolean {
         if (loadFailed) return false
         return try {
             val previous = log
             val next = file.commit(previous, update)
             log = next
+            if (log.active?.restUntil == null) {
+                restExpiryIssue = null
+            }
             syncRestActivity()
             bumpRevision()
             if (!isApplyingRemoteSync) {
@@ -209,7 +227,7 @@ class WorkoutStore(
             }
             true
         } catch (e: Exception) {
-            _message = e.message
+            onFailure(e.message?.takeIf { it.isNotBlank() } ?: "Couldn't save training log.")
             bumpRevision()
             false
         }
@@ -224,11 +242,13 @@ class WorkoutStore(
 
     /**
      * Read the live deadline so an old timer tick can't clear an extension or a new rest.
+     * Expiration can run during launch, so a failed automatic save stays inline instead of
+     * setting [message] for the global error dialog.
      */
     fun expireRestIfNeeded(): Boolean {
         val deadline = log.active?.restUntil ?: return false
         if (deadline.isAfter(now())) return false
-        return skipRest()
+        return commit({ it.skippingRest() }) { restExpiryIssue = it }
     }
 
     suspend fun adjustRestFromIntent(by: Int, sessionID: String, restToken: String) {

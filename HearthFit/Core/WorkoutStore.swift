@@ -40,6 +40,7 @@ final class WorkoutStore {
     /// Not invoked when applying remote synced snapshots to avoid echo loops.
     var onTrainingLogCommitted: ((_ before: TrainingLog, _ after: TrainingLog) -> Void)?
     private var isApplyingRemoteSync = false
+    private(set) var restExpiryIssue: String?
 
     init(
         file: LocalLog = .application,
@@ -104,6 +105,10 @@ final class WorkoutStore {
 
     @discardableResult
     func save(_ update: (inout TrainingLog) throws -> Void) -> Bool {
+        commit(update) { message = $0 }
+    }
+
+    private func commit(_ update: (inout TrainingLog) throws -> Void, onFailure: (String) -> Void) -> Bool {
         guard !loadFailed else { return false }
         let before = log
         do {
@@ -111,13 +116,14 @@ final class WorkoutStore {
                 try update(&next)
                 next.ensureAllLoggedSetsHaveIDs()
             }
+            if log.active?.restUntil == nil { restExpiryIssue = nil }
             syncRestActivity()
             if !isApplyingRemoteSync {
                 onTrainingLogCommitted?(before, log)
             }
             return true
         } catch {
-            message = error.localizedDescription
+            onFailure(error.localizedDescription)
             return false
         }
     }
@@ -137,7 +143,8 @@ final class WorkoutStore {
     @discardableResult
     func expireRestIfNeeded() -> Bool {
         guard let deadline = log.active?.restUntil, deadline <= now() else { return false }
-        return skipRest()
+        // Expiration can run during launch. Keep a failed automatic save inline.
+        return commit({ $0.skipRest() }) { restExpiryIssue = $0 }
     }
 
     func adjustRestFromIntent(by deltaSeconds: Int, sessionID: String, restToken: String) async {

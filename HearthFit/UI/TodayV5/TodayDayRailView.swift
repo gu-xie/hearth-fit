@@ -147,10 +147,9 @@ struct TodayDayRailView: View {
             VStack(alignment: .leading, spacing: 14) {
                 todayHeader(at: liveDate)
 
-                systemStatusBanners
-
                 DayRailSpineContainer {
                     wakeStop(at: liveDate)
+                    systemStatusBanners
 
                     if morning {
                         DayRailNowDivider(timeText: nowTime)

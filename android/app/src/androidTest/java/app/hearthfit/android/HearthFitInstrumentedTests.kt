@@ -2,6 +2,8 @@ package app.hearthfit.android
 
 import android.content.Context
 import android.content.Intent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -29,11 +31,26 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.platform.DisabledRestActivityClient
+import app.hearthfit.android.ui.AppTab
+import app.hearthfit.android.ui.RootView
+import app.hearthfit.android.ui.theme.HearthFitTheme
+import app.hearthfit.core.Gym
+import app.hearthfit.core.LocalLog
+import app.hearthfit.core.TrainingGoal
+import app.hearthfit.core.TrainingSetup
+import app.hearthfit.core.WorkoutStore
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.time.Clock
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import java.util.UUID
 
 /**
@@ -887,6 +904,7 @@ class HearthFitInstrumentedTests {
      * PR #42 Fix #2: Fresh default/release launch (no debug healthScenario override) surfaces the
      * First-Morning Reminder prompt from `MorningNotificationScheduler`, and tapping
      * "Enable reminder" schedules, hides, and persists it in `hearth_morning_reminder_prefs`.
+     * Uses a fixed 08:30 local morning [Clock] so the test is deterministic after 18:00 local time.
      */
     @Test
     fun testV5ReviewFix42FirstMorningReleasePromptAndSchedule() {
@@ -894,10 +912,46 @@ class HearthFitInstrumentedTests {
         val prefs = context.getSharedPreferences("hearth_morning_reminder_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
 
-        launchApp(
-            seedGym = true,
-            tab = "today",
-        ).use {
+        val testDir = File(context.cacheDir, "uitest-morning-clock").apply { mkdirs() }
+        val store = WorkoutStore(
+            file = LocalLog(File(testDir, "store-${UUID.randomUUID()}.json")),
+            healthClient = null,
+            restActivityClient = DisabledRestActivityClient(),
+            restAlertClient = null,
+        ).apply {
+            finishSetup(
+                TrainingSetup(
+                    goal = TrainingGoal.balanced,
+                    days = 3,
+                    minutes = 45,
+                    gym = Gym.starters.first(),
+                    startWithSuggestions = true,
+                ),
+            )
+        }
+        val liveAccess = LiveAccess(context, account = "uitest-morning-${UUID.randomUUID()}")
+        val zone = ZoneId.systemDefault()
+        val morningClock = Clock.fixed(
+            LocalDate.now(zone).atTime(LocalTime.of(8, 30)).atZone(zone).toInstant(),
+            zone,
+        )
+
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    HearthFitTheme(darkTheme = true) {
+                        RootView(
+                            store = store,
+                            liveAccess = liveAccess,
+                            onRequestNotificationPermission = { onResult -> onResult(true) },
+                            launchTab = AppTab.Today,
+                            useApplicationHealthSession = false,
+                            clock = morningClock,
+                        )
+                    }
+                }
+            }
+
             scrollAndAssertDisplayed(waitForTag("today.reminderPrompt"))
             waitForText("Get a quiet nudge when your day is ready", substring = true)
                 .assertIsDisplayed()

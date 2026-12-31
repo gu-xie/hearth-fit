@@ -33,9 +33,11 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
@@ -118,6 +120,7 @@ import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.WhyTopic
 import app.hearthfit.android.ui.health.formatVaultConflictChoice
 import app.hearthfit.android.ui.health.mergeWorkout
+import app.hearthfit.android.ui.health.offlineCacheBannerMessage
 import app.hearthfit.android.ui.health.rememberHealthColors
 import app.hearthfit.android.ui.health.resolveLocalConflict
 import app.hearthfit.android.ui.health.reviewWorkout
@@ -356,35 +359,9 @@ internal fun TodayDayRail(
                     }
                 }
 
-                // 0. Inline Vault sync error banner (never a modal dialog)
-                if (!healthUi.syncError.isNullOrBlank()) {
-                    InfoBanner(
-                        title = "Vault sync paused",
-                        message = healthUi.syncError,
-                        tone = HealthTone.Danger,
-                        leadingIcon = Icons.Rounded.WarningAmber,
-                        chamfered = true,
-                        testTag = "today.banner.syncError",
-                    )
-                }
-
-                // 1. Travel Banner (Travel edge day only)
-                healthUi.travelNotice?.let { travel ->
-                    InfoBanner(
-                        title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
-                        message = "Wake and bedtime are adjusting to your local clock. No data lost.",
-                        tone = HealthTone.Info,
-                        leadingIcon = Icons.Rounded.Public,
-                        testTag = "today.travelBanner",
-                        modifier = Modifier.semantics(mergeDescendants = true) {
-                            contentDescription = HealthV5Copy.travelBannerA11yLabel(travel.offsetHours, travel.city)
-                        },
-                    )
-                }
-
                 Spacer(Modifier.height(2.dp))
 
-                // 2. Wake Stop
+                // 1. Wake Stop (verdict leads; all status/permission prompts appear below or as Day Rail stops)
                 val wakeNodeColor = colors.readinessColors(healthUi.readinessBand).foreground
                 val wakeTimeDisplay = healthUi.wakeTimeLabel?.replace(" ", "\n") ?: "—\nWake"
                 DayRailStop(
@@ -582,6 +559,91 @@ internal fun TodayDayRail(
                     }
                 }
 
+                // 2. Contextual Status & Permission Prompts (strictly below the Wake verdict; never modal)
+                if (!healthUi.syncError.isNullOrBlank()) {
+                    InfoBanner(
+                        title = "Vault sync paused",
+                        message = healthUi.syncError,
+                        tone = HealthTone.Danger,
+                        leadingIcon = Icons.Rounded.WarningAmber,
+                        chamfered = true,
+                        testTag = "today.banner.syncError",
+                    )
+                }
+
+                healthUi.travelNotice?.let { travel ->
+                    InfoBanner(
+                        title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
+                        message = "Wake and bedtime are adjusting to your local clock. No data lost.",
+                        tone = HealthTone.Info,
+                        leadingIcon = Icons.Rounded.Public,
+                        testTag = "today.travelBanner",
+                        modifier = Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = HealthV5Copy.travelBannerA11yLabel(travel.offsetHours, travel.city)
+                        },
+                    )
+                }
+
+                if (healthUi.core.offline) {
+                    InfoBanner(
+                        title = "Vault offline${healthUi.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
+                        message = offlineCacheBannerMessage(),
+                        tone = HealthTone.Caution,
+                        leadingIcon = Icons.Rounded.CloudOff,
+                        chamfered = false,
+                        testTag = "today.banner.offline",
+                    )
+                }
+
+                if (healthUi.core.missingPermission) {
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = colors.cautionTone.surface,
+                        borderColor = colors.cautionTone.border,
+                        contentPadding = PaddingValues(HealthLayout.space4),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                        testTag = "today.banner.permission",
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = colors.cautionTone.foreground,
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .size(18.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
+                            ) {
+                                Text(
+                                    text = "Sleep & HRV read permission off",
+                                    style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.cautionTone.foreground,
+                                )
+                                Text(
+                                    text = "Grant read-only access in Health Connect. Hearth Fit reads signals only and never writes back.",
+                                    style = HealthType.caption,
+                                    color = Brand.text,
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            ActionChip(
+                                text = "Grant read",
+                                onClick = { actions.openHealthSettings() },
+                                style = ActionChipStyle.Caution,
+                                testTag = "today.banner.permission.action",
+                            )
+                        }
+                    }
+                }
+
                 // 3. Morning NOW divider (between Wake and Workout)
                 if (healthUi.dayPhase != DayPhase.Evening) {
                     NowTimeDivider(
@@ -720,7 +782,8 @@ internal fun TodayDayRail(
                         }
                     }
 
-                    healthUi.dayPhase == DayPhase.Evening || healthUi.edgeDayMode == EdgeDayMode.TwoWorkouts -> {
+                    (healthUi.dayPhase == DayPhase.Evening && healthUi.canonicalWorkouts.isNotEmpty()) ||
+                        healthUi.edgeDayMode == EdgeDayMode.TwoWorkouts -> {
                         val primaryCompleted = healthUi.canonicalWorkouts.firstOrNull()
                         val completedTitle = primaryCompleted?.title ?: planTitle
                         val completedLoad = primaryCompleted?.load?.let(::formatOneDecimal) ?: "52.0"
@@ -1369,8 +1432,59 @@ internal fun TodayDayRail(
                     }
                 }
 
-                // 5. First-Morning Reminder Prompt (Tip — STRICTLY AFTER Planned Workout! Polish #2!)
-                if (healthUi.reminderPrompt.visible) {
+                // 5a. Not-linked / empty first-run Day Rail stop (strictly below verdict & Workout; never modal)
+                val isUnlinkedEmpty = healthUi.core.day == null &&
+                    !healthUi.core.missingPermission &&
+                    !healthUi.core.offline &&
+                    healthUi.firstWeek == null &&
+                    healthUi.core.route.workouts.isEmpty()
+                if (isUnlinkedEmpty) {
+                    DayRailStop(
+                        timeLabel = "Vault",
+                        isMuted = true,
+                        nodeColor = Brand.accent,
+                        accessibilityLabel = "First run, Local Vault. No health data yet. Connect your local Vault or allow read-only Health Connect signals.",
+                    ) {
+                        ChamferedPlate(
+                            cut = HealthLayout.chamferMd,
+                            containerColor = colors.info.surface,
+                            borderColor = colors.info.border,
+                            contentPadding = PaddingValues(HealthLayout.space4),
+                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            testTag = "today.banner.empty",
+                        ) {
+                            HealthIndexLabel(
+                                text = "First run · Local Vault",
+                                color = Brand.accent,
+                            )
+                            Text(
+                                text = "No health data yet",
+                                style = HealthType.sectionHeading,
+                                color = Brand.text,
+                            )
+                            Text(
+                                text = "Connect your local Vault or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
+                                style = HealthType.caption,
+                                color = Brand.secondary,
+                            )
+                            Row(modifier = Modifier.padding(top = HealthLayout.space1)) {
+                                ActionChip(
+                                    text = "Health Connect settings",
+                                    onClick = { actions.openHealthSettings() },
+                                    style = ActionChipStyle.Tonal,
+                                    testTag = "today.banner.empty.action",
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 5b. First-Morning Reminder Prompt (Tip — STRICTLY AFTER Planned Workout & morning-only! Polish #2!)
+                if (
+                    healthUi.dayPhase == DayPhase.Morning &&
+                    healthUi.reminderPrompt.visible &&
+                    !healthUi.reminderPrompt.enabled
+                ) {
                     DayRailStop(
                         timeLabel = "Tip",
                         isMuted = true,

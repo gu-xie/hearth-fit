@@ -192,15 +192,15 @@ internal fun HealthV5Screen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         if (state.canGoBack) {
                             val detailWhyTopic = if (workout == null && !isTrends) whyTopicForPage(page) else null
-                            val showDetailWhy = detailWhyTopic != null && shouldShowWhyFor(state, detailWhyTopic)
+                            val activeWhyTopic = detailWhyTopic?.takeIf { shouldShowWhyFor(state, it) }
                             HealthDetailTopBar(
                                 title = workout?.title ?: if (isTrends) HEALTH_TRENDS_SECTION_HEADING else v5PageTitle(page),
-                                subtitle = v5DetailSubtitle(isTrends, page, workout),
-                                whyLabel = if (showDetailWhy && detailWhyTopic != null) whyLabelFor(state, detailWhyTopic) else null,
-                                whyTestTag = detailWhyTopic?.let(::whyTestTagFor),
+                                subtitle = v5DetailSubtitle(isTrends, page, workout, state),
+                                whyLabel = activeWhyTopic?.let { whyLabelFor(state, it) },
+                                whyTestTag = activeWhyTopic?.let(::whyTestTagFor),
                                 onBack = handleBack,
                                 onOpenWhy = {
-                                    detailWhyTopic?.let { onUiChange(state.openWhy(it)) }
+                                    activeWhyTopic?.let { onUiChange(state.openWhy(it)) }
                                 },
                             )
                         }
@@ -457,6 +457,8 @@ private fun HealthWideOverviewLayout(
                             text = "Inspector",
                             tone = HealthTone.Info,
                         )
+                        val inspectorDateLabel = state.latestReadinessReading()
+                            ?.let { HealthV5Copy.readinessDateLabel(it.date, state.scoreDate) }
                         Column {
                             Text(
                                 text = "Readiness",
@@ -464,7 +466,7 @@ private fun HealthWideOverviewLayout(
                                 color = Brand.text,
                             )
                             Text(
-                                text = "Personal baseline",
+                                text = inspectorDateLabel?.let { "$it · Personal baseline" } ?: "Personal baseline",
                                 style = HealthType.caption,
                                 color = Brand.secondary,
                             )
@@ -989,11 +991,13 @@ private fun OverviewSleepCard(
     onWhy: () -> Unit,
 ) {
     val day = state.core.day
-    val mainSleep = if (state.core.missingPermission) null else day?.mainSleep
-    val timeline = if (state.core.missingPermission) emptyList() else day?.sleepTimeline.orEmpty()
-    val mainEntry = state.mainSleepEntry
+    val resolvedSleep = state.latestSleepReading()
+    val dateLabel = resolvedSleep?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val isTodaySleep = resolvedSleep != null && !resolvedSleep.isFallback && day?.mainSleep != null
+    val timeline = if (isTodaySleep) day?.sleepTimeline.orEmpty() else emptyList()
+    val mainEntry = if (isTodaySleep) state.mainSleepEntry else null
     val napEntries = timeline.filter { it != mainEntry }
-    val stages = if (state.core.missingPermission) null else state.feedMeta?.sleepStages
+    val stages = if (isTodaySleep) state.feedMeta?.sleepStages else null
 
     ChamferedPlate(
         cut = HealthLayout.chamferSm,
@@ -1004,16 +1008,16 @@ private fun OverviewSleepCard(
         testTag = "health.sleepCard",
     ) {
         CardHeaderRow(
-            label = "Sleep · Last night",
+            label = dateLabel?.let { "Sleep · $it" } ?: "Sleep",
             showWhy = state.canExplain(WhyTopic.Sleep),
             onWhy = onWhy,
             whyTag = "health.whySleep",
         )
 
-        if (mainSleep != null) {
+        if (resolvedSleep != null) {
             WrapRow(spacing = HealthLayout.space3, lineSpacing = HealthLayout.space1) {
                 Text(
-                    text = formatDetailDuration(mainSleep.asleepMinutes),
+                    text = formatDetailDuration(resolvedSleep.value),
                     style = HealthType.metricLg,
                     color = Brand.text,
                     modifier = Modifier.align(Alignment.CenterVertically),
@@ -1026,6 +1030,14 @@ private fun OverviewSleepCard(
                     style = HealthType.subTabular,
                     color = Brand.secondary,
                     modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            }
+
+            if (resolvedSleep.isFallback && dateLabel != null) {
+                Text(
+                    text = HealthV5Copy.latestCompletedReadingNote(dateLabel),
+                    style = HealthType.caption,
+                    color = Brand.accent,
                 )
             }
 
@@ -1042,12 +1054,14 @@ private fun OverviewSleepCard(
                 )
             }
 
-            state.sleepPrimarySelectionNote?.let { note ->
-                Text(
-                    text = note,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
+            if (isTodaySleep) {
+                state.sleepPrimarySelectionNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = HealthType.caption,
+                        color = Brand.secondary,
+                    )
+                }
             }
 
             WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
@@ -1100,9 +1114,11 @@ private fun OverviewHeartSection(
     val colors = rememberHealthColors()
     val highFontScale = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
     val day = state.core.day
-    val primaryKey = state.activeHrvKey
-    val primaryHrvMs = if (state.core.missingPermission || primaryKey == null) null else day?.hrvMs?.get(primaryKey)
-    val primaryHrvSource = state.hrvSourceLabel(primaryKey)
+    val primaryKey = state.effectiveHrvKey()
+    val resolvedHrv = state.latestHrvReading(primaryKey)
+    val hrvDateLabel = resolvedHrv?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val primaryHrvMs = resolvedHrv?.value
+    val primaryHrvSource = if (resolvedHrv != null) state.hrvSourceLabel(primaryKey) else null
     val primaryHrvMedian = if (state.core.missingPermission || primaryKey == null) {
         null
     } else {
@@ -1111,13 +1127,15 @@ private fun OverviewHeartSection(
     val secondaryHrvEntries = if (state.core.missingPermission) {
         emptyList()
     } else {
-        state.hrvKeys
+        state.availableHrvKeys()
             .filter { it != primaryKey }
-            .mapNotNull { key -> day?.hrvMs?.get(key)?.let { value -> key to value } }
+            .mapNotNull { key -> state.latestHrvReading(key)?.let { reading -> key to reading.value } }
     }
 
-    val rhrBpm = day?.restingBpm
-    val rhrSource = state.rhrSourceLabel()
+    val resolvedRhr = state.latestRhrReading()
+    val rhrDateLabel = resolvedRhr?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val rhrBpm = resolvedRhr?.value
+    val rhrSource = if (resolvedRhr != null && !resolvedRhr.isFallback) state.rhrSourceLabel() else null
     val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm
 
     @Composable
@@ -1147,13 +1165,19 @@ private fun OverviewHeartSection(
             Text(
                 text = primaryHrvMs?.let { "$it ms" } ?: "—",
                 style = HealthType.metricLg,
-                color = if (primaryHrvMs != null) colors.heart.appleHeartbeatSpacing else Brand.secondary,
+                color = if (primaryHrvMs != null) {
+                    if (primaryKey?.method == HrvMethod.RMSSD) colors.heart.fitbitHeartbeatSpacing
+                    else colors.heart.appleHeartbeatSpacing
+                } else {
+                    Brand.secondary
+                },
             )
 
             Text(
                 text = when {
-                    state.core.missingPermission -> state.core.missingReason(Metric.Hrv)
-                    primaryHrvMs == null -> state.core.missingReason(Metric.Hrv)
+                    state.core.missingPermission || primaryHrvMs == null -> state.emptyHrvReason(primaryKey)
+                    resolvedHrv?.isFallback == true && hrvDateLabel != null ->
+                        HealthV5Copy.latestCompletedReadingNote(hrvDateLabel)
                     primaryHrvMedian != null -> {
                         val delta = primaryHrvMs - primaryHrvMedian.roundToInt()
                         val sign = if (delta >= 0) "+" else ""
@@ -1165,7 +1189,7 @@ private fun OverviewHeartSection(
                     else -> primaryHrvSource ?: primaryKey?.method?.name.orEmpty()
                 },
                 style = HealthType.captionTabular,
-                color = Brand.secondary,
+                color = if (resolvedHrv?.isFallback == true) Brand.accent else Brand.secondary,
             )
 
             if (secondaryHrvEntries.isNotEmpty()) {
@@ -1213,7 +1237,9 @@ private fun OverviewHeartSection(
 
             Text(
                 text = when {
-                    rhrBpm == null -> state.core.missingReason(Metric.RestingHr)
+                    rhrBpm == null -> state.emptyRhrReason()
+                    resolvedRhr?.isFallback == true && rhrDateLabel != null ->
+                        HealthV5Copy.latestCompletedReadingNote(rhrDateLabel)
                     rhrMedian != null -> {
                         val delta = rhrBpm - rhrMedian.roundToInt()
                         val sign = if (delta >= 0) "+" else ""
@@ -1225,7 +1251,7 @@ private fun OverviewHeartSection(
                     else -> rhrSource ?: "Overnight resting measurement"
                 },
                 style = HealthType.captionTabular,
-                color = Brand.secondary,
+                color = if (resolvedRhr?.isFallback == true) Brand.accent else Brand.secondary,
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1751,7 +1777,8 @@ private fun shouldShowWhyFor(state: HealthV5UiState, topic: WhyTopic): Boolean =
 }
 
 private fun whyLabelFor(state: HealthV5UiState, topic: WhyTopic): String = when (topic) {
-    WhyTopic.Readiness -> state.readinessScore?.let { "Why $it?" } ?: HealthV5Copy.whyTriggerLabel(hasScore = false)
+    WhyTopic.Readiness -> state.latestReadinessReading()?.value?.let { "Why $it?" }
+        ?: HealthV5Copy.whyTriggerLabel(hasScore = false)
     else -> "Why?"
 }
 
@@ -1779,13 +1806,40 @@ private fun v5PageTitle(page: HealthPage): String = when (page) {
     else -> page.title
 }
 
-private fun v5DetailSubtitle(isTrends: Boolean, page: HealthPage, workout: UnifiedWorkout?): String = when {
+internal fun v5DetailSubtitle(
+    isTrends: Boolean,
+    page: HealthPage,
+    workout: UnifiedWorkout?,
+    state: HealthV5UiState,
+): String = when {
     workout != null -> if (workout.needsReview) "Possible duplicate review" else "Recorded workout details"
     isTrends -> "7D · 30D · 90D baseline history"
-    page == HealthPage.Readiness -> "Personal baseline & sleep goal"
-    page == HealthPage.Sleep -> "Overnight stages & sleep sessions"
+    page == HealthPage.Readiness -> {
+        val dateLabel = state.latestReadinessReading()
+            ?.let { HealthV5Copy.readinessDateLabel(it.date, state.scoreDate) }
+        dateLabel?.let { "$it · Personal baseline & sleep goal" } ?: "Personal baseline & sleep goal"
+    }
+    page == HealthPage.Sleep -> {
+        val resolvedSleep = state.latestSleepReading()
+        val dateLabel = resolvedSleep?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+        when {
+            resolvedSleep == null || dateLabel == null -> "Overnight stages & sleep sessions"
+            resolvedSleep.isFallback -> "$dateLabel · Sleep"
+            else -> "$dateLabel · Overnight stages & sleep sessions"
+        }
+    }
     page == HealthPage.Strain -> "Raw additive load"
-    page == HealthPage.Vitals -> "SDNN & RMSSD tracked separately"
+    page == HealthPage.Vitals -> {
+        val hrvDate = state.latestHrvReading()
+            ?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+        val rhrDate = state.latestRhrReading()
+            ?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+        when {
+            hrvDate == null && rhrDate == null -> "SDNN & RMSSD tracked separately"
+            hrvDate != null && rhrDate != null && hrvDate != rhrDate -> "HRV $hrvDate · RHR $rhrDate"
+            else -> "${hrvDate ?: rhrDate} · SDNN & RMSSD tracked separately"
+        }
+    }
     page == HealthPage.Inbox -> "Originals never deleted"
     else -> ""
 }

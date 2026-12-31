@@ -21,7 +21,11 @@ struct HealthV5TrendPoint: Identifiable, Equatable, Sendable {
     let label: String
     let value: Double?
 
-    init(id: String, label: String, value: Double?) {
+    /// Vault calendar day for sparse series. An undated full daily window ends today.
+    let day: Date?
+
+    init(id: String, label: String, value: Double?, day: Date? = nil) {
+        self.day = day
         self.id = id
         self.label = label
         self.value = value.flatMap { $0.isFinite ? $0 : nil }

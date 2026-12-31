@@ -110,6 +110,7 @@ private struct HealthV5DetailContainer<Content: View>: View {
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.detail.subtitle")
                     }
                 }
             } trailing: {
@@ -157,8 +158,11 @@ struct HealthReadinessDetailView: View {
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
 
     var body: some View {
-        let score = snapshot.readiness.effectiveScore
-        let band = snapshot.readinessBand
+        let reading = healthV5.detailReading(\.readiness, current: snapshot.readiness.effectiveScore)
+        let score = reading?.value
+        let historical = reading?.historical == true
+        let band = HealthV5ReadinessBand.from(vaultScore: score, recordedNights: snapshot.readiness.recordedNights,
+                                              connection: snapshot.connection)
         let wakeHeadline = snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride)
         let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
             bedtime: snapshot.bedtime,
@@ -167,8 +171,8 @@ struct HealthReadinessDetailView: View {
 
         HealthV5DetailContainer(
             title: "Readiness",
-            subtitle: "Training estimate · 28-day median",
-            whyMetric: .readiness,
+            subtitle: HealthDetailLabels.readinessDetailSubtitle(reading: reading),
+            whyMetric: historical ? nil : .readiness,
             wide: wide,
             onOpenWhy: onOpenWhy,
             onDismiss: onDismiss
@@ -185,12 +189,12 @@ struct HealthReadinessDetailView: View {
                     } trailing: {
                         WrapLayout(spacing: 6, lineSpacing: 6) {
                             HealthV5ReadinessBadge(band: band)
-                            HealthV5StatusTag(text: wakeHeadline, tone: .neutral, allowTruncation: true)
+                            HealthV5StatusTag(text: historical ? "Previous reading" : wakeHeadline, tone: .neutral, allowTruncation: true)
                                 .accessibilityIdentifier("healthv5.readinessDetail.headline")
                         }
                     }
 
-                    if let reason = snapshot.readiness.reasonSummary ?? snapshot.readiness.missingReasonsText, !reason.isEmpty {
+                    if !historical, let reason = snapshot.readiness.reasonSummary ?? snapshot.readiness.missingReasonsText, !reason.isEmpty {
                         Text(reason)
                             .font(.subheadline)
                             .foregroundStyle(HealthV5Colors.secondary)
@@ -203,7 +207,7 @@ struct HealthReadinessDetailView: View {
                         usualRange: snapshot.readiness.usualRange,
                         usualMedian: snapshot.readiness.usualMedian,
                         buildingNights: band == .building ? snapshot.readiness.clampedBuildingNights : nil,
-                        justReachedBaseline: snapshot.readiness.justReachedBaseline,
+                        justReachedBaseline: !historical && snapshot.readiness.justReachedBaseline,
                         unavailableCaption: score == nil
                             ? (snapshot.readiness.missingReasonsText ?? snapshot.readiness.firstWeekSubtitle ?? "No score")
                             : nil
@@ -216,38 +220,40 @@ struct HealthReadinessDetailView: View {
                 }
             }
 
-            // Weighted inputs (vault-provided readings only, never fabricated baselines)
-            HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-                let sdnn = snapshot.separatedHRV.sdnn.first
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Weighted inputs")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.secondary)
+            if !historical {
+                // Weighted inputs (vault-provided readings only, never fabricated baselines)
+                HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
+                    let sdnn = snapshot.separatedHRV.sdnn.first
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Weighted inputs")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.secondary)
 
-                    weightedInputRow(
-                        title: "Heartbeat spacing · HRV (40%)",
-                        subtitle: sdnn.map { s in
-                            let base = s.usualMedianMs.map { " · usual \($0) ms" } ?? ""
-                            return "\(s.deviceName) \(s.method.rawValue)\(base)"
-                        } ?? "No HRV baseline yet",
-                        value: sdnn?.todayMs.map { "\($0) ms" } ?? "—"
-                    )
-                    Rule()
-                    weightedInputRow(
-                        title: "Resting heart rate (30%)",
-                        subtitle: {
-                            let dev = snapshot.rhr.deviceName ?? "Overnight pulse"
-                            let base = snapshot.rhr.usualMedianBpm.map { " · usual \($0) bpm" } ?? ""
-                            return "\(dev)\(base)"
-                        }(),
-                        value: snapshot.rhr.todayBpm.map { "\($0) bpm" } ?? "—"
-                    )
-                    Rule()
-                    weightedInputRow(
-                        title: "Main sleep (30%)",
-                        subtitle: "Compared with your \(snapshot.bedtime.sleepGoal.formattedHours) goal",
-                        value: snapshot.primarySleepSelection?.primary.formattedAsleep ?? "—"
-                    )
+                        weightedInputRow(
+                            title: "Heartbeat spacing · HRV (40%)",
+                            subtitle: sdnn.map { s in
+                                let base = s.usualMedianMs.map { " · usual \($0) ms" } ?? ""
+                                return "\(s.deviceName) \(s.method.rawValue)\(base)"
+                            } ?? "No HRV baseline yet",
+                            value: sdnn?.todayMs.map { "\($0) ms" } ?? "—"
+                        )
+                        Rule()
+                        weightedInputRow(
+                            title: "Resting heart rate (30%)",
+                            subtitle: {
+                                let dev = snapshot.rhr.deviceName ?? "Overnight pulse"
+                                let base = snapshot.rhr.usualMedianBpm.map { " · usual \($0) bpm" } ?? ""
+                                return "\(dev)\(base)"
+                            }(),
+                            value: snapshot.rhr.todayBpm.map { "\($0) bpm" } ?? "—"
+                        )
+                        Rule()
+                        weightedInputRow(
+                            title: "Main sleep (30%)",
+                            subtitle: "Compared with your \(snapshot.bedtime.sleepGoal.formattedHours) goal",
+                            value: snapshot.primarySleepSelection?.primary.formattedAsleep ?? "—"
+                        )
+                    }
                 }
             }
 
@@ -354,8 +360,9 @@ struct HealthSleepDetailView: View {
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
 
     var body: some View {
-        let selection = snapshot.primarySleepSelection
+        let selection = HealthV5SleepSelector.selectPrimary(from: snapshot.sleepSessions.filter { $0.asleepMinutes > 0 })
         let primary = selection?.primary
+        let reading = healthV5.detailReading(\.sleepHours, current: primary?.asleepMinutes)
         let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
             bedtime: snapshot.bedtime,
             primarySleep: primary
@@ -363,8 +370,8 @@ struct HealthSleepDetailView: View {
 
         HealthV5DetailContainer(
             title: "Sleep",
-            subtitle: "Last night’s sleep and naps",
-            whyMetric: .sleep,
+            subtitle: HealthDetailLabels.sleepDetailSubtitle(reading: reading),
+            whyMetric: reading?.historical == true ? nil : .sleep,
             wide: wide,
             onOpenWhy: onOpenWhy,
             onDismiss: onDismiss
@@ -382,16 +389,16 @@ struct HealthSleepDetailView: View {
                     }
 
                     HealthV5AdaptiveRow(spacing: 8) {
-                        Text(primary?.formattedAsleep ?? "—")
+                        Text(reading.map { HealthV5Copy.formatDuration(minutes: $0.value) } ?? "—")
                             .font(.system(.largeTitle, design: .default).weight(.semibold).monospacedDigit())
-                            .foregroundStyle(primary != nil ? HealthV5Colors.text : HealthV5Colors.control)
+                            .foregroundStyle(reading != nil ? HealthV5Colors.text : HealthV5Colors.control)
                     } trailing: {
                         if let primary {
                             let eff = primary.efficiencyPercent.map { "\($0)% asleep · " } ?? ""
                             Text("\(eff)\(primary.formattedInBed) in bed")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(HealthV5Colors.secondary)
-                        } else {
+                        } else if reading == nil {
                             Text(snapshot.sleepUnavailableReason ?? HealthV5Copy.noSleepRecordedLastNight)
                                 .font(.caption)
                                 .foregroundStyle(HealthV5Colors.secondary)
@@ -548,24 +555,34 @@ struct HealthVitalsDetailView: View {
     var onDismiss: (() -> Void)? = nil
 
     @State private var selectedRange: HealthV5TrendRange = .d7
-    @State private var selectedMethod: HealthV5HRVMethod = .sdnn
+    @State private var chosenMethod: HealthV5HRVMethod?
 
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
 
     var body: some View {
         let window = healthV5.trendsWindow(for: selectedRange)
         let separated = snapshot.separatedHRV
-        let hasSDNN = !separated.sdnn.isEmpty || window.hrvSDNN.hasData
-        let hasRMSSD = !separated.rmssd.isEmpty || window.hrvRMSSD.hasData
-        let activeSeries: HealthV5HRVSeries? = selectedMethod == .sdnn
-            ? separated.sdnn.first
-            : separated.rmssd.first
+        let sdnn = separated.sdnn.first { $0.todayMs != nil }
+        let rmssd = separated.rmssd.first { $0.todayMs != nil }
+        let sdnnReading = healthV5.detailReading(\.hrvSDNN, current: sdnn?.todayMs)
+        let rmssdReading = healthV5.detailReading(\.hrvRMSSD, current: rmssd?.todayMs)
+        let rhr = healthV5.detailReading(\.rhrBpm, current: snapshot.rhr.todayBpm)
+        let hasSDNN = !separated.sdnn.isEmpty || sdnnReading != nil
+        let hasRMSSD = !separated.rmssd.isEmpty || rmssdReading != nil
+        let selectedMethod = chosenMethod ?? HealthDetailReading.preferredMethod(
+            sdnn: sdnnReading,
+            rmssd: rmssdReading,
+            hasSDNN: hasSDNN,
+            hasRMSSD: hasRMSSD
+        )
+        let hrv = selectedMethod == .sdnn ? sdnnReading : rmssdReading
+        let activeSeries = selectedMethod == .sdnn ? sdnn : rmssd
         let activeTrendSeries = selectedMethod == .sdnn ? window.hrvSDNN : window.hrvRMSSD
 
         HealthV5DetailContainer(
             title: "Overnight heart",
             subtitle: "Heartbeat spacing (HRV) and resting heart rate",
-            whyMetric: .hrv,
+            whyMetric: hrv?.historical == true ? nil : .hrv,
             wide: wide,
             onOpenWhy: onOpenWhy,
             onDismiss: onDismiss
@@ -580,7 +597,7 @@ struct HealthVitalsDetailView: View {
                 .accessibilityIdentifier("healthv5.vitals.rangePicker")
             } trailing: {
                 if hasSDNN && hasRMSSD {
-                    Picker("HRV Method", selection: $selectedMethod) {
+                    Picker("HRV Method", selection: Binding(get: { selectedMethod }, set: { chosenMethod = $0 })) {
                         Text("SDNN").tag(HealthV5HRVMethod.sdnn)
                         Text("RMSSD").tag(HealthV5HRVMethod.rmssd)
                     }
@@ -606,13 +623,13 @@ struct HealthVitalsDetailView: View {
                             if let activeSeries {
                                 return "Heartbeat spacing · \(activeSeries.deviceName) (\(activeSeries.method.rawValue))"
                             }
-                            return "Heartbeat spacing (HRV)"
+                            return "Heartbeat spacing (\(selectedMethod.rawValue))"
                         }()
                         Text(titleText)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.secondary)
                     } trailing: {
-                        if snapshot.canExplain(.hrv) {
+                        if snapshot.canExplain(.hrv), hrv?.historical != true {
                             Button("Why?") {
                                 if let onOpenWhy { onOpenWhy(.hrv) } else { healthV5.openWhy(.hrv) }
                             }
@@ -623,24 +640,38 @@ struct HealthVitalsDetailView: View {
                         }
                     }
 
-                    Text(activeSeries?.todayMs.map { "\($0) ms" } ?? "—")
+                    if let hrv {
+                        Text(hrv.label)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .accessibilityIdentifier("healthv5.vitals.hrvDate")
+                    }
+                    Text(hrv.map { "\($0.value) ms" } ?? "—")
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(
-                            activeSeries?.todayMs != nil
+                            hrv != nil
                                 ? (selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD)
                                 : HealthV5Colors.control
                         )
                         .accessibilityIdentifier("healthv5.vitals.hrvValue")
 
-                    HealthV5TrendChart(
-                        series: activeTrendSeries,
-                        tint: selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
-                    )
+                    if hrv != nil {
+                        HealthV5TrendChart(
+                            series: activeTrendSeries,
+                            tint: selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
+                        )
 
-                    if let note = activeTrendSeries.summaryNote {
-                        Text(note)
+                        if let note = activeTrendSeries.summaryNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(HealthV5Colors.secondary)
+                        }
+                    } else {
+                        Text(snapshot.emptyHRVReason(for: selectedMethod))
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.vitals.hrvEmptyReason")
                     }
                 }
             }
@@ -649,12 +680,12 @@ struct HealthVitalsDetailView: View {
             HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
                 VStack(alignment: .leading, spacing: 10) {
                     HealthV5AdaptiveRow(spacing: 8) {
-                        let titleText = snapshot.rhr.deviceName.map { "Resting heart rate · \($0)" } ?? "Resting heart rate"
+                        let titleText = (rhr?.historical == true ? nil : snapshot.rhr.deviceName).map { "Resting heart rate · \($0)" } ?? "Resting heart rate"
                         Text(titleText)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.secondary)
                     } trailing: {
-                        if snapshot.canExplain(.rhr) {
+                        if snapshot.canExplain(.rhr), rhr?.historical != true {
                             Button("Why?") {
                                 if let onOpenWhy { onOpenWhy(.rhr) } else { healthV5.openWhy(.rhr) }
                             }
@@ -665,17 +696,31 @@ struct HealthVitalsDetailView: View {
                         }
                     }
 
-                    Text(snapshot.rhr.todayBpm.map { "\($0) bpm" } ?? "—")
-                        .font(.title2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(snapshot.rhr.todayBpm != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
-                        .accessibilityIdentifier("healthv5.vitals.rhrValue")
-
-                    HealthV5TrendChart(series: window.rhrBpm, tint: HealthV5Colors.rhrPulse)
-
-                    if let note = window.rhrBpm.summaryNote {
-                        Text(note)
+                    if let rhr {
+                        Text(rhr.label)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
+                            .accessibilityIdentifier("healthv5.vitals.rhrDate")
+                    }
+                    Text(rhr.map { "\($0.value) bpm" } ?? "—")
+                        .font(.title2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(rhr != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
+                        .accessibilityIdentifier("healthv5.vitals.rhrValue")
+
+                    if rhr != nil {
+                        HealthV5TrendChart(series: window.rhrBpm, tint: HealthV5Colors.rhrPulse)
+
+                        if let note = window.rhrBpm.summaryNote {
+                            Text(note)
+                                .font(.caption)
+                                .foregroundStyle(HealthV5Colors.secondary)
+                        }
+                    } else {
+                        Text(snapshot.emptyRHRReason)
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.vitals.rhrEmptyReason")
                     }
                 }
             }

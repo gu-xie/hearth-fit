@@ -671,3 +671,27 @@ private func tempLog() -> (URL, LocalLog) {
     let badOrphan = try JSONDecoder().decode(TrainingSession.self, from: JSONSerialization.data(withJSONObject: orphanStart))
     #expect(!badOrphan.isValid)
 }
+
+@MainActor @Test func expiredRestWriteFailureAtLaunchStaysInline() throws {
+    let (dir, file) = tempLog()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let setup = makeStore(file: file) { now }
+    setup.choose(setup.log.gyms[2])
+    setup.switchTo(.push)
+    setup.start()
+    let first = try #require(setup.log.active?.next)
+    #expect(setup.save { try $0.record(first, load: 0, reps: 10, at: now) })
+    let deadline = try #require(setup.log.active?.restUntil)
+    let restored = makeStore(file: file) { deadline }
+    // Block atomic replacement of this test log, then let the retry succeed.
+    try FileManager.default.removeItem(at: file.url)
+    try FileManager.default.createDirectory(at: file.url, withIntermediateDirectories: false)
+    #expect(!restored.expireRestIfNeeded())
+    #expect(restored.message == nil)
+    #expect(restored.restExpiryIssue != nil)
+    #expect(restored.log.active?.restUntil == deadline)
+    try FileManager.default.removeItem(at: file.url)
+    #expect(restored.expireRestIfNeeded())
+    #expect(restored.restExpiryIssue == nil)
+}

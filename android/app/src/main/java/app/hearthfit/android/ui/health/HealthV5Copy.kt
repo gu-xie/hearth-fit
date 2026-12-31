@@ -1,5 +1,8 @@
 package app.hearthfit.android.ui.health
 
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
@@ -34,6 +37,48 @@ internal object HealthV5Copy {
     // ---- Non-Medical Disclaimer ----
     const val TRAINING_DISCLAIMER = "Training estimate · Not medical advice"
     const val TREND_DISCLAIMER = "Local trend summary · Training estimate · Not medical advice"
+
+    // ---- Empty HRV / RHR Detail Reasons ----
+    const val VITALS_NOT_LINKED = "Not linked to local Vault"
+    const val VITALS_PERMISSION_REQUIRED = "Health Connect permission required"
+    const val VITALS_NO_READINGS_YET = "No readings yet"
+    const val VITALS_NO_CACHED_DATA = "No cached data"
+    const val VITALS_COLLECTING_BASELINE = "Collecting overnight baseline"
+
+    private val DAY_MONTH_WEEKDAY_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val MONTH_DAY_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val MONTH_DAY_YEAR_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+    /**
+     * Formats the date of a reading relative to [referenceDate]:
+     * - `0` days ago -> `"Today"` when [isReadiness] is `true`, otherwise `"Last night"`
+     * - `1` day ago -> `"Yesterday"`
+     * - `2..6` days ago -> `"EEE, MMM d"` (e.g. `"Mon, May 4"`)
+     * - `>= 7` days ago (or future guard `< 0`) -> `"MMM d"` in same year, `"MMM d, yyyy"` otherwise.
+     */
+    fun readingDateLabel(
+        readingDate: LocalDate,
+        referenceDate: LocalDate,
+        isReadiness: Boolean = false,
+    ): String {
+        val daysAgo = ChronoUnit.DAYS.between(readingDate, referenceDate)
+        return when {
+            daysAgo == 0L -> if (isReadiness) "Today" else "Last night"
+            daysAgo == 1L -> "Yesterday"
+            daysAgo in 2L..6L -> readingDate.format(DAY_MONTH_WEEKDAY_FORMATTER)
+            readingDate.year == referenceDate.year -> readingDate.format(MONTH_DAY_FORMATTER)
+            else -> readingDate.format(MONTH_DAY_YEAR_FORMATTER)
+        }
+    }
+
+    fun readinessDateLabel(readingDate: LocalDate, referenceDate: LocalDate): String =
+        readingDateLabel(readingDate, referenceDate, isReadiness = true)
+
+    fun latestCompletedReadingNote(dateLabel: String): String =
+        "Latest completed reading · $dateLabel"
 
     /**
      * Set 1 Revised wake verdict headline (`VERDICT_WORDING.md`).

@@ -53,6 +53,9 @@ struct ActiveWorkoutView: View {
         let isResting = session.next != nil && session.restUntil != nil
         let page = TrainingPage(spacing: compact ? 5 : 10) { columns in
             activeHeader
+            if let issue = store.restExpiryIssue {
+                Text(issue).font(.subheadline).accessibilityIdentifier("rest.expiryIssue")
+            }
             if let position = session.next {
                 let lift = session.plan.lifts[position.lift]
                 let set = target(position)
