@@ -7,6 +7,7 @@ struct HearthFitApp: App {
     @State private var store: WorkoutStore
     @State private var liveAccess = LiveAccess()
     @State private var healthV5: HealthV5Store
+    @State private var healthImport: AppleHealthImport
     @State private var trainingSync: TrainingSyncController
 
     init() {
@@ -53,6 +54,7 @@ struct HearthFitApp: App {
         )
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)
+        _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync))
         _trainingSync = State(initialValue: trainingSync)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
@@ -171,6 +173,7 @@ struct HearthFitApp: App {
             .environment(liveAccess)
             .environment(healthV5)
             .environment(trainingSync)
+            .environment(healthImport)
             #if DEBUG
             .preferredColorScheme(Self.testAppearance)
             #endif
@@ -266,6 +269,7 @@ struct RootView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(HealthV5Store.self) private var healthV5
+    @Environment(AppleHealthImport.self) private var healthImport
     @Environment(TrainingSyncController.self) private var trainingSync
     @Environment(\.scenePhase) private var scene
 
@@ -277,7 +281,7 @@ struct RootView: View {
     }
 
     private var shouldConcealDetails: Bool {
-        scene != .active && (liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
+        scene != .active && (healthImport.enabled || trainingSync.isConfigured || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
     }
 
     var body: some View {
@@ -354,8 +358,10 @@ struct RootView: View {
                 refreshHealth()
                 replicaConnectivity.setAppActive(true)
                 trainingSync.handleScenePhaseActive()
+                Task { await healthImport.refresh() }
             } else {
                 replicaConnectivity.setAppActive(false)
+                healthImport.leaveForeground()
                 trainingSync.handleScenePhaseInactive()
             }
         }
