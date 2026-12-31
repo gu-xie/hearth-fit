@@ -1,11 +1,9 @@
-Hearth Fit 0.1.0 (22) · Milestone 5 internal testing
+Hearth Fit 0.1.0 (23) · Internal testing
 
 If you’re updating, keep the app installed. Check that your workout history, saved routines, and any workout in progress stay intact, and that launch opens calmly with no automatic modals or permission popups.
 
-On Today, check the chronological Day Rail: Wake verdict, Workout card with 1-tap Customize controls (split, mode, swaps, warm-ups), Bedtime, and Tomorrow.
+With Apple Health sharing enabled and a paired Hearth Fit Vault, verify that optional HealthKit readings sync to your Vault on both iPhone and iPhone Duo, and that Health details and 7D / 30D / 90D trends reflect synced data.
 
-On Health, open Readiness, Sleep, HRV, Resting HR, and Daily Activity Load. Confirm detail views open on your latest completed dated reading, check 7D / 30D / 90D Vault-backed trends, and review any items in the triage queue.
+Take a foreground screenshot in the app and confirm it captures normally, then swipe up to the app switcher and confirm the preview stays shielded.
 
-On iPhone Duo (closed and open), check the wide 45/55 split panes, the full-width 5-tab bar, and large text readability.
-
-If anything looks off or fails to sync with your Vault, note your iPhone model, orientation/Duo state, and the screen you were on.
+Continue checking Today Day Rail (Wake verdict, 1-tap Customize, Bedtime, Tomorrow) and iPhone Duo (closed and open) split panes. If anything looks off, note your iPhone model, Duo state, and the screen you were on.
