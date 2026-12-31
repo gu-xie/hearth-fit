@@ -53,6 +53,24 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
               let deleted = pull["tombstones"] as? [Object] else { throw ReplicaError.invalid }
 
         var result = self
+        var mismatchesByKey: [Key: ReplicaMismatch] = [:]
+        func recordMismatch(
+            key: Key,
+            revision: Int64,
+            iCloudRow: Row?,
+            macVaultRow: Row?,
+            macVaultFallback: String = "Removed in Mac vault"
+        ) {
+            guard mismatchesByKey[key] == nil else { return }
+            mismatchesByKey[key] = Self.makeMismatch(
+                key: key,
+                revision: revision,
+                iCloudRow: iCloudRow,
+                macVaultRow: macVaultRow,
+                macVaultFallback: macVaultFallback
+            )
+        }
+
         func put(_ kind: Kind, _ id: String?, _ version: Any?, _ payload: Data?) throws {
             guard let id, !id.isEmpty, let version = version as? Int64,
                   version > 0, version <= current else { throw ReplicaError.invalid }
@@ -60,13 +78,17 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             let incoming = Row(revision: version, payload: payload)
             if version <= revision {
                 guard let old = rows[key], old.revision == version else { throw ReplicaError.invalid }
-                guard old == incoming else { throw ReplicaError.mismatch(key, version) }
+                if old != incoming {
+                    recordMismatch(key: key, revision: version, iCloudRow: old, macVaultRow: incoming)
+                }
                 return
             }
             if let old = result.rows[key] {
                 if old.revision > version || (old.revision == version && old.payload == nil) { return }
                 if old.revision == version && payload != nil {
-                    guard old == incoming else { throw ReplicaError.mismatch(key, version) }
+                    if old != incoming {
+                        recordMismatch(key: key, revision: version, iCloudRow: old, macVaultRow: incoming)
+                    }
                     return
                 }
             }
@@ -80,7 +102,16 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             else { throw ReplicaError.invalid }
             let key = Key(kind: .review, id: id)
             guard let old = result.rows[key] else { return }
-            if old.revision == version { throw ReplicaError.mismatch(key, version) }
+            if old.revision == version {
+                recordMismatch(
+                    key: key,
+                    revision: version,
+                    iCloudRow: old,
+                    macVaultRow: nil,
+                    macVaultFallback: "Removed in Mac vault"
+                )
+                return
+            }
             if old.revision < version { result.rows.removeValue(forKey: key) }
         }
 
@@ -126,6 +157,12 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             }
             try put(kind, id, marker["deleted_revision"], nil)
         }
+        if !mismatchesByKey.isEmpty {
+            let sorted = mismatchesByKey.values.sorted {
+                ($0.key.kind.rawValue, $0.key.id) < ($1.key.kind.rawValue, $1.key.id)
+            }
+            throw ReplicaError.mismatch(sorted)
+        }
         result.revision = current
         return result
     }
@@ -161,6 +198,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         }
 
         let sortedKeys = rows.keys.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) }
+        var mismatches: [ReplicaMismatch] = []
         for key in sortedKeys {
             guard let old = rows[key] else { continue }
             if let incoming = authoritative.rows[key] {
@@ -169,15 +207,51 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
                     if old == incoming { continue }
                     // A vault tombstone wins same-revision ties without retaining deleted payloads.
                     if old.payload != nil && incoming.payload == nil { continue }
-                    throw ReplicaError.mismatch(key, old.revision)
+                    mismatches.append(
+                        Self.makeMismatch(
+                            key: key,
+                            revision: old.revision,
+                            iCloudRow: old,
+                            macVaultRow: incoming
+                        )
+                    )
+                    continue
                 }
-                throw ReplicaError.mismatch(key, old.revision)
+                mismatches.append(
+                    Self.makeMismatch(
+                        key: key,
+                        revision: old.revision,
+                        iCloudRow: old,
+                        macVaultRow: incoming
+                    )
+                )
+                continue
             }
             if key.kind == .review, let excludedRev = excludedReviewRevisions[key.id] {
                 if excludedRev > old.revision { continue }
-                throw ReplicaError.mismatch(key, old.revision)
+                mismatches.append(
+                    Self.makeMismatch(
+                        key: key,
+                        revision: old.revision,
+                        iCloudRow: old,
+                        macVaultRow: nil,
+                        macVaultFallback: "Removed in Mac vault"
+                    )
+                )
+                continue
             }
-            throw ReplicaError.mismatch(key, old.revision)
+            mismatches.append(
+                Self.makeMismatch(
+                    key: key,
+                    revision: old.revision,
+                    iCloudRow: old,
+                    macVaultRow: nil,
+                    macVaultFallback: "Removed in Mac vault"
+                )
+            )
+        }
+        if !mismatches.isEmpty {
+            throw ReplicaError.mismatch(mismatches)
         }
         return authoritative
     }
@@ -218,6 +292,190 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         "customRanges", "minimum", "maximum", "increment", "available", "repsInReserve"
     ]
 
+    private static let metadataSummaryKeys: Set<String> = [
+        "id", "revision", "review_id", "target_kind", "training_workout_id", "scope"
+    ]
+
+    private static func makeMismatch(
+        key: Key,
+        revision: Int64,
+        iCloudRow: Row?,
+        macVaultRow: Row?,
+        macVaultFallback: String = "Removed in Mac vault"
+    ) -> ReplicaMismatch {
+        let summaries = summarizePair(
+            iCloudRow: iCloudRow,
+            macVaultRow: macVaultRow,
+            macVaultFallback: macVaultFallback
+        )
+        return ReplicaMismatch(
+            key: key,
+            revision: revision,
+            iCloudCopy: summaries.iCloud,
+            macVaultCopy: summaries.macVault
+        )
+    }
+
+    /// Formats concise, deterministic, human-readable summaries of both the stored iCloud copy
+    /// and the authoritative Mac vault copy for local triage display only. Never logs values.
+    private static func summarizePair(
+        iCloudRow: Row?,
+        macVaultRow: Row?,
+        macVaultFallback: String
+    ) -> (iCloud: String, macVault: String) {
+        let iCloudObject = iCloudRow?.payload.flatMap(decodeObject)
+        let macVaultObject = macVaultRow?.payload.flatMap(decodeObject)
+
+        if let iCloudRow, let macVaultRow, let lhs = iCloudObject, let rhs = macVaultObject {
+            let allKeys = Set(lhs.keys).union(rhs.keys).sorted()
+            let differingAll = allKeys.filter { key in
+                canonicalJSONString(lhs[key]) != canonicalJSONString(rhs[key])
+            }
+            let differingContent = differingAll.filter { !metadataSummaryKeys.contains($0) }
+            let revisionDiffers = iCloudRow.revision != macVaultRow.revision
+
+            var lhsParts: [String] = []
+            var rhsParts: [String] = []
+            if revisionDiffers {
+                lhsParts.append("Revision: \(iCloudRow.revision)")
+                rhsParts.append("Revision: \(macVaultRow.revision)")
+            }
+
+            let selectedKeys: [String]
+            if !differingContent.isEmpty {
+                selectedKeys = differingContent
+            } else if !differingAll.isEmpty {
+                selectedKeys = differingAll.filter { $0 != "revision" }
+            } else {
+                selectedKeys = allKeys.filter { !metadataSummaryKeys.contains($0) }
+            }
+
+            for field in selectedKeys {
+                let label = humanLabel(for: field)
+                lhsParts.append("\(label): \(formatValue(lhs[field]))")
+                rhsParts.append("\(label): \(formatValue(rhs[field]))")
+            }
+
+            let iCloudSummary = lhsParts.isEmpty ? "Present (revision \(iCloudRow.revision))" : lhsParts.joined(separator: " · ")
+            let macVaultSummary = rhsParts.isEmpty ? "Present (revision \(macVaultRow.revision))" : rhsParts.joined(separator: " · ")
+            return (iCloudSummary, macVaultSummary)
+        }
+
+        let iCloudSummary: String = {
+            guard let iCloudRow else { return "Missing in iCloud" }
+            guard let payload = iCloudRow.payload else { return "Removed in iCloud" }
+            return summarizeSinglePayload(payload, revision: iCloudRow.revision)
+        }()
+
+        let macVaultSummary: String = {
+            guard let macVaultRow else { return macVaultFallback }
+            guard let payload = macVaultRow.payload else { return "Removed in Mac vault" }
+            return summarizeSinglePayload(payload, revision: macVaultRow.revision)
+        }()
+
+        return (iCloudSummary, macVaultSummary)
+    }
+
+    private static func summarizeSinglePayload(_ payload: Data, revision: Int64) -> String {
+        guard let object = decodeObject(payload) else {
+            return "Present (revision \(revision))"
+        }
+        let sortedKeys = object.keys.sorted()
+        let contentKeys = sortedKeys.filter { !metadataSummaryKeys.contains($0) }
+        let selectedKeys = contentKeys.isEmpty ? sortedKeys.filter { $0 != "revision" } : contentKeys
+        let parts = selectedKeys.map { field in
+            "\(humanLabel(for: field)): \(formatValue(object[field]))"
+        }
+        return parts.isEmpty ? "Present (revision \(revision))" : parts.joined(separator: " · ")
+    }
+
+    private static func decodeObject(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private static func canonicalJSONString(_ value: Any?) -> String {
+        guard let value else { return "<missing>" }
+        if value is NSNull { return "null" }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value, options: .sortedKeys) {
+            return String(decoding: data, as: UTF8.self)
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: [value], options: .sortedKeys) {
+            return String(decoding: data, as: UTF8.self)
+        }
+        return String(describing: value)
+    }
+
+    private static func humanLabel(for key: String) -> String {
+        switch key {
+        case "pref_key": return "Setting"
+        case "reps_in_reserve", "repsInReserve": return "RIR"
+        case "is_warmup", "isWarmup": return "Warmup"
+        case "updated_at": return "Updated"
+        case "started_at": return "Started"
+        case "finished_at": return "Finished"
+        case "logged_at": return "Logged"
+        case "completed_index": return "Set index"
+        case "workout_id": return "Workout"
+        case "gym_id": return "Gym"
+        default:
+            var spaced = ""
+            for scalar in key {
+                if scalar == "_" {
+                    spaced.append(" ")
+                } else if scalar.isUppercase, !spaced.isEmpty, spaced.last != " " {
+                    spaced.append(" ")
+                    spaced.append(scalar.lowercased())
+                } else {
+                    spaced.append(scalar)
+                }
+            }
+            guard let first = spaced.first else { return key }
+            return first.uppercased() + spaced.dropFirst()
+        }
+    }
+
+    private static func formatValue(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "—" }
+        if let text = value as? String {
+            if text.isEmpty { return "—" }
+            if text.count > 160 {
+                return String(text.prefix(159)) + "…"
+            }
+            return text
+        }
+        if let number = value as? NSNumber {
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return number.boolValue ? "Yes" : "No"
+            }
+            let doubleValue = number.doubleValue
+            if doubleValue.rounded() == doubleValue, abs(doubleValue) < 1e15 {
+                return String(Int64(doubleValue))
+            }
+            return number.stringValue
+        }
+        if let array = value as? [Any] {
+            if array.isEmpty { return "None" }
+            let primitives = array.compactMap { element -> String? in
+                if element is [String: Any] || element is [Any] { return nil }
+                return formatValue(element)
+            }
+            if primitives.count == array.count {
+                return primitives.joined(separator: ", ")
+            }
+            return "\(array.count) items"
+        }
+        if let object = value as? [String: Any] {
+            if object.isEmpty { return "None" }
+            let entries = object.keys.sorted().prefix(4).map { k in
+                "\(humanLabel(for: k)): \(formatValue(object[k]))"
+            }
+            let suffix = object.count > 4 ? " …" : ""
+            return entries.joined(separator: ", ") + suffix
+        }
+        return String(describing: value)
+    }
+
     private static func trainingFields(_ value: Any) -> Any {
         if let array = value as? [Any] { return array.map(trainingFields) }
         guard let object = value as? [String: Any] else { return value }
@@ -227,9 +485,19 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// Captures a single same-revision mismatch or drifted stored row discovered during
+/// replica synchronization or reconnect recheck, preserving concise local summaries of
+/// both copies for user triage. Never log these summaries.
+struct ReplicaMismatch: Equatable, Hashable, Sendable {
+    let key: ReplicaSnapshot.Key
+    let revision: Int64
+    let iCloudCopy: String
+    let macVaultCopy: String
+}
+
 enum ReplicaError: Error {
     case invalid, changed, unavailable
-    case mismatch(ReplicaSnapshot.Key, Int64)
+    case mismatch([ReplicaMismatch])
 }
 
 struct ReplicaVersion: Sendable {
@@ -247,13 +515,15 @@ protocol ReplicaStore: Sendable {
 struct PrivateReplica: Sendable {
     enum Status: Equatable, Sendable {
         case disabled, current(Int64), deferred
-        case needsTriage(key: ReplicaSnapshot.Key, revision: Int64)
+        case needsTriage([ReplicaMismatch])
     }
     let vaultID: UUID
     let vault: any ReplicaVault
     let store: any ReplicaStore
     var enabled = false
-    private let recheckPending = OSAllocatedUnfairLock(initialState: false)
+    /// Starts `true` so the first refresh after launch always performs a full stored-row
+    /// recheck (`since_revision = 0`) instead of an incremental pull from `cursor`.
+    private let recheckPending = OSAllocatedUnfairLock(initialState: true)
 
     init(vaultID: UUID, vault: any ReplicaVault, store: any ReplicaStore, enabled: Bool = false) {
         self.vaultID = vaultID
@@ -263,7 +533,7 @@ struct PrivateReplica: Sendable {
     }
 
     var needsReconnectRecheck: Bool {
-        recheckPending.withLock { $0 }
+        enabled && recheckPending.withLock { $0 }
     }
 
     /// Marks stored replica rows for authoritative re-verification on the next refresh
@@ -304,9 +574,9 @@ struct PrivateReplica: Sendable {
                 }
                 recheckPending.withLock { $0 = false }
                 return .current(next.revision)
-            } catch ReplicaError.mismatch(let key, let revision) {
+            } catch ReplicaError.mismatch(let mismatches) {
                 recheckPending.withLock { $0 = true }
-                return .needsTriage(key: key, revision: revision)
+                return .needsTriage(mismatches)
             } catch ReplicaError.changed {
                 continue // Another Apple device won the conditional write. Re-pull from its cursor.
             } catch {
@@ -339,9 +609,9 @@ struct PrivateReplica: Sendable {
                 }
                 recheckPending.withLock { $0 = false }
                 return .current(next.revision)
-            } catch ReplicaError.mismatch(let key, let revision) {
+            } catch ReplicaError.mismatch(let mismatches) {
                 recheckPending.withLock { $0 = true }
-                return .needsTriage(key: key, revision: revision)
+                return .needsTriage(mismatches)
             } catch ReplicaError.changed {
                 continue
             } catch {

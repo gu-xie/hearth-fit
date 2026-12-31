@@ -253,6 +253,14 @@ final class HealthV5DrilldownUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["Private replica mismatch"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["Workout · Revision 7"].exists)
+        let iCloudBox = app.descendants(matching: .any)["healthv5.triage.replica.icloud.replica-workout-wk-42-r7"]
+        let vaultBox = app.descendants(matching: .any)["healthv5.triage.replica.vault.replica-workout-wk-42-r7"]
+        XCTAssertTrue(iCloudBox.exists)
+        XCTAssertTrue(vaultBox.exists)
+        XCTAssertTrue(iCloudBox.label.contains("iCloud copy"))
+        XCTAssertTrue(iCloudBox.label.contains("Minutes: 45"))
+        XCTAssertTrue(vaultBox.label.contains("Mac vault copy"))
+        XCTAssertTrue(vaultBox.label.contains("Minutes: 52"))
 
         let useVault = app.buttons["healthv5.triage.replica.useVault.replica-workout-wk-42-r7"]
         for _ in 0..<3 where !useVault.isHittable {

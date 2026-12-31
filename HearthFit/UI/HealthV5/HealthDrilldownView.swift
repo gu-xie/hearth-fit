@@ -836,7 +836,10 @@ struct HealthDrilldownView: View {
             return "Device and replica conflicts waiting for review"
         }
         if snapshot.hasReplicaConflictAlert {
-            return "Private replica mismatch waiting for vault confirmation"
+            let count = snapshot.openReplicaTriageItems.count
+            return count > 1
+                ? "\(count) private replica mismatches waiting for vault confirmation"
+                : "Private replica mismatch waiting for vault confirmation"
         }
         if snapshot.hasOfflineWorkoutConflictAlert {
             return "Offline device conflict waiting for your choice"

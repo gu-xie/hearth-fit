@@ -1013,16 +1013,27 @@ struct HealthV5CanonicalWorkout: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Surfaces a `PrivateReplica` same-revision mismatch into the Health review queue
-/// without exposing or logging private payloads. The Mac mini vault remains authoritative.
+/// Surfaces a `PrivateReplica` same-revision mismatch into the Health review queue with
+/// local summaries of both the iCloud copy and the authoritative Mac vault copy.
+/// Never log `iCloudCopy` or `macVaultCopy`.
 struct HealthV5ReplicaTriageItem: Identifiable, Equatable, Sendable {
     let key: ReplicaSnapshot.Key
     let revision: Int64
+    let iCloudCopy: String
+    let macVaultCopy: String
     var isResolved: Bool
 
-    init(key: ReplicaSnapshot.Key, revision: Int64, isResolved: Bool = false) {
+    init(
+        key: ReplicaSnapshot.Key,
+        revision: Int64,
+        iCloudCopy: String,
+        macVaultCopy: String,
+        isResolved: Bool = false
+    ) {
         self.key = key
         self.revision = revision
+        self.iCloudCopy = iCloudCopy
+        self.macVaultCopy = macVaultCopy
         self.isResolved = isResolved
     }
 
@@ -1534,7 +1545,7 @@ final class HealthV5Store {
     }
 
     /// Bridges a `PrivateReplica.Status` outcome into the Health review queue without logging
-    /// or exposing private payloads. `.disabled` is always a no-op.
+    /// stored training values. `.disabled` is always a no-op.
     func applyReplicaStatus(_ status: PrivateReplica.Status) {
         switch status {
         case .disabled:
@@ -1544,9 +1555,9 @@ final class HealthV5Store {
         case .current:
             replicaStatusNote = nil
             clearOpenReplicaTriageItems()
-        case .needsTriage(let key, let revision):
+        case .needsTriage(let mismatches):
             replicaStatusNote = nil
-            recordReplicaTriage(key: key, revision: revision)
+            replaceOpenReplicaTriageItems(with: mismatches)
         }
     }
 
@@ -1605,25 +1616,35 @@ final class HealthV5Store {
         return .disabled
     }
 
-    private func recordReplicaTriage(key: ReplicaSnapshot.Key, revision: Int64) {
-        let item = HealthV5ReplicaTriageItem(key: key, revision: revision, isResolved: false)
+    private func replaceOpenReplicaTriageItems(with mismatches: [ReplicaMismatch]) {
+        let newItems = mismatches.map {
+            HealthV5ReplicaTriageItem(
+                key: $0.key,
+                revision: $0.revision,
+                iCloudCopy: $0.iCloudCopy,
+                macVaultCopy: $0.macVaultCopy,
+                isResolved: false
+            )
+        }
+        let newIDs = Set(newItems.map(\.id))
+        let previouslyResolved = snapshot.replicaTriageItems.filter { $0.isResolved && !newIDs.contains($0.id) }
+        snapshot.replicaTriageItems = newItems + previouslyResolved
+
         snapshot.alerts.removeAll { alert in
-            if case .replicaConflict(let id, let existingKey, _, _, _) = alert {
-                return id == item.id || existingKey == key
-            }
+            if case .replicaConflict = alert { return true }
             return false
         }
-        snapshot.replicaTriageItems.removeAll { $0.id == item.id || ($0.key == key && !$0.isResolved) }
-        snapshot.replicaTriageItems.insert(item, at: 0)
-        snapshot.alerts.append(
-            .replicaConflict(
-                id: item.id,
-                key: key,
-                revision: revision,
-                title: item.title,
-                summary: item.summary
+        for item in newItems {
+            snapshot.alerts.append(
+                .replicaConflict(
+                    id: item.id,
+                    key: item.key,
+                    revision: item.revision,
+                    title: item.title,
+                    summary: item.summary
+                )
             )
-        )
+        }
     }
 
     private func clearOpenReplicaTriageItems() {
@@ -1813,19 +1834,29 @@ enum HealthV5DebugLaunch {
         }
     }
 
-    static func replicaTriageSeed(in arguments: [String] = ProcessInfo.processInfo.arguments) -> (key: ReplicaSnapshot.Key, revision: Int64)? {
+    static func replicaTriageSeeds(in arguments: [String] = ProcessInfo.processInfo.arguments) -> [ReplicaMismatch] {
         guard let raw = argumentValue(after: "-healthv5-replica-triage", in: arguments) else {
-            return nil
+            return []
         }
-        let parts = raw.split(separator: ":", maxSplits: 2)
-        guard parts.count == 3,
-              let kind = ReplicaSnapshot.Kind(rawValue: String(parts[0])),
-              !parts[1].isEmpty,
-              let revision = Int64(parts[2]),
-              revision > 0 else {
-            return nil
+        return raw.split(separator: ";").compactMap { entry in
+            let segments = entry.split(separator: "|", maxSplits: 2).map(String.init)
+            let parts = segments[0].split(separator: ":", maxSplits: 2)
+            guard parts.count == 3,
+                  let kind = ReplicaSnapshot.Kind(rawValue: String(parts[0])),
+                  !parts[1].isEmpty,
+                  let revision = Int64(parts[2]),
+                  revision > 0 else {
+                return nil
+            }
+            let iCloudCopy = segments.count > 1 && !segments[1].isEmpty ? segments[1] : "Minutes: 45"
+            let macVaultCopy = segments.count > 2 && !segments[2].isEmpty ? segments[2] : "Minutes: 52"
+            return ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: kind, id: String(parts[1])),
+                revision: revision,
+                iCloudCopy: iCloudCopy,
+                macVaultCopy: macVaultCopy
+            )
         }
-        return (ReplicaSnapshot.Key(kind: kind, id: String(parts[1])), revision)
     }
 
     static func hasAnyHealthV5Arg(in arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
@@ -2492,8 +2523,9 @@ extension HealthV5Store {
             requestedTab = tab
         }
 
-        if let seed = HealthV5DebugLaunch.replicaTriageSeed(in: arguments) {
-            applyReplicaStatus(.needsTriage(key: seed.key, revision: seed.revision))
+        let replicaSeeds = HealthV5DebugLaunch.replicaTriageSeeds(in: arguments)
+        if !replicaSeeds.isEmpty {
+            applyReplicaStatus(.needsTriage(replicaSeeds))
         }
 
         if let route = HealthV5DebugLaunch.debugRoute(in: arguments) {

@@ -205,6 +205,7 @@ struct RootView: View {
     private enum Tab { case today, week, muscles, journal, health }
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
+    @State private var replicaConnectivity = ReplicaConnectivityController()
     @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
@@ -285,17 +286,27 @@ struct RootView: View {
         .sensoryFeedback(.success, trigger: restCompleted)
         .onChange(of: scene, initial: true) {
             privacyShield.setVisible(shouldConcealDetails)
+            replicaConnectivity.attach(to: healthV5)
             if scene == .active {
                 liveAccess.refresh()
                 if !store.expireRestIfNeeded() { store.syncRestActivity() }
                 store.replanForHealth()
                 refreshHealth()
-                if healthV5.privateReplica?.enabled == true {
-                    Task { await healthV5.refreshPrivateReplica() }
-                }
+                replicaConnectivity.setAppActive(true)
             } else {
-                healthV5.markPrivateReplicaReconnectPending()
+                replicaConnectivity.setAppActive(false)
             }
+        }
+        .onChange(of: healthV5.privateReplica?.enabled == true) { _, enabled in
+            replicaConnectivity.attach(to: healthV5)
+            if enabled && scene == .active {
+                replicaConnectivity.setAppActive(true)
+            } else if !enabled {
+                replicaConnectivity.stop()
+            }
+        }
+        .onDisappear {
+            replicaConnectivity.stop()
         }
         .onOpenURL { url in
             if MorningNotificationPayload.isMorningDeepLink(url) {

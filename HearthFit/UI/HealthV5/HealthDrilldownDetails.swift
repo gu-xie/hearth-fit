@@ -1460,7 +1460,12 @@ struct HealthReviewQueueView: View {
     }
 
     private func replicaTriageCard(item: HealthV5ReplicaTriageItem) -> some View {
-        HealthV5ChamferCard(
+        let cols = Array(
+            repeating: GridItem(.flexible(), spacing: 8),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        )
+
+        return HealthV5ChamferCard(
             borderColor: item.isResolved ? HealthV5Colors.successBorder : HealthV5Colors.dangerBorder,
             background: HealthV5Colors.surface
         ) {
@@ -1513,6 +1518,21 @@ struct HealthReviewQueueView: View {
                         .stroke(HealthV5Colors.separator, lineWidth: 1)
                 )
 
+                LazyVGrid(columns: cols, spacing: 8) {
+                    replicaCopyBox(
+                        title: "iCloud copy",
+                        value: item.iCloudCopy,
+                        highlighted: false,
+                        identifier: "healthv5.triage.replica.icloud.\(item.id)"
+                    )
+                    replicaCopyBox(
+                        title: "Mac vault copy",
+                        value: item.macVaultCopy,
+                        highlighted: item.isResolved,
+                        identifier: "healthv5.triage.replica.vault.\(item.id)"
+                    )
+                }
+
                 if let note = healthV5.replicaStatusNote, !item.isResolved {
                     Text(note)
                         .font(.caption)
@@ -1558,6 +1578,35 @@ struct HealthReviewQueueView: View {
             )
         )
         .accessibilityIdentifier("healthv5.triage.replica.\(item.id)")
+    }
+
+    private func replicaCopyBox(
+        title: String,
+        value: String,
+        highlighted: Bool,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(highlighted ? HealthV5Colors.success : HealthV5Colors.secondary)
+            Text(value)
+                .font(.caption)
+                .foregroundStyle(HealthV5Colors.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(10)
+        .background(
+            highlighted ? HealthV5Colors.successSubtle : HealthV5Colors.raised,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(highlighted ? HealthV5Colors.successBorder : HealthV5Colors.separator, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     private func conflictCard(workout: HealthV5CanonicalWorkout, conflict: HealthV5OfflineConflict) -> some View {

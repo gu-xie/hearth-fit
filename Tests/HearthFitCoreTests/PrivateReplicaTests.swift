@@ -7,14 +7,44 @@ private func delta(
     _ since: Int,
     _ revision: Int,
     workouts: String = "",
+    sets: String = "",
+    preferences: String = "",
     reviews: String = "",
     tombstones: String = ""
 ) -> Data {
     Data("""
     {"since_revision":\(since),"current_revision":\(revision),"workouts":[\(workouts)],
-     "sets":[],"gyms":[],"preferences":[],"routines":[],"reviews":[\(reviews)],"triage_decisions":[],
+     "sets":[\(sets)],"gyms":[],"preferences":[\(preferences)],"routines":[],"reviews":[\(reviews)],"triage_decisions":[],
      "tombstones":[\(tombstones)]}
     """.utf8)
+}
+
+private final class FakePathMonitor: ReplicaPathMonitoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: (@Sendable (ReplicaNetworkReachability) -> Void)?
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
+
+    func start(onUpdate: @escaping @Sendable (ReplicaNetworkReachability) -> Void) {
+        lock.lock()
+        startCount += 1
+        handler = onUpdate
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopCount += 1
+        handler = nil
+        lock.unlock()
+    }
+
+    func send(_ state: ReplicaNetworkReachability) {
+        lock.lock()
+        let current = handler
+        lock.unlock()
+        current?(state)
+    }
 }
 
 private actor SyntheticVault: ReplicaVault {
@@ -89,11 +119,16 @@ struct PrivateReplicaTests {
     @Test func concurrentDeviceDeletionForcesFreshPull() async throws {
         let cloud = FakeCloud()
         let deleted = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 2, tombstones: marker))
-        await cloud.race(with: deleted)
-        let vault = SyntheticVault([0: delta(0, 1, workouts: row), 2: delta(2, 2)])
+        let vault = SyntheticVault([0: delta(0, 0)])
         let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        // Complete first-launch verification cleanly at revision 0 so connected refresh uses incremental retry.
+        #expect(await sync.refresh() == .current(0))
+        #expect(!sync.needsReconnectRecheck)
+
+        await cloud.race(with: deleted)
+        await vault.setReplies([0: delta(0, 1, workouts: row), 2: delta(2, 2)])
         #expect(await sync.refresh() == .current(2))
-        #expect(await vault.cursors == [0, 2])
+        #expect(await vault.cursors == [0, 0, 2])
         #expect(await sync.cached(atLeast: 2) == deleted)
         #expect(await sync.cached(atLeast: 3) == nil)
     }
@@ -178,14 +213,20 @@ struct PrivateReplicaTests {
 
     @Test func sameRevisionMismatchRequiresTriageWithoutOverwriting() async throws {
         let changed = #"{"id":"w","revision":1,"minutes":30}"#
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 1,
+            iCloudCopy: "Minutes: 20",
+            macVaultCopy: "Minutes: 30"
+        )
         for existing in [false, true] {
             let cloud = FakeCloud()
             let original = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 1, workouts: row))
             if existing { try await cloud.save(original, matching: nil) }
-            let since = existing ? 1 : 0
-            let vault = SyntheticVault([Int64(since): delta(since, 1, workouts: existing ? changed : row + "," + changed)])
+            // Freshly initialized PrivateReplica runs full recheck (since_revision=0) on first launch.
+            let vault = SyntheticVault([0: delta(0, 1, workouts: existing ? changed : row + "," + changed)])
             let sync = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
-            #expect(await sync.refresh() == .needsTriage(key: key, revision: 1))
+            #expect(await sync.refresh() == .needsTriage([expected]))
             #expect(await cloud.version?.snapshot == (existing ? original : nil))
         }
     }
@@ -235,11 +276,57 @@ struct PrivateReplicaTests {
         #expect(await vault.cursors == [0, 2])
 
         // Reconnect recheck pulls from revision 0 and surfaces needsTriage without overwriting stored rows or cursor.
-        #expect(await sync.reconnect() == .needsTriage(key: key, revision: 2))
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 2,
+            iCloudCopy: "Minutes: 20",
+            macVaultCopy: "Minutes: 35"
+        )
+        #expect(await sync.reconnect() == .needsTriage([expected]))
         #expect(sync.needsReconnectRecheck)
         #expect(await vault.cursors == [0, 2, 0])
         #expect(await cloud.version?.snapshot == committedSnapshot)
         #expect(await cloud.saves == 1)
+    }
+
+    @Test func firstLaunchWithExistingStoredRowsRunsFullRecheckWithoutPriorDeferredError() async throws {
+        let cloud = FakeCloud()
+        let storedRow = #"{"id":"w","revision":2,"minutes":20}"#
+        let driftedVaultRow = #"{"id":"w","revision":2,"minutes":35}"#
+        let existingSnapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 2, workouts: storedRow))
+        try await cloud.save(existingSnapshot, matching: nil)
+
+        // Incremental pull since_revision=2 is empty, while full pull since_revision=0 reveals drift at rev 2.
+        let vault = SyntheticVault([
+            0: delta(0, 2, workouts: driftedVaultRow),
+            2: delta(2, 2)
+        ])
+        let freshReplica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        #expect(freshReplica.needsReconnectRecheck)
+
+        // Very first refresh() after launch must pull since_revision=0 without any prior .deferred error.
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 2,
+            iCloudCopy: "Minutes: 20",
+            macVaultCopy: "Minutes: 35"
+        )
+        #expect(await freshReplica.refresh() == .needsTriage([expected]))
+        #expect(await vault.cursors == [0])
+        #expect(freshReplica.needsReconnectRecheck)
+        #expect(await cloud.version?.snapshot == existingSnapshot)
+
+        // Clean first launch clears needsReconnectRecheck and subsequent refreshes resume incremental cursor pulls.
+        let cleanVault = SyntheticVault([
+            0: delta(0, 2, workouts: storedRow),
+            2: delta(2, 2)
+        ])
+        let cleanReplica = PrivateReplica(vaultID: id, vault: cleanVault, store: cloud, enabled: true)
+        #expect(cleanReplica.needsReconnectRecheck)
+        #expect(await cleanReplica.refresh() == .current(2))
+        #expect(!cleanReplica.needsReconnectRecheck)
+        #expect(await cleanReplica.refresh() == .current(2))
+        #expect(await cleanVault.cursors == [0, 2])
     }
 
     @Test func reconnectRecheckReconcilesHigherRevisionTombstonesAndRetargetedReviews() async throws {
@@ -304,7 +391,13 @@ struct PrivateReplicaTests {
             let before = await cloud.version?.snapshot
 
             await vault.setReplies([0: delta(0, 1)])
-            #expect(await sync.reconnect() == .needsTriage(key: key, revision: 1))
+            let expected = ReplicaMismatch(
+                key: key,
+                revision: 1,
+                iCloudCopy: "Minutes: 20",
+                macVaultCopy: "Removed in Mac vault"
+            )
+            #expect(await sync.reconnect() == .needsTriage([expected]))
             #expect(await cloud.version?.snapshot == before)
         }
     }
@@ -391,9 +484,15 @@ struct PrivateReplicaTests {
 
         // Introduce a same-revision divergence at rev 1 and trigger reconnect recheck.
         await vault.setReplies([0: delta(0, 1, workouts: divergedRow)])
-        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage(key: key, revision: 1))
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 1,
+            iCloudCopy: "Minutes: 20 · Notes: sensitive-payload-token",
+            macVaultCopy: "Minutes: 30 · Notes: updated-vault-secret"
+        )
+        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage([expected]))
 
-        // Triage queue surfaces the item, increments pending count, and sets conflict flag without leaking payloads.
+        // Triage queue surfaces the item with both local summaries, increments pending count, and sets conflict flag.
         #expect(store.snapshot.openAlertCount == 1)
         #expect(store.snapshot.hasConflictAlert)
         #expect(store.snapshot.hasReplicaConflictAlert)
@@ -402,9 +501,9 @@ struct PrivateReplicaTests {
         #expect(item.revision == 1)
         #expect(item.entityLabel == "Workout")
         #expect(!item.isResolved)
+        #expect(item.iCloudCopy == "Minutes: 20 · Notes: sensitive-payload-token")
+        #expect(item.macVaultCopy == "Minutes: 30 · Notes: updated-vault-secret")
         #expect(item.summary.contains("revision 1"))
-        #expect(!item.summary.contains("sensitive-payload-token"))
-        #expect(!item.summary.contains("updated-vault-secret"))
 
         let voiceOver = HealthV5Accessibility.replicaTriageItemLabel(
             entityLabel: item.entityLabel,
@@ -414,10 +513,11 @@ struct PrivateReplicaTests {
         )
         #expect(voiceOver == "Private replica mismatch. Workout w at revision 1. Waiting for vault confirmation.")
 
-        // Re-running recheck while mismatch persists does not duplicate the triage alert.
-        #expect(await store.recheckReplicaTriageItem(itemID: item.id) == .needsTriage(key: key, revision: 1))
+        // Re-running recheck while mismatch persists does not duplicate or auto-resolve the triage alert.
+        #expect(await store.recheckReplicaTriageItem(itemID: item.id) == .needsTriage([expected]))
         #expect(store.snapshot.openAlertCount == 1)
         #expect(store.snapshot.replicaTriageItems.count == 1)
+        #expect(store.snapshot.openReplicaTriageItems.count == 1)
 
         // Offline vault during resolution keeps item open and surfaces a non-sensitive note.
         await vault.disconnect(true)
@@ -438,6 +538,178 @@ struct PrivateReplicaTests {
         #expect(String(decoding: alignedPayload, as: UTF8.self).contains("\"minutes\":30"))
     }
 
+    @Test @MainActor func multipleMismatchesInSinglePassAllSurfaceWithBothValuesAndStayOpenUntilConfirmed() async throws {
+        let cloud = FakeCloud()
+        let initial = delta(
+            0, 3,
+            workouts: #"{"id":"w-2","revision":2,"minutes":20},{"id":"w-1","revision":1,"minutes":45}"#,
+            sets: #"{"id":"s-1","revision":3,"exercise":"Bench Press","load":185,"reps":8}"#,
+            preferences: #"{"scope":"setting","pref_key":"default_split","value":"push","revision":1}"#
+        )
+        let vault = SyntheticVault([0: initial])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        let store = HealthV5Store(privateReplica: replica)
+
+        #expect(await store.refreshPrivateReplica() == .current(3))
+        let committedSnapshot = try #require(await cloud.version?.snapshot)
+
+        // Three distinct mismatches in one pass:
+        // 1. preference setting:default_split changed value at rev 1
+        // 2. set s-1 changed load/reps at rev 3
+        // 3. workout w-1 changed minutes at rev 1, AND workout w-2 removed from Mac vault!
+        let diverged = delta(
+            0, 3,
+            workouts: #"{"id":"w-1","revision":1,"minutes":60}"#,
+            sets: #"{"id":"s-1","revision":3,"exercise":"Bench Press","load":205,"reps":6}"#,
+            preferences: #"{"scope":"setting","pref_key":"default_split","value":"upper_lower","revision":1}"#
+        )
+        await vault.setReplies([0: diverged])
+
+        let status = await store.recheckPrivateReplicaOnReconnect()
+        let expectedMismatches = [
+            ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: .preference, id: "setting:default_split"),
+                revision: 1,
+                iCloudCopy: "Value: push",
+                macVaultCopy: "Value: upper_lower"
+            ),
+            ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: .set, id: "s-1"),
+                revision: 3,
+                iCloudCopy: "Load: 185 · Reps: 8",
+                macVaultCopy: "Load: 205 · Reps: 6"
+            ),
+            ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: .workout, id: "w-1"),
+                revision: 1,
+                iCloudCopy: "Minutes: 45",
+                macVaultCopy: "Minutes: 60"
+            ),
+            ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: .workout, id: "w-2"),
+                revision: 2,
+                iCloudCopy: "Minutes: 20",
+                macVaultCopy: "Removed in Mac vault"
+            )
+        ]
+        #expect(status == .needsTriage(expectedMismatches))
+
+        // ALL 4 mismatches are surfaced as separate triage items with BOTH values and counted in openAlertCount.
+        #expect(store.snapshot.openAlertCount == 4)
+        #expect(store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.openReplicaTriageItems.count == 4)
+        #expect(store.snapshot.openReplicaTriageItems.map(\.key) == expectedMismatches.map(\.key))
+        #expect(store.snapshot.openReplicaTriageItems.map(\.iCloudCopy) == expectedMismatches.map(\.iCloudCopy))
+        #expect(store.snapshot.openReplicaTriageItems.map(\.macVaultCopy) == expectedMismatches.map(\.macVaultCopy))
+
+        // Subsequent refreshes and rechecks MUST NOT auto-apply or overwrite CloudKit — all 4 stay open.
+        #expect(await store.refreshPrivateReplica() == .needsTriage(expectedMismatches))
+        #expect(store.snapshot.openAlertCount == 4)
+        #expect(store.snapshot.openReplicaTriageItems.count == 4)
+        #expect(await cloud.version?.snapshot == committedSnapshot)
+
+        // Only explicit user tap ("Use Mac vault copy") resolves and writes the authoritative snapshot.
+        let firstItem = try #require(store.snapshot.openReplicaTriageItems.first)
+        #expect(await store.confirmAuthoritativeVaultForReplica(itemID: firstItem.id) == .current(3))
+        #expect(store.snapshot.openAlertCount == 0)
+        #expect(!store.snapshot.hasConflictAlert)
+        #expect(store.snapshot.openReplicaTriageItems.isEmpty)
+        let syncedSnapshot = try #require(await replica.cached(atLeast: 3))
+        #expect(syncedSnapshot.rows[ReplicaSnapshot.Key(kind: .workout, id: "w-2")] == nil)
+        let updatedSetPayload = try #require(syncedSnapshot.rows[ReplicaSnapshot.Key(kind: .set, id: "s-1")]?.payload)
+        #expect(String(decoding: updatedSetPayload, as: UTF8.self).contains("\"load\":205"))
+    }
+
+    @Test @MainActor func networkMonitorTransitionTriggersReconnectRecheckAndDetectsDriftWhileAppIsOpen() async throws {
+        let cloud = FakeCloud()
+        let initialRow = #"{"id":"w","revision":2,"minutes":20}"#
+        let driftedRow = #"{"id":"w","revision":2,"minutes":50}"#
+        let vault = SyntheticVault([
+            0: delta(0, 2, workouts: initialRow),
+            2: delta(2, 2)
+        ])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        let store = HealthV5Store(privateReplica: replica)
+        let monitor = FakePathMonitor()
+        let controller = ReplicaConnectivityController(pathMonitor: monitor)
+
+        controller.attach(to: store)
+        #expect(monitor.startCount == 1)
+
+        // First active launch runs initial refresh (full recheck from 0) cleanly.
+        controller.setAppActive(true)
+        await controller.waitForInFlightRefresh()
+        #expect(await vault.cursors == [0])
+        #expect(!replica.needsReconnectRecheck)
+        #expect(store.snapshot.openAlertCount == 0)
+
+        // Initial .satisfied notification right after launch should not cause a spurious duplicate recheck.
+        monitor.send(.satisfied)
+        await Task.yield()
+        await controller.waitForInFlightRefresh()
+        #expect(await vault.cursors == [0])
+
+        // Vault drifts at <= cursor while connectivity drops and returns while app remains open.
+        await vault.setReplies([
+            0: delta(0, 2, workouts: driftedRow),
+            2: delta(2, 2)
+        ])
+        // Drive offline -> online directly through the path monitor callback in FIFO order.
+        monitor.send(.unsatisfied)
+        monitor.send(.satisfied)
+        for _ in 0..<20 where store.snapshot.openAlertCount == 0 {
+            await Task.yield()
+            await controller.waitForInFlightRefresh()
+        }
+
+        // Reconnect transition triggered full pull since_revision=0 and surfaced the drift.
+        #expect(await vault.cursors == [0, 0])
+        #expect(store.snapshot.openAlertCount == 1)
+        #expect(store.snapshot.hasConflictAlert)
+        let item = try #require(store.snapshot.openReplicaTriageItems.first)
+        #expect(item.key == key)
+        #expect(item.revision == 2)
+        #expect(item.iCloudCopy == "Minutes: 20")
+        #expect(item.macVaultCopy == "Minutes: 50")
+
+        controller.stop()
+        #expect(monitor.stopCount == 1)
+    }
+
+    @Test @MainActor func connectivityControllerDoesNothingWhenReplicaIsOffByDefault() async {
+        let monitor = FakePathMonitor()
+        let controller = ReplicaConnectivityController(pathMonitor: monitor)
+        let defaultStore = HealthV5Store()
+
+        controller.attach(to: defaultStore)
+        controller.setAppActive(true)
+        controller.handleReachabilityChange(.unsatisfied)
+        controller.handleReachabilityChange(.satisfied)
+        await controller.waitForInFlightRefresh()
+
+        #expect(monitor.startCount == 0)
+        #expect(defaultStore.privateReplica == nil)
+        #expect(defaultStore.snapshot.openAlertCount == 0)
+
+        // Also verify with an attached but disabled replica (enabled = false).
+        let cloud = FakeCloud()
+        let vault = SyntheticVault([0: delta(0, 1, workouts: row)])
+        let disabledStore = HealthV5Store(
+            privateReplica: PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: false)
+        )
+        let disabledController = ReplicaConnectivityController(pathMonitor: monitor)
+        disabledController.attach(to: disabledStore)
+        disabledController.setAppActive(true)
+        disabledController.handleReachabilityChange(.unsatisfied)
+        disabledController.handleReachabilityChange(.satisfied)
+        await disabledController.waitForInFlightRefresh()
+
+        #expect(monitor.startCount == 0)
+        #expect(await cloud.reads == 0)
+        #expect(await vault.cursors.isEmpty)
+        #expect(disabledStore.snapshot.openAlertCount == 0)
+    }
+
     @Test @MainActor func recheckClearsTriageCleanlyOnceVaultAdvancesRevision() async throws {
         let cloud = FakeCloud()
         let diverged = #"{"id":"w","revision":1,"minutes":30}"#
@@ -447,7 +719,13 @@ struct PrivateReplicaTests {
 
         #expect(await store.refreshPrivateReplica() == .current(1))
         await vault.setReplies([0: delta(0, 1, workouts: diverged)])
-        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage(key: key, revision: 1))
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 1,
+            iCloudCopy: "Minutes: 20",
+            macVaultCopy: "Minutes: 30"
+        )
+        #expect(await store.recheckPrivateReplicaOnReconnect() == .needsTriage([expected]))
         let item = try #require(store.snapshot.openReplicaTriageItems.first)
         #expect(store.snapshot.openAlertCount == 1)
 
@@ -478,6 +756,28 @@ struct PrivateReplicaTests {
         #expect(store.snapshot.hasConflictAlert)
         #expect(store.snapshot.openReplicaTriageItems.first?.key == ReplicaSnapshot.Key(kind: .workout, id: "wk-42"))
         #expect(store.snapshot.openReplicaTriageItems.first?.revision == 7)
+        #expect(store.snapshot.openReplicaTriageItems.first?.iCloudCopy == "Minutes: 45")
+        #expect(store.snapshot.openReplicaTriageItems.first?.macVaultCopy == "Minutes: 52")
+    }
+
+    @Test func iCloudTombstoneVsLiveMacVaultRowAtSameRevisionSurfacesBothLabels() async throws {
+        let cloud = FakeCloud()
+        let tombstoneAtRev2 = #"{"entity_type":"workout","entity_id":"w","deleted_revision":2,"pre_delete_snapshot":{"notes":"private"}}"#
+        let storedTombstone = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 2, tombstones: tombstoneAtRev2))
+        try await cloud.save(storedTombstone, matching: nil)
+
+        let liveVaultRow = #"{"id":"w","revision":2,"minutes":40}"#
+        let vault = SyntheticVault([0: delta(0, 2, workouts: liveVaultRow)])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+
+        let expected = ReplicaMismatch(
+            key: key,
+            revision: 2,
+            iCloudCopy: "Removed in iCloud",
+            macVaultCopy: "Minutes: 40"
+        )
+        #expect(await replica.refresh() == .needsTriage([expected]))
+        #expect(await cloud.version?.snapshot == storedTombstone)
     }
     #endif
 }
