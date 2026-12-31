@@ -1046,7 +1046,10 @@ class TrainingSyncCoordinator(
         attachToStore()
     }
 
+    private var isAttachedToStore: Boolean = false
+
     fun attachToStore() {
+        isAttachedToStore = true
         store.onLogCommitted = { before, after ->
             val today = now().atZone(ZoneId.systemDefault()).toLocalDate()
             val mutations = TrainingLogSyncMapper.diffLogs(
@@ -1070,6 +1073,7 @@ class TrainingSyncCoordinator(
     }
 
     fun detachFromStore() {
+        isAttachedToStore = false
         store.onLogCommitted = null
     }
 
@@ -1094,10 +1098,9 @@ class TrainingSyncCoordinator(
         val key = TrainingLogSyncMapper.entityKey("triage_decision", pairKey)
         val alreadyStored = store.log.triageDecisions?.get(pairKey) == entry
         if (!alreadyStored && !store.loadFailed) {
-            // Persisting to TrainingLog triggers onLogCommitted -> diffLogs -> queueStore.enqueue + onLocalChangeQueued.
-            if (store.recordTriageDecision(iosWorkoutId, androidWorkoutId, decision) &&
-                key in queueStore.pendingEntityKeys()
-            ) {
+            // Persisting to TrainingLog synchronously invokes onLogCommitted -> diffLogs ->
+            // queueStore.enqueue + onLocalChangeQueued when attached.
+            if (store.recordTriageDecision(iosWorkoutId, androidWorkoutId, decision) && isAttachedToStore) {
                 return
             }
         }

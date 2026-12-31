@@ -8,6 +8,7 @@ import app.hearthfit.core.TrainingSyncTransport
 import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +81,8 @@ internal class AndroidTrainingSyncController(
     private val triggerStateLock = Any()
     private var syncRunning = false
     private var syncPending = false
+    private var activeWaiters = ArrayList<CompletableDeferred<Result<Long>>>()
+    private var pendingWaiters = ArrayList<CompletableDeferred<Result<Long>>>()
     private var localDebounceJob: Job? = null
     private var queueErrorCollectorJob: Job? = null
 
@@ -147,7 +150,7 @@ internal class AndroidTrainingSyncController(
                 if (localChangeDebounceMs > 0L) {
                     delay(localChangeDebounceMs)
                 }
-                syncNow(TrainingSyncTrigger.LocalChange)
+                triggerSyncAsync(TrainingSyncTrigger.LocalChange)
             }
         }
     }
@@ -178,12 +181,17 @@ internal class AndroidTrainingSyncController(
                 Result.success(0L)
             }
         }
-        synchronized(triggerStateLock) {
+        val waiter: CompletableDeferred<Result<Long>>? = synchronized(triggerStateLock) {
             if (syncRunning) {
                 syncPending = true
-                return Result.success(_lastSyncedRevision.value)
+                CompletableDeferred<Result<Long>>().also { pendingWaiters.add(it) }
+            } else {
+                syncRunning = true
+                null
             }
-            syncRunning = true
+        }
+        if (waiter != null) {
+            return waiter.await()
         }
 
         var lastResult: Result<Long> = Result.success(_lastSyncedRevision.value)
@@ -228,9 +236,14 @@ internal class AndroidTrainingSyncController(
                     syncOutcome
                 }
 
+                val toComplete: List<CompletableDeferred<Result<Long>>>
                 val shouldRepeat = synchronized(triggerStateLock) {
+                    toComplete = activeWaiters
+                    activeWaiters = ArrayList()
                     if (syncPending) {
                         syncPending = false
+                        activeWaiters.addAll(pendingWaiters)
+                        pendingWaiters.clear()
                         activeTrigger = TrainingSyncTrigger.LocalChange
                         true
                     } else {
@@ -238,12 +251,24 @@ internal class AndroidTrainingSyncController(
                         false
                     }
                 }
+                for (deferred in toComplete) {
+                    deferred.complete(lastResult)
+                }
                 if (!shouldRepeat) break
             }
         } catch (t: Throwable) {
-            synchronized(triggerStateLock) {
+            val stranded: List<CompletableDeferred<Result<Long>>> = synchronized(triggerStateLock) {
                 syncRunning = false
                 syncPending = false
+                val all = ArrayList<CompletableDeferred<Result<Long>>>(activeWaiters.size + pendingWaiters.size)
+                all.addAll(activeWaiters)
+                all.addAll(pendingWaiters)
+                activeWaiters.clear()
+                pendingWaiters.clear()
+                all
+            }
+            for (deferred in stranded) {
+                deferred.complete(Result.failure(t))
             }
             throw t
         }

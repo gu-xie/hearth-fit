@@ -427,6 +427,7 @@ class AndroidTrainingSyncControllerTest {
             "tok-b" to PulseBridgeE2eeV2Codec(vaultKey, keyB.publicHex(), deviceIdB),
         )
 
+        val vaultLock = Any()
         var revision = 0L
         val storedTriage = LinkedHashMap<String, Triple<String, String, Pair<String, Long>>>() // pairKey -> (ios, and, (dec, rev))
 
@@ -435,98 +436,100 @@ class AndroidTrainingSyncControllerTest {
             val token = req.header("Authorization")!!.removePrefix("Bearer ")
             val codec = codecs.getValue(token)
             val path = req.url.encodedPath
-            when {
-                req.method == "POST" && path == "/api/v1/sync/training/push" -> {
-                    val buf = Buffer()
-                    req.body!!.writeTo(buf)
-                    val plain = codec.open("POST", path, buf.readByteArray()).decodeToString()
-                    val obj = Json.parseToJsonElement(plain).jsonObject
-                    val batchId = obj["batch_id"]!!.jsonPrimitive.content
-                    val outcomes = buildJsonArray {
-                        for (el in obj["mutations"]!!.jsonArray) {
-                            val m = el.jsonObject
-                            val mid = m["mutation_id"]!!.jsonPrimitive.content
-                            val op = m["op"]!!.jsonObject
-                            val kind = op["kind"]!!.jsonPrimitive.content
-                            revision += 1L
-                            if (kind == "triage_decision") {
-                                val iosId = op["ios_workout_id"]!!.jsonPrimitive.content
-                                val andId = op["android_workout_id"]!!.jsonPrimitive.content
-                                val dec = op["decision"]!!.jsonPrimitive.content
-                                val pk = "$iosId::$andId"
-                                storedTriage[pk] = Triple(iosId, andId, dec to revision)
-                                add(buildJsonObject {
-                                    put("mutation_id", JsonPrimitive(mid))
-                                    put("entity_type", JsonPrimitive("triage_decision"))
-                                    put("entity_id", JsonPrimitive(pk))
-                                    put("status", JsonPrimitive("applied"))
-                                    put("entity_revision", JsonPrimitive(revision))
-                                })
-                            } else {
-                                add(buildJsonObject {
-                                    put("mutation_id", JsonPrimitive(mid))
-                                    put("entity_type", JsonPrimitive(kind))
-                                    put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: "x"))
-                                    put("status", JsonPrimitive("applied"))
-                                    put("entity_revision", JsonPrimitive(revision))
-                                })
+            synchronized(vaultLock) {
+                when {
+                    req.method == "POST" && path == "/api/v1/sync/training/push" -> {
+                        val buf = Buffer()
+                        req.body!!.writeTo(buf)
+                        val plain = codec.open("POST", path, buf.readByteArray()).decodeToString()
+                        val obj = Json.parseToJsonElement(plain).jsonObject
+                        val batchId = obj["batch_id"]!!.jsonPrimitive.content
+                        val outcomes = buildJsonArray {
+                            for (el in obj["mutations"]!!.jsonArray) {
+                                val m = el.jsonObject
+                                val mid = m["mutation_id"]!!.jsonPrimitive.content
+                                val op = m["op"]!!.jsonObject
+                                val kind = op["kind"]!!.jsonPrimitive.content
+                                revision += 1L
+                                if (kind == "triage_decision") {
+                                    val iosId = op["ios_workout_id"]!!.jsonPrimitive.content
+                                    val andId = op["android_workout_id"]!!.jsonPrimitive.content
+                                    val dec = op["decision"]!!.jsonPrimitive.content
+                                    val pk = "$iosId::$andId"
+                                    storedTriage[pk] = Triple(iosId, andId, dec to revision)
+                                    add(buildJsonObject {
+                                        put("mutation_id", JsonPrimitive(mid))
+                                        put("entity_type", JsonPrimitive("triage_decision"))
+                                        put("entity_id", JsonPrimitive(pk))
+                                        put("status", JsonPrimitive("applied"))
+                                        put("entity_revision", JsonPrimitive(revision))
+                                    })
+                                } else {
+                                    add(buildJsonObject {
+                                        put("mutation_id", JsonPrimitive(mid))
+                                        put("entity_type", JsonPrimitive(kind))
+                                        put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: "x"))
+                                        put("status", JsonPrimitive("applied"))
+                                        put("entity_revision", JsonPrimitive(revision))
+                                    })
+                                }
                             }
                         }
+                        val resp = buildJsonObject {
+                            put("batch_id", JsonPrimitive(batchId))
+                            put("vault_revision", JsonPrimitive(revision))
+                            put("idempotent_replay", JsonPrimitive(false))
+                            put("outcomes", outcomes)
+                            put("conflicts", JsonArray(emptyList()))
+                        }.toString()
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(codec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
                     }
-                    val resp = buildJsonObject {
-                        put("batch_id", JsonPrimitive(batchId))
-                        put("vault_revision", JsonPrimitive(revision))
-                        put("idempotent_replay", JsonPrimitive(false))
-                        put("outcomes", outcomes)
-                        put("conflicts", JsonArray(emptyList()))
-                    }.toString()
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(codec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
+                        val since = req.url.queryParameter("since_revision")!!.toLong()
+                        val resp = buildJsonObject {
+                            put("current_revision", JsonPrimitive(revision))
+                            put("since_revision", JsonPrimitive(since))
+                            put("workouts", JsonArray(emptyList()))
+                            put("sets", JsonArray(emptyList()))
+                            put("routines", JsonArray(emptyList()))
+                            put("gyms", JsonArray(emptyList()))
+                            put("preferences", JsonArray(emptyList()))
+                            put("reviews", JsonArray(emptyList()))
+                            put("triage_decisions", buildJsonArray {
+                                storedTriage.entries.filter { it.value.third.second > since }.forEach { (pk, triple) ->
+                                    add(buildJsonObject {
+                                        put("pair_key", JsonPrimitive(pk))
+                                        put("ios_workout_id", JsonPrimitive(triple.first))
+                                        put("android_workout_id", JsonPrimitive(triple.second))
+                                        put("decision", JsonPrimitive(triple.third.first))
+                                        put("vault_revision", JsonPrimitive(triple.third.second))
+                                        put("decided_by_device_id", JsonPrimitive(deviceIdA))
+                                        put("updated_at", JsonPrimitive("2026-06-15T12:00:00Z"))
+                                    })
+                                }
+                            })
+                            put("day_plan_overrides", JsonArray(emptyList()))
+                            put("tombstones", JsonArray(emptyList()))
+                            put("open_conflicts", JsonArray(emptyList()))
+                            put("resolved_conflicts", JsonArray(emptyList()))
+                        }.toString()
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    }
+                    req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
+                        val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    }
+                    else -> error("Unexpected ${req.method} $path")
                 }
-                req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
-                    val since = req.url.queryParameter("since_revision")!!.toLong()
-                    val resp = buildJsonObject {
-                        put("current_revision", JsonPrimitive(revision))
-                        put("since_revision", JsonPrimitive(since))
-                        put("workouts", JsonArray(emptyList()))
-                        put("sets", JsonArray(emptyList()))
-                        put("routines", JsonArray(emptyList()))
-                        put("gyms", JsonArray(emptyList()))
-                        put("preferences", JsonArray(emptyList()))
-                        put("reviews", JsonArray(emptyList()))
-                        put("triage_decisions", buildJsonArray {
-                            storedTriage.entries.filter { it.value.third.second > since }.forEach { (pk, triple) ->
-                                add(buildJsonObject {
-                                    put("pair_key", JsonPrimitive(pk))
-                                    put("ios_workout_id", JsonPrimitive(triple.first))
-                                    put("android_workout_id", JsonPrimitive(triple.second))
-                                    put("decision", JsonPrimitive(triple.third.first))
-                                    put("vault_revision", JsonPrimitive(triple.third.second))
-                                    put("decided_by_device_id", JsonPrimitive(deviceIdA))
-                                    put("updated_at", JsonPrimitive("2026-06-15T12:00:00Z"))
-                                })
-                            }
-                        })
-                        put("day_plan_overrides", JsonArray(emptyList()))
-                        put("tombstones", JsonArray(emptyList()))
-                        put("open_conflicts", JsonArray(emptyList()))
-                        put("resolved_conflicts", JsonArray(emptyList()))
-                    }.toString()
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
-                }
-                req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
-                    val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(codec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
-                }
-                else -> error("Unexpected ${req.method} $path")
             }
         }.build()
 
@@ -578,11 +581,13 @@ class AndroidTrainingSyncControllerTest {
 
             // 1. User taps Merge -> records locally, calls enqueueTriageDecision, uploads
             ctrlA.enqueueTriageDecision(resolvedPair!!.first, resolvedPair.second, "pair")
-            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
-            assertEquals("pair", storedTriage["ios-watch-1::and-pixel-2"]?.third?.first)
+            val syncA1 = ctrlA.syncNow(TrainingSyncTrigger.LocalChange)
+            assertTrue("ctrlA sync1 failed: ${syncA1.exceptionOrNull()}", syncA1.isSuccess)
+            assertEquals("pair", synchronized(vaultLock) { storedTriage["ios-watch-1::and-pixel-2"]?.third?.first })
 
             // 2. Device B pulls -> applies to WorkoutStore AND HealthViewState
-            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            val syncB1 = ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume)
+            assertTrue("ctrlB sync1 failed: ${syncB1.exceptionOrNull()}", syncB1.isSuccess)
             assertEquals(
                 TriageDecisionEntry("ios-watch-1", "and-pixel-2", "pair"),
                 storeB.triageDecisions["ios-watch-1::and-pixel-2"],
@@ -596,16 +601,20 @@ class AndroidTrainingSyncControllerTest {
 
             // 3. Device A switches to keep_separate -> Device B pulls & splits into 2 entries
             ctrlA.enqueueTriageDecision(resolvedPair.first, resolvedPair.second, "keep_separate")
-            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
-            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            val syncA2 = ctrlA.syncNow(TrainingSyncTrigger.LocalChange)
+            assertTrue("ctrlA sync2 failed: ${syncA2.exceptionOrNull()}", syncA2.isSuccess)
+            val syncB2 = ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume)
+            assertTrue("ctrlB sync2 failed: ${syncB2.exceptionOrNull()}", syncB2.isSuccess)
             val afterSeparate = afterMerge.applySyncedTriageDecisions(storeB.triageDecisions)
             assertEquals(0, afterSeparate.unresolved)
             assertEquals(2, afterSeparate.route.workouts.size)
 
             // 4. Device A sends undo -> Device B restores duplicate to needsReview = true
             ctrlA.enqueueTriageDecision(resolvedPair.first, resolvedPair.second, "undo")
-            assertTrue(ctrlA.syncNow(TrainingSyncTrigger.LocalChange).isSuccess)
-            assertTrue(ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume).isSuccess)
+            val syncA3 = ctrlA.syncNow(TrainingSyncTrigger.LocalChange)
+            assertTrue("ctrlA sync3 failed: ${syncA3.exceptionOrNull()}", syncA3.isSuccess)
+            val syncB3 = ctrlB.syncNow(TrainingSyncTrigger.ForegroundResume)
+            assertTrue("ctrlB sync3 failed: ${syncB3.exceptionOrNull()}", syncB3.isSuccess)
             val afterUndo = afterSeparate.applySyncedTriageDecisions(storeB.triageDecisions)
             assertEquals(1, afterUndo.unresolved)
             assertEquals(1, afterUndo.route.workouts.size)
@@ -717,6 +726,7 @@ class AndroidTrainingSyncControllerTest {
         val vaultCodec = PulseBridgeE2eeV2Codec(vaultKeypair, phoneKeypair.publicHex(), deviceId)
         val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
 
+        val vaultLock = Any()
         var revision = 0L
         var lastOverride: String? = null
         val pushedKinds = ArrayList<String>()
@@ -724,75 +734,77 @@ class AndroidTrainingSyncControllerTest {
         val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val req = chain.request()
             val path = req.url.encodedPath
-            when {
-                req.method == "POST" && path == "/api/v1/sync/training/push" -> {
-                    val buf = Buffer()
-                    req.body!!.writeTo(buf)
-                    val plain = vaultCodec.open("POST", path, buf.readByteArray()).decodeToString()
-                    val obj = Json.parseToJsonElement(plain).jsonObject
-                    val batchId = obj["batch_id"]!!.jsonPrimitive.content
-                    val outcomes = buildJsonArray {
-                        for (el in obj["mutations"]!!.jsonArray) {
-                            val m = el.jsonObject
-                            val mid = m["mutation_id"]!!.jsonPrimitive.content
-                            val op = m["op"]!!.jsonObject
-                            val kind = op["kind"]!!.jsonPrimitive.content
-                            pushedKinds.add(kind)
-                            revision += 1L
-                            if (kind == "upsert_day_plan_override") {
-                                lastOverride = op["day_plan_kind"]!!.jsonPrimitive.content
+            synchronized(vaultLock) {
+                when {
+                    req.method == "POST" && path == "/api/v1/sync/training/push" -> {
+                        val buf = Buffer()
+                        req.body!!.writeTo(buf)
+                        val plain = vaultCodec.open("POST", path, buf.readByteArray()).decodeToString()
+                        val obj = Json.parseToJsonElement(plain).jsonObject
+                        val batchId = obj["batch_id"]!!.jsonPrimitive.content
+                        val outcomes = buildJsonArray {
+                            for (el in obj["mutations"]!!.jsonArray) {
+                                val m = el.jsonObject
+                                val mid = m["mutation_id"]!!.jsonPrimitive.content
+                                val op = m["op"]!!.jsonObject
+                                val kind = op["kind"]!!.jsonPrimitive.content
+                                pushedKinds.add(kind)
+                                revision += 1L
+                                if (kind == "upsert_day_plan_override") {
+                                    lastOverride = op["day_plan_kind"]!!.jsonPrimitive.content
+                                }
+                                add(buildJsonObject {
+                                    put("mutation_id", JsonPrimitive(mid))
+                                    put("entity_type", JsonPrimitive(kind))
+                                    put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: op["date"]?.jsonPrimitive?.content ?: "x"))
+                                    put("status", JsonPrimitive("applied"))
+                                    put("entity_revision", JsonPrimitive(revision))
+                                })
                             }
-                            add(buildJsonObject {
-                                put("mutation_id", JsonPrimitive(mid))
-                                put("entity_type", JsonPrimitive(kind))
-                                put("entity_id", JsonPrimitive(op["id"]?.jsonPrimitive?.content ?: op["date"]?.jsonPrimitive?.content ?: "x"))
-                                put("status", JsonPrimitive("applied"))
-                                put("entity_revision", JsonPrimitive(revision))
-                            })
                         }
+                        val resp = buildJsonObject {
+                            put("batch_id", JsonPrimitive(batchId))
+                            put("vault_revision", JsonPrimitive(revision))
+                            put("idempotent_replay", JsonPrimitive(false))
+                            put("outcomes", outcomes)
+                            put("conflicts", JsonArray(emptyList()))
+                        }.toString()
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(vaultCodec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
                     }
-                    val resp = buildJsonObject {
-                        put("batch_id", JsonPrimitive(batchId))
-                        put("vault_revision", JsonPrimitive(revision))
-                        put("idempotent_replay", JsonPrimitive(false))
-                        put("outcomes", outcomes)
-                        put("conflicts", JsonArray(emptyList()))
-                    }.toString()
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(vaultCodec.seal("POST", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
+                        val since = req.url.queryParameter("since_revision")!!.toLong()
+                        val resp = buildJsonObject {
+                            put("current_revision", JsonPrimitive(revision))
+                            put("since_revision", JsonPrimitive(since))
+                            put("workouts", JsonArray(emptyList()))
+                            put("sets", JsonArray(emptyList()))
+                            put("routines", JsonArray(emptyList()))
+                            put("gyms", JsonArray(emptyList()))
+                            put("preferences", JsonArray(emptyList()))
+                            put("reviews", JsonArray(emptyList()))
+                            put("triage_decisions", JsonArray(emptyList()))
+                            put("day_plan_overrides", JsonArray(emptyList()))
+                            put("tombstones", JsonArray(emptyList()))
+                            put("open_conflicts", JsonArray(emptyList()))
+                            put("resolved_conflicts", JsonArray(emptyList()))
+                        }.toString()
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    }
+                    req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
+                        val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+                            .code(200).message("OK")
+                            .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                            .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
+                    }
+                    else -> error("Unexpected ${req.method} $path")
                 }
-                req.method == "GET" && path == "/api/v1/sync/training/pull" -> {
-                    val since = req.url.queryParameter("since_revision")!!.toLong()
-                    val resp = buildJsonObject {
-                        put("current_revision", JsonPrimitive(revision))
-                        put("since_revision", JsonPrimitive(since))
-                        put("workouts", JsonArray(emptyList()))
-                        put("sets", JsonArray(emptyList()))
-                        put("routines", JsonArray(emptyList()))
-                        put("gyms", JsonArray(emptyList()))
-                        put("preferences", JsonArray(emptyList()))
-                        put("reviews", JsonArray(emptyList()))
-                        put("triage_decisions", JsonArray(emptyList()))
-                        put("day_plan_overrides", JsonArray(emptyList()))
-                        put("tombstones", JsonArray(emptyList()))
-                        put("open_conflicts", JsonArray(emptyList()))
-                        put("resolved_conflicts", JsonArray(emptyList()))
-                    }.toString()
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
-                }
-                req.method == "GET" && path == "/api/v1/sync/conflicts" -> {
-                    val resp = """{"current_revision":$revision,"open_count":0,"conflicts":[]}"""
-                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(vaultCodec.seal("GET", path, resp.encodeToByteArray()).toResponseBody(e2eeMediaType)).build()
-                }
-                else -> error("Unexpected ${req.method} $path")
             }
         }.build()
 
