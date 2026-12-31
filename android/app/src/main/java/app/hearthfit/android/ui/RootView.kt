@@ -115,8 +115,13 @@ import app.hearthfit.core.MovementRoutine
 import app.hearthfit.core.WorkoutStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalTime
+
+internal fun defaultDayPhase(clock: Clock = Clock.systemDefaultZone()): DayPhase =
+    if (LocalTime.now(clock).hour >= 18) DayPhase.Evening else DayPhase.Morning
 
 @Composable
 internal fun RootView(
@@ -140,6 +145,7 @@ internal fun RootView(
     initialHealthUi: HealthV5UiState? = null,
     healthLaunchSignal: Int = 0,
     onSecureWindowChange: (Boolean) -> Unit = {},
+    clock: Clock = Clock.systemDefaultZone(),
 ) {
     rememberStoreRevision(store)
 
@@ -165,6 +171,7 @@ internal fun RootView(
     var healthUi by remember {
         mutableStateOf(
             initialHealthUi ?: HealthV5UiState(
+                dayPhase = defaultDayPhase(clock),
                 reminderPrompt = morningScheduler.initialPromptState(),
             ),
         )

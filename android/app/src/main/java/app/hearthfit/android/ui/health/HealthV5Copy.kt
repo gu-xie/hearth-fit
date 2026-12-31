@@ -1,5 +1,8 @@
 package app.hearthfit.android.ui.health
 
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
@@ -34,6 +37,34 @@ internal object HealthV5Copy {
     // ---- Non-Medical Disclaimer ----
     const val TRAINING_DISCLAIMER = "Training estimate · Not medical advice"
     const val TREND_DISCLAIMER = "Local trend summary · Training estimate · Not medical advice"
+
+    private val DAY_MONTH_WEEKDAY_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    private val MONTH_DAY_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val MONTH_DAY_YEAR_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+    /**
+     * Formats the date of an overnight/morning reading relative to [referenceDate]:
+     * - `0` days ago -> `"Last night"`
+     * - `1` day ago -> `"Yesterday"`
+     * - `2..6` days ago -> `"EEE, MMM d"` (e.g. `"Mon, May 4"`)
+     * - `>= 7` days ago (or future guard `< 0`) -> `"MMM d"` in same year, `"MMM d, yyyy"` otherwise.
+     */
+    fun readingDateLabel(readingDate: LocalDate, referenceDate: LocalDate): String {
+        val daysAgo = ChronoUnit.DAYS.between(readingDate, referenceDate)
+        return when {
+            daysAgo == 0L -> "Last night"
+            daysAgo == 1L -> "Yesterday"
+            daysAgo in 2L..6L -> readingDate.format(DAY_MONTH_WEEKDAY_FORMATTER)
+            readingDate.year == referenceDate.year -> readingDate.format(MONTH_DAY_FORMATTER)
+            else -> readingDate.format(MONTH_DAY_YEAR_FORMATTER)
+        }
+    }
+
+    fun latestCompletedReadingNote(dateLabel: String): String =
+        "Latest completed reading · $dateLabel"
 
     /**
      * Set 1 Revised wake verdict headline (`VERDICT_WORDING.md`).

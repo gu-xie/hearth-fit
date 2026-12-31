@@ -50,23 +50,53 @@ internal fun ReadinessDetail(
 ) {
     val colors = rememberHealthColors()
     val day = state.core.day
-    val score = state.readinessScore
-    val band = state.readinessBand
+    val resolvedReadiness = state.latestReadinessReading()
+    val dateLabel = resolvedReadiness?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val score = resolvedReadiness?.value
+    val band = if (resolvedReadiness != null) {
+        HealthV5Copy.readinessBand(
+            score = resolvedReadiness.value,
+            baselineNights = state.effectiveBaselineNights,
+            hasDayData = true,
+        )
+    } else {
+        state.readinessBand
+    }
     val bandColors = colors.readinessColors(band)
-    val deltaText = readinessDeltaOrReasonText(state)
+    val deltaText = readinessDeltaOrReasonText(state, resolvedReadiness)
+
+    val isFallback = resolvedReadiness?.isFallback == true
+    val fallbackDay = resolvedReadiness?.takeIf { it.isFallback }?.let { state.trendDayFor(it.date) }
 
     val readinessKey = day?.readinessKey
-    val hrvVal = if (state.core.missingPermission || readinessKey == null) null else day.hrvMs[readinessKey]
-    val hrvSource = state.hrvSourceLabel(readinessKey)
+        ?: fallbackDay?.hrv?.keys?.firstOrNull { it.method == HrvMethod.SDNN }
+        ?: fallbackDay?.hrv?.keys?.firstOrNull()
+        ?: state.effectiveHrvKey()
+    val hrvVal = when {
+        state.core.missingPermission -> null
+        isFallback -> readinessKey?.let { fallbackDay?.hrv?.get(it) }?.takeIf { it > 0 }
+            ?: fallbackDay?.hrv?.values?.firstOrNull { it > 0 }
+        readinessKey != null -> day?.hrvMs?.get(readinessKey)?.takeIf { it > 0 }
+        else -> null
+    }
+    val hrvSource = if (hrvVal != null) state.hrvSourceLabel(readinessKey) else null
     val hrvMedian = if (state.core.missingPermission || readinessKey == null) {
         null
     } else {
-        state.feedMeta?.hrvBaselines?.get(readinessKey)?.baselineMedianMs ?: day.hrvMedian(readinessKey)
+        state.feedMeta?.hrvBaselines?.get(readinessKey)?.baselineMedianMs ?: day?.hrvMedian(readinessKey)
     }
-    val rhrVal = day?.restingBpm
-    val rhrSource = state.rhrSourceLabel()
+    val rhrVal = if (isFallback) {
+        fallbackDay?.restingBpm?.takeIf { it > 0 }
+    } else {
+        day?.restingBpm?.takeIf { it > 0 }
+    }
+    val rhrSource = if (!isFallback) state.rhrSourceLabel() else null
     val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm
-    val sleepVal = if (state.core.missingPermission) null else day?.mainSleep?.asleepMinutes
+    val sleepVal = when {
+        state.core.missingPermission -> null
+        isFallback -> fallbackDay?.sleepMinutes?.takeIf { it > 0 }
+        else -> day?.mainSleep?.asleepMinutes?.takeIf { it > 0 }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -78,9 +108,18 @@ internal fun ReadinessDetail(
             contentPadding = PaddingValues(HealthLayout.space4),
             verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
         ) {
+            if (dateLabel != null) {
+                Text(
+                    text = dateLabel,
+                    style = HealthType.indexLabel,
+                    color = Brand.secondary,
+                    modifier = Modifier.testTag("health.readiness.dateLabel"),
+                )
+            }
+
             WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
                 Text(
-                    text = state.readinessText,
+                    text = score?.toString() ?: "—",
                     style = HealthType.heroMetric,
                     color = if (score != null) bandColors.foreground else Brand.secondary,
                     modifier = Modifier
@@ -100,7 +139,18 @@ internal fun ReadinessDetail(
                 modifier = Modifier.testTag("health.readinessReason"),
             )
 
-            ReadinessGaugeOrFirstWeek(state = state)
+            if (isFallback && dateLabel != null) {
+                Text(
+                    text = HealthV5Copy.latestCompletedReadingNote(dateLabel),
+                    style = HealthType.caption,
+                    color = Brand.accent,
+                )
+            }
+
+            ReadinessGaugeOrFirstWeek(
+                state = state,
+                resolvedReadiness = resolvedReadiness,
+            )
 
             Text(
                 text = "Readiness requires all three overnight readings (heartbeat spacing, resting heart rate, and sleep) plus at least 7 recorded nights. Available readings stay visible below.",
@@ -125,7 +175,9 @@ internal fun ReadinessDetail(
             contentPadding = PaddingValues(HealthLayout.space4),
             verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
         ) {
-            HealthIndexLabel(text = "Overnight readings")
+            HealthIndexLabel(
+                text = if (isFallback && dateLabel != null) "Overnight readings · $dateLabel" else "Overnight readings",
+            )
 
             WeightedSignalRow(
                 label = readinessKey?.let { "Heartbeat spacing (${it.method.name})" } ?: "Heartbeat spacing (HRV)",
@@ -167,7 +219,7 @@ internal fun ReadinessDetail(
                     else -> buildList {
                         add("30%")
                         add("Goal ${state.sleepGoalHoursLabel}")
-                        state.sleepSourceLabel()?.let { add(it) }
+                        if (!isFallback) state.sleepSourceLabel()?.let { add(it) }
                     }.joinToString(" · ")
                 },
             )
@@ -278,10 +330,12 @@ internal fun SleepDetail(
 ) {
     val colors = rememberHealthColors()
     val day = state.core.day
-    val mainSleep = if (state.core.missingPermission) null else day?.mainSleep
-    val timeline = if (state.core.missingPermission) emptyList() else day?.sleepTimeline.orEmpty()
-    val mainEntry = state.mainSleepEntry
-    val stages = if (state.core.missingPermission) null else state.feedMeta?.sleepStages
+    val resolvedSleep = state.latestSleepReading()
+    val dateLabel = resolvedSleep?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val isTodaySleep = resolvedSleep != null && !resolvedSleep.isFallback
+    val timeline = if (isTodaySleep) day?.sleepTimeline.orEmpty() else emptyList()
+    val mainEntry = if (isTodaySleep) state.mainSleepEntry else null
+    val stages = if (isTodaySleep) state.feedMeta?.sleepStages else null
     val highFontScale = LocalDensity.current.fontScale >= HealthLayout.highFontScaleThreshold
 
     Column(
@@ -294,11 +348,20 @@ internal fun SleepDetail(
             contentPadding = PaddingValues(HealthLayout.space4),
             verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
         ) {
+            if (dateLabel != null) {
+                Text(
+                    text = dateLabel,
+                    style = HealthType.indexLabel,
+                    color = Brand.secondary,
+                    modifier = Modifier.testTag("health.sleep.dateLabel"),
+                )
+            }
+
             WrapRow(spacing = HealthLayout.space3, lineSpacing = HealthLayout.space2) {
                 Text(
-                    text = mainSleep?.asleepMinutes?.let(::formatDetailDuration) ?: "—",
+                    text = resolvedSleep?.value?.let(::formatDetailDuration) ?: "—",
                     style = HealthType.heroMetric,
-                    color = if (mainSleep != null) Brand.text else Brand.secondary,
+                    color = if (resolvedSleep != null) Brand.text else Brand.secondary,
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -311,14 +374,33 @@ internal fun SleepDetail(
                         style = HealthType.subTabular,
                         color = Brand.secondary,
                     )
-                    stages?.inBedMinutes?.let { inBed ->
+                    if (resolvedSleep != null) {
+                        val goalDeltaMin = resolvedSleep.value - state.core.goalMinutes
+                        val deltaSummary = when {
+                            goalDeltaMin == 0 -> "Met sleep goal"
+                            goalDeltaMin > 0 -> "+${formatDetailDuration(goalDeltaMin)} vs goal"
+                            else -> "-${formatDetailDuration(abs(goalDeltaMin))} vs goal"
+                        }
+                        val secondaryLine = if (isTodaySleep && stages?.inBedMinutes != null) {
+                            "${formatDetailDuration(stages.inBedMinutes)} in bed · $deltaSummary"
+                        } else {
+                            deltaSummary
+                        }
                         Text(
-                            text = "${formatDetailDuration(inBed)} in bed",
+                            text = secondaryLine,
                             style = HealthType.captionTabular,
                             color = Brand.secondary,
                         )
                     }
                 }
+            }
+
+            if (resolvedSleep?.isFallback == true && dateLabel != null) {
+                Text(
+                    text = HealthV5Copy.latestCompletedReadingNote(dateLabel),
+                    style = HealthType.caption,
+                    color = Brand.accent,
+                )
             }
 
             if (stages != null && (stages.deepMinutes + stages.coreMinutes + stages.remMinutes + stages.awakeMinutes) > 0) {
@@ -333,7 +415,7 @@ internal fun SleepDetail(
                     awakeLabel = "Awake ${formatDetailDuration(stages.awakeMinutes)}",
                     barHeight = 12.dp,
                 )
-            } else if (mainSleep == null) {
+            } else if (resolvedSleep == null) {
                 Text(
                     text = state.core.missingReason(Metric.Sleep),
                     style = HealthType.sub,
@@ -354,12 +436,14 @@ internal fun SleepDetail(
                 }
             }
 
-            state.sleepPrimarySelectionNote?.let { note ->
-                Text(
-                    text = note,
-                    style = HealthType.caption,
-                    color = Brand.secondary,
-                )
+            if (isTodaySleep) {
+                state.sleepPrimarySelectionNote?.let { note ->
+                    Text(
+                        text = note,
+                        style = HealthType.caption,
+                        color = Brand.secondary,
+                    )
+                }
             }
         }
 
@@ -422,89 +506,91 @@ internal fun SleepDetail(
             }
         }
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-        ) {
-            HealthIndexLabel(text = "Sleep sessions")
-            if (timeline.isEmpty()) {
-                val shape = remember { RoundedCornerShape(HealthLayout.radiusMd) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(Brand.surface, shape)
-                        .border(HealthLayout.hairline, Brand.separator, shape)
-                        .padding(HealthLayout.space4),
-                ) {
-                    Text(
-                        text = if (state.core.missingPermission) {
-                            "Health Connect permission required to read sleep sessions."
-                        } else {
-                            "No sleep sessions recorded yet."
-                        },
-                        style = HealthType.sub,
-                        color = Brand.secondary,
-                    )
-                }
-            } else {
-                timeline.forEach { entry ->
-                    val isMain = entry == mainEntry
-                    val collapsedSources = if (entry.records.size > 1) {
-                        entry.records.map { it.source }.distinct().filter { it != entry.primary.source }
-                    } else {
-                        emptyList()
-                    }
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferSm,
-                        containerColor = Brand.surface,
-                        contentPadding = PaddingValues(HealthLayout.space4),
-                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                        testTag = "health.sleep.entry.${entry.primary.id}",
+        if (isTodaySleep || resolvedSleep == null) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+            ) {
+                HealthIndexLabel(text = "Sleep sessions")
+                if (timeline.isEmpty()) {
+                    val shape = remember { RoundedCornerShape(HealthLayout.radiusMd) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(Brand.surface, shape)
+                            .border(HealthLayout.hairline, Brand.separator, shape)
+                            .padding(HealthLayout.space4),
                     ) {
-                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-                            Text(
-                                text = if (isMain) "Night sleep" else "Daytime nap",
-                                style = HealthType.sectionHeading,
-                                color = Brand.text,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                            HealthStatusPill(
-                                text = if (isMain) "Main sleep" else "Kept separate",
-                                tone = if (isMain) HealthTone.Success else HealthTone.Info,
-                            )
-                            Text(
-                                text = formatDetailDuration(entry.primary.asleepMinutes),
-                                style = HealthType.metricMd,
-                                color = Brand.text,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                        }
                         Text(
-                            text = "${formatSleepWindow(entry.primary.startMinute, entry.primary.endMinute)} · ${entry.primary.source}",
-                            style = HealthType.captionTabular,
+                            text = if (state.core.missingPermission) {
+                                "Health Connect permission required to read sleep sessions."
+                            } else {
+                                "No sleep sessions recorded yet."
+                            },
+                            style = HealthType.sub,
                             color = Brand.secondary,
                         )
-                        if (collapsedSources.isNotEmpty()) {
+                    }
+                } else {
+                    timeline.forEach { entry ->
+                        val isMain = entry == mainEntry
+                        val collapsedSources = if (entry.records.size > 1) {
+                            entry.records.map { it.source }.distinct().filter { it != entry.primary.source }
+                        } else {
+                            emptyList()
+                        }
+                        ChamferedPlate(
+                            cut = HealthLayout.chamferSm,
+                            containerColor = Brand.surface,
+                            contentPadding = PaddingValues(HealthLayout.space4),
+                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            testTag = "health.sleep.entry.${entry.primary.id}",
+                        ) {
                             WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
-                                collapsedSources.forEach { src ->
-                                    HealthStatusPill(
-                                        text = "$src overlap collapsed",
-                                        tone = HealthTone.Neutral,
-                                    )
-                                }
+                                Text(
+                                    text = if (isMain) "Night sleep" else "Daytime nap",
+                                    style = HealthType.sectionHeading,
+                                    color = Brand.text,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                                HealthStatusPill(
+                                    text = if (isMain) "Main sleep" else "Kept separate",
+                                    tone = if (isMain) HealthTone.Success else HealthTone.Info,
+                                )
+                                Text(
+                                    text = formatDetailDuration(entry.primary.asleepMinutes),
+                                    style = HealthType.metricMd,
+                                    color = Brand.text,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
                             }
                             Text(
-                                text = "Overlapping sleep from ${collapsedSources.joinToString(", ")} is combined into this single night so sleep is never double-counted.",
-                                style = HealthType.caption,
+                                text = "${formatSleepWindow(entry.primary.startMinute, entry.primary.endMinute)} · ${entry.primary.source}",
+                                style = HealthType.captionTabular,
                                 color = Brand.secondary,
                             )
-                        } else if (!isMain) {
-                            Text(
-                                text = "Kept separate from main overnight sleep.",
-                                style = HealthType.caption,
-                                color = Brand.secondary,
-                            )
+                            if (collapsedSources.isNotEmpty()) {
+                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
+                                    collapsedSources.forEach { src ->
+                                        HealthStatusPill(
+                                            text = "$src overlap collapsed",
+                                            tone = HealthTone.Neutral,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Overlapping sleep from ${collapsedSources.joinToString(", ")} is combined into this single night so sleep is never double-counted.",
+                                    style = HealthType.caption,
+                                    color = Brand.secondary,
+                                )
+                            } else if (!isMain) {
+                                Text(
+                                    text = "Kept separate from main overnight sleep.",
+                                    style = HealthType.caption,
+                                    color = Brand.secondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -853,12 +939,14 @@ internal fun VitalsDetail(
 ) {
     val colors = rememberHealthColors()
     val day = state.core.day
-    val hrvKeys = state.hrvKeys
-    val activeKey = state.activeHrvKey
+    val availableKeys = state.availableHrvKeys()
+    val activeKey = state.effectiveHrvKey()
 
-    val hrvValue = if (state.core.missingPermission || activeKey == null) null else day?.hrvMs?.get(activeKey)
+    val resolvedHrv = state.latestHrvReading(activeKey)
+    val hrvDateLabel = resolvedHrv?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val hrvValue = resolvedHrv?.value
     val hrvMeta = activeKey?.let { state.feedMeta?.hrvBaselines?.get(it) }
-    val hrvSource = state.hrvSourceLabel(activeKey)
+    val hrvSource = if (resolvedHrv != null) state.hrvSourceLabel(activeKey) else null
     val hrvMedian = if (state.core.missingPermission || activeKey == null) {
         null
     } else {
@@ -881,18 +969,20 @@ internal fun VitalsDetail(
         colors.heart.appleHeartbeatSpacing
     }
 
-    val rhrValue = day?.restingBpm
+    val resolvedRhr = state.latestRhrReading()
+    val rhrDateLabel = resolvedRhr?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val rhrValue = resolvedRhr?.value
     val rhrMeta = state.feedMeta?.rhrMeta
-    val rhrSource = state.rhrSourceLabel()
+    val rhrSource = if (resolvedRhr != null && !resolvedRhr.isFallback) state.rhrSourceLabel() else null
     val rhrMedian = rhrMeta?.baselineMedianBpm
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
     ) {
-        if (hrvKeys.size > 1 && activeKey != null) {
+        if (availableKeys.size > 1 && activeKey != null) {
             SegmentedOptionRow(
-                options = hrvKeys,
+                options = availableKeys,
                 selected = activeKey,
                 onSelect = { onUiChange(state.selectHrvKey(it)) },
                 labelFor = { "${state.sourceLabelFor(it)} · ${it.method.name}" },
@@ -921,6 +1011,16 @@ internal fun VitalsDetail(
                     text = activeKey?.let { "Heartbeat spacing · ${it.method.name}" } ?: "Heartbeat spacing (HRV)",
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
+                if (hrvDateLabel != null) {
+                    Text(
+                        text = hrvDateLabel,
+                        style = HealthType.caption,
+                        color = Brand.secondary,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .testTag("health.vitals.hrvDateLabel"),
+                    )
+                }
                 if (state.canExplain(WhyTopic.Hrv)) {
                     WhyPill(
                         onClick = { onUiChange(state.openWhy(WhyTopic.Hrv)) },
@@ -961,7 +1061,15 @@ internal fun VitalsDetail(
                 }
             }
 
-            if (hrvValue != null && hrvSeries.hasData) {
+            if (resolvedHrv?.isFallback == true && hrvDateLabel != null) {
+                Text(
+                    text = HealthV5Copy.latestCompletedReadingNote(hrvDateLabel),
+                    style = HealthType.caption,
+                    color = Brand.accent,
+                )
+            }
+
+            if (resolvedHrv != null && hrvSeries.hasData) {
                 TrendLineChart(
                     points = hrvSeries.points,
                     iqrLow = hrvSeries.iqrLow?.toFloat(),
@@ -975,7 +1083,7 @@ internal fun VitalsDetail(
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
-            } else if (hrvValue == null && state.core.missingPermission) {
+            } else if (resolvedHrv == null && state.core.missingPermission) {
                 ActionChip(
                     text = "Grant Health Connect read",
                     onClick = onPermissions,
@@ -997,6 +1105,16 @@ internal fun VitalsDetail(
                     text = "Resting heart rate",
                     modifier = Modifier.align(Alignment.CenterVertically),
                 )
+                if (rhrDateLabel != null) {
+                    Text(
+                        text = rhrDateLabel,
+                        style = HealthType.caption,
+                        color = Brand.secondary,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .testTag("health.vitals.rhrDateLabel"),
+                    )
+                }
                 if (state.canExplain(WhyTopic.Rhr)) {
                     WhyPill(
                         onClick = { onUiChange(state.openWhy(WhyTopic.Rhr)) },
@@ -1036,7 +1154,15 @@ internal fun VitalsDetail(
                 }
             }
 
-            if (rhrValue != null && rhrSeries.hasData) {
+            if (resolvedRhr?.isFallback == true && rhrDateLabel != null) {
+                Text(
+                    text = HealthV5Copy.latestCompletedReadingNote(rhrDateLabel),
+                    style = HealthType.caption,
+                    color = Brand.accent,
+                )
+            }
+
+            if (resolvedRhr != null && rhrSeries.hasData) {
                 TrendLineChart(
                     points = rhrSeries.points,
                     iqrLow = rhrSeries.iqrLow?.toFloat(),
@@ -1275,9 +1401,18 @@ private fun TrendSeriesCard(
 @Composable
 internal fun ReadinessGaugeOrFirstWeek(
     state: HealthV5UiState,
+    resolvedReadiness: ResolvedReading<Int>? = null,
 ) {
-    val score = state.readinessScore
-    val band = state.readinessBand
+    val score = resolvedReadiness?.value ?: state.readinessScore
+    val band = if (resolvedReadiness != null) {
+        HealthV5Copy.readinessBand(
+            score = resolvedReadiness.value,
+            baselineNights = state.effectiveBaselineNights,
+            hasDayData = true,
+        )
+    } else {
+        state.readinessBand
+    }
     val firstWeek = state.firstWeek
     val readinessSeries = remember(state.trendPoints) {
         state.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days30)
@@ -1300,7 +1435,7 @@ internal fun ReadinessGaugeOrFirstWeek(
     ) {
         when {
             score != null -> {
-                if (firstWeek?.nightSevenJustArrived == true) {
+                if (firstWeek?.nightSevenJustArrived == true && resolvedReadiness?.isFallback != true) {
                     FirstWeekProgressBar(
                         recordedNights = 7,
                         accessibilityLabel = "7 of 7 nights recorded. Baseline ready.",
@@ -1346,8 +1481,11 @@ internal fun ReadinessGaugeOrFirstWeek(
     }
 }
 
-internal fun readinessDeltaOrReasonText(state: HealthV5UiState): String {
-    val score = state.readinessScore
+internal fun readinessDeltaOrReasonText(
+    state: HealthV5UiState,
+    resolvedReadiness: ResolvedReading<Int>? = null,
+): String {
+    val score = resolvedReadiness?.value ?: state.readinessScore
         ?: return state.firstWeek?.subtitle
             ?: state.readinessMissingReason
             ?: state.core.missingReason(Metric.Readiness)
