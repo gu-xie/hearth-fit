@@ -608,17 +608,38 @@ class TrainingSyncPr62FixesTest {
         )
         assertEquals(0, storeC.log.history.single().completed.size)
         assertTrue(storeC.log.isValid)
-        // Also verify weekly_goal preference tombstone resets to default 12
+        // Also verify weekly_goal preference tombstone resets to default 12, and legacy aliases
+        // ("setting:default_split", "exercise:<rawValue>") apply & tombstone cleanly.
         val prefTombRev = setTombRev2 + 1L
         assertTrue(storeC.save { it.copy(weeklyGoal = it.weeklyGoal + (TrainingGroup.push to 18)) })
         storeC.applySyncedTrainingPull(
             FullTrainingSyncPullPayload(
                 currentRevision = prefTombRev,
                 sinceRevision = setTombRev2,
+                preferences = listOf(
+                    SyncedPreferenceRecord("setting", "default_split", JsonPrimitive(Split.push.rawValue), prefTombRev),
+                    SyncedPreferenceRecord("exercise", Exercise.barbellRow.rawValue, JsonPrimitive(Preference.preferred.rawValue), prefTombRev),
+                ),
                 tombstones = listOf(SyncedTombstoneRecord("preference", "weekly_goal:${TrainingGroup.push.rawValue}", prefTombRev)),
             ),
         )
         assertEquals(12, storeC.log.weeklyGoal[TrainingGroup.push])
+        assertEquals(Split.push, storeC.log.defaultSplit)
+        assertEquals(Preference.preferred, storeC.log.preferences[Exercise.barbellRow])
+
+        val aliasTombRev = prefTombRev + 1L
+        storeC.applySyncedTrainingPull(
+            FullTrainingSyncPullPayload(
+                currentRevision = aliasTombRev,
+                sinceRevision = prefTombRev,
+                tombstones = listOf(
+                    SyncedTombstoneRecord("preference", "setting:default_split", aliasTombRev),
+                    SyncedTombstoneRecord("preference", "exercise:${Exercise.barbellRow.rawValue}", aliasTombRev),
+                ),
+            ),
+        )
+        assertEquals(Split.full, storeC.log.defaultSplit)
+        assertFalse(Exercise.barbellRow in storeC.log.preferences)
 
         // Now delete workout on A -> verify delete_workout + delete_set emitted -> sync B -> removed on B
         assertTrue(storeA.save { it.copy(history = emptyList()) })

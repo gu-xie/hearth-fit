@@ -724,6 +724,7 @@ internal fun RootView(
                                             onCoreChange = onCoreChange,
                                             onResolveVaultConflict = onResolveVaultConflict,
                                             onTriageDecision = onTriageDecision,
+                                            onUndoTriage = onUndoTriage,
                                             onEnableMorningReminder = onEnableMorningReminder,
                                             onDismissMorningReminder = onDismissMorningReminder,
                                             onOpenBodyDetails = {

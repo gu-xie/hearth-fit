@@ -1420,7 +1420,7 @@ class WorkoutStore(
                         current
                     }
                 }
-                "defaultSplit" -> {
+                "defaultSplit", "default_split" -> {
                     val raw = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
                     val s = Split.entries.firstOrNull { it.rawValue == raw } ?: return current
                     current.copy(defaultSplit = s)
@@ -1460,7 +1460,7 @@ class WorkoutStore(
                 }
                 else -> current
             }
-            "exercise_pref" -> {
+            "exercise_pref", "exercise" -> {
                 val ex = Exercise.entries.firstOrNull { it.rawValue == prefKey } ?: return current
                 val raw = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
                 val pref = Preference.entries.firstOrNull { it.rawValue == raw } ?: return current
@@ -1523,7 +1523,7 @@ class WorkoutStore(
     ): TrainingLog = when (scope) {
         "setting" -> when (prefKey) {
             "selectedGymID" -> if (current.active == null) current.copy(selectedGymID = null) else current
-            "defaultSplit" -> current.copy(defaultSplit = Split.full)
+            "defaultSplit", "default_split" -> current.copy(defaultSplit = Split.full)
             "minutes" -> current.copy(minutes = 30)
             "variability" -> current.copy(variability = null)
             "goal" -> current.copy(goal = null)
@@ -1533,7 +1533,7 @@ class WorkoutStore(
             "anchorHeavyBarbellFirst" -> current.copy(anchorHeavyBarbellFirst = null)
             else -> current
         }
-        "exercise_pref" -> {
+        "exercise_pref", "exercise" -> {
             val ex = Exercise.entries.firstOrNull { it.rawValue == prefKey } ?: return current
             if (ex !in current.preferences) current else current.copy(preferences = current.preferences - ex)
         }

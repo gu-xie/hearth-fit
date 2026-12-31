@@ -152,6 +152,7 @@ internal fun TodayDayRail(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
     onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
+    onUndoTriage: () -> Unit = {},
     onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = {},
     onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit,
@@ -1782,6 +1783,7 @@ internal fun TodayDayRail(
                     if (healthUi.canUndo) {
                         TextButton(
                             onClick = {
+                                onUndoTriage()
                                 onCoreChange { it.undo() }
                                 onUiChange(healthUi.dismissToast())
                             },
