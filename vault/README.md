@@ -1,8 +1,8 @@
 # PulseBridge Vault
 
-**User-owned local system of record for combined Hearth Fit training logs and read-only multi-source health history from Apple Health (HealthKit) and Android Health Connect.**
+**User-owned local system of record for combined Hearth Fit training logs and read-only multi-source health history across Apple Health (HealthKit) and Android Health Connect / Google Health.**
 
-Built for seamlessly switching between **iPhone + Apple Watch** and **Android + Fitbit / Wear OS**—by the day or by the hour—without double-counting workouts, steps, calories, or sleep, while performing **zero writes** back to Apple Health or Health Connect and preserving side-by-side workout comparisons whenever you intentionally wear multiple devices simultaneously.
+Built for seamlessly switching between **iPhone Duo + Apple Watch Ultra 3** and **Google Pixel + Fitbit Air**—by the day or by the hour—without double-counting workouts, steps, calories, or sleep in your unified Vault history, while preserving side-by-side minute-by-minute and 1 Hz workout comparisons whenever you intentionally wear multiple devices simultaneously. After the read-only health cutover, the merged apps never write to, update, or delete data in Apple Health or Health Connect.
 
 ---
 
@@ -12,9 +12,11 @@ The **Mac mini Vault** is the encrypted, user-owned local system of record, pair
 
 ```mermaid
 flowchart TB
-    subgraph Phones["Read-Only Native Phone Agents (Zero Health Writes)"]
-        IOS["iOS App (Swift / SwiftUI)\nRead-only HealthKit observers & anchors,\nopt-in sleep/HRV/RHR, durable SQLite queue"]
-        AND["Android App (Kotlin / Compose M3)\nRead-only Health Connect getChanges(),\nopt-in sleep/HRV/RHR, durable Room queue"]
+    subgraph Phones["Read-Only Native Phone Sync Agents (Zero Health Writes)"]
+        IOS["iOS App (Swift / SwiftUI)\nRead-only HealthKit (toShare: []),\nopt-in sleep/HRV/RHR, observers, anchors, durable SQLite queue"]
+        HF["Hearth Fit (Read-Only Consumer)"]
+        AND["Android App (Kotlin / Compose M3)\nRead-only Health Connect, WorkManager,\ngetChanges(), opt-in sleep/HRV/RHR, durable Room queue, Stage-2 GPS consent"]
+        IOS -.-> HF
     end
 
     subgraph Web["Unified Web Dashboard (React 19 + TypeScript SPA)"]
@@ -29,14 +31,14 @@ flowchart TB
         TRAY["Menu Bar App (tao + tray-icon + wry)\nStatus, Primary Watch toggle, Pair QR, Launch at Login"]
         CORE["In-Process Axum API + SSE\ncrates/core · crates/dedupe · crates/reconcile · crates/compare"]
         KC["macOS Keychain (SQLCipher Master Key, Device Keys, Relay Token)"]
-        DB[("SQLCipher AES-256 Schema v5 (WAL, Local APFS SSD)")]
+        DB[("SQLCipher AES-256 Schema v6 (WAL, Local APFS SSD)")]
         TRAY <--> CORE
         KC --> CORE
         CORE <--> DB
     end
 
-    IOS <-->|"Mandatory v2 E2EE Envelope"| RELAY
-    AND <-->|"Mandatory v2 E2EE Envelope"| RELAY
+    IOS <-->|"Mandatory v2 E2EE Envelope (Read-Only Ingest)"| RELAY
+    AND <-->|"Mandatory v2 E2EE Envelope (Read-Only Ingest)"| RELAY
     UI <-->|"Owner Auth HTTPS + SSE"| RELAY
     RELAY <-->|"Outbound Persistent WebSocket"| CORE
 ```
@@ -45,12 +47,14 @@ flowchart TB
 
 ## Core Capabilities
 
-1. **Read-Only Health Architecture:** Both phone agents read health data strictly on an opt-in basis (workouts, passive activity, sleep, HRV, and resting heart rate) and perform **zero writes** to Apple Health or Health Connect. Missing measurements are represented as missing (`null` / `None`), never zero, and HRV baselines stay strictly separated per measurement method (such as RMSSD vs. SDNN) and device.
+1. **Read-Only Health Architecture & Cutover Safety:** Both phone agents request opt-in read permissions (workouts, passive activity, sleep, HRV, and resting heart rate, plus a 1-tap foreground GPS route consent flow on Android) and perform **zero writes, updates, or deletions** in Apple Health or Health Connect, while preserving existing legacy mirror identity mappings and **Hearth Fit** workout review links. Missing measurements remain missing (`null` / `None`), never zero, and HRV baselines stay strictly separated per measurement method (such as RMSSD vs. SDNN) and device.
 2. **Multi-Source Deduplication (`hearth-dedupe`):** Integrated directly into the `vault/` Rust workspace, `hearth-dedupe` reconciles any number of distinct sources across ecosystems and apps using a 15-minute overlap window (auto-merging when every pair matches), a fixed richness score with deterministic tie-breakers, watch-first passive interval selection, and sleep overlap reconciliation that preserves daytime naps.
 3. **Mandatory v2 E2EE Canonical Phone Feed:** Both phones read the unified deduplicated workout feed, local health summaries (readiness, sleep, strain, daily activity—explicitly marked as estimates), triage items, and open conflicts over `/api/v1/sync/canonical/feed`, `/api/v1/sync/canonical/triage`, `/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve`, and `/api/v1/sync/canonical/health`. Every canonical request and response uses mandatory v2 sender-authenticated E2EE (`X25519` dual-DH + `XChaCha20-Poly1305`) and is blocked from ever riding the Cloudflare dashboard path (`DASHBOARD_ACCESS_TOKEN` / `x-pulsebridge-owner-token`).
 4. **Safe Offline Triage Conflict Resolution:** Triage decisions are non-destructive and revision-checked. If two phones make conflicting triage decisions while offline against the same base revision, **neither decision wins automatically**—the Vault reverts tentative state back to unresolved triage and exposes both conflicting proposals to both phones until explicitly resolved.
-5. **Schema v5 with Verified Encrypted Rollback:** Additive migrations upgrade existing SQLCipher vaults from Schema v2 through v3 (Hearth Fit training), v4 (serialized revisions and sync conflicts), and v5 (`dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `canonical_triage_decisions`, `canonical_triage_conflicts`, `canonical_triage_mutations`, plus `raw_workouts.originating_app` and `raw_workouts.device_kind`) with encrypted pre-migration snapshots and lossless rollback.
-6. **Simultaneous Multi-Device Comparison:** Wear multiple devices during walks, daily activity, or interval runs. The Vault preserves all original raw records for **Comparison Studio** (dual-track GPS overlay, 1 Hz heart-rate alignment, per-km splits) and **Interval Audit** (boundary-partitioned multi-lane timeline).
+5. **Schema v6 with Verified Encrypted Rollback:** Additive migrations upgrade existing SQLCipher vaults from Schema v2 through v3 (Hearth Fit training), v4 (serialized revisions and sync conflicts), v5 (`dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `canonical_triage_decisions`, `canonical_triage_conflicts`, `canonical_triage_mutations`, plus `raw_workouts.originating_app` and `raw_workouts.device_kind`), and v6 (`health_sample_tombstones` and revision guards for sleep/HRV/RHR) with encrypted pre-migration snapshots and lossless rollback.
+6. **Simultaneous Multi-Device Comparison:** Wear multiple devices during walks, daily activity, or interval runs. The Vault preserves all original raw records for the **Web Dashboard**:
+   - **Comparison Studio:** Dual-track GPS overlay, 1 Hz heart-rate alignment (bias, MAE, normalized lag, dropout exclusions), zoomed sprint-ramp inset, and per-km splits.
+   - **Interval Audit:** Boundary-partitioned multi-lane reconciliation timeline and **minute-by-minute side-by-side** step/HR/distance/energy comparison.
 
 ---
 
@@ -58,11 +62,11 @@ flowchart TB
 
 | Layer | Technology | Role |
 |---|---|---|
-| **Mac Menu Bar Vault** | Rust (`crates/core`, `crates/dedupe`, `crates/reconcile`, `crates/compare`, `crates/server`, `crates/vault-agent`) | SQLCipher AES-256 Schema v5 WAL storage, macOS Keychain, v2 authenticated E2EE, multi-source deduplication, local health summaries, conflict resolution, menu bar `.app`, LaunchAgent |
+| **Mac Menu Bar Vault** | Rust (`crates/core`, `crates/dedupe`, `crates/reconcile`, `crates/compare`, `crates/server`, `crates/vault-agent`) | SQLCipher AES-256 Schema v6 WAL storage, macOS Keychain, v2 authenticated E2EE, multi-source deduplication, local health summaries, conflict resolution, menu bar `.app`, LaunchAgent |
 | **Unified Web Dashboard** | React 19 + TypeScript + Vite (`web/`) | Optional owner-authenticated local/remote analytics dashboard (separate from the E2EE canonical phone feed) |
-| **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket relay + Static Assets + edge enforcement keeping `/api/v1/sync/canonical/*` strictly on the E2EE phone sync path |
-| **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | Read-only HealthKit observers and anchored queries (zero writes), opt-in sleep/HRV/RHR, durable SQLite queue, E2EE canonical feed client |
-| **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | Read-only Health Connect `getChanges()` (zero writes), opt-in sleep/HRV/RHR, Room durable queue, E2EE canonical feed client |
+| **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket relay + Static Assets + optional Direct LAN/Tailscale + edge enforcement keeping `/api/v1/sync/canonical/*` strictly on the E2EE phone sync path |
+| **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | Read-only HealthKit authorization (`toShare: []`), observers, anchored queries, opt-in sleep/HRV/RHR, durable SQLite queue, legacy mirror identity preservation, Hearth Fit compatibility, and E2EE canonical feed client (zero HealthKit writes or deletions) |
+| **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | Read-only Health Connect permissions (zero `WRITE_*` permissions), `WorkManager`, per-type `getChanges()`, opt-in sleep/HRV/RHR, durable Room queue, foreground `ExerciseRouteRequestContract()` consent flow, and E2EE canonical feed client |
 
 ---
 
@@ -70,10 +74,10 @@ flowchart TB
 
 | Document | Description |
 |---|---|
-| [Architecture](docs/ARCHITECTURE.md) | System topology, read-only health model, `hearth-dedupe`, offline triage conflicts, E2EE transport boundaries, and schema migration/rollback |
-| [Canonical Data Model](docs/DATA_MODEL.md) | SQLCipher Schema v5 tables (`dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `canonical_triage_*`), v2→v5 migration, and directional activity mappings |
-| [API & E2EE Protocol](docs/API_SPEC.md) | Device enrollment, v2 authenticated E2EE framing, canonical phone feed endpoints, offline triage conflict resolution, and Dashboard REST/SSE endpoints |
-| [Native Sync Agents](docs/NATIVE_BRIDGES.md) | Swift iOS (read-only HealthKit) and Kotlin Android (read-only Health Connect) native worker contracts |
+| [Architecture](docs/ARCHITECTURE.md) | System topology, read-only health cutover, `hearth-dedupe`, legacy mirror collapse, offline triage conflicts, E2EE transport boundaries, and schema migration/rollback |
+| [Canonical Data Model](docs/DATA_MODEL.md) | SQLCipher Schema v6 tables (`vault_cutover_state`, preserved legacy `mirror_components`, `dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `health_sample_tombstones`, `canonical_triage_*`), v2→v6 migration, and directional activity mappings |
+| [API & E2EE Protocol](docs/API_SPEC.md) | Device enrollment, v2 authenticated E2EE framing, crash-safe read-only push, disabled outbox pull/ack cutover, canonical phone feed endpoints, offline triage conflict resolution, and Dashboard REST/SSE endpoints |
+| [Native Sync Agents](docs/NATIVE_BRIDGES.md) | Swift iOS (read-only HealthKit + Hearth Fit) and Kotlin Android (read-only Health Connect + foreground route consent) native worker contracts |
 | [Comparison Engine & Dashboard](docs/COMPARISON_ENGINE.md) | Deterministic 1 Hz HR & GPS analytics math, statistical safeguards, and Web Dashboard views |
 | [Architecture Decision Records](docs/DECISIONS.md) | Rationale for architectural choices |
 | [Import Inventory](INVENTORY.md) | Imported crate layout, source inventory status, and verification checklist |
