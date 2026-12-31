@@ -832,7 +832,8 @@ struct HealthDrilldownView: View {
     }
 
     private var reviewQueueSubtitle: String {
-        if snapshot.hasOfflineWorkoutConflictAlert && snapshot.hasReplicaConflictAlert {
+        let hasDeviceConflict = snapshot.hasOfflineWorkoutConflictAlert || snapshot.hasVaultSyncConflictAlert
+        if hasDeviceConflict && snapshot.hasReplicaConflictAlert {
             return "Device and replica conflicts waiting for review"
         }
         if snapshot.hasReplicaConflictAlert {
@@ -841,7 +842,7 @@ struct HealthDrilldownView: View {
                 ? "\(count) private replica mismatches waiting for vault confirmation"
                 : "Private replica mismatch waiting for vault confirmation"
         }
-        if snapshot.hasOfflineWorkoutConflictAlert {
+        if hasDeviceConflict {
             return "Offline device conflict waiting for your choice"
         }
         if snapshot.openAlertCount == 1 {

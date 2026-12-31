@@ -607,6 +607,16 @@ struct QueuedTrainingMutation: Codable, Equatable, Sendable {
             op: op
         )
     }
+
+    func withBaseRevision(_ newBaseRevision: Int64) -> QueuedTrainingMutation {
+        QueuedTrainingMutation(
+            mutationId: mutationId,
+            baseRevision: newBaseRevision,
+            hasUserEdit: hasUserEdit,
+            changedFields: changedFields,
+            op: op
+        )
+    }
 }
 
 struct FullTrainingSyncMutation: Codable, Equatable, Sendable {
@@ -732,6 +742,20 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
             }
             return lhs.0 < rhs.0
         }.map(\.1)
+    }
+
+    /// Advances `baseRevision` on queued follow-up edits for entities whose prior `in_flight_batch`
+    /// mutation was cleanly accepted (`applied` / `deleted` / `no_op`), preventing spurious self-conflicts
+    /// when an entity is edited again offline after a failed push attempt.
+    mutating func advancePendingBaseRevisions(_ cleanlyAcceptedRevisions: [String: Int64]) {
+        guard !cleanlyAcceptedRevisions.isEmpty else { return }
+        for index in pendingMutations.indices {
+            let key = pendingMutations[index].entityKey
+            if let acceptedRev = cleanlyAcceptedRevisions[key],
+               pendingMutations[index].baseRevision < acceptedRev {
+                pendingMutations[index] = pendingMutations[index].withBaseRevision(acceptedRev)
+            }
+        }
     }
 }
 

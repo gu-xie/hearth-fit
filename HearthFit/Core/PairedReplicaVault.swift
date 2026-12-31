@@ -441,19 +441,26 @@ final class DayPlanOverrideSyncCoordinator {
                     state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, entityRev)
                 }
             }
+            var cleanlyAcceptedRevisions: [String: Int64] = [:]
             for mutation in batch.mutations where mutation.op.entityType == "day_plan_override" {
                 let date = mutation.op.entityId
                 let key = "day_plan_override:\(date)"
-                let matchingOutcome = response.outcomes.first {
-                    $0.entityType == "day_plan_override" && $0.entityId == date
-                }
-                if matchingOutcome == nil
+                let matchingOutcome = response.outcomes.first { $0.mutationId == mutation.mutationId }
+                    ?? response.outcomes.first {
+                        $0.entityType == "day_plan_override" && $0.entityId == date
+                    }
+                let isCleanlyAccepted = matchingOutcome == nil
                     || matchingOutcome?.status == "applied"
-                    || matchingOutcome?.status == "deleted" {
-                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, response.vaultRevision)
+                    || matchingOutcome?.status == "deleted"
+                    || matchingOutcome?.status == "no_op"
+                if isCleanlyAccepted {
+                    let acceptedRev = matchingOutcome?.entityRevision ?? response.vaultRevision
+                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, acceptedRev)
+                    cleanlyAcceptedRevisions[key] = max(cleanlyAcceptedRevisions[key] ?? 0, acceptedRev)
                 }
             }
 
+            state.advancePendingBaseRevisions(cleanlyAcceptedRevisions)
             state.inFlightBatch = nil
             try queueStore.save(state)
             lastResponse = response

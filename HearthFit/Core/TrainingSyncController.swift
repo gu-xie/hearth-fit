@@ -132,19 +132,23 @@ final class TrainingSyncCoordinator {
                     state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, entityRev)
                 }
             }
+            var cleanlyAcceptedRevisions: [String: Int64] = [:]
             for mutation in batch.mutations {
                 let key = mutation.entityKey
-                let matchingOutcome = response.outcomes.first {
-                    "\($0.entityType):\($0.entityId)" == key
-                }
-                if matchingOutcome == nil
+                let matchingOutcome = response.outcomes.first { $0.mutationId == mutation.mutationId }
+                    ?? response.outcomes.first { "\($0.entityType):\($0.entityId)" == key }
+                let isCleanlyAccepted = matchingOutcome == nil
                     || matchingOutcome?.status == "applied"
                     || matchingOutcome?.status == "deleted"
-                    || matchingOutcome?.status == "no_op" {
-                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, response.vaultRevision)
+                    || matchingOutcome?.status == "no_op"
+                if isCleanlyAccepted {
+                    let acceptedRev = matchingOutcome?.entityRevision ?? response.vaultRevision
+                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, acceptedRev)
+                    cleanlyAcceptedRevisions[key] = max(cleanlyAcceptedRevisions[key] ?? 0, acceptedRev)
                 }
             }
 
+            state.advancePendingBaseRevisions(cleanlyAcceptedRevisions)
             state.inFlightBatch = nil
             try queueStore.save(state)
             if !response.conflicts.isEmpty {

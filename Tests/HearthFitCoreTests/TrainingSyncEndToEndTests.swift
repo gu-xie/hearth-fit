@@ -52,6 +52,7 @@ private actor FullInMemoryTrainingVault {
 
     func setCount() -> Int { sets.count }
     func workoutCount() -> Int { workouts.count }
+    func workoutRecord(id: String) -> SyncedWorkoutRecord? { workouts[id]?.record }
     func openConflictList() -> [VaultConflict] { conflicts.values.filter { $0.status == "open" } }
 
     func push(_ payload: Data, deviceId: String) throws -> Data {
@@ -77,6 +78,36 @@ private actor FullInMemoryTrainingVault {
         for mutation in req.mutations {
             switch mutation.op {
             case .upsertWorkout(let p):
+                if let existing = workouts[p.id]?.record,
+                   mutation.baseRevision < existing.revision,
+                   (existing.status != p.status || existing.finishedAt != p.finishedAt) {
+                    currentRevision += 1
+                    let cid = "conf-wk-\(p.id)-\(currentRevision)"
+                    let conflict = VaultConflict(
+                        conflictId: cid,
+                        entityType: "workout",
+                        entityId: p.id,
+                        fieldName: existing.status != p.status ? "status" : "finished_at",
+                        conflictKind: "concurrent_field_edit",
+                        baseRevision: mutation.baseRevision,
+                        acceptedRevision: existing.revision,
+                        acceptedValue: existing.status,
+                        incomingValue: p.status,
+                        acceptedByDeviceId: existing.sourceDeviceId ?? "unknown",
+                        incomingByDeviceId: deviceId,
+                        status: "open"
+                    )
+                    conflicts[cid] = conflict
+                    createdConflicts.append(conflict)
+                    outcomes.append(TrainingSyncMutationOutcome(
+                        mutationId: mutation.mutationId,
+                        entityType: "workout",
+                        entityId: p.id,
+                        status: "conflicted",
+                        entityRevision: existing.revision
+                    ))
+                    continue
+                }
                 currentRevision += 1
                 let rec = SyncedWorkoutRecord(
                     id: p.id,
@@ -878,4 +909,73 @@ struct TrainingSyncEndToEndTests {
         #expect(insecureRemote == nil)
     }
     #endif
+
+    @Test("Offline Start -> failed in_flight_batch -> offline Sets + Finish -> reconnect produces 0 self-conflicts and completed workout")
+    func offlineInFlightPromotionThenFollowUpEditProducesZeroSelfConflicts() async throws {
+        let today = Self.fixedDate()
+        let vault = FullInMemoryTrainingVault()
+        let paths = makeIsolatedPaths()
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let healthV5 = HealthV5Store()
+        let controller = TrainingSyncController(
+            store: store,
+            healthV5: healthV5,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "ios-sim-1"),
+            queueStore: paths.queueStore,
+            now: { today },
+            localChangeDebounceNanoseconds: 5_000_000_000
+        )
+
+        // Initial clean sync so base revision > 0
+        #expect(await controller.syncNow(trigger: .launch))
+
+        // Take Vault offline and start workout -> failed push promotes active workout to in_flight_batch!
+        await vault.setOffline(true)
+        store.start()
+        let workoutID = try #require(store.log.active?.id)
+        let workoutIDStr = workoutID.uuidString.lowercased()
+        #expect(await controller.syncNow(trigger: .localChange) == false)
+
+        let midOfflineDisk = paths.queueStore.load()
+        #expect(midOfflineDisk.inFlightBatch?.mutations.contains { $0.entityKey == "workout:\(workoutIDStr)" } == true)
+
+        // While STILL offline, log 2 sets & finish workout -> queues completed workout in pending_mutations!
+        for idx in 0..<2 {
+            let pos = try #require(store.log.active?.next)
+            let load = max(pos.target.load, 45)
+            #expect(store.save {
+                try $0.record(pos, load: load, reps: pos.target.reps, effort: 2, at: today.addingTimeInterval(Double(idx + 1) * 60))
+            })
+        }
+        store.end()
+
+        let preKillDisk = paths.queueStore.load()
+        #expect(preKillDisk.inFlightBatch != nil)
+        #expect(preKillDisk.pendingMutations.contains { $0.entityKey == "workout:\(workoutIDStr)" })
+        #expect(preKillDisk.pendingMutations.filter { $0.op.entityType == "set" }.count == 2)
+        controller.stop()
+
+        // Simulate force-kill + Vault reconnect + relaunch!
+        await vault.setOffline(false)
+        let relaunchedStore = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let relaunchedHealth = HealthV5Store()
+        let relaunchedController = TrainingSyncController(
+            store: relaunchedStore,
+            healthV5: relaunchedHealth,
+            vault: DeviceScopedVaultTransport(vault: vault, deviceId: "ios-sim-1"),
+            queueStore: paths.queueStore,
+            now: { today }
+        )
+
+        #expect(await relaunchedController.syncNow(trigger: .launch))
+        #expect(!relaunchedController.hasQueuedWork)
+        #expect(await vault.openConflictList().isEmpty)
+        #expect(relaunchedHealth.snapshot.vaultSyncConflicts.isEmpty)
+        #expect(!relaunchedHealth.snapshot.hasConflictAlert)
+
+        let syncedWorkout = try #require(await vault.workoutRecord(id: workoutIDStr))
+        #expect(syncedWorkout.status == "completed")
+        #expect(syncedWorkout.finishedAt != nil)
+        #expect(await vault.setCount() == 2)
+    }
 }
