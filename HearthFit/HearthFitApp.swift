@@ -224,7 +224,30 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal, health }
+    private enum Tab: CaseIterable, Hashable {
+        case today, week, muscles, journal, health
+
+        var title: String {
+            switch self {
+            case .today: "Today"
+            case .week: "Week"
+            case .muscles: "Muscles"
+            case .journal: "Journal"
+            case .health: "Health"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .today: "dumbbell.fill"
+            case .week: "calendar"
+            case .muscles: "figure.arms.open"
+            case .journal: "book.closed"
+            case .health: "waveform.path.ecg"
+            }
+        }
+    }
+
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
     @State private var replicaConnectivity = ReplicaConnectivityController()
@@ -234,10 +257,11 @@ struct RootView: View {
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.scenePhase) private var scene
 
-    private var healthBadgeText: String? {
-        if healthV5.snapshot.hasConflictAlert { return "!" }
-        if healthV5.snapshot.openAlertCount > 0 { return "\(healthV5.snapshot.openAlertCount)" }
-        return nil
+    private func tabBadge(for destination: Tab) -> DuoTabBadge {
+        guard destination == .health else { return .none }
+        if healthV5.snapshot.hasConflictAlert { return .conflict }
+        if healthV5.snapshot.openAlertCount > 0 { return .count(healthV5.snapshot.openAlertCount) }
+        return .none
     }
 
     private var shouldConcealDetails: Bool {
@@ -255,37 +279,33 @@ struct RootView: View {
                     Button("Try again") { store.reload() }
                 }
             } else if let gym = store.log.gym {
-                TabView(selection: $tab) {
-                    Group {
-                        if let session = store.log.active {
-                            ActiveWorkoutView(session: session)
-                        } else if let summary = store.completedSummarySession {
-                            WorkoutSummarySheet(session: summary)
-                        } else {
-                            TodayV5ContainerView(gym: gym)
+                DuoAdaptiveTabShell(
+                    selection: $tab,
+                    destinations: Tab.allCases,
+                    badge: tabBadge(for:),
+                    title: \.title,
+                    symbol: \.symbol
+                ) { destination in
+                    switch destination {
+                    case .today:
+                        Group {
+                            if let session = store.log.active {
+                                ActiveWorkoutView(session: session)
+                            } else if let summary = store.completedSummarySession {
+                                WorkoutSummarySheet(session: summary)
+                            } else {
+                                DuoTodaySplitView(gym: gym)
+                            }
                         }
+                    case .week:
+                        WeekView()
+                    case .muscles:
+                        MusclesView()
+                    case .journal:
+                        JournalView { tab = .today }
+                    case .health:
+                        DuoHealthSplitView()
                     }
-                    .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                    .toolbarBackground(.visible, for: .tabBar)
-                    .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
-                    WeekView()
-                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
-                    MusclesView()
-                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
-                    JournalView { tab = .today }
-                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
-                    HealthDrilldownView()
-                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
-                        .toolbarBackground(.visible, for: .tabBar)
-                        .tabItem { Label("Health", systemImage: "waveform.path.ecg") }
-                        .badge(healthBadgeText)
-                        .tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)

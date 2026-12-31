@@ -1,0 +1,429 @@
+import SwiftUI
+
+/// Adaptive Today tab entry point supporting iPhone Duo Wide (45%/55% split pane)
+/// and automatic single-column reflow on compact iPhone screens or AX3 Dynamic Type.
+/// Unlinked installs (`usesDayRailOnToday == false`) preserve `WorkoutView(gym: gym)` directly.
+struct DuoTodaySplitView: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(HealthV5Store.self) private var healthV5
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let gym: Gym
+
+    @State private var selectedInspector: TodayV5InspectorSelection? = nil
+    @State private var showingFullWorkout = false
+    @State private var localWhyMetric: HealthV5Metric? = nil
+    @State private var ratingWorkoutID: String? = nil
+    @State private var swapToast: SwapUndoToast? = nil
+    @State private var toastDismissTask: Task<Void, Never>? = nil
+
+    private struct SwapUndoToast: Identifiable {
+        let id = UUID()
+        let message: String
+        let undo: (() -> Void)?
+    }
+
+    private struct WhySheetSelection: Identifiable {
+        let metric: HealthV5Metric
+        var id: String { metric.rawValue }
+    }
+
+    private struct EffortSheetSelection: Identifiable {
+        let id: String
+    }
+
+    private var defaultInspector: TodayV5InspectorSelection {
+        if healthV5.showingPostWorkoutSummary {
+            return .postWorkoutSummary
+        }
+        if healthV5.showingBedtimeSheet {
+            return .bedtime
+        }
+        if healthV5.dayMode == .evening {
+            return .tomorrowPreview
+        }
+        if healthV5.snapshot.hasConflictAlert || (!healthV5.snapshot.alerts.isEmpty && healthV5.snapshot.alerts.count < 3) {
+            return .triage
+        }
+        return .workoutControls
+    }
+
+    private var activeInspector: TodayV5InspectorSelection {
+        selectedInspector ?? defaultInspector
+    }
+
+    var body: some View {
+        Group {
+            if !healthV5.usesDayRailOnToday {
+                WorkoutView(gym: gym)
+            } else {
+                GeometryReader { bounds in
+                    let wide = bounds.size.width >= HealthV5Layout.duoBreakpoint && dynamicTypeSize <= .xxLarge
+                    if wide {
+                        wideSplitLayout(totalWidth: bounds.size.width)
+                    } else {
+                        TodayV5ContainerView(gym: gym)
+                    }
+                }
+                .background(HealthV5Colors.canvas.ignoresSafeArea())
+            }
+        }
+    }
+
+    private func wideSplitLayout(totalWidth: CGFloat) -> some View {
+        let contentWidth = min(totalWidth, HealthV5Layout.duoMaxWidth)
+        let usable = max(0, contentWidth - HealthV5Layout.duoDividerWidth)
+        let leadingWidth = max(0, (usable * HealthV5Layout.duoLeadingFraction).rounded(.down))
+
+        return ZStack(alignment: .bottom) {
+            HStack(alignment: .top, spacing: 0) {
+                ScrollView {
+                    TodayDayRailView(
+                        gym: gym,
+                        wide: true,
+                        selectedInspector: activeInspector,
+                        onSelectInspector: { next in
+                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                selectedInspector = next
+                            }
+                        },
+                        onOpenWhy: { metric in
+                            openWhy(metric)
+                        },
+                        onOpenFullWorkout: {
+                            showingFullWorkout = true
+                        },
+                        onOpenTomorrow: {
+                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                selectedInspector = .tomorrowPreview
+                            }
+                        },
+                        onOpenEffortRating: { item in
+                            ratingWorkoutID = item.id
+                        },
+                        onInlineToast: { message, undo in
+                            presentSwapToast(message: message, undo: undo)
+                        }
+                    )
+                }
+                .frame(width: leadingWidth)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .accessibilityIdentifier("duo.today.leading")
+
+                Rectangle()
+                    .fill(HealthV5Colors.separator)
+                    .frame(width: HealthV5Layout.duoDividerWidth)
+                    .frame(maxHeight: .infinity)
+                    .accessibilityHidden(true)
+
+                ScrollView {
+                    trailingInspector
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .accessibilityIdentifier("duo.today.trailing")
+            }
+            .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(HealthV5Colors.canvas)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("duo.today.split")
+
+            toastOverlay
+        }
+        .fullScreenCover(isPresented: $showingFullWorkout) {
+            NavigationStack {
+                WorkoutView(gym: gym)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Today") {
+                                showingFullWorkout = false
+                            }
+                            .accessibilityIdentifier("today.fullWorkout.back")
+                        }
+                    }
+            }
+        }
+        .sheet(item: Binding<EffortSheetSelection?>(
+            get: { ratingWorkoutID.map(EffortSheetSelection.init(id:)) },
+            set: { ratingWorkoutID = $0?.id }
+        )) { selection in
+            HealthV5EffortRatingSheet(workoutID: selection.id)
+        }
+        .sheet(item: Binding<WhySheetSelection?>(
+            get: { localWhyMetric.map(WhySheetSelection.init(metric:)) },
+            set: { localWhyMetric = $0?.metric }
+        )) { selection in
+            HealthWhySheet(metric: selection.metric) { detailRoute in
+                localWhyMetric = nil
+                handleDetailJump(detailRoute)
+            }
+        }
+        .onChange(of: healthV5.dayMode) { _, newMode in
+            if newMode == .evening {
+                selectedInspector = .tomorrowPreview
+            } else if selectedInspector == .tomorrowPreview {
+                selectedInspector = .workoutControls
+            }
+        }
+        .onChange(of: healthV5.showingBedtimeSheet) { _, isShowing in
+            if isShowing {
+                selectedInspector = .bedtime
+                healthV5.showingBedtimeSheet = false
+            }
+        }
+        .onChange(of: healthV5.toast?.id) { _, newID in
+            scheduleToastAutoDismiss(isHealthToast: newID != nil)
+        }
+    }
+
+    // MARK: - 55% Trailing Inspector
+
+    @ViewBuilder
+    private var trailingInspector: some View {
+        switch activeInspector {
+        case .workoutControls:
+            workoutControlsInspector
+        case .postWorkoutSummary:
+            PostWorkoutSummaryView(
+                wide: true,
+                backLabel: "Today",
+                onSelectRoute: { route in
+                    handleDetailJump(route)
+                },
+                onDone: {
+                    selectedInspector = .workoutControls
+                }
+            )
+        case .tomorrowPreview:
+            VStack(alignment: .leading, spacing: 14) {
+                let dayName = healthV5.snapshot.railWorkout?.tomorrowPlan?.dayFullName ?? "Tomorrow"
+                trailingHeader(
+                    eyebrow: "Tomorrow · \(dayName)",
+                    title: tomorrowHeaderTitle
+                )
+                TodayTomorrowPreviewContent(wide: true)
+            }
+        case .bedtime:
+            VStack(alignment: .leading, spacing: 14) {
+                trailingHeader(
+                    eyebrow: "Tonight’s sleep target",
+                    title: "Bedtime & Sleep Goal"
+                )
+                TodayBedtimeSheetContent(
+                    wide: true,
+                    onOpenSleepInHealth: {
+                        healthV5.openDetail(.sleep)
+                    }
+                )
+            }
+        case .triage:
+            HealthV5DetailView(
+                route: .triage,
+                wide: true,
+                onSelectRoute: { route in
+                    handleDetailJump(route)
+                },
+                onOpenWhy: { metric in
+                    openWhy(metric)
+                }
+            )
+        case .readiness:
+            HealthV5DetailView(
+                route: .readiness,
+                wide: true,
+                onSelectRoute: { route in
+                    handleDetailJump(route)
+                },
+                onOpenWhy: { metric in
+                    openWhy(metric)
+                }
+            )
+        case .sleep:
+            HealthV5DetailView(
+                route: .sleep,
+                wide: true,
+                onSelectRoute: { route in
+                    handleDetailJump(route)
+                },
+                onOpenWhy: { metric in
+                    openWhy(metric)
+                }
+            )
+        }
+    }
+
+    private var workoutControlsInspector: some View {
+        let rail = healthV5.snapshot.railWorkout
+        let modeText = rail?.modeLabel ?? (store.split == .light ? "Light" : (store.minutes <= 20 ? "Quick" : "Normal"))
+        let titleText = rail?.title ?? store.split.shortTitle
+        let statsSummary: String = {
+            if let rail {
+                if rail.isRestDay {
+                    return "\(rail.title) · Active recovery"
+                }
+                return "\(rail.title) · \(rail.durationMinutes) min · \(rail.totalSets) sets · \(rail.volumeText)"
+            }
+            return "\(titleText) · \(store.minutes) min"
+        }()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            trailingHeader(
+                eyebrow: "Today’s workout · \(modeText)",
+                title: statsSummary
+            )
+
+            TodayWorkoutControlsView(
+                gym: gym,
+                wide: true,
+                onInlineToast: { message, undo in
+                    presentSwapToast(message: message, undo: undo)
+                }
+            )
+
+            if !(rail?.isRestDay ?? false) {
+                Button {
+                    withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                        selectedInspector = .postWorkoutSummary
+                    }
+                } label: {
+                    let isFinished = rail?.secondWorkout != nil || healthV5.dayMode == .evening
+                    Text(isFinished ? "View post-workout summary" : "Finish workout & rate effort")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.onAccent)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(HealthV5Colors.accent, in: Plate(cut: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("duo.today.finishOrSummary")
+            }
+        }
+    }
+
+    private var tomorrowHeaderTitle: String {
+        guard let tomorrow = healthV5.snapshot.railWorkout?.tomorrowPlan else {
+            return "Tomorrow’s workout"
+        }
+        return "\(tomorrow.title) · \(tomorrow.durationMinutes) min · \(tomorrow.totalSets) sets"
+    }
+
+    private func trailingHeader(eyebrow: String, title: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(eyebrow)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(HealthV5Colors.secondary)
+            Text(title)
+                .font(.headline.weight(.bold).monospacedDigit())
+                .foregroundStyle(HealthV5Colors.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Rule()
+                .padding(.top, 2)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("duo.today.trailingHeader")
+    }
+
+    // MARK: - Actions & Toast
+
+    private func openWhy(_ metric: HealthV5Metric) {
+        guard healthV5.snapshot.canExplain(metric) else { return }
+        localWhyMetric = metric
+    }
+
+    private func handleDetailJump(_ route: HealthV5DetailRoute) {
+        switch route {
+        case .readiness:
+            selectedInspector = .readiness
+        case .sleep:
+            selectedInspector = .sleep
+        case .triage:
+            selectedInspector = .triage
+        case .postWorkout:
+            selectedInspector = .postWorkoutSummary
+        case .vitals, .activityLoad, .trends, .workout:
+            healthV5.openDetail(route)
+        }
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let swapToast {
+            toastBar(
+                message: swapToast.message,
+                undoTitle: swapToast.undo != nil ? "Undo" : nil,
+                undoIdentifier: "today.toast.undoSwap"
+            ) {
+                swapToast.undo?()
+                self.swapToast = nil
+            }
+        } else if let healthToast = healthV5.toast {
+            toastBar(
+                message: healthToast.message,
+                undoTitle: healthToast.undoTitle,
+                undoIdentifier: "today.toast.undo"
+            ) {
+                let wasLighter = healthToast.undoAction == .undoLighterSwap
+                healthV5.performToastUndo()
+                if wasLighter && store.canUndoLighterPlan {
+                    store.undoLighterPlan()
+                }
+            }
+        }
+    }
+
+    private func toastBar(
+        message: String,
+        undoTitle: String?,
+        undoIdentifier: String,
+        onUndo: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(HealthV5Colors.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let undoTitle {
+                Button(undoTitle, action: onUndo)
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(HealthV5Colors.accent)
+                    .frame(minWidth: 44, minHeight: 40)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(undoIdentifier)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(HealthV5Colors.raised, in: Plate(cut: 8))
+        .overlay(Plate(cut: 8).stroke(HealthV5Colors.accentBorder, lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("today.toast")
+    }
+
+    private func presentSwapToast(message: String, undo: (() -> Void)?) {
+        swapToast = SwapUndoToast(message: message, undo: undo)
+        scheduleToastAutoDismiss(isHealthToast: false)
+    }
+
+    private func scheduleToastAutoDismiss(isHealthToast: Bool) {
+        toastDismissTask?.cancel()
+        let seconds: UInt64 = (isHealthToast && healthV5.toast?.undoAction == .undoLighterSwap) ? 10 : 7
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            if isHealthToast {
+                healthV5.dismissToast()
+            } else {
+                swapToast = nil
+            }
+        }
+    }
+}

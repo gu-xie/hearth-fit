@@ -360,36 +360,47 @@ struct TodayDayRailView: View {
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 // Kicker row: Wake · Training estimate + Badge + Why? (Polish #1)
-                HealthV5AdaptiveRow(spacing: 6) {
-                    Text("Wake · Training estimate")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(HealthV5Colors.secondary)
-                } trailing: {
-                    WrapLayout(spacing: 6, lineSpacing: 4) {
-                        HealthV5ReadinessBadge(band: snapshot.readinessBand)
-                            .accessibilityIdentifier("today.wake.badge")
+                let wakeKickerTrailing = WrapLayout(spacing: 6, lineSpacing: 4) {
+                    HealthV5ReadinessBadge(band: snapshot.readinessBand)
+                        .accessibilityIdentifier("today.wake.badge")
 
-                        if let whyTitle = snapshot.readinessWhyButtonLabel {
-                            Button {
-                                if let onOpenWhy {
-                                    onOpenWhy(.readiness)
-                                } else {
-                                    healthV5.openWhy(.readiness)
-                                }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(whyTitle)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2.weight(.bold))
-                                }
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(HealthV5Colors.accent)
-                                .frame(minHeight: 28)
-                                .contentShape(Rectangle())
+                    if let whyTitle = snapshot.readinessWhyButtonLabel {
+                        Button {
+                            if let onOpenWhy {
+                                onOpenWhy(.readiness)
+                            } else {
+                                healthV5.openWhy(.readiness)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("today.wake.why")
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(whyTitle)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.accent)
+                            .frame(minHeight: 28)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("today.wake.why")
+                    }
+                }
+                if wide {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Wake · Training estimate")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        wakeKickerTrailing
+                    }
+                } else {
+                    HealthV5AdaptiveRow(spacing: 6) {
+                        Text("Wake · Training estimate")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } trailing: {
+                        wakeKickerTrailing
                     }
                 }
 
