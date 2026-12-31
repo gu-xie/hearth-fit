@@ -70,6 +70,7 @@ import app.hearthfit.android.live.LiveCoachSheet
 import app.hearthfit.android.live.LiveSettingsSheet
 import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningNotificationScheduler
+import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
 import app.hearthfit.android.ui.health.EffortReviewBottomSheet
@@ -82,6 +83,7 @@ import app.hearthfit.android.ui.health.HealthV5Copy
 import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.VaultConflictInbox
@@ -137,6 +139,7 @@ internal fun RootView(
     useApplicationHealthSession: Boolean = true,
     trendRepository: VaultHealthRepository? = null,
     conflictInbox: VaultConflictInbox? = null,
+    trainingSyncController: AndroidTrainingSyncController? = null,
     initialHealthUi: HealthV5UiState? = null,
     healthLaunchSignal: Int = 0,
     onSecureWindowChange: (Boolean) -> Unit = {},
@@ -199,6 +202,7 @@ internal fun RootView(
         store.expireLighterPlan()
         store.replanForHealth()
         refreshHealthIfEnabled()
+        trainingSyncController?.triggerSyncAsync(TrainingSyncTrigger.ForegroundResume)
         conflictInbox?.let { inbox ->
             scope.launch {
                 runCatching { inbox.refresh() }
@@ -299,19 +303,42 @@ internal fun RootView(
     }
 
     // Observe #24 VaultConflictInbox open conflicts and refresh on bind.
-    LaunchedEffect(conflictInbox) {
-        val inbox = conflictInbox ?: return@LaunchedEffect
-        launch {
-            inbox.conflicts.collect { openConflicts ->
-                healthUi = healthUi.copy(vaultConflicts = openConflicts)
+    LaunchedEffect(conflictInbox, trainingSyncController) {
+        if (conflictInbox != null) {
+            launch {
+                conflictInbox.conflicts.collect { openConflicts ->
+                    healthUi = healthUi.copy(vaultConflicts = openConflicts)
+                }
+            }
+            runCatching { conflictInbox.refresh() }
+                .onFailure { error ->
+                    healthUi = healthUi.copy(
+                        conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                    )
+                }
+        } else if (trainingSyncController != null) {
+            launch {
+                trainingSyncController.openVaultConflicts.collect { openConflicts ->
+                    healthUi = healthUi.copy(
+                        vaultConflicts = openConflicts,
+                        vaultConnected = trainingSyncController.isConfigured,
+                    )
+                }
+            }
+            launch {
+                trainingSyncController.conflictError.collect { err ->
+                    healthUi = healthUi.copy(conflictError = err)
+                }
+            }
+            launch {
+                trainingSyncController.lastSyncedAt.collect { syncedAt ->
+                    healthUi = healthUi.copy(
+                        vaultConnected = trainingSyncController.isConfigured,
+                        lastSyncedLabel = syncedAt?.let { "Synced" } ?: healthUi.lastSyncedLabel,
+                    )
+                }
             }
         }
-        runCatching { inbox.refresh() }
-            .onFailure { error ->
-                healthUi = healthUi.copy(
-                    conflictError = error.message ?: "Couldn't refresh vault conflicts.",
-                )
-            }
     }
 
     val onUiChange: (HealthV5UiState) -> Unit = { nextUi ->
@@ -363,7 +390,8 @@ internal fun RootView(
 
     val onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { conflict, choice ->
         val inbox = conflictInbox
-        if (inbox == null) {
+        val syncController = trainingSyncController
+        if (inbox == null && syncController == null) {
             healthUi = healthUi.copy(conflictError = "Vault conflict inbox is not connected.")
         } else {
             scope.launch {
@@ -371,36 +399,57 @@ internal fun RootView(
                     resolvingConflictId = conflict.id,
                     conflictError = null,
                 )
-                runCatching { inbox.resolve(conflict, choice) }
-                    .onSuccess {
-                        val chosenLabel = when (choice) {
-                            VaultChoice.KeepAccepted ->
-                                "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
-                            VaultChoice.ApplyIncoming ->
-                                "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
+                val chosenLabel = when (choice) {
+                    VaultChoice.KeepAccepted ->
+                        "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
+                    VaultChoice.ApplyIncoming ->
+                        "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
+                }
+                if (inbox != null) {
+                    runCatching { inbox.resolve(conflict, choice) }
+                        .onSuccess {
+                            healthUi = healthUi.copy(
+                                vaultConflicts = inbox.conflicts.value,
+                                resolvingConflictId = null,
+                                conflictError = null,
+                                toastMessage = "Resolved conflict ($chosenLabel)",
+                            )
                         }
-                        healthUi = healthUi.copy(
-                            vaultConflicts = inbox.conflicts.value,
-                            resolvingConflictId = null,
-                            conflictError = null,
-                            toastMessage = "Resolved conflict ($chosenLabel)",
-                        )
-                    }
-                    .onFailure { error ->
-                        runCatching { inbox.refresh() }
-                        healthUi = healthUi.copy(
-                            vaultConflicts = inbox.conflicts.value,
-                            resolvingConflictId = null,
-                            conflictError = error.message
-                                ?: "Couldn't resolve conflict. Both decisions remain preserved.",
-                        )
-                    }
+                        .onFailure { error ->
+                            runCatching { inbox.refresh() }
+                            healthUi = healthUi.copy(
+                                vaultConflicts = inbox.conflicts.value,
+                                resolvingConflictId = null,
+                                conflictError = error.message
+                                    ?: "Couldn't resolve conflict. Both decisions remain preserved.",
+                            )
+                        }
+                } else if (syncController != null) {
+                    syncController.resolveVaultConflict(conflict, choice)
+                        .onSuccess {
+                            healthUi = healthUi.copy(
+                                vaultConflicts = syncController.openVaultConflicts.value,
+                                resolvingConflictId = null,
+                                conflictError = null,
+                                toastMessage = "Resolved conflict ($chosenLabel)",
+                            )
+                        }
+                        .onFailure { error ->
+                            healthUi = healthUi.copy(
+                                vaultConflicts = syncController.openVaultConflicts.value,
+                                resolvingConflictId = null,
+                                conflictError = error.message
+                                    ?: "Couldn't resolve conflict. Both decisions remain preserved.",
+                            )
+                        }
+                }
             }
         }
     }
 
     val onRefreshConflicts: () -> Unit = {
         val inbox = conflictInbox
+        val syncController = trainingSyncController
         if (inbox != null) {
             scope.launch {
                 runCatching { inbox.refresh() }
@@ -415,6 +464,10 @@ internal fun RootView(
                             conflictError = error.message ?: "Couldn't refresh vault conflicts.",
                         )
                     }
+            }
+        } else if (syncController != null) {
+            scope.launch {
+                syncController.syncNow(TrainingSyncTrigger.Manual)
             }
         }
     }

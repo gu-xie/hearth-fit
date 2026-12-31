@@ -23,6 +23,7 @@ internal class VaultTrainingSyncClient(
     private val deviceToken: () -> String,
     private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
+    allowDebugLoopbackHttp: Boolean = false,
 ) : TrainingSyncTransport {
     constructor(
         base: HttpUrl,
@@ -31,6 +32,7 @@ internal class VaultTrainingSyncClient(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -40,6 +42,7 @@ internal class VaultTrainingSyncClient(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     constructor(
@@ -49,6 +52,7 @@ internal class VaultTrainingSyncClient(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -58,10 +62,15 @@ internal class VaultTrainingSyncClient(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     init {
-        require(base.isHttps) { "Vault training sync endpoint must use HTTPS" }
+        validateVaultBaseUrl(
+            base = base,
+            allowDebugLoopbackHttp = allowDebugLoopbackHttp,
+            label = "Vault training sync endpoint",
+        )
     }
 
     private val http = client.newBuilder()

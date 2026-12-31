@@ -2,8 +2,18 @@ package app.hearthfit.android
 
 import android.app.Application
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.HealthSession
+import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
+import app.hearthfit.android.ui.health.TrainingSyncTrigger
+import app.hearthfit.android.ui.health.VaultDebugLaunchConfig
+import app.hearthfit.android.ui.health.VaultSyncCredentials
+import app.hearthfit.android.ui.health.VaultSyncCredentialsStore
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
@@ -18,12 +28,32 @@ import app.hearthfit.core.WorkoutHealthClient
 import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 
 class HearthFitApplication : Application() {
 
     internal val healthSession by lazy {
         HealthSession(File(noBackupFilesDir, "health/decisions-v1.json"))
     }
+
+    internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal val vaultCredentialsStore by lazy {
+        VaultSyncCredentialsStore(File(noBackupFilesDir, "hearthfit/vault-credentials-v1.json"))
+    }
+
+    internal val phoneE2eeKeyStore by lazy {
+        PhoneE2eeKeyStore(this)
+    }
+
+    @Volatile
+    internal lateinit var trainingSyncController: AndroidTrainingSyncController
+        private set
+
+    private var connectivityCallbackRegistered = false
 
     lateinit var healthConnectAdapter: HealthConnectAdapter
         private set
@@ -48,6 +78,9 @@ class HearthFitApplication : Application() {
     @Volatile
     private var activeTestSignature: String? = null
 
+    @Volatile
+    private var activeDebugVaultCredentials: VaultSyncCredentials? = null
+
     override fun onCreate() {
         super.onCreate()
         healthConnectAdapter = HealthConnectAdapter(this)
@@ -61,8 +94,35 @@ class HearthFitApplication : Application() {
             restActivityClient = restActivityClient,
             restAlertClient = restAlertClient,
         )
+        val initialCreds = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
+            ?: vaultCredentialsStore.loadOrNull()
+        wireTrainingSync(
+            credentials = initialCreds,
+            queueFile = defaultSyncQueueFile(),
+        )
+        registerReconnectCallback()
         wireRestTimerBridge()
         runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
+    }
+
+    internal fun onForegroundSync(trigger: TrainingSyncTrigger) {
+        if (::trainingSyncController.isInitialized) {
+            trainingSyncController.triggerSyncAsync(trigger)
+        }
+    }
+
+    internal fun configureVaultCredentials(credentials: VaultSyncCredentials?) {
+        if (credentials == null) {
+            vaultCredentialsStore.clear()
+        } else {
+            vaultCredentialsStore.save(credentials)
+        }
+        val queueFile = if (activeLogFile == defaultLogFile()) {
+            defaultSyncQueueFile()
+        } else {
+            File("${activeLogFile.path}.sync-queue.json")
+        }
+        wireTrainingSync(credentials = credentials, queueFile = queueFile)
     }
 
     /**
@@ -77,14 +137,16 @@ class HearthFitApplication : Application() {
         val healthMode = intent.getStringExtra(EXTRA_TEST_HEALTH)
         val liveActivityMode = intent.getStringExtra(EXTRA_TEST_LIVE_ACTIVITY)
         val restAlertsMode = intent.getStringExtra(EXTRA_TEST_REST_ALERTS)
+        val hasVaultExtras = VaultDebugLaunchConfig.hasVaultExtras(intent)
 
-        if (validTestKey == null && liveActivityMode != "disabled") return
+        if (validTestKey == null && liveActivityMode != "disabled" && !hasVaultExtras) return
 
         val signature = listOf(
             validTestKey.orEmpty(),
             healthMode.orEmpty(),
             liveActivityMode.orEmpty(),
             restAlertsMode.orEmpty(),
+            VaultDebugLaunchConfig.signatureFragment(intent),
         ).joinToString("|")
         if (signature == activeTestSignature) return
 
@@ -127,6 +189,15 @@ class HearthFitApplication : Application() {
             restAlertClient
         }
 
+        val resolvedVaultCreds = VaultDebugLaunchConfig.resolveAndPersist(intent, logFile)
+            ?: vaultCredentialsStore.loadOrNull()
+        activeDebugVaultCredentials = if (BuildConfig.DEBUG) resolvedVaultCreds else null
+        val resolvedQueueFile = if (validTestKey != null) {
+            File("${logFile.path}.sync-queue.json")
+        } else {
+            defaultSyncQueueFile()
+        }
+
         activeTestSignature = signature
         activeLogFile = logFile
         liveAccess = resolvedLiveAccess
@@ -135,6 +206,10 @@ class HearthFitApplication : Application() {
             healthClient = resolvedHealthClient,
             restActivityClient = resolvedRestActivityClient,
             restAlertClient = resolvedRestAlertClient,
+        )
+        wireTrainingSync(
+            credentials = resolvedVaultCreds,
+            queueFile = resolvedQueueFile,
         )
         wireRestTimerBridge()
         runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
@@ -153,11 +228,59 @@ class HearthFitApplication : Application() {
         activeLogFile = testStore.logFile
         liveAccess = testLiveAccess
         store = testStore
+        val resolvedVaultCreds = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
+            ?: activeDebugVaultCredentials
+            ?: vaultCredentialsStore.loadOrNull()
+        wireTrainingSync(
+            credentials = resolvedVaultCreds,
+            queueFile = File("${activeLogFile.path}.sync-queue.json"),
+        )
         wireRestTimerBridge()
         runCatching { MorningNotificationScheduler.create(this).rescheduleIfEnabled() }
     }
 
     private fun defaultLogFile(): File = File(filesDir, "HearthFit/training.json")
+
+    private fun defaultSyncQueueFile(): File = File(noBackupFilesDir, "hearthfit/training-sync-queue-v1.json")
+
+    private fun wireTrainingSync(
+        credentials: VaultSyncCredentials?,
+        queueFile: File,
+    ) {
+        if (::trainingSyncController.isInitialized) {
+            trainingSyncController.close()
+        }
+        trainingSyncController = AndroidTrainingSyncController.fromCredentials(
+            store = store,
+            queueFile = queueFile,
+            credentials = credentials,
+            keyStoreProvider = { phoneE2eeKeyStore },
+            scope = applicationScope,
+            applyOnStoreThread = { block ->
+                withContext(Dispatchers.Main.immediate) { block() }
+            },
+        )
+        trainingSyncController.triggerSyncAsync(TrainingSyncTrigger.Launch)
+    }
+
+    private fun registerReconnectCallback() {
+        if (connectivityCallbackRegistered) return
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(
+                request,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        onForegroundSync(TrainingSyncTrigger.Reconnect)
+                    }
+                },
+            )
+            connectivityCallbackRegistered = true
+        }
+    }
 
     private fun wireRestTimerBridge() {
         RestTimerBridge.logFileProvider = { activeLogFile }

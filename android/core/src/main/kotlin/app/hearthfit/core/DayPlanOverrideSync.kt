@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -161,23 +162,32 @@ internal val TrainingSyncWireJson = Json {
 
 /**
  * Wires Android [WorkoutStore] day-plan overrides (`Cardio` / `Rest` / Clear) into Vault training sync
- * (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`).
+ * (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`), backed by an atomic
+ * disk-persisted queue ([TrainingSyncQueueStore]) with idempotent retries and first-start
+ * local-before-pull ordering.
  */
 class DayPlanOverrideSyncCoordinator(
     private val store: WorkoutStore,
     private val transport: TrainingSyncTransport,
     private val now: () -> Instant = { Instant.now() },
+    queueFile: File? = null,
 ) {
-    var lastSyncedRevision: Long = 0L
-        private set
+    private val queueStore = TrainingSyncQueueStore(queueFile)
 
-    private val _dateRevisions = LinkedHashMap<String, Long>()
+    val lastSyncedRevision: Long
+        get() = queueStore.lastPulledRevision
+
+    val hasCompletedInitialSync: Boolean
+        get() = queueStore.hasCompletedInitialSync
+
     val dateRevisions: Map<String, Long>
-        get() = _dateRevisions.toMap()
+        get() = queueStore.entityRevisions.entries
+            .filter { it.key.startsWith(DAY_PLAN_ENTITY_PREFIX) }
+            .associate { it.key.removePrefix(DAY_PLAN_ENTITY_PREFIX) to it.value }
 
-    private val _pendingChanges = ArrayList<DayPlanOverrideChange>()
     val pendingChanges: List<DayPlanOverrideChange>
-        get() = _pendingChanges.toList()
+        get() = (queueStore.inFlightBatch?.mutations.orEmpty() + queueStore.pendingMutations)
+            .mapNotNull(::mutationToDayPlanChange)
 
     init {
         store.onDayPlanOverrideChange = { change ->
@@ -186,100 +196,165 @@ class DayPlanOverrideSyncCoordinator(
     }
 
     fun enqueue(change: DayPlanOverrideChange) {
-        val index = _pendingChanges.indexOfFirst { it.date == change.date }
-        if (index >= 0) {
-            _pendingChanges[index] = change
-        } else {
-            _pendingChanges.add(change)
+        val key = "$DAY_PLAN_ENTITY_PREFIX${change.date}"
+        val baseRev = queueStore.entityRevisions[key] ?: queueStore.lastPulledRevision
+        val op = when (change) {
+            is DayPlanOverrideChange.Upsert -> TrainingLogSyncMapper.encodeUpsertDayPlanOverride(change.override)
+            is DayPlanOverrideChange.Clear -> TrainingLogSyncMapper.encodeDeleteDayPlanOverride(change.date)
+        }
+        queueStore.enqueue(
+            listOf(
+                QueuedTrainingMutation(
+                    mutationId = UUID.randomUUID().toString().lowercase(),
+                    entityKey = key,
+                    baseRevision = baseRev,
+                    hasUserEdit = true,
+                    op = op,
+                ),
+            ),
+        )
+    }
+
+    /**
+     * Seeds locally saved `TrainingLog.dayPlanOverride` into the durable queue on first start
+     * before any Vault pull can execute.
+     */
+    fun seedInitialLocalOverrideIfNeeded() {
+        queueStore.seedIfNeeded { state, alreadyQueued ->
+            val local = store.log.dayPlanOverride?.takeIf { it.isValid } ?: return@seedIfNeeded emptyList()
+            val key = "$DAY_PLAN_ENTITY_PREFIX${local.date}"
+            if (key in alreadyQueued) return@seedIfNeeded emptyList()
+            listOf(
+                QueuedTrainingMutation(
+                    mutationId = UUID.randomUUID().toString().lowercase(),
+                    entityKey = key,
+                    baseRevision = state.entityRevisions[key] ?: 0L,
+                    hasUserEdit = true,
+                    op = TrainingLogSyncMapper.encodeUpsertDayPlanOverride(local),
+                ),
+            )
         }
     }
 
     suspend fun pushPendingChanges(): TrainingSyncPushResponse? {
-        if (_pendingChanges.isEmpty()) return null
-        val snapshot = _pendingChanges.toList()
-        val sentAt = DateTimeFormatter.ISO_INSTANT.format(now().truncatedTo(ChronoUnit.SECONDS))
-
-        val mutations = snapshot.map { change ->
-            val baseRev = _dateRevisions[change.date] ?: lastSyncedRevision
-            val op = when (change) {
-                is DayPlanOverrideChange.Upsert -> DayPlanOverrideMutationOp.Upsert(
-                    date = change.override.date,
-                    dayPlanKind = change.override.kind,
+        var lastResponse: TrainingSyncPushResponse? = null
+        while (true) {
+            val sentAt = DateTimeFormatter.ISO_INSTANT.format(now().truncatedTo(ChronoUnit.SECONDS))
+            val batch = queueStore.prepareInFlightBatch(sentAt) ?: break
+            val wireMutations = batch.mutations.map { queued ->
+                val decodedOp = TrainingSyncWireJson.decodeFromJsonElement(
+                    DayPlanOverrideMutationOpSerializer,
+                    queued.op,
                 )
-                is DayPlanOverrideChange.Clear -> DayPlanOverrideMutationOp.Delete(
-                    date = change.date,
+                TrainingSyncMutation(
+                    mutationId = queued.mutationId,
+                    baseRevision = queued.baseRevision,
+                    hasUserEdit = queued.hasUserEdit,
+                    op = decodedOp,
                 )
             }
-            TrainingSyncMutation(
-                mutationId = UUID.randomUUID().toString(),
-                baseRevision = baseRev,
-                hasUserEdit = true,
-                op = op,
+            val request = TrainingSyncPushRequest(
+                batchId = batch.batchId,
+                clientSentAt = batch.clientSentAt,
+                mutations = wireMutations,
             )
-        }
+            val payloadJson = TrainingSyncWireJson.encodeToString(TrainingSyncPushRequest.serializer(), request)
+            val responseJson = transport.pushTraining(payloadJson)
+            val response = TrainingSyncWireJson.decodeFromString(TrainingSyncPushResponse.serializer(), responseJson)
 
-        val request = TrainingSyncPushRequest(
-            batchId = UUID.randomUUID().toString(),
-            clientSentAt = sentAt,
-            mutations = mutations,
-        )
-        val payloadJson = TrainingSyncWireJson.encodeToString(TrainingSyncPushRequest.serializer(), request)
-        val responseJson = transport.pushTraining(payloadJson)
-        val response = TrainingSyncWireJson.decodeFromString(TrainingSyncPushResponse.serializer(), responseJson)
-
-        // Remove only the exact changes just sent (preserve any newer edits queued while in flight).
-        _pendingChanges.removeAll { it in snapshot }
-
-        for (outcome in response.outcomes) {
-            if (outcome.entityType == "day_plan_override" && outcome.entityRevision != null) {
-                val prev = _dateRevisions[outcome.entityId] ?: 0L
-                if (outcome.entityRevision > prev) {
-                    _dateRevisions[outcome.entityId] = outcome.entityRevision
+            val updatedRevs = LinkedHashMap<String, Long>()
+            val cleanlyAppliedRevs = LinkedHashMap<String, Long>()
+            val cleanStatuses = setOf("applied", "deleted", "no_op")
+            for (outcome in response.outcomes) {
+                if (outcome.entityType == "day_plan_override" && outcome.entityRevision != null) {
+                    val key = "$DAY_PLAN_ENTITY_PREFIX${outcome.entityId}"
+                    val prev = updatedRevs[key] ?: 0L
+                    if (outcome.entityRevision > prev) {
+                        updatedRevs[key] = outcome.entityRevision
+                    }
                 }
             }
-        }
-        for (change in snapshot) {
-            val matchingOutcome = response.outcomes.firstOrNull {
-                it.entityType == "day_plan_override" && it.entityId == change.date
-            }
-            if (matchingOutcome == null ||
-                matchingOutcome.status == "applied" ||
-                matchingOutcome.status == "deleted"
-            ) {
-                val prev = _dateRevisions[change.date] ?: 0L
-                if (response.vaultRevision > prev) {
-                    _dateRevisions[change.date] = response.vaultRevision
+            for (queued in batch.mutations) {
+                val date = queued.entityKey.removePrefix(DAY_PLAN_ENTITY_PREFIX)
+                val matchingOutcome = response.outcomes.firstOrNull {
+                    it.mutationId == queued.mutationId
+                } ?: response.outcomes.firstOrNull {
+                    it.entityType == "day_plan_override" && it.entityId == date
+                }
+                if (matchingOutcome == null || matchingOutcome.status in cleanStatuses) {
+                    val acceptedRev = matchingOutcome?.entityRevision ?: response.vaultRevision
+                    val prev = updatedRevs[queued.entityKey] ?: 0L
+                    if (acceptedRev > prev) {
+                        updatedRevs[queued.entityKey] = acceptedRev
+                    }
+                    val prevClean = cleanlyAppliedRevs[queued.entityKey] ?: 0L
+                    if (acceptedRev > prevClean) {
+                        cleanlyAppliedRevs[queued.entityKey] = acceptedRev
+                    }
                 }
             }
-        }
 
-        return response
+            queueStore.completeInFlightBatch(
+                batchId = batch.batchId,
+                updatedEntityRevisions = updatedRevs,
+                cleanlyAppliedRevisions = cleanlyAppliedRevs,
+            )
+            lastResponse = response
+        }
+        return lastResponse
     }
 
     suspend fun pullAndApply(): Long {
-        val rawJson = transport.pullTraining(lastSyncedRevision)
+        val sinceRev = queueStore.lastPulledRevision
+        val rawJson = transport.pullTraining(sinceRev)
         val payload = TrainingSyncWireJson.decodeFromString(TrainingSyncPullPayload.serializer(), rawJson)
-        require(payload.sinceRevision == lastSyncedRevision && payload.currentRevision >= lastSyncedRevision) {
-            "Invalid training pull cursor: since=${payload.sinceRevision}, current=${payload.currentRevision}, local=$lastSyncedRevision"
+        require(payload.sinceRevision == sinceRev && payload.currentRevision >= sinceRev) {
+            "Invalid training pull cursor: since=${payload.sinceRevision}, current=${payload.currentRevision}, local=$sinceRev"
         }
-        val pendingDates = _pendingChanges.map { it.date }.toSet()
+        val pendingDates = queueStore.pendingEntityKeys()
+            .filter { it.startsWith(DAY_PLAN_ENTITY_PREFIX) }
+            .map { it.removePrefix(DAY_PLAN_ENTITY_PREFIX) }
+            .toSet()
         val updatedRevisions = store.applySyncedDayPlanPull(
             payload = payload,
-            knownDateRevisions = _dateRevisions,
+            knownDateRevisions = dateRevisions,
             skipDates = pendingDates,
         )
-        for ((date, rev) in updatedRevisions) {
-            val prev = _dateRevisions[date] ?: 0L
-            if (rev > prev) {
-                _dateRevisions[date] = rev
-            }
+        val entityRevUpdates = updatedRevisions.entries.associate { (date, rev) ->
+            "$DAY_PLAN_ENTITY_PREFIX$date" to rev
         }
-        lastSyncedRevision = payload.currentRevision
-        return lastSyncedRevision
+        queueStore.advancePullCursor(
+            newRevision = payload.currentRevision,
+            updatedEntityRevisions = entityRevUpdates,
+            markInitialSyncComplete = true,
+        )
+        return queueStore.lastPulledRevision
     }
 
     suspend fun sync(): Long {
+        if (!queueStore.hasCompletedInitialSync) {
+            seedInitialLocalOverrideIfNeeded()
+        }
         pushPendingChanges()
         return pullAndApply()
+    }
+
+    companion object {
+        private const val DAY_PLAN_ENTITY_PREFIX = "day_plan_override:"
+
+        private fun mutationToDayPlanChange(mutation: QueuedTrainingMutation): DayPlanOverrideChange? {
+            if (!mutation.entityKey.startsWith(DAY_PLAN_ENTITY_PREFIX)) return null
+            val kind = mutation.op["kind"]?.jsonPrimitive?.content ?: return null
+            val date = mutation.op["date"]?.jsonPrimitive?.content ?: return null
+            return when (kind) {
+                "upsert_day_plan_override" -> {
+                    val rawPlan = mutation.op["day_plan_kind"]?.jsonPrimitive?.content ?: return null
+                    val planKind = DayPlanKind.entries.firstOrNull { it.name == rawPlan } ?: return null
+                    DayPlanOverrideChange.Upsert(DayPlanOverride(date = date, kind = planKind))
+                }
+                "delete_day_plan_override" -> DayPlanOverrideChange.Clear(date)
+                else -> null
+            }
+        }
     }
 }

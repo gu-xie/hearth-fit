@@ -106,6 +106,12 @@ class WorkoutStore(
     private var previousLineup: LineupChange? = null
 
     private var _message: String? = null
+    private var isApplyingRemoteSync: Boolean = false
+    /**
+     * Callback invoked whenever a local user action commits a new [TrainingLog] snapshot to disk.
+     * Not invoked while applying remote synced payloads to prevent echo loops.
+     */
+    var onLogCommitted: ((TrainingLog, TrainingLog) -> Unit)? = null
     /**
      * Callback invoked whenever a local user action updates or clears today's [TrainingLog.dayPlanOverride].
      * Not invoked when applying remote synced snapshots to avoid echo loops.
@@ -193,10 +199,14 @@ class WorkoutStore(
     fun save(update: (TrainingLog) -> TrainingLog): Boolean {
         if (loadFailed) return false
         return try {
-            val next = file.commit(log, update)
+            val previous = log
+            val next = file.commit(previous, update)
             log = next
             syncRestActivity()
             bumpRevision()
+            if (!isApplyingRemoteSync) {
+                onLogCommitted?.invoke(previous, next)
+            }
             true
         } catch (e: Exception) {
             _message = e.message
@@ -761,32 +771,38 @@ class WorkoutStore(
 
         val todayKey = today().toString()
         if (!loadFailed) {
-            if (todayKey in resolvedRevision && todayKey !in skipDates) {
-                val rev = resolvedRevision.getValue(todayKey)
-                val knownRev = knownDateRevisions[todayKey] ?: 0L
-                if (rev >= knownRev) {
-                    val kind = resolvedKind[todayKey]
-                    if (kind != null) {
-                        val incoming = DayPlanOverride(date = todayKey, kind = kind)
-                        if (log.dayPlanOverride != incoming) {
-                            save { it.copy(dayPlanOverride = incoming) }
+            val wasApplying = isApplyingRemoteSync
+            isApplyingRemoteSync = true
+            try {
+                if (todayKey in resolvedRevision && todayKey !in skipDates) {
+                    val rev = resolvedRevision.getValue(todayKey)
+                    val knownRev = knownDateRevisions[todayKey] ?: 0L
+                    if (rev >= knownRev) {
+                        val kind = resolvedKind[todayKey]
+                        if (kind != null) {
+                            val incoming = DayPlanOverride(date = todayKey, kind = kind)
+                            if (log.dayPlanOverride != incoming) {
+                                save { it.copy(dayPlanOverride = incoming) }
+                            }
+                            lighterSwap = null
+                        } else if (log.dayPlanOverride?.date == todayKey) {
+                            save { it.copy(dayPlanOverride = null) }
                         }
-                        lighterSwap = null
-                    } else if (log.dayPlanOverride?.date == todayKey) {
+                    }
+                } else {
+                    val existingDate = log.dayPlanOverride?.date
+                    if (existingDate != null &&
+                        existingDate != todayKey &&
+                        existingDate !in skipDates &&
+                        existingDate in resolvedRevision &&
+                        resolvedKind[existingDate] == null &&
+                        resolvedRevision.getValue(existingDate) >= (knownDateRevisions[existingDate] ?: 0L)
+                    ) {
                         save { it.copy(dayPlanOverride = null) }
                     }
                 }
-            } else {
-                val existingDate = log.dayPlanOverride?.date
-                if (existingDate != null &&
-                    existingDate != todayKey &&
-                    existingDate !in skipDates &&
-                    existingDate in resolvedRevision &&
-                    resolvedKind[existingDate] == null &&
-                    resolvedRevision.getValue(existingDate) >= (knownDateRevisions[existingDate] ?: 0L)
-                ) {
-                    save { it.copy(dayPlanOverride = null) }
-                }
+            } finally {
+                isApplyingRemoteSync = wasApplying
             }
         }
 
@@ -798,6 +814,506 @@ class WorkoutStore(
         applySyncedDayPlanPull(payload)
         return payload.currentRevision
     }
+
+    /**
+     * Applies a full decrypted Vault training sync pull payload (gyms, routines, workouts,
+     * sets unioned by stable `set.id`, reviews, preferences, day-plan overrides, and tombstones)
+     * without emitting local commit callbacks.
+     */
+    fun applySyncedTrainingPull(
+        payload: FullTrainingSyncPullPayload,
+        knownEntityRevisions: Map<String, Long> = emptyMap(),
+        skipEntityKeys: Set<String> = emptySet(),
+    ): Map<String, Long> {
+        require(payload.currentRevision >= payload.sinceRevision) {
+            "Invalid pull payload: current_revision=${payload.currentRevision} < since_revision=${payload.sinceRevision}"
+        }
+
+        val updatedRevisions = LinkedHashMap<String, Long>()
+        fun recordRev(key: String, rev: Long) {
+            val prev = updatedRevisions[key] ?: 0L
+            if (rev > prev) updatedRevisions[key] = rev
+        }
+
+        // Validate and collect tombstones by (entity_type, entity_id) -> deleted_revision
+        val tombstonesByKey = LinkedHashMap<String, Long>()
+        for (marker in payload.tombstones) {
+            require(marker.deletedRevision in 1L..payload.currentRevision) {
+                "Invalid tombstone revision for ${marker.entityType}:${marker.entityId} rev=${marker.deletedRevision}"
+            }
+            if (marker.entityType == "day_plan_override") {
+                require(DayPlanOverride.isValidDateKey(marker.entityId)) {
+                    "Invalid day plan override tombstone date='${marker.entityId}'"
+                }
+            }
+            val key = TrainingLogSyncMapper.entityKey(marker.entityType, marker.entityId)
+            val prev = tombstonesByKey[key]
+            if (prev == null || marker.deletedRevision > prev) {
+                tombstonesByKey[key] = marker.deletedRevision
+            }
+            recordRev(key, marker.deletedRevision)
+        }
+
+        // 1. Apply day-plan overrides & day-plan tombstones with strict validation
+        val knownDayPlanRevs = knownEntityRevisions.entries
+            .filter { it.key.startsWith("day_plan_override:") }
+            .associate { it.key.removePrefix("day_plan_override:") to it.value }
+        val skipDates = skipEntityKeys
+            .filter { it.startsWith("day_plan_override:") }
+            .map { it.removePrefix("day_plan_override:") }
+            .toSet()
+        val dayPlanRevs = applySyncedDayPlanPull(
+            payload = TrainingSyncPullPayload(
+                currentRevision = payload.currentRevision,
+                sinceRevision = payload.sinceRevision,
+                dayPlanOverrides = payload.dayPlanOverrides,
+                tombstones = payload.tombstones,
+            ),
+            knownDateRevisions = knownDayPlanRevs,
+            skipDates = skipDates,
+        )
+        for ((date, rev) in dayPlanRevs) {
+            recordRev(TrainingLogSyncMapper.entityKey("day_plan_override", date), rev)
+        }
+
+        if (loadFailed) return updatedRevisions
+
+        // 2. Apply gyms, routines, workouts, sets, reviews, and preferences atomically
+        var candidate = log
+        var changed = false
+
+        // --- Gyms ---
+        val gymsById = LinkedHashMap<String, Gym>()
+        for (gym in candidate.gyms) {
+            gymsById[TrainingLogSyncMapper.normalizeId(gym.id)] = gym
+        }
+        for (gymRec in payload.gyms) {
+            val id = gymRec.id.lowercase()
+            val key = TrainingLogSyncMapper.entityKey("gym", id)
+            recordRev(key, gymRec.revision)
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= gymRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (gymRec.revision < knownRev) continue
+            val decoded = TrainingLogSyncMapper.decodeGym(gymRec) ?: continue
+            if (gymsById[id] != decoded) {
+                gymsById[id] = decoded
+                changed = true
+            }
+        }
+        for ((key, tombRev) in tombstonesByKey) {
+            if (!key.startsWith("gym:") || key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (tombRev < knownRev) continue
+            val id = key.removePrefix("gym:")
+            if (gymsById.size > 1 && gymsById.containsKey(id) &&
+                candidate.selectedGymID?.let { TrainingLogSyncMapper.normalizeId(it) } != id &&
+                candidate.active?.let { TrainingLogSyncMapper.normalizeId(it.plan.gym.id) } != id
+            ) {
+                gymsById.remove(id)
+                changed = true
+            }
+        }
+        if (changed) {
+            val updatedGyms = gymsById.values.toList()
+            if (updatedGyms.isNotEmpty()) {
+                candidate = candidate.copy(gyms = updatedGyms)
+            }
+        }
+
+        // --- Routines ---
+        val routinesById = LinkedHashMap<String, SavedRoutine>()
+        for (routine in candidate.savedRoutines) {
+            routinesById[TrainingLogSyncMapper.normalizeId(routine.id)] = routine
+        }
+        var routinesChanged = false
+        for (routineRec in payload.routines) {
+            val id = routineRec.id.lowercase()
+            val key = TrainingLogSyncMapper.entityKey("routine", id)
+            recordRev(key, routineRec.revision)
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= routineRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (routineRec.revision < knownRev) continue
+            val decoded = TrainingLogSyncMapper.decodeRoutine(routineRec) ?: continue
+            if (routinesById[id] != decoded) {
+                routinesById[id] = decoded
+                routinesChanged = true
+            }
+        }
+        for ((key, tombRev) in tombstonesByKey) {
+            if (!key.startsWith("routine:") || key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (tombRev < knownRev) continue
+            val id = key.removePrefix("routine:")
+            if (routinesById.remove(id) != null) {
+                routinesChanged = true
+            }
+        }
+        if (routinesChanged) {
+            candidate = candidate.copy(routines = routinesById.values.toList().ifEmpty { null })
+            changed = true
+        }
+
+        // --- Reviews indexed by training_workout_id ---
+        val reviewsByWorkoutId = LinkedHashMap<String, WorkoutReview>()
+        for (reviewRec in payload.reviews) {
+            val key = TrainingLogSyncMapper.entityKey("review", reviewRec.reviewId)
+            recordRev(key, reviewRec.revision)
+            if (reviewRec.targetKind != "training_workout") continue
+            val workoutId = reviewRec.trainingWorkoutId?.lowercase() ?: continue
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= reviewRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (reviewRec.revision < knownRev) continue
+            val decoded = TrainingLogSyncMapper.decodeReview(reviewRec) ?: continue
+            reviewsByWorkoutId[workoutId] = decoded
+        }
+
+        // --- Sets indexed by workout_id ---
+        val pulledSetsByWorkout = LinkedHashMap<String, MutableList<SyncedSetRecord>>()
+        for (setRec in payload.sets) {
+            val setId = setRec.id.lowercase()
+            val key = TrainingLogSyncMapper.entityKey("set", setId)
+            recordRev(key, setRec.revision)
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= setRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (setRec.revision < knownRev) continue
+            val workoutId = setRec.workoutId.lowercase()
+            pulledSetsByWorkout.getOrPut(workoutId) { ArrayList() }.add(setRec)
+        }
+        val tombstonedSetIds = tombstonesByKey.entries
+            .filter { (key, tombRev) ->
+                key.startsWith("set:") &&
+                    key !in skipEntityKeys &&
+                    tombRev >= (knownEntityRevisions[key] ?: 0L)
+            }
+            .map { it.key.removePrefix("set:") }
+            .toSet()
+
+        // --- Workouts + Unioned Sets ---
+        val historyById = LinkedHashMap<String, TrainingSession>()
+        for (session in candidate.history) {
+            historyById[TrainingLogSyncMapper.normalizeId(session.id)] = session
+        }
+        var activeSession: TrainingSession? = candidate.active
+        var workoutsChanged = false
+
+        fun mergeSetsForSession(
+            workoutId: String,
+            existing: TrainingSession?,
+            plan: WorkoutPlan,
+        ): List<LoggedSet> {
+            val incomingSets = pulledSetsByWorkout[workoutId].orEmpty()
+            val bySetId = LinkedHashMap<String, Pair<Int, LoggedSet>>()
+            if (existing != null) {
+                existing.completed.forEachIndexed { idx, logged ->
+                    val setId = TrainingLogSyncMapper.stableSetId(existing.id, idx, logged)
+                    if (setId !in tombstonedSetIds) {
+                        val normalized = if (logged.id != null) logged else logged.copy(id = UUID.fromString(setId))
+                        bySetId[setId] = idx to normalized
+                    }
+                }
+            }
+            for (rec in incomingSets) {
+                val decoded = TrainingLogSyncMapper.decodeSet(rec) ?: continue
+                val setId = rec.id.lowercase()
+                bySetId[setId] = rec.completedIndex to decoded
+            }
+            val ordered = bySetId.values
+                .sortedWith(
+                    compareBy<Pair<Int, LoggedSet>>({ it.first }, { it.second.loggedAt }, { it.second.id?.toString().orEmpty() }),
+                )
+                .map { it.second }
+            return if (ordered.size <= plan.totalSets) ordered else ordered.take(plan.totalSets)
+        }
+
+        // Apply workout deletions first
+        for ((key, tombRev) in tombstonesByKey) {
+            if (!key.startsWith("workout:") || key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (tombRev < knownRev) continue
+            val workoutId = key.removePrefix("workout:")
+            if (historyById.remove(workoutId) != null) {
+                workoutsChanged = true
+            }
+            if (activeSession != null && TrainingLogSyncMapper.normalizeId(activeSession.id) == workoutId) {
+                activeSession = null
+                workoutsChanged = true
+            }
+        }
+
+        for (workoutRec in payload.workouts) {
+            val workoutId = workoutRec.id.lowercase()
+            val key = TrainingLogSyncMapper.entityKey("workout", workoutId)
+            recordRev(key, workoutRec.revision)
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= workoutRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (workoutRec.revision < knownRev) continue
+
+            val uuid = runCatching { UUID.fromString(workoutId) }.getOrNull() ?: continue
+            val plan = TrainingLogSyncMapper.decodeWorkoutPlan(workoutRec.plan) ?: continue
+            val startedAt = runCatching { TrainingLogSyncMapper.parseInstant(workoutRec.startedAt) }.getOrNull()
+                ?: continue
+            val finishedAt = workoutRec.finishedAt?.let {
+                runCatching { TrainingLogSyncMapper.parseInstant(it) }.getOrNull()
+            }
+            val preparedSet = TrainingLogSyncMapper.decodePreparedSet(workoutRec.preparedSet)
+            val restStartedAt = workoutRec.restStartedAt?.let {
+                runCatching { TrainingLogSyncMapper.parseInstant(it) }.getOrNull()
+            }
+            val restUntil = workoutRec.restUntil?.let {
+                runCatching { TrainingLogSyncMapper.parseInstant(it) }.getOrNull()
+            }
+
+            val existing = historyById[workoutId]
+                ?: activeSession?.takeIf { TrainingLogSyncMapper.normalizeId(it.id) == workoutId }
+            val mergedSets = mergeSetsForSession(workoutId, existing, plan)
+            val review = reviewsByWorkoutId[workoutId] ?: existing?.review
+
+            val rebuilt = TrainingSession(
+                id = uuid,
+                plan = plan,
+                startedAt = startedAt,
+                completed = mergedSets,
+                preparedSet = if (finishedAt != null) null else preparedSet,
+                restStartedAt = if (finishedAt != null) null else restStartedAt,
+                restUntil = if (finishedAt != null) null else restUntil,
+                finishedAt = finishedAt,
+                review = if (finishedAt != null) review else null,
+            )
+
+            // Ensure session's gym exists in gyms map so active sessions remain valid
+            val planGymId = TrainingLogSyncMapper.normalizeId(plan.gym.id)
+            if (planGymId !in gymsById) {
+                gymsById[planGymId] = plan.gym
+                candidate = candidate.copy(gyms = gymsById.values.toList())
+                changed = true
+            }
+
+            if (workoutRec.status == "completed" && rebuilt.finishedAt != null && rebuilt.isValid) {
+                if (activeSession != null && TrainingLogSyncMapper.normalizeId(activeSession.id) == workoutId) {
+                    activeSession = null
+                }
+                if (historyById[workoutId] != rebuilt) {
+                    historyById[workoutId] = rebuilt
+                    workoutsChanged = true
+                }
+            } else if (workoutRec.status == "active" && rebuilt.finishedAt == null && rebuilt.isValid) {
+                if (activeSession == null || TrainingLogSyncMapper.normalizeId(activeSession.id) == workoutId) {
+                    // Only adopt a remote active session if we can align selectedGymID safely
+                    val currentSelectedGymId = candidate.selectedGymID?.let { TrainingLogSyncMapper.normalizeId(it) }
+                    val canAdoptGym = currentSelectedGymId == planGymId ||
+                        (TrainingLogSyncMapper.entityKey("preference", "setting:selectedGymID") !in skipEntityKeys)
+                    if (canAdoptGym && activeSession != rebuilt) {
+                        if (currentSelectedGymId != planGymId) {
+                            candidate = candidate.copy(
+                                selectedGymID = plan.gym.id,
+                                setupGymID = null,
+                            )
+                            changed = true
+                        }
+                        activeSession = rebuilt
+                        workoutsChanged = true
+                    }
+                }
+            }
+        }
+
+        // Also merge newly pulled sets or reviews for existing workouts that were not re-sent in `payload.workouts`
+        val handledWorkoutIds = payload.workouts.map { it.id.lowercase() }.toSet()
+        for ((workoutId, _) in pulledSetsByWorkout) {
+            if (workoutId in handledWorkoutIds) continue
+            val existingHistory = historyById[workoutId]
+            if (existingHistory != null) {
+                val mergedSets = mergeSetsForSession(workoutId, existingHistory, existingHistory.plan)
+                val updated = existingHistory.copy(completed = mergedSets)
+                if (updated != existingHistory && updated.isValid) {
+                    historyById[workoutId] = updated
+                    workoutsChanged = true
+                }
+            } else if (activeSession != null && TrainingLogSyncMapper.normalizeId(activeSession.id) == workoutId) {
+                val mergedSets = mergeSetsForSession(workoutId, activeSession, activeSession.plan)
+                val updated = activeSession.copy(completed = mergedSets)
+                if (updated != activeSession && updated.isValid) {
+                    activeSession = updated
+                    workoutsChanged = true
+                }
+            }
+        }
+        for ((workoutId, review) in reviewsByWorkoutId) {
+            if (workoutId in handledWorkoutIds) continue
+            val existingHistory = historyById[workoutId] ?: continue
+            val updated = existingHistory.withReview(review)
+            if (updated != existingHistory && updated.isValid) {
+                historyById[workoutId] = updated
+                workoutsChanged = true
+            }
+        }
+
+        if (workoutsChanged) {
+            val sortedHistory = historyById.values.sortedByDescending { it.finishedAt ?: it.startedAt }
+            candidate = candidate.copy(
+                active = activeSession,
+                history = sortedHistory,
+            )
+            changed = true
+        }
+
+        // --- Preferences ---
+        for (prefRec in payload.preferences) {
+            val key = TrainingLogSyncMapper.entityKey("preference", "${prefRec.scope}:${prefRec.prefKey}")
+            recordRev(key, prefRec.revision)
+            val tombRev = tombstonesByKey[key]
+            if (tombRev != null && tombRev >= prefRec.revision) continue
+            if (key in skipEntityKeys) continue
+            val knownRev = knownEntityRevisions[key] ?: 0L
+            if (prefRec.revision < knownRev) continue
+
+            val next = applySyncedPreference(candidate, prefRec.scope, prefRec.prefKey, prefRec.value)
+            if (next != candidate && next.isValid) {
+                candidate = next
+                changed = true
+            }
+        }
+
+        if (changed && candidate != log && candidate.isValid) {
+            val wasApplying = isApplyingRemoteSync
+            isApplyingRemoteSync = true
+            try {
+                if (save { candidate }) {
+                    if (log.active == null && !hasCustomizedDraft) {
+                        resetDraft()
+                    }
+                }
+            } finally {
+                isApplyingRemoteSync = wasApplying
+            }
+        }
+
+        return updatedRevisions
+    }
+
+    private fun applySyncedPreference(
+        current: TrainingLog,
+        scope: String,
+        prefKey: String,
+        value: kotlinx.serialization.json.JsonElement,
+    ): TrainingLog = runCatching {
+        when (scope) {
+            "setting" -> when (prefKey) {
+                "selectedGymID" -> {
+                    val id = UUID.fromString(
+                        (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current,
+                    )
+                    if (current.active == null && current.gyms.any { it.id == id }) {
+                        current.copy(selectedGymID = id, setupGymID = null)
+                    } else {
+                        current
+                    }
+                }
+                "defaultSplit" -> {
+                    val raw = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
+                    val s = Split.entries.firstOrNull { it.rawValue == raw } ?: return current
+                    current.copy(defaultSplit = s)
+                }
+                "minutes" -> {
+                    val mins = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        ?: return current
+                    if (mins in VALID_WORKOUT_MINUTES) current.copy(minutes = mins) else current
+                }
+                "variability" -> {
+                    val v = HearthJson.decodeFromJsonElement(GenerationVariability.serializer(), value)
+                    current.copy(variability = if (v == GenerationVariability.balanced) null else v)
+                }
+                "goal" -> {
+                    val g = HearthJson.decodeFromJsonElement(TrainingGoal.serializer(), value)
+                    current.copy(goal = if (g == TrainingGoal.balanced) null else g)
+                }
+                "trainingDaysPerWeek" -> {
+                    val d = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                        ?: return current
+                    if (d in TrainingSetup.dayOptions) current.copy(trainingDaysPerWeek = d) else current
+                }
+                "startWithSuggestions" -> {
+                    val flag = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                        ?: return current
+                    current.copy(startWithSuggestions = flag)
+                }
+                "restAlertsEnabled" -> {
+                    val flag = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                        ?: return current
+                    current.copy(restAlertsEnabled = if (flag) null else false)
+                }
+                "anchorHeavyBarbellFirst" -> {
+                    val flag = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull()
+                        ?: return current
+                    current.copy(anchorHeavyBarbellFirst = if (flag) null else false)
+                }
+                else -> current
+            }
+            "exercise_pref" -> {
+                val ex = Exercise.entries.firstOrNull { it.rawValue == prefKey } ?: return current
+                val raw = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
+                val pref = Preference.entries.firstOrNull { it.rawValue == raw } ?: return current
+                current.copy(preferences = current.preferences + (ex to pref))
+            }
+            "exercise_note" -> {
+                val ex = Exercise.entries.firstOrNull { it.rawValue == prefKey } ?: return current
+                val note = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
+                val notes = (current.preferenceNotes ?: emptyMap()).toMutableMap()
+                if (note.isBlank()) notes.remove(ex) else notes[ex] = note
+                current.copy(preferenceNotes = notes.ifEmpty { null })
+            }
+            "loading_scheme" -> {
+                val ex = Exercise.entries.firstOrNull { it.rawValue == prefKey } ?: return current
+                val scheme = HearthJson.decodeFromJsonElement(LoadingScheme.serializer(), value)
+                val map = (current.loadingSchemes ?: emptyMap()) + (ex to scheme)
+                current.copy(loadingSchemes = map)
+            }
+            "weekly_goal" -> {
+                val group = TrainingGroup.splitGroups.firstOrNull { it.rawValue == prefKey } ?: return current
+                val target = (value as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+                    ?: return current
+                if (target in 1..100) current.copy(weeklyGoal = current.weeklyGoal + (group to target)) else current
+            }
+            "paused_day" -> {
+                val method = TrainingMethod.entries.firstOrNull { it.rawValue == prefKey } ?: return current
+                val raw = (value as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return current
+                val splitVal = Split.entries.firstOrNull { it.rawValue == raw } ?: return current
+                if (splitVal in method.days) {
+                    current.copy(pausedDays = (current.pausedDays ?: emptyMap()) + (method to splitVal))
+                } else {
+                    current
+                }
+            }
+            "recovery_override" -> {
+                val muscle = Muscle.entries.firstOrNull { it.rawValue == prefKey } ?: return current
+                val ov = HearthJson.decodeFromJsonElement(ManualRecoveryOverride.serializer(), value)
+                if (ov.isValid) {
+                    current.copy(recoveryOverrides = (current.recoveryOverrides ?: emptyMap()) + (muscle to ov))
+                } else {
+                    current
+                }
+            }
+            "strength_profile" -> {
+                val profile = HearthJson.decodeFromJsonElement(StrengthProfile.serializer(), value)
+                if (profile.isValid) current.copy(strengthProfile = profile) else current
+            }
+            "coach_priority" -> {
+                val priority = HearthJson.decodeFromJsonElement(CoachPriority.serializer(), value)
+                if (priority.isValid) current.copy(coachPriority = priority) else current
+            }
+            else -> current
+        }
+    }.getOrDefault(current)
 
     fun canUseLighterPlan(readiness: Int?, day: LocalDate): Boolean =
         readiness in 0..54 && day == today() && followsRotation && canReplanForHealth &&

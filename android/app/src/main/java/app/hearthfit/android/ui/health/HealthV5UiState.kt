@@ -799,6 +799,8 @@ internal fun formatVaultConflictChoice(rawValue: String): String {
     when (lower) {
         "pair", "merge" -> return "Merge"
         "keep_separate", "separate", "split" -> return "Keep separate"
+        "cardio" -> return "Cardio"
+        "rest" -> return "Rest"
     }
     if (lower.startsWith("merge:")) {
         val primary = trimmed.substringAfter(':').trim()

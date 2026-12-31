@@ -43,6 +43,7 @@ internal class VaultConflictInbox(
     private val deviceToken: () -> String,
     private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
+    allowDebugLoopbackHttp: Boolean = false,
 ) {
     constructor(
         base: HttpUrl,
@@ -51,6 +52,7 @@ internal class VaultConflictInbox(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -60,6 +62,7 @@ internal class VaultConflictInbox(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     constructor(
@@ -69,6 +72,7 @@ internal class VaultConflictInbox(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -78,9 +82,16 @@ internal class VaultConflictInbox(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
-    init { require(base.isHttps) }
+    init {
+        validateVaultBaseUrl(
+            base = base,
+            allowDebugLoopbackHttp = allowDebugLoopbackHttp,
+            label = "Vault conflict inbox endpoint",
+        )
+    }
     private val http = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)

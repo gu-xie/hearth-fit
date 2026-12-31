@@ -234,6 +234,7 @@ internal class HttpTrainingFieldConflictTransport(
     private val deviceToken: () -> String,
     private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
+    allowDebugLoopbackHttp: Boolean = false,
 ) : TrainingFieldConflictTransport {
     constructor(
         base: HttpUrl,
@@ -242,6 +243,7 @@ internal class HttpTrainingFieldConflictTransport(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -251,6 +253,7 @@ internal class HttpTrainingFieldConflictTransport(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     constructor(
@@ -260,6 +263,7 @@ internal class HttpTrainingFieldConflictTransport(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -269,10 +273,15 @@ internal class HttpTrainingFieldConflictTransport(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     init {
-        require(base.isHttps) { "Training conflict endpoint must use HTTPS" }
+        validateVaultBaseUrl(
+            base = base,
+            allowDebugLoopbackHttp = allowDebugLoopbackHttp,
+            label = "Training conflict endpoint",
+        )
     }
 
     private val http = client.newBuilder()
@@ -388,6 +397,7 @@ internal class HttpCanonicalTriageConflictTransport(
     private val deviceToken: () -> String,
     private val e2eeCodec: CanonicalE2eeCodec,
     client: OkHttpClient = OkHttpClient(),
+    allowDebugLoopbackHttp: Boolean = false,
 ) : CanonicalTriageConflictTransport {
     constructor(
         base: HttpUrl,
@@ -396,6 +406,7 @@ internal class HttpCanonicalTriageConflictTransport(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -405,6 +416,7 @@ internal class HttpCanonicalTriageConflictTransport(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     constructor(
@@ -414,6 +426,7 @@ internal class HttpCanonicalTriageConflictTransport(
         vaultPublicKeyHex: String,
         deviceId: String,
         client: OkHttpClient = OkHttpClient(),
+        allowDebugLoopbackHttp: Boolean = false,
     ) : this(
         base = base,
         deviceToken = deviceToken,
@@ -423,10 +436,15 @@ internal class HttpCanonicalTriageConflictTransport(
             deviceId = deviceId,
         ),
         client = client,
+        allowDebugLoopbackHttp = allowDebugLoopbackHttp,
     )
 
     init {
-        require(base.isHttps) { "Canonical triage conflict endpoint must use HTTPS" }
+        validateVaultBaseUrl(
+            base = base,
+            allowDebugLoopbackHttp = allowDebugLoopbackHttp,
+            label = "Canonical triage conflict endpoint",
+        )
     }
 
     private val http = client.newBuilder()
