@@ -29,7 +29,7 @@ npm run deploy
 npm run check:live
 ```
 
-Stop the local development server before deploying. Each deploy rebuilds the curated brand files, simulator captures, eight dual-angle demos, movement paths, and gym catalog from the app. Only the contents of `public/` are served. The local dry run checks packaging. Cloudflare also validates the asset configuration on upload.
+Stop the local development server before deploying. `deploy.sh` validates and deploys the committed contents of `public/` deterministically without rewriting tracked files. Run `npm run sync` explicitly only when intentionally regenerating brand assets, simulator captures, demos, or catalog data to commit in a PR. The local dry run checks packaging. Cloudflare also validates the asset configuration on upload.
 
 Both [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) are declared in `wrangler.jsonc`. Keep the zone active in the deployment account. Use a Cloudflare Redirect Rule for any future host redirect. A host-specific Pages redirect in `public/_redirects` prevents this Worker from deploying.
 

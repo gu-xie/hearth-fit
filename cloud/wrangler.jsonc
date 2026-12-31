@@ -22,8 +22,7 @@
     {
       "binding": "DB",
       "database_name": "hearth-fit-account-db",
-      // Placeholder ID: replace after running `npx wrangler d1 create hearth-fit-account-db`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c76bc1e0-a4d8-4a51-b22e-814af3069522",
       "migrations_dir": "migrations"
     }
   ],
@@ -33,6 +32,7 @@
   },
   "env": {
     "production": {
+      "workers_dev": false,
       "routes": [
         {
           "pattern": "app.hearthfit.app",
@@ -47,8 +47,7 @@
         {
           "binding": "DB",
           "database_name": "hearth-fit-account-db",
-          // Placeholder ID: replace after running `npx wrangler d1 create hearth-fit-account-db`.
-          "database_id": "00000000-0000-0000-0000-000000000000",
+          "database_id": "c76bc1e0-a4d8-4a51-b22e-814af3069522",
           "migrations_dir": "migrations"
         }
       ]

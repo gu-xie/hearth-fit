@@ -148,3 +148,9 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
   assert.match(termsHtml, /end-to-end encrypted/i);
   assert.match(termsHtml, /Cloudflare\s+and the relay can read web dashboard data in transit/i);
 });
+
+test("deploy.sh deploys committed public/ assets deterministically without running sync-assets.py", async () => {
+  const deployScript = await readFile(new URL("./deploy.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(deployScript, /sync-assets\.py/, "deploy.sh must not mutate tracked files in public/");
+  assert.match(deployScript, /node --test media\.test\.mjs/, "deploy.sh should run media.test.mjs before deploying");
+});
