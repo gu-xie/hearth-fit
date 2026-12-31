@@ -5343,9 +5343,9 @@ mod tests {
             sleep_same_day.push(SleepEntryInput {
                 sleep_date: prev,
                 start_ms: ts,
-                end_ms: ts + 3_600_000,
-                asleep_duration_ms: 3_600_000,
-                in_bed_duration_ms: Some(3_600_000),
+                end_ms: ts + 4 * 3_600_000,
+                asleep_duration_ms: 4 * 3_600_000,
+                in_bed_duration_ms: Some(4 * 3_600_000),
                 stages: vec![],
                 source_label: "Watch A".to_string(),
             });

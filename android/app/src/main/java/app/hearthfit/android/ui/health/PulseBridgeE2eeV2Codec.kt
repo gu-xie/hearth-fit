@@ -39,6 +39,11 @@ internal class E2eeKeypair private constructor(
         return computeSafeSharedSecret(secretBytes, peerPublicBytes)
     }
 
+    internal fun copySecretBytes(): ByteArray {
+        check(!destroyed) { "E2eeKeypair has been destroyed" }
+        return secretBytes.copyOf()
+    }
+
     fun destroy() {
         destroyed = true
         Arrays.fill(secretBytes, 0.toByte())
@@ -57,6 +62,15 @@ internal class E2eeKeypair private constructor(
             val secret = decodeKeyHex(hex, "X25519 secret key")
             val public = X25519.publicFromPrivate(secret)
             return E2eeKeypair(secret, public)
+        }
+
+        fun fromSecretBytes(secret: ByteArray): E2eeKeypair {
+            require(secret.size == X25519_KEY_BYTES) {
+                "X25519 secret key must be $X25519_KEY_BYTES bytes"
+            }
+            val copy = secret.copyOf()
+            val public = X25519.publicFromPrivate(copy)
+            return E2eeKeypair(copy, public)
         }
 
         internal fun decodeKeyHex(hex: String, label: String): ByteArray {
@@ -94,6 +108,16 @@ internal class PulseBridgeE2eeV2Codec(
     peerPublicKeyHex: String,
     private val deviceId: String,
 ) : CanonicalE2eeCodec {
+    constructor(
+        keyStore: PhoneE2eeKeyStore,
+        peerPublicKeyHex: String,
+        deviceId: String,
+    ) : this(
+        localKeypair = keyStore.getOrCreateKeypair(),
+        peerPublicKeyHex = peerPublicKeyHex,
+        deviceId = deviceId,
+    )
+
     private val peerPublicBytes: ByteArray
     private val peerPublicHexNormalized: String
 
@@ -214,6 +238,18 @@ internal class PulseBridgeE2eeV2Codec(
             ikm?.let { Arrays.fill(it, 0.toByte()) }
             aeadKey?.let { Arrays.fill(it, 0.toByte()) }
         }
+    }
+
+    companion object {
+        fun fromKeyStore(
+            keyStore: PhoneE2eeKeyStore,
+            peerPublicKeyHex: String,
+            deviceId: String,
+        ): PulseBridgeE2eeV2Codec = PulseBridgeE2eeV2Codec(
+            keyStore = keyStore,
+            peerPublicKeyHex = peerPublicKeyHex,
+            deviceId = deviceId,
+        )
     }
 }
 

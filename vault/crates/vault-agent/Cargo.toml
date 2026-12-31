@@ -41,4 +41,6 @@ tray-icon = { version = "0.21", optional = true }
 wry = { version = "0.53", optional = true }
 
 [dev-dependencies]
+hearth-dedupe.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
