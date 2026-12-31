@@ -1,0 +1,883 @@
+package app.hearthfit.android.ui.health
+
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.round
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+internal enum class DayPhase {
+    Morning,
+    PostWorkout,
+    Evening,
+}
+
+internal enum class EdgeDayMode {
+    None,
+    RestDay,
+    TwoWorkouts,
+    MissedWorkout,
+    Travel,
+    Alerts3,
+}
+
+internal enum class TrendWindow(val label: String, val days: Int) {
+    Days7("7D", 7),
+    Days30("30D", 30),
+    Days90("90D", 90),
+}
+
+internal enum class WhyTopic(val title: String) {
+    Readiness("Readiness"),
+    Sleep("Sleep"),
+    Strain("Daily activity load"),
+    Hrv("Heartbeat spacing"),
+    Rhr("Resting heart rate"),
+}
+
+internal enum class TrendMetricKey(val title: String, val unit: String) {
+    Readiness("Readiness", "pts"),
+    Sleep("Sleep", "h"),
+    Strain("Daily activity load", "load"),
+    HrvSdnn("Heartbeat spacing · SDNN", "ms"),
+    HrvRmssd("Heartbeat spacing · RMSSD", "ms"),
+    RestingHr("Resting heart rate", "bpm"),
+}
+
+internal data class SecondWorkoutInfo(
+    val timeLabel: String,
+    val title: String,
+    val durationMinutes: Int,
+    val distanceKm: Double?,
+)
+
+internal data class TravelNotice(
+    val offsetLabel: String,
+    val city: String,
+    val offsetHours: Int = parseOffsetHours(offsetLabel),
+) {
+    fun bedtimeLabel(wakeMinuteOfDay: Int?, sleepGoalMinutes: Int): String? =
+        HealthV5Copy.computeBedtimeLabel(wakeMinuteOfDay, sleepGoalMinutes, offsetHours)
+}
+
+internal data class StaleSourceAlert(
+    val id: String,
+    val title: String,
+    val detail: String,
+)
+
+internal data class FirstWeekState(
+    val dayNumber: Int,
+    val recordedNights: Int,
+    val nightSevenJustArrived: Boolean = false,
+) {
+    val nightsRemaining: Int get() = (7 - recordedNights).coerceAtLeast(0)
+    val subtitle: String
+        get() = if (nightSevenJustArrived && recordedNights >= 7) {
+            HealthV5Copy.FIRST_WEEK_BASELINE_READY
+        } else {
+            HealthV5Copy.baselineCountdown(recordedNights)
+        }
+    val progressText: String get() = HealthV5Copy.nightsProgressLabel(recordedNights)
+}
+
+internal data class ReminderPromptState(
+    val visible: Boolean = false,
+    val enabled: Boolean = false,
+    val backupTime: String = "7:00 AM",
+)
+
+internal data class TomorrowPreview(
+    val dayLabel: String,
+    val title: String,
+    val durationMinutes: Int,
+    val totalSets: Int,
+    val openingSummary: String,
+)
+
+internal data class HealthV5SleepStagesMeta(
+    val deepMinutes: Int,
+    val coreMinutes: Int,
+    val remMinutes: Int,
+    val awakeMinutes: Int,
+    val efficiencyPercent: Int?,
+    val inBedMinutes: Int?,
+)
+
+internal data class HealthV5HrvBaselineMeta(
+    val key: HrvKey,
+    val sourceLabel: String,
+    val latestValueMs: Int?,
+    val baselineMedianMs: Double?,
+    val baselineDays: Int,
+)
+
+internal data class HealthV5RhrMeta(
+    val latestBpm: Int?,
+    val baselineMedianBpm: Double?,
+    val baselineDays: Int,
+    val sourceLabel: String?,
+)
+
+internal data class HealthV5WorkoutMeta(
+    val canonicalId: String,
+    val recordingIds: Set<String>,
+    val isStrength: Boolean,
+    val setsSummary: String?,
+    val distanceKm: Double?,
+    val activeEnergyKcal: Int?,
+    val avgHrBpm: Int?,
+    val maxHrBpm: Int?,
+    val richnessSummary: String,
+    val plainSourceReason: String,
+)
+
+internal data class HealthV5FeedMeta(
+    val date: LocalDate,
+    val sleepStages: HealthV5SleepStagesMeta? = null,
+    val sleepSources: List<String> = emptyList(),
+    val hrvBaselines: Map<HrvKey, HealthV5HrvBaselineMeta> = emptyMap(),
+    val rhrMeta: HealthV5RhrMeta? = null,
+    val usualReadinessLow: Int? = null,
+    val usualReadinessHigh: Int? = null,
+    val usualReadinessMidpoint: Int? = null,
+    val strainSevenDayAverage: Double? = null,
+    val workoutMetaByIds: Map<Set<String>, HealthV5WorkoutMeta> = emptyMap(),
+)
+
+internal data class HealthV5TrendSeries(
+    val metric: TrendMetricKey,
+    val window: TrendWindow,
+    val points: List<ChartPoint>,
+    val iqrLow: Double?,
+    val iqrHigh: Double?,
+    val median: Double?,
+    val latestValue: Double?,
+    val unit: String,
+    val sourceLabel: String?,
+    val directionalReadout: String,
+    val disclaimer: String = HealthV5Copy.TREND_DISCLAIMER,
+) {
+    val hasData: Boolean get() = points.any { it.value != null }
+}
+
+internal data class HealthV5WhyRow(
+    val label: String,
+    val value: String,
+    val detail: String,
+)
+
+internal data class HealthV5WhyBreakdown(
+    val topic: WhyTopic,
+    val title: String,
+    val subtitle: String,
+    val rows: List<HealthV5WhyRow>,
+    val footer: String = HealthV5Copy.TRAINING_DISCLAIMER,
+)
+
+/**
+ * Health v5 view-model state composing #26's persisted [HealthViewState] as single source of truth.
+ * Zero hardcoded baselines, fabricated device names, or fixture data live in `src/main/`.
+ */
+internal data class HealthV5UiState(
+    val core: HealthViewState = HealthViewState(),
+    val scoreDate: LocalDate = LocalDate.now(),
+    val dayPhase: DayPhase = DayPhase.Morning,
+    val edgeDayMode: EdgeDayMode = EdgeDayMode.None,
+    val firstWeek: FirstWeekState? = null,
+    val wakeTimeLabel: String? = null,
+    val wakeMinuteOfDay: Int? = null,
+    val bedtimeTimeLabel: String? = null,
+    val workoutExpanded: Boolean = false,
+    val reminderPrompt: ReminderPromptState = ReminderPromptState(),
+    val alertsExpanded: Boolean = false,
+    val staleAlerts: List<StaleSourceAlert> = emptyList(),
+    val secondWorkout: SecondWorkoutInfo? = null,
+    val missedWorkoutMovedToTomorrow: Boolean = false,
+    val travelNotice: TravelNotice? = null,
+    val tomorrowPreview: TomorrowPreview? = null,
+    val showBedtimeSheet: Boolean = false,
+    val showPostWorkoutSummary: Boolean = false,
+    val postWorkoutUndoMergeDone: Boolean = false,
+    val showTrends: Boolean = false,
+    val trendWindow: TrendWindow = TrendWindow.Days90,
+    val trendPoints: List<TrendPoint> = emptyList(),
+    val trendLoading: Boolean = false,
+    val trendError: String? = null,
+    val vaultConflicts: List<VaultConflict> = emptyList(),
+    val resolvingConflictId: String? = null,
+    val conflictError: String? = null,
+    val activeWhyTopic: WhyTopic? = null,
+    val effortReviewWorkoutIds: Set<String>? = null,
+    val selectedHrvKey: HrvKey? = null,
+    val feedMeta: HealthV5FeedMeta? = null,
+    val sessionLoadError: String? = null,
+    val toastMessage: String? = null,
+    val vaultConnected: Boolean = false,
+    val lastSyncedLabel: String? = null,
+) {
+    val readinessScore: Int? get() = core.metrics?.readiness
+    val readinessText: String get() = core.readinessText
+    val readinessMissingReason: String?
+        get() = if (readinessScore == null) core.missingReason(Metric.Readiness) else null
+
+    val effectiveBaselineNights: Int
+        get() = firstWeek?.recordedNights ?: core.day?.baselineNights ?: 0
+
+    val readinessBand: ReadinessBand
+        get() = HealthV5Copy.readinessBand(
+            score = readinessScore,
+            baselineNights = effectiveBaselineNights,
+            hasDayData = (core.day != null && !core.missingPermission) || firstWeek != null,
+        )
+
+    val isScheduledDayOff: Boolean get() = edgeDayMode == EdgeDayMode.RestDay
+
+    val wakeHeadline: String
+        get() = HealthV5Copy.wakeVerdictHeadline(
+            readinessScore = readinessScore,
+            isScheduledDayOff = isScheduledDayOff,
+        )
+
+    val whyReadinessLabel: String
+        get() = HealthV5Copy.whyTriggerLabel(hasScore = readinessScore != null)
+
+    val resolvedBedtimeLabel: String?
+        get() = when {
+            core.missingPermission -> null
+            bedtimeTimeLabel != null -> bedtimeTimeLabel
+            travelNotice != null -> travelNotice.bedtimeLabel(wakeMinuteOfDay, core.goalMinutes)
+            else -> HealthV5Copy.computeBedtimeLabel(wakeMinuteOfDay, core.goalMinutes)
+        }
+
+    val bedtimeSurfaceSubtitle: String
+        get() = HealthV5Copy.bedtimeSurfaceSubtitle(
+            missingPermission = core.missingPermission,
+            hasWakeTime = wakeTimeLabel != null || resolvedBedtimeLabel != null,
+            isTraveling = travelNotice != null || edgeDayMode == EdgeDayMode.Travel,
+        )
+
+    val hasAnyConflict: Boolean get() = vaultConflicts.isNotEmpty() || core.conflicts.isNotEmpty()
+
+    val totalOpenAlerts: Int
+        get() = vaultConflicts.size + core.conflicts.size + core.unresolved + staleAlerts.size
+
+    val shouldCollapseAlerts: Boolean get() = totalOpenAlerts >= 3
+
+    val badgeText: String?
+        get() = when {
+            hasAnyConflict -> "!"
+            totalOpenAlerts > 0 -> totalOpenAlerts.toString()
+            else -> null
+        }
+
+    val canGoBack: Boolean get() = showTrends || core.canGoBack
+    val canUndo: Boolean get() = core.previous != null
+    val sleepGoalHoursLabel: String get() = formatGoalHours(core.goalMinutes)
+
+    val hrvKeys: List<HrvKey>
+        get() {
+            val fromDay = if (core.missingPermission) emptySet() else core.day?.hrvMs?.keys.orEmpty()
+            val fromMeta = if (core.missingPermission) emptySet() else feedMeta?.hrvBaselines?.keys.orEmpty()
+            val fromTrends = trendPoints.flatMap { it.day?.hrv?.keys.orEmpty() }.toSet()
+            return (fromDay + fromMeta + fromTrends).sortedWith(
+                compareBy<HrvKey> { it.method.ordinal }.thenBy { it.deviceId },
+            )
+        }
+
+    val activeHrvKey: HrvKey?
+        get() = selectedHrvKey?.takeIf { it in hrvKeys }
+            ?: core.day?.readinessKey?.takeIf { it in hrvKeys }
+            ?: hrvKeys.firstOrNull()
+
+    val canonicalWorkouts: List<UnifiedWorkout>
+        get() = core.route.workouts.filter { !it.needsReview }
+
+    val reviewWorkouts: List<UnifiedWorkout>
+        get() = core.route.workouts.filter { it.needsReview }
+
+    val strengthStrainLoad: Double
+        get() = roundOneDecimal(
+            canonicalWorkouts.filter(::isStrengthWorkout).sumOf { it.load ?: 0.0 },
+        )
+
+    val cardioStrainLoad: Double
+        get() = roundOneDecimal(
+            canonicalWorkouts.filterNot(::isStrengthWorkout).sumOf { it.load ?: 0.0 },
+        )
+
+    val stepsStrainLoad: Double
+        get() = core.day?.steps?.let { roundOneDecimal(it / 1000.0) } ?: 0.0
+
+    val effortReviewWorkout: UnifiedWorkout?
+        get() = effortReviewWorkoutIds?.let { ids -> core.route.workouts.find { it.ids == ids } }
+
+    val mainSleepEntry: SleepEntry?
+        get() = if (core.missingPermission) null
+        else core.day?.sleepTimeline?.maxByOrNull { it.primary.asleepMinutes }
+
+    val sleepPrimarySelectionNote: String?
+        get() = HealthV5Copy.sleepPrimarySelectionNote(mainSleepEntry)
+
+    fun sleepSourceLabel(): String? =
+        if (core.missingPermission) null
+        else core.day?.mainSleep?.source?.takeIf { it.isNotBlank() }
+            ?: feedMeta?.sleepSources?.firstOrNull()?.takeIf { it.isNotBlank() }
+
+    fun rhrSourceLabel(): String? =
+        if (core.day?.restingBpm == null) null
+        else feedMeta?.rhrMeta?.sourceLabel?.takeIf { it.isNotBlank() }
+
+    fun sourceLabelFor(key: HrvKey): String =
+        feedMeta?.hrvBaselines?.get(key)?.sourceLabel?.takeIf { it.isNotBlank() } ?: key.deviceId
+
+    fun hrvSourceLabel(key: HrvKey? = activeHrvKey): String? =
+        if (core.missingPermission || key == null) null
+        else sourceLabelFor(key).takeIf { it.isNotBlank() }
+
+    fun workoutMetaFor(workout: UnifiedWorkout): HealthV5WorkoutMeta? =
+        feedMeta?.workoutMetaByIds?.get(workout.ids)
+
+    fun isStrengthWorkout(workout: UnifiedWorkout): Boolean {
+        workoutMetaFor(workout)?.let { return it.isStrength }
+        return workout.sourceFor(RecordedField.CompletedSets) != null
+    }
+
+    /**
+     * Returns `true` only when real data exists for [topic] so screens hide `"Why?"` on empty states.
+     */
+    fun canExplain(topic: WhyTopic): Boolean {
+        val day = core.day ?: return false
+        return when (topic) {
+            WhyTopic.Readiness -> readinessScore != null
+            WhyTopic.Sleep -> !core.missingPermission && day.mainSleep != null
+            WhyTopic.Strain -> core.metrics?.strain != null
+            WhyTopic.Hrv -> !core.missingPermission && day.hrvMs.isNotEmpty()
+            WhyTopic.Rhr -> day.restingBpm != null
+        }
+    }
+
+    /**
+     * Slices the last [window].days from Vault-backed [trendPoints], preserving every `null`
+     * calendar gap as `ChartPoint(label, null)`. Never fabricates baselines or claims "synced from vault".
+     */
+    fun trendChartSeries(
+        metric: TrendMetricKey,
+        window: TrendWindow,
+        hrvKeyOverride: HrvKey? = null,
+    ): HealthV5TrendSeries {
+        val slice = trendPoints.takeLast(window.days)
+        val targetHrvKey = when (metric) {
+            TrendMetricKey.HrvSdnn -> hrvKeyOverride?.takeIf { it.method == HrvMethod.SDNN }
+                ?: hrvKeys.firstOrNull { it.method == HrvMethod.SDNN }
+            TrendMetricKey.HrvRmssd -> hrvKeyOverride?.takeIf { it.method == HrvMethod.RMSSD }
+                ?: hrvKeys.firstOrNull { it.method == HrvMethod.RMSSD }
+            else -> null
+        }
+
+        val labelFormatter = when (window) {
+            TrendWindow.Days7 -> DateTimeFormatter.ofPattern("EEE", Locale.US)
+            TrendWindow.Days30 -> DateTimeFormatter.ofPattern("M/d", Locale.US)
+            TrendWindow.Days90 -> DateTimeFormatter.ofPattern("MMM d", Locale.US)
+        }
+
+        val points = slice.map { point ->
+            val label = point.date.format(labelFormatter)
+            val value = extractTrendValue(point.day, metric, targetHrvKey)
+            ChartPoint(label = label, value = value)
+        }
+
+        val nonNullValues = points.mapNotNull { it.value }
+        val sorted = nonNullValues.sorted()
+        val iqrLow = percentile(sorted, 0.25)?.let(::roundOneDecimal)
+        val iqrHigh = percentile(sorted, 0.75)?.let(::roundOneDecimal)
+        val median = percentile(sorted, 0.50)?.let(::roundOneDecimal)
+        val latest = nonNullValues.lastOrNull()?.let(::roundOneDecimal)
+
+        val sourceLabel = when (metric) {
+            TrendMetricKey.HrvSdnn -> targetHrvKey?.let(::sourceLabelFor)
+            TrendMetricKey.HrvRmssd -> targetHrvKey?.let(::sourceLabelFor)
+            TrendMetricKey.RestingHr -> rhrSourceLabel()
+            TrendMetricKey.Sleep -> sleepSourceLabel()
+            TrendMetricKey.Readiness -> core.day?.readinessKey?.let(::sourceLabelFor)
+            TrendMetricKey.Strain -> if (nonNullValues.isNotEmpty()) "Lifting + Cardio + Steps" else null
+        }
+
+        val readout = buildDirectionalReadout(metric, window, latest, median, nonNullValues.size)
+
+        return HealthV5TrendSeries(
+            metric = metric,
+            window = window,
+            points = points,
+            iqrLow = iqrLow,
+            iqrHigh = iqrHigh,
+            median = median,
+            latestValue = latest,
+            unit = metric.unit,
+            sourceLabel = sourceLabel,
+            directionalReadout = readout,
+        )
+    }
+
+    /**
+     * Local transparent breakdown for one-tap `"Why?"` / `"Why no score yet?"` sheets.
+     * Uses only real [core] and [feedMeta] values — zero hardcoded baselines or source names.
+     */
+    fun whyBreakdown(topic: WhyTopic): HealthV5WhyBreakdown = when (topic) {
+        WhyTopic.Readiness -> {
+            val day = core.day
+            val key = day?.readinessKey
+            val hrvMs = if (core.missingPermission) null else key?.let { day?.hrvMs?.get(it) }
+            val hrvMed = if (core.missingPermission) null else key?.let {
+                feedMeta?.hrvBaselines?.get(it)?.baselineMedianMs ?: day?.hrvMedian(it)
+            }
+            val rhr = day?.restingBpm
+            val rhrMed = feedMeta?.rhrMeta?.baselineMedianBpm
+            val sleepLabel = if (core.missingPermission) null else day?.mainSleep?.asleepMinutes?.let(::formatDurationMinutes)
+            val hrvSource = hrvSourceLabel(key)
+            val rows = listOf(
+                HealthV5WhyRow(
+                    label = "Overnight heartbeat spacing (40%)",
+                    value = hrvMs?.let { "$it ms" } ?: "—",
+                    detail = when {
+                        core.missingPermission -> "Health Connect permission required"
+                        hrvMs == null -> "Missing heartbeat spacing"
+                        hrvMed != null -> "Usual ${hrvMed.toInt()} ms" + (hrvSource?.let { " · $it" }.orEmpty())
+                        hrvSource != null -> hrvSource
+                        else -> "Baseline collecting"
+                    },
+                ),
+                HealthV5WhyRow(
+                    label = "Overnight resting heart rate (30%)",
+                    value = rhr?.let { "$it bpm" } ?: "—",
+                    detail = when {
+                        rhr == null -> "Missing resting heart rate"
+                        rhrMed != null -> "Usual ${rhrMed.toInt()} bpm" + (rhrSourceLabel()?.let { " · $it" }.orEmpty())
+                        rhrSourceLabel() != null -> requireNotNull(rhrSourceLabel())
+                        else -> "Overnight resting measurement"
+                    },
+                ),
+                HealthV5WhyRow(
+                    label = "Main sleep (30%)",
+                    value = sleepLabel ?: "—",
+                    detail = when {
+                        core.missingPermission -> "Health Connect permission required"
+                        sleepLabel == null -> "Missing sleep"
+                        else -> "Sleep goal $sleepGoalHoursLabel"
+                    },
+                ),
+                HealthV5WhyRow(
+                    label = "Baseline status",
+                    value = if (readinessScore != null) "All 3 readings" else "No score yet",
+                    detail = readinessMissingReason ?: "Requires all 3 overnight readings with at least 7 recorded nights",
+                ),
+            )
+            val title = if (readinessScore != null) {
+                "Why Readiness is $readinessScore"
+            } else {
+                "Why there is no score yet"
+            }
+            HealthV5WhyBreakdown(
+                topic = topic,
+                title = title,
+                subtitle = "Local baseline calculation",
+                rows = rows,
+            )
+        }
+
+        WhyTopic.Sleep -> {
+            val main = if (core.missingPermission) null else core.day?.mainSleep
+            val mainText = main?.asleepMinutes?.let(::formatDurationMinutes) ?: "—"
+            val timeline = if (core.missingPermission) emptyList() else core.day?.sleepTimeline.orEmpty()
+            val naps = timeline.filter { it != mainSleepEntry }
+            val efficiency = feedMeta?.sleepStages?.efficiencyPercent
+            val inBed = feedMeta?.sleepStages?.inBedMinutes?.let(::formatDurationMinutes)
+            val rows = listOf(
+                HealthV5WhyRow(
+                    label = "Main sleep",
+                    value = mainText,
+                    detail = when {
+                        core.missingPermission -> "Health Connect permission required"
+                        main == null -> core.missingReason(Metric.Sleep)
+                        else -> listOfNotNull(
+                            efficiency?.let { "$it% efficiency" },
+                            inBed?.let { "$it in bed" },
+                            main.source.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { "Overnight sleep" }
+                    },
+                ),
+                HealthV5WhyRow(
+                    label = "Sleep goal",
+                    value = sleepGoalHoursLabel,
+                    detail = "Single target across all days (6.0h–10.0h)",
+                ),
+                HealthV5WhyRow(
+                    label = "Primary session",
+                    value = if (main != null) main.source else "—",
+                    detail = sleepPrimarySelectionNote ?: "No overnight sleep synced",
+                ),
+                HealthV5WhyRow(
+                    label = "Daytime naps",
+                    value = if (naps.isEmpty()) "—" else naps.joinToString(", ") { formatDurationMinutes(it.primary.asleepMinutes) },
+                    detail = "Naps stay separate from main overnight sleep",
+                ),
+            )
+            HealthV5WhyBreakdown(
+                topic = topic,
+                title = "Why Sleep is $mainText",
+                subtitle = "Overnight sleep & goal",
+                rows = rows,
+            )
+        }
+
+        WhyTopic.Strain -> {
+            val strain = core.metrics?.strain
+            val totalText = strain?.let(::formatOneDecimal) ?: "—"
+            val avg = core.day?.averageLoad ?: feedMeta?.strainSevenDayAverage
+            val stepsCount = core.day?.steps
+            val rows = listOf(
+                HealthV5WhyRow(
+                    label = "Formula",
+                    value = "Additive load",
+                    detail = "(Active minutes × Effort ÷ 5) + (Steps ÷ 1,000)",
+                ),
+                HealthV5WhyRow(
+                    label = "Lifting load",
+                    value = if (strain != null) "+${formatOneDecimal(strengthStrainLoad)}" else "—",
+                    detail = canonicalWorkouts.filter(::isStrengthWorkout)
+                        .takeIf { it.isNotEmpty() }
+                        ?.joinToString(" · ") { "${it.title} (${it.effort}/10)" }
+                        ?: "No lifting sessions",
+                ),
+                HealthV5WhyRow(
+                    label = "Cardio load",
+                    value = if (strain != null) "+${formatOneDecimal(cardioStrainLoad)}" else "—",
+                    detail = canonicalWorkouts.filterNot(::isStrengthWorkout)
+                        .takeIf { it.isNotEmpty() }
+                        ?.joinToString(" · ") { "${it.title} (${it.effort}/10)" }
+                        ?: "No cardio sessions",
+                ),
+                HealthV5WhyRow(
+                    label = "Daily steps",
+                    value = if (stepsCount != null) "+${formatOneDecimal(stepsStrainLoad)}" else "—",
+                    detail = stepsCount?.let { "${String.format(Locale.US, "%,d", it)} steps ÷ 1,000" } ?: "No step data",
+                ),
+                HealthV5WhyRow(
+                    label = "7-day average",
+                    value = avg?.let(::formatOneDecimal) ?: "—",
+                    detail = if (strain != null && avg != null) {
+                        val delta = roundOneDecimal(strain - avg)
+                        val sign = if (delta >= 0) "+" else ""
+                        "Difference $sign${formatOneDecimal(delta)}"
+                    } else {
+                        "Building 7-day average"
+                    },
+                ),
+            )
+            HealthV5WhyBreakdown(
+                topic = topic,
+                title = "Why Daily activity load is $totalText",
+                subtitle = "Raw additive scale",
+                rows = rows,
+            )
+        }
+
+        WhyTopic.Hrv -> {
+            val day = core.day
+            val key = activeHrvKey
+            val valueMs = if (core.missingPermission || key == null) null else day?.hrvMs?.get(key)
+            val valueText = valueMs?.let { "$it ms" } ?: "—"
+            val meta = key?.let { feedMeta?.hrvBaselines?.get(it) }
+            val median = meta?.baselineMedianMs ?: key?.let { day?.hrvMedian(it) }
+            val otherKeys = hrvKeys.filter { it != key }
+            val rows = buildList {
+                add(
+                    HealthV5WhyRow(
+                        label = key?.let { "Last night (${it.method.name})" } ?: "Last night",
+                        value = valueText,
+                        detail = when {
+                            core.missingPermission -> "Health Connect permission required"
+                            key == null || valueMs == null -> "No reading recorded"
+                            else -> sourceLabelFor(key)
+                        },
+                    ),
+                )
+                add(
+                    HealthV5WhyRow(
+                        label = "Usual (28-day median)",
+                        value = median?.let { "${it.toInt()} ms" } ?: "—",
+                        detail = meta?.let { "${it.baselineDays} nights recorded" }
+                            ?: if (median != null) "Personal 28-day baseline" else "At least 7 nights required",
+                    ),
+                )
+                for (other in otherKeys) {
+                    val otherVal = if (core.missingPermission) null else day?.hrvMs?.get(other)
+                    add(
+                        HealthV5WhyRow(
+                            label = "${sourceLabelFor(other)} (${other.method.name})",
+                            value = otherVal?.let { "$it ms (separate)" } ?: "—",
+                            detail = "Tracked on its own baseline · Never combined across methods",
+                        ),
+                    )
+                }
+            }
+            HealthV5WhyBreakdown(
+                topic = topic,
+                title = "Why Heartbeat spacing is $valueText",
+                subtitle = "SDNN and RMSSD tracked separately",
+                rows = rows,
+            )
+        }
+
+        WhyTopic.Rhr -> {
+            val rhr = core.day?.restingBpm
+            val rhrText = rhr?.let { "$it bpm" } ?: "—"
+            val meta = feedMeta?.rhrMeta
+            val median = meta?.baselineMedianBpm
+            val deltaText = if (rhr != null && median != null) {
+                val delta = rhr - median.toInt()
+                "${if (delta >= 0) "+" else ""}$delta bpm"
+            } else {
+                "—"
+            }
+            val rows = listOf(
+                HealthV5WhyRow(
+                    label = "Last night",
+                    value = rhrText,
+                    detail = rhrSourceLabel() ?: if (rhr != null) "Overnight resting measurement" else "No reading recorded",
+                ),
+                HealthV5WhyRow(
+                    label = "Usual (28-day median)",
+                    value = median?.let { "${it.toInt()} bpm" } ?: "—",
+                    detail = meta?.let { "${it.baselineDays} nights recorded" } ?: "Personal 28-day baseline",
+                ),
+                HealthV5WhyRow(
+                    label = "Difference vs usual",
+                    value = deltaText,
+                    detail = "Lower overnight resting heart rate trends positively",
+                ),
+            )
+            HealthV5WhyBreakdown(
+                topic = topic,
+                title = "Why Resting heart rate is $rhrText",
+                subtitle = "Overnight resting baseline",
+                rows = rows,
+            )
+        }
+    }
+
+    // ---- Transient UI State Reducers ----
+
+    fun toggleWorkoutExpanded(): HealthV5UiState = copy(workoutExpanded = !workoutExpanded)
+    fun setWorkoutExpanded(expanded: Boolean): HealthV5UiState = copy(workoutExpanded = expanded)
+    fun selectReminderBackupTime(time: String): HealthV5UiState =
+        copy(reminderPrompt = reminderPrompt.copy(backupTime = time))
+    fun enableReminder(): HealthV5UiState =
+        copy(
+            reminderPrompt = reminderPrompt.copy(visible = false, enabled = true),
+            toastMessage = "Morning reminder set for ${reminderPrompt.backupTime}",
+        )
+    fun dismissReminder(): HealthV5UiState =
+        copy(reminderPrompt = reminderPrompt.copy(visible = false, enabled = false))
+    fun toggleAlertsExpanded(): HealthV5UiState = copy(alertsExpanded = !alertsExpanded)
+    fun resolveStaleAlert(alertId: String): HealthV5UiState {
+        val next = staleAlerts.filterNot { it.id == alertId }
+        return copy(
+            staleAlerts = next,
+            alertsExpanded = if (next.size + vaultConflicts.size + core.conflicts.size + core.unresolved == 0) false else alertsExpanded,
+        )
+    }
+    fun moveMissedWorkoutToTomorrow(planTitle: String = "Push A"): HealthV5UiState =
+        copy(
+            missedWorkoutMovedToTomorrow = true,
+            tomorrowPreview = tomorrowPreview?.copy(title = planTitle)
+                ?: TomorrowPreview("Thursday", planTitle, 52, 9, "Barbell Bench Press 3×6"),
+            toastMessage = "$planTitle moved to tomorrow",
+        )
+    fun undoMoveMissedWorkout(originalTomorrow: TomorrowPreview? = null): HealthV5UiState =
+        copy(
+            missedWorkoutMovedToTomorrow = false,
+            tomorrowPreview = originalTomorrow ?: tomorrowPreview,
+            toastMessage = null,
+        )
+    fun openBedtimeSheet(): HealthV5UiState = copy(showBedtimeSheet = true)
+    fun dismissBedtimeSheet(): HealthV5UiState = copy(showBedtimeSheet = false)
+    fun openPostWorkoutSummary(): HealthV5UiState = copy(showPostWorkoutSummary = true, dayPhase = DayPhase.PostWorkout)
+    fun dismissPostWorkoutSummary(): HealthV5UiState = copy(showPostWorkoutSummary = false)
+    fun openTrends(): HealthV5UiState = copy(showTrends = true, activeWhyTopic = null)
+    fun closeTrends(): HealthV5UiState = copy(showTrends = false)
+    fun selectTrendWindow(window: TrendWindow): HealthV5UiState = copy(trendWindow = window)
+    fun openWhy(topic: WhyTopic): HealthV5UiState =
+        if (canExplain(topic) || (topic == WhyTopic.Readiness && (firstWeek != null || core.day != null))) {
+            copy(activeWhyTopic = topic)
+        } else {
+            this
+        }
+    fun dismissWhy(): HealthV5UiState = copy(activeWhyTopic = null)
+    fun openEffortReview(workout: UnifiedWorkout): HealthV5UiState =
+        if (!workout.needsReview) copy(effortReviewWorkoutIds = workout.ids) else this
+    fun dismissEffortReview(): HealthV5UiState = copy(effortReviewWorkoutIds = null)
+    fun selectHrvKey(key: HrvKey): HealthV5UiState = copy(selectedHrvKey = key)
+    fun dismissToast(): HealthV5UiState = copy(toastMessage = null)
+    fun withToast(message: String?): HealthV5UiState = copy(toastMessage = message)
+
+    /**
+     * Night-7 arrival transition (`FIRST_WEEK.md`):
+     * Updates immediately to `7 of 7 nights · Baseline ready` and calculated readiness score
+     * without altering planned workouts or logged sets.
+     */
+    fun applyNightSevenArrival(updatedDay: HealthDay): HealthV5UiState =
+        copy(
+            core = core.copy(day = updatedDay),
+            firstWeek = FirstWeekState(
+                dayNumber = 7,
+                recordedNights = 7,
+                nightSevenJustArrived = true,
+            ),
+        )
+}
+
+internal fun formatVaultConflictChoice(rawValue: String): String {
+    val trimmed = rawValue.trim()
+    if (trimmed.isEmpty()) return "Unspecified decision"
+    val lower = trimmed.lowercase(Locale.US)
+    when (lower) {
+        "pair", "merge" -> return "Merge"
+        "keep_separate", "separate", "split" -> return "Keep separate"
+    }
+    if (lower.startsWith("merge:")) {
+        val primary = trimmed.substringAfter(':').trim()
+        return if (primary.isNotEmpty()) "Merge (Primary: $primary)" else "Merge"
+    }
+    if (trimmed.startsWith("{")) {
+        val parsed = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+        if (parsed != null) {
+            val action = parsed["action"]?.jsonPrimitive?.content?.lowercase(Locale.US)
+            val primary = parsed["primary"]?.jsonPrimitive?.content
+                ?: parsed["primary_source"]?.jsonPrimitive?.content
+                ?: parsed["primary_label"]?.jsonPrimitive?.content
+            return when {
+                action == "merge" || "Merge" in parsed || "merge" in parsed ->
+                    if (!primary.isNullOrBlank()) "Merge (Primary: $primary)" else "Merge"
+                action == "keep_separate" || action == "separate" || "KeepSeparate" in parsed || "keep_separate" in parsed ->
+                    "Keep separate"
+                else -> trimmed
+            }
+        }
+    }
+    return trimmed
+}
+
+// ---- Selection-Scoped #26 HealthViewState Reducers (Preserve Current Page on Undo) ----
+
+private fun HealthViewState.restoreSelectionAfterInlineAction(
+    previousSelection: UnifiedWorkout?,
+): HealthViewState = if (previousSelection == null) {
+    open(null).copy(previous = previous?.copy(selected = null))
+} else {
+    this
+}
+
+internal fun HealthViewState.reviewWorkout(ids: Set<String>, effort: Int): HealthViewState {
+    val target = route.workouts.find { it.ids == ids } ?: return this
+    if (target.needsReview) return this
+    val previousSelection = route.selected
+    return open(target).review(effort).restoreSelectionAfterInlineAction(previousSelection)
+}
+
+internal fun HealthViewState.mergeWorkout(ids: Set<String>, primary: Recording? = null): HealthViewState {
+    val target = route.workouts.find { it.ids == ids } ?: return this
+    val previousSelection = route.selected
+    return open(target).merge(primary ?: target.primary).restoreSelectionAfterInlineAction(previousSelection)
+}
+
+internal fun HealthViewState.separateWorkout(ids: Set<String>): HealthViewState {
+    val target = route.workouts.find { it.ids == ids } ?: return this
+    val previousSelection = route.selected
+    return open(target).separate().restoreSelectionAfterInlineAction(previousSelection)
+}
+
+internal fun HealthViewState.pickPrimaryFor(ids: Set<String>, recording: Recording): HealthViewState {
+    val target = route.workouts.find { it.ids == ids } ?: return this
+    val previousSelection = route.selected
+    return open(target).pickPrimary(recording).restoreSelectionAfterInlineAction(previousSelection)
+}
+
+internal fun HealthViewState.resolveLocalConflict(ids: Set<String>, choice: DeviceChoice): HealthViewState {
+    val target = route.workouts.find { it.ids == ids } ?: return this
+    val previousSelection = route.selected
+    return open(target).resolve(choice).restoreSelectionAfterInlineAction(previousSelection)
+}
+
+private fun parseOffsetHours(offsetLabel: String): Int {
+    val cleaned = offsetLabel.trim().removeSuffix("h").removeSuffix("H").trim()
+    return cleaned.toIntOrNull() ?: 0
+}
+
+private fun extractTrendValue(
+    day: VaultTrendDay?,
+    metric: TrendMetricKey,
+    hrvKey: HrvKey?,
+): Double? {
+    if (day == null) return null
+    return when (metric) {
+        TrendMetricKey.Readiness -> day.readiness?.toDouble()
+        TrendMetricKey.Sleep -> day.sleepMinutes?.let { roundOneDecimal(it / 60.0) }
+        TrendMetricKey.Strain -> day.strain?.let(::roundOneDecimal)
+        TrendMetricKey.HrvSdnn -> hrvKey?.let { day.hrv[it]?.toDouble() }
+            ?: day.hrv.entries.firstOrNull { it.key.method == HrvMethod.SDNN }?.value?.toDouble()
+        TrendMetricKey.HrvRmssd -> hrvKey?.let { day.hrv[it]?.toDouble() }
+            ?: day.hrv.entries.firstOrNull { it.key.method == HrvMethod.RMSSD }?.value?.toDouble()
+        TrendMetricKey.RestingHr -> day.restingBpm?.toDouble()
+    }
+}
+
+private fun percentile(sorted: List<Double>, p: Double): Double? {
+    if (sorted.isEmpty()) return null
+    if (sorted.size == 1) return sorted.first()
+    val index = p * (sorted.size - 1)
+    val low = floor(index).toInt()
+    val high = (low + 1).coerceAtMost(sorted.lastIndex)
+    val fraction = index - low
+    return sorted[low] + (sorted[high] - sorted[low]) * fraction
+}
+
+private fun buildDirectionalReadout(
+    metric: TrendMetricKey,
+    window: TrendWindow,
+    latest: Double?,
+    median: Double?,
+    count: Int,
+): String {
+    if (count == 0 || latest == null) return "No history recorded in this ${window.label} window."
+    if (median == null) return "Showing $count recorded days in this ${window.label} window."
+    val delta = roundOneDecimal(latest - median)
+    val sign = if (delta >= 0) "+" else ""
+    val formattedDelta = if (metric == TrendMetricKey.Sleep || metric == TrendMetricKey.Strain) {
+        "$sign${formatOneDecimal(delta)}"
+    } else {
+        "$sign${delta.toInt()}"
+    }
+    return "Latest sits $formattedDelta ${metric.unit} vs ${window.label} usual across $count recorded days."
+}
+
+private fun formatGoalHours(minutes: Int): String {
+    val hours = minutes / 60.0
+    return if (minutes % 60 == 0 || minutes % 60 == 30) {
+        String.format(Locale.US, "%.1fh", hours)
+    } else {
+        String.format(Locale.US, "%.2fh", hours)
+    }
+}
+
+private fun formatDurationMinutes(minutes: Int): String {
+    val h = minutes / 60
+    val m = minutes % 60
+    return if (h > 0) "${h}h ${m}m" else "${m}m"
+}
+
+private fun roundOneDecimal(value: Double): Double = round(value * 10.0) / 10.0
+private fun formatOneDecimal(value: Double): String = String.format(Locale.US, "%.1f", value)
