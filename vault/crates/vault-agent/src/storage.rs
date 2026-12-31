@@ -22,11 +22,17 @@ const KEYCHAIN_SERVICE: &str = "app.pulsebridge.vault";
 const KEYCHAIN_MASTER_KEY_USER: &str = "master_key";
 #[cfg(feature = "keychain")]
 const KEYCHAIN_RELAY_TOKEN_USER: &str = "relay_token";
+#[cfg(feature = "keychain")]
+const KEYCHAIN_ACCOUNT_LINK_TOKEN_USER: &str = "account_link_token";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultConfig {
     pub local_port: u16,
     pub relay_url: Option<String>,
+    #[serde(default)]
+    pub control_plane_url: Option<String>,
+    #[serde(default)]
+    pub lan_only: bool,
     pub device_name: String,
     #[serde(default = "default_theme")]
     pub theme: String,
@@ -41,6 +47,8 @@ impl Default for VaultConfig {
         Self {
             local_port: 8787,
             relay_url: None,
+            control_plane_url: None,
+            lan_only: false,
             device_name: default_device_name(),
             theme: default_theme(),
         }
@@ -187,6 +195,7 @@ pub struct VaultPaths {
     pub config_path: PathBuf,
     pub master_key_path: PathBuf,
     pub relay_token_path: PathBuf,
+    pub account_link_token_path: PathBuf,
 }
 
 impl VaultPaths {
@@ -196,6 +205,7 @@ impl VaultPaths {
             config_path: root.join("vault.json"),
             master_key_path: root.join("master.key"),
             relay_token_path: root.join("relay.token"),
+            account_link_token_path: root.join("account_link.token"),
             root,
         }
     }
@@ -428,6 +438,103 @@ impl VaultPaths {
         write_secret_file(&self.relay_token_path, token)
     }
 
+    pub fn load_account_link_token(&self) -> Result<Option<Zeroizing<String>>> {
+        #[cfg(feature = "keychain")]
+        if self.use_keychain() {
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT_LINK_TOKEN_USER)
+                .context("initializing macOS Keychain entry for account link token")?;
+            match entry.get_password() {
+                Ok(tok) => {
+                    let trimmed = tok.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return Ok(Some(Zeroizing::new(trimmed)));
+                    }
+                }
+                Err(keyring::Error::NoEntry) => {}
+                Err(other) => {
+                    tracing::warn!(error = %other, "macOS Keychain lookup failed for account link token");
+                }
+            }
+        }
+        if self.account_link_token_path.exists() {
+            let trimmed = fs::read_to_string(&self.account_link_token_path)?
+                .trim()
+                .to_string();
+            if !trimmed.is_empty() {
+                return Ok(Some(Zeroizing::new(trimmed)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Stores the one-time control-plane vault link credential in macOS Keychain when enabled
+    /// for the default data dir, or in mode-0600 `account_link.token` otherwise.
+    /// Returns `true` if stored in macOS Keychain.
+    pub fn save_account_link_token(&self, token: &str) -> Result<bool> {
+        let trimmed = Zeroizing::new(token.trim().to_string());
+        if trimmed.is_empty() {
+            anyhow::bail!("account link token must not be empty");
+        }
+        #[cfg(feature = "keychain")]
+        if self.use_keychain() {
+            if let Ok(entry) =
+                keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT_LINK_TOKEN_USER)
+            {
+                if entry.set_password(&trimmed).is_ok() {
+                    if self.account_link_token_path.exists() {
+                        let _ = fs::remove_file(&self.account_link_token_path);
+                    }
+                    return Ok(true);
+                }
+            }
+        }
+        self.ensure_dir()?;
+        write_secret_file(&self.account_link_token_path, &trimmed)?;
+        Ok(false)
+    }
+
+    pub fn delete_account_link_token(&self) -> Result<()> {
+        #[cfg(feature = "keychain")]
+        if self.use_keychain() {
+            if let Ok(entry) =
+                keyring::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT_LINK_TOKEN_USER)
+            {
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(other) => {
+                        tracing::warn!(error = %other, "failed to delete account link token from macOS Keychain");
+                    }
+                }
+            }
+        }
+        if self.account_link_token_path.exists() {
+            fs::remove_file(&self.account_link_token_path).with_context(|| {
+                format!(
+                    "removing account link token file {}",
+                    self.account_link_token_path.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl pulsebridge_server::account::AccountCredentialStore for VaultPaths {
+    fn load_account_link_token(&self) -> Result<Option<Zeroizing<String>>> {
+        VaultPaths::load_account_link_token(self)
+    }
+
+    fn save_account_link_token(&self, token: &str) -> Result<bool> {
+        VaultPaths::save_account_link_token(self, token)
+    }
+
+    fn delete_account_link_token(&self) -> Result<()> {
+        VaultPaths::delete_account_link_token(self)
+    }
+}
+
+impl VaultPaths {
+
     /// Creates a verified encrypted vault backup (`pulsebridge.db` + `backup_manifest.json`, plus
     /// optional `vault.json` if present) using `pulsebridge_core::backup::create_encrypted_vault_backup`.
     /// Refuses backing up into the live vault directory and strictly excludes plaintext `master.key`
@@ -584,6 +691,7 @@ mod tests {
         let hex_key = "aa".repeat(32);
         write_secret_file(&paths.master_key_path, &hex_key).unwrap();
         write_secret_file(&paths.relay_token_path, "secret-token").unwrap();
+        paths.save_account_link_token("account-link-secret-token").unwrap();
         let key = MasterKey::from_hex(&hex_key).unwrap();
         {
             let db = pulsebridge_core::db::Database::open_file(&paths.db_path, &key).unwrap();
@@ -598,6 +706,7 @@ mod tests {
         assert!(bak.path().join("vault.json").exists());
         assert!(!bak.path().join("master.key").exists());
         assert!(!bak.path().join("relay.token").exists());
+        assert!(!bak.path().join("account_link.token").exists());
 
         // Backing up into the live Vault directory MUST fail without altering or deleting live DB contents!
         assert!(paths.backup_encrypted_data(dir.path()).is_err());

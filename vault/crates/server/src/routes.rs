@@ -1,3 +1,7 @@
+use crate::account_routes::{
+    control_plane_routes as account_control_plane_routes, device_routes as account_device_routes,
+    map_account_error, owner_routes as account_owner_routes,
+};
 use crate::canonical_feed_routes::device_routes as canonical_device_routes;
 use crate::state::AppState;
 use crate::training_sync_routes::{
@@ -84,6 +88,7 @@ pub fn build_router(state: AppState) -> Router {
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-pulsebridge-owner-token"),
             header::HeaderName::from_static("x-pulsebridge-e2ee"),
+            header::HeaderName::from_static("x-hearthfit-vault-link-token"),
         ]);
 
     // 1. Public health & one-time code pairing completion
@@ -93,15 +98,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/devices/pair/complete", post(pair_complete));
 
     // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay;
-    //    training sync/conflict routes and canonical feed/triage/health routes enforce mandatory
-    //    v2 E2EE everywhere on both LAN and relay and reject dashboard/owner auth)
+    //    training sync/conflict routes, canonical feed/triage/health routes, and account
+    //    delegated routes enforce mandatory v2 E2EE everywhere on both LAN and relay and reject
+    //    dashboard/owner auth)
     let sync_routes = Router::new()
         .route("/api/v1/sync/push", post(sync_push))
         .route("/api/v1/sync/pull", get(sync_pull))
         .route("/api/v1/sync/ack", post(sync_ack))
         .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
         .merge(training_device_routes())
-        .merge(canonical_device_routes());
+        .merge(canonical_device_routes())
+        .merge(account_device_routes());
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()
@@ -122,6 +129,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/diagnostics", get(get_diagnostics))
         .route("/api/v1/events", get(sse_events))
         .merge(training_owner_routes())
+        .merge(account_owner_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_owner_auth,
@@ -131,6 +139,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(public_routes)
         .merge(sync_routes)
         .merge(owner_routes)
+        .merge(account_control_plane_routes())
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),
@@ -662,6 +671,12 @@ async fn pair_complete(
 }
 
 async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
+    let linked_device_ids: std::collections::BTreeSet<String> = state
+        .account
+        .load_linked_devices()
+        .map(|m| m.into_keys().collect())
+        .unwrap_or_default();
+
     let Ok(db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
@@ -674,10 +689,12 @@ async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
     };
     let devices: Vec<serde_json::Value> = stmt
         .query_map([], |r| {
+            let id: String = r.get(0)?;
             let revoked: Option<String> = r.get(6)?;
             let pubkey: Option<String> = r.get(5)?;
+            let account_linked = linked_device_ids.contains(&id);
             Ok(serde_json::json!({
-                "id": r.get::<_, String>(0)?,
+                "id": id,
                 "ecosystem": r.get::<_, String>(1)?,
                 "device_tier": r.get::<_, String>(2)?,
                 "display_name": r.get::<_, String>(3)?,
@@ -686,6 +703,7 @@ async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
                 "revoked": revoked.is_some(),
                 "revoked_at": revoked,
                 "last_ack_at": r.get::<_, Option<String>>(7)?,
+                "account_linked": account_linked,
             }))
         })
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
@@ -708,27 +726,21 @@ async fn revoke_device(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let now = Utc::now().to_rfc3339();
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
-    let updated = db
-        .conn()
-        .execute(
-            "UPDATE devices SET revoked_at = ?1, e2ee_public_key_hex = NULL WHERE id = ?2",
-            params![now, id],
-        )
-        .unwrap_or(0);
-    if updated == 0 {
-        return json_err(StatusCode::NOT_FOUND, "not_found", "Device not found");
+    match state
+        .account
+        .revoke_device_with_account_sync(&id, "owner_revoked", "mac_vault")
+        .await
+    {
+        Ok(outcome) => {
+            state.emit_event("device_revoked", serde_json::json!({ "device_id": outcome.device_id }));
+            state.emit_event(
+                "account_state_changed",
+                serde_json::json!({ "event": "device_revoked", "device_id": outcome.device_id }),
+            );
+            Json(outcome).into_response()
+        }
+        Err(err) => map_account_error(err),
     }
-    let _ = db.append_audit(
-        "warn",
-        "security",
-        &format!("Revoked device {id} — future sync blocked; existing health records remain intact"),
-    );
-    state.emit_event("device_revoked", serde_json::json!({ "device_id": id }));
-    Json(serde_json::json!({ "ok": true, "device_id": id, "revoked_at": now })).into_response()
 }
 
 async fn sync_push(

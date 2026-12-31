@@ -223,12 +223,95 @@ export interface DeviceInfo {
   revoked: boolean;
   revoked_at: string | null;
   last_ack_at: string | null;
+  account_linked?: boolean;
 }
 
 export interface DevicesResponse {
   devices: DeviceInfo[];
   verified_keys_count: number;
   vault_pubkey_x25519: string;
+}
+
+export type AccountLinkPhase =
+  | "unlinked"
+  | "pending_link"
+  | "awaiting_local_confirmation"
+  | "active"
+  | "replaced";
+
+export interface PendingLinkPublicView {
+  code: string;
+  verify_url: string;
+  vault_name: string;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface LinkedAccountInfo {
+  vault_id: string;
+  google_sub: string;
+  email: string;
+  display_name: string | null;
+  relay_ws_url: string | null;
+  linked_at: string;
+  local_confirmed: boolean;
+  local_confirmed_at: string | null;
+  auto_phone_requests_enabled: boolean;
+  stored_in_keychain: boolean;
+}
+
+export interface PendingEnrollmentPublicView {
+  request_id: string;
+  device_id: string;
+  ecosystem: "ios" | "android";
+  platform: string;
+  display_name: string;
+  watch_name: string | null;
+  device_pubkey_fingerprint: string;
+  matching_code: string;
+  status: "pending" | "approved" | "denied" | "expired";
+  created_at: string;
+  expires_at: string;
+}
+
+export interface AccountStatusResponse {
+  phase: AccountLinkPhase;
+  lan_only: boolean;
+  control_plane_url: string;
+  control_plane_connection: string;
+  vault_name: string;
+  vault_pubkey_x25519: string;
+  vault_key_fingerprint: string;
+  pending_link: PendingLinkPublicView | null;
+  linked_account: LinkedAccountInfo | null;
+  pending_enrollments: PendingEnrollmentPublicView[];
+  pending_revocations_count: number;
+  account_linked_device_ids: string[];
+  replaced_at: string | null;
+  replaced_reason: string | null;
+}
+
+export interface StartLinkResult {
+  code: string;
+  verify_url: string;
+  expires_at: string;
+  vault_key_fingerprint: string;
+}
+
+export interface PollLinkOutcome {
+  status: "pending" | "expired" | "awaiting_local_confirmation" | "already_linked";
+  code?: string;
+  expires_at?: string;
+  account?: LinkedAccountInfo;
+}
+
+export interface RevokeDeviceOutcome {
+  ok: boolean;
+  device_id: string;
+  revoked_at: string;
+  was_account_linked?: boolean;
+  control_plane_notified?: boolean;
+  queued_for_retry?: boolean;
 }
 
 export interface DiagnosticsResponse {
