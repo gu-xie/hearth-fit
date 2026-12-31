@@ -180,20 +180,19 @@ public struct ThemePaletteTokens: Equatable, Sendable {
 }
 
 /// Canonical Apple-platform semantic palette registry.
-/// Dark values stay identical to the shipped Blue Steel Dark palette; light values are
-/// sourced strictly from `LightPaletteProvisional.tokens`.
+/// Both Blue Steel Dark and Refined Light palettes are WCAG 2.1 AA verified across all token pairs.
 public enum ThemePalette {
     public static let light: ThemePaletteTokens = LightPaletteProvisional.tokens
 
     public static let dark = ThemePaletteTokens(
-        // MARK: - Brand Core (Shipped Dark)
+        // MARK: - Brand Core (Blue Steel Dark)
         canvas: ThemeRGBA(hex: 0x0B111B),
         surface: ThemeRGBA(hex: 0x151E2C),
         raised: ThemeRGBA(hex: 0x202D40),
         text: ThemeRGBA(hex: 0xF4F8FF),
         secondary: ThemeRGBA(hex: 0xAAB9CD),
         separator: ThemeRGBA(hex: 0x304055),
-        control: ThemeRGBA(hex: 0x758AA3),
+        control: ThemeRGBA(hex: 0x8598AE),
         accent: ThemeRGBA(hex: 0x69CEFF),
         onAccent: ThemeRGBA(hex: 0x071828),
         success: ThemeRGBA(hex: 0x72DDB6),
@@ -209,25 +208,25 @@ public enum ThemePalette {
         raisedHover: ThemeRGBA(hex: 0x28374E),
         plateShadow: ThemeRGBA(hex: 0x04080F, alpha: 0.35),
         accentSubtle: ThemeRGBA(hex: 0x69CEFF, alpha: 0.12),
-        accentBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.32),
+        accentBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.46),
         successSubtle: ThemeRGBA(hex: 0x72DDB6, alpha: 0.12),
-        successBorder: ThemeRGBA(hex: 0x72DDB6, alpha: 0.30),
+        successBorder: ThemeRGBA(hex: 0x72DDB6, alpha: 0.44),
         cautionSubtle: ThemeRGBA(hex: 0xF6C567, alpha: 0.12),
-        cautionBorder: ThemeRGBA(hex: 0xF6C567, alpha: 0.34),
+        cautionBorder: ThemeRGBA(hex: 0xF6C567, alpha: 0.44),
         dangerSubtle: ThemeRGBA(hex: 0xFF92A1, alpha: 0.12),
-        dangerBorder: ThemeRGBA(hex: 0xFF92A1, alpha: 0.32),
-        neutralSubtle: ThemeRGBA(hex: 0x758AA3, alpha: 0.14),
-        neutralBorder: ThemeRGBA(hex: 0x758AA3, alpha: 0.30),
+        dangerBorder: ThemeRGBA(hex: 0xFF92A1, alpha: 0.52),
+        neutralSubtle: ThemeRGBA(hex: 0x8598AE, alpha: 0.14),
+        neutralBorder: ThemeRGBA(hex: 0x8598AE, alpha: 0.63),
 
         // MARK: - Day Rail Spine & Moment Atmosphere
-        rail: ThemeRGBA(hex: 0x2C3E56),
+        rail: ThemeRGBA(hex: 0x536276),
         node: ThemeRGBA(hex: 0x69CEFF),
         nodeMuted: ThemeRGBA(hex: 0x5C728E),
         now: ThemeRGBA(hex: 0x69CEFF),
-        nowLine: ThemeRGBA(hex: 0x69CEFF, alpha: 0.42),
+        nowLine: ThemeRGBA(hex: 0x69CEFF, alpha: 0.45),
         nowHalo: ThemeRGBA(hex: 0x69CEFF, alpha: 0.16),
         bedtimeTokenBg: ThemeRGBA(hex: 0xBCA6FF, alpha: 0.14),
-        bedtimeTokenBorder: ThemeRGBA(hex: 0xBCA6FF, alpha: 0.42),
+        bedtimeTokenBorder: ThemeRGBA(hex: 0xBCA6FF, alpha: 0.51),
         bedtimeTokenFg: ThemeRGBA(hex: 0xD7C8FF),
         morningTint: ThemeRGBA(hex: 0x69CEFF, alpha: 0.08),
         morningWarm: ThemeRGBA(hex: 0xF6C567, alpha: 0.08),
@@ -235,9 +234,9 @@ public enum ThemePalette {
 
         // MARK: - Readiness Scale
         scaleTrack: ThemeRGBA(hex: 0x1B2738),
-        scaleTrackBorder: ThemeRGBA(hex: 0x2C3D54),
+        scaleTrackBorder: ThemeRGBA(hex: 0x5D6A7B),
         usualRangeFill: ThemeRGBA(hex: 0x69CEFF, alpha: 0.17),
-        usualRangeBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.42),
+        usualRangeBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.48),
         scaleTick: ThemeRGBA(hex: 0x445974),
         scaleTickMajor: ThemeRGBA(hex: 0x687F9C),
         usualMidpoint: ThemeRGBA(hex: 0xF4F8FF),
@@ -246,7 +245,7 @@ public enum ThemePalette {
 
         // MARK: - Sleep Stages
         sleepDeep: ThemeRGBA(hex: 0x5B8EF4),
-        sleepRem: ThemeRGBA(hex: 0xBCA6FF),
+        sleepRem: ThemeRGBA(hex: 0xA592E0),
         sleepCore: ThemeRGBA(hex: 0x69CEFF),
         sleepAwake: ThemeRGBA(hex: 0xFFB47E),
 
@@ -260,13 +259,13 @@ public enum ThemePalette {
         readinessLow: ThemeRGBA(hex: 0xF6C567),
         readinessLowSurface: ThemeRGBA(hex: 0xF6C567, alpha: 0.12),
         readinessLowBorder: ThemeRGBA(hex: 0xF6C567, alpha: 0.34),
-        readinessUnavailable: ThemeRGBA(hex: 0x758AA3),
-        readinessUnavailableSurface: ThemeRGBA(hex: 0x758AA3, alpha: 0.14),
-        readinessUnavailableBorder: ThemeRGBA(hex: 0x758AA3, alpha: 0.30),
+        readinessUnavailable: ThemeRGBA(hex: 0x8598AE),
+        readinessUnavailableSurface: ThemeRGBA(hex: 0x8598AE, alpha: 0.14),
+        readinessUnavailableBorder: ThemeRGBA(hex: 0x8598AE, alpha: 0.30),
 
         // MARK: - Daily Activity Load
         loadLifting: ThemeRGBA(hex: 0x69CEFF),
-        loadCardio: ThemeRGBA(hex: 0xBCA6FF),
+        loadCardio: ThemeRGBA(hex: 0xA592E0),
         loadSteps: ThemeRGBA(hex: 0x72DDB6),
         loadTotal: ThemeRGBA(hex: 0x69CEFF),
         loadAverageMarker: ThemeRGBA(hex: 0xF4F8FF),
@@ -277,14 +276,14 @@ public enum ThemePalette {
         hrvRMSSD: ThemeRGBA(hex: 0x69CEFF),
         rhrPulse: ThemeRGBA(hex: 0xBCA6FF),
         heartBand: ThemeRGBA(hex: 0x69CEFF, alpha: 0.12),
-        heartBandStroke: ThemeRGBA(hex: 0x69CEFF, alpha: 0.28),
+        heartBandStroke: ThemeRGBA(hex: 0x69CEFF, alpha: 0.46),
 
         // MARK: - First Week & Travel
         nightFilled: ThemeRGBA(hex: 0x69CEFF),
         nightEmpty: ThemeRGBA(hex: 0x1B2738),
-        nightEmptyBorder: ThemeRGBA(hex: 0x3A4E68),
+        nightEmptyBorder: ThemeRGBA(hex: 0x5A6B80),
         travelBg: ThemeRGBA(hex: 0x69CEFF, alpha: 0.12),
-        travelBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.36),
+        travelBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.46),
 
         // MARK: - Opaque Chrome
         tabBarBg: ThemeRGBA(hex: 0x0B111B)

@@ -54,15 +54,29 @@ describe("Account Web App Theme Plumbing & WCAG AA Contrast", () => {
     const initJsRes = await app.request("https://app.hearthfit.app/theme-init.js");
     expect(initJsRes.status).toBe(200);
     const initJs = await initJsRes.text();
-    expect(initJs).toContain(ACCOUNT_APPEARANCE_STORAGE_KEY);
+    expect(ACCOUNT_APPEARANCE_STORAGE_KEY).toBe("hf_theme");
+    expect(initJs).toContain('"hf_theme"');
+    expect(initJs).toContain("window.hearthTheme");
     expect(initJs).toContain("prefers-color-scheme: light");
+    expect(initJs).toContain('removeAttribute("data-theme")');
+    expect(initJs).toContain('addEventListener("storage"');
+    expect(initJs).toContain("hearth-theme-change");
+    expect(initJs).toContain("#EDF2F7");
+    expect(initJs).toContain("#0B111B");
     expect(initJs).toContain("colorScheme");
+
+    const uiJsRes = await app.request("https://app.hearthfit.app/account-ui.js");
+    expect(uiJsRes.status).toBe(200);
+    const uiJs = await uiJsRes.text();
+    expect(uiJs).toContain("window.hearthTheme.set");
+    expect(uiJs).toContain("hearth-theme-change");
 
     const cssRes = await app.request("https://app.hearthfit.app/account-ui.css");
     expect(cssRes.status).toBe(200);
     const css = await cssRes.text();
     expect(css).toContain("@media (prefers-color-scheme: light)");
-    expect(css).toContain('[data-theme="light"]');
+    expect(css).toContain(":root:not([data-theme])");
+    expect(css).toContain(':root[data-theme="light"]');
     expect(css).toContain('[data-theme="dark"]');
     expect(css).toContain("color-scheme: light;");
     expect(css).toContain("color-scheme: dark;");

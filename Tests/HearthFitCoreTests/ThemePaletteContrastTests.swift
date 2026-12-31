@@ -3,10 +3,8 @@ import HearthFitCore
 import Testing
 
 /// Token-level WCAG 2.1 AA contrast suite matching `CONTRAST.md` (Issue #86):
-/// - Refined Light: 0 failures across every body text (4.5:1), UI/chart mark (3.0:1),
-///   and adjacent chart stage (1.5:1) pair.
-/// - Shipped Dark: dark values remain unchanged; known pre-existing dark pairs below
-///   strict AA thresholds are explicitly allowlisted so no new dark regressions slip in.
+/// Both Refined Light and Blue Steel Dark must pass every body text (4.5:1),
+/// UI/chart mark (3.0:1), and adjacent chart stage (1.5:1) pair with ZERO allowlist.
 struct ThemePaletteContrastTests {
     private struct ContrastCheck {
         let id: String
@@ -104,37 +102,32 @@ struct ThemePaletteContrastTests {
             // --- iOS Chrome ---
             ContrastCheck(id: "iOS Chrome: iOS active tab (accent) on tabBarBg", foreground: p.accent, background: p.tabBarBg, minimum: 4.5),
             ContrastCheck(id: "iOS Chrome: iOS inactive tab (secondary) on tabBarBg", foreground: p.secondary, background: p.tabBarBg, minimum: 4.5),
+
+            // --- Additional Brand / Badge & 3D Movement Demo Checks (v2 CONTRAST.md) ---
+            ContrastCheck(id: "Brand: Control outline on raisedHover", foreground: p.control, background: p.raisedHover, minimum: 3.0),
+            ContrastCheck(id: "Badges: Unavailable readiness text on unavailableSurface / canvas", foreground: p.readinessUnavailable, background: p.readinessUnavailableSurface.composited(over: p.canvas), minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Demo overlay text", foreground: p.text, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Demo overlay secondary text", foreground: p.secondary, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Demo fallback icon on studio", foreground: p.secondary, background: p.raised, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Push phase label on overlay", foreground: p.push, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Push trace on studio", foreground: p.push, background: p.raised, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Push progress on progress track", foreground: p.push, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Pull phase label on overlay", foreground: p.pull, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Pull trace on studio", foreground: p.pull, background: p.raised, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Pull progress on progress track", foreground: p.pull, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Legs phase label on overlay", foreground: p.legs, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Legs trace on studio", foreground: p.legs, background: p.raised, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Legs progress on progress track", foreground: p.legs, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Core phase label on overlay", foreground: p.success, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Movement demo: Core trace on studio", foreground: p.success, background: p.raised, minimum: 3.0),
+            ContrastCheck(id: "Movement demo: Core progress on progress track", foreground: p.success, background: p.surface, minimum: 3.0),
         ]
     }
 
-    /// Known unmodified shipped dark palette audit exceptions from `CONTRAST.md`
-    /// (19 mobile pairs; the remaining 2 of 21 are Vault web faint text pairs).
-    private static let knownDarkExceptions: Set<String> = [
-        "Brand: Control label/icon on raised",
-        "Badges: Unavailable readiness text on unavailableSurface / surface",
-        "Badges: Accent border on surface",
-        "Badges: Success border on surface",
-        "Badges: Caution border on surface",
-        "Badges: Danger border on surface",
-        "Badges: Neutral border on surface",
-        "Day Rail: Rail spine on canvas",
-        "Day Rail: NOW horizontal rule on canvas",
-        "Day Rail: Bedtime token border on surface",
-        "Day Rail: Travel banner border on surface",
-        "Scale: Scale track border on surface",
-        "Scale: Usual range border on scaleTrack",
-        "Scale: Empty night block border on surface",
-        "Charts: Adjacent sleep: Core vs REM",
-        "Charts: Adjacent sleep: REM vs Awake",
-        "Charts: Adjacent load: Lifting vs Cardio",
-        "Charts: Adjacent load: Cardio vs Steps",
-        "Charts: HRV/RHR usual-range stroke on surface",
-    ]
-
-    @Test("Refined light palette meets WCAG AA contrast across all 76 iOS pairs with zero exceptions")
+    @Test("Refined light palette meets WCAG AA contrast across all 93 iOS & Movement Demo pairs with zero exceptions")
     func refinedLightPaletteMeetsWCAGAA() {
         let lightChecks = checks(for: ThemePalette.light)
-        #expect(lightChecks.count == 76)
+        #expect(lightChecks.count == 93)
         for check in lightChecks {
             let ratio = check.foreground.contrastRatio(against: check.background)
             #expect(
@@ -144,24 +137,17 @@ struct ThemePaletteContrastTests {
         }
     }
 
-    @Test("Shipped dark palette passes all non-allowlisted pairs and matches the documented dark audit allowlist")
-    func darkPaletteMatchesDocumentedAuditAllowlist() {
-        var belowThreshold = Set<String>()
-        for check in checks(for: ThemePalette.dark) {
+    @Test("Blue Steel dark palette meets WCAG AA contrast across all 93 iOS & Movement Demo pairs with zero exceptions")
+    func darkPaletteMeetsWCAGAA() {
+        let darkChecks = checks(for: ThemePalette.dark)
+        #expect(darkChecks.count == 93)
+        for check in darkChecks {
             let ratio = check.foreground.contrastRatio(against: check.background)
-            if ratio < check.minimum {
-                belowThreshold.insert(check.id)
-            }
+            #expect(
+                ratio >= check.minimum,
+                "Dark token pair '\(check.id)' contrast \(String(format: "%.2f", ratio)):1 is below \(check.minimum):1"
+            )
         }
-        let unexpectedFailures = belowThreshold.subtracting(Self.knownDarkExceptions)
-        #expect(
-            unexpectedFailures.isEmpty,
-            "Unexpected dark palette contrast regressions: \(unexpectedFailures.sorted())"
-        )
-        #expect(
-            belowThreshold == Self.knownDarkExceptions,
-            "Dark audit allowlist drifted from actual shipped dark tokens (extra allowlisted: \(Self.knownDarkExceptions.subtracting(belowThreshold).sorted()))"
-        )
     }
 
     @Test("Asset catalog Brand colorsets stay in sync with ThemePalette dark and refined light tokens")

@@ -8,16 +8,16 @@ import kotlin.math.min
 import kotlin.math.pow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * Token-level WCAG 2.1 AA contrast suite matching `CONTRAST.md` (Issue #86):
- * - Refined Light: 0 failures across all 78 Android pairs (4.5:1 body text,
- *   3.0:1 UI/chart marks, 1.5:1 adjacent chart stages).
- * - Shipped Dark: dark values remain unchanged; known pre-existing dark pairs
- *   below strict AA thresholds are recorded in [KNOWN_DARK_EXCEPTIONS].
+ * Both Refined Light and Blue Steel Dark must pass all 95 Android & Movement Demo
+ * pairs (4.5:1 body text, 3.0:1 UI/chart marks, 1.5:1 adjacent chart stages) with
+ * ZERO allowlist.
  */
 class ThemePaletteContrastTest {
     private data class ContrastCheck(
@@ -135,6 +135,25 @@ class ThemePaletteContrastTest {
             ContrastCheck("Android M3: M3 inactive nav label (secondary) on m3NavBg", brand.secondary, health.m3NavBg, 4.5),
             ContrastCheck("Android M3: M3 onPrimaryContainer on m3PrimaryContainer", health.m3OnPrimaryContainer, health.m3PrimaryContainer, 4.5),
             ContrastCheck("Android M3: M3 onSecondaryContainer on m3SecondaryContainer", health.m3OnSecondaryContainer, health.m3SecondaryContainer, 4.5),
+
+            // --- Additional Brand / Badge & 3D Movement Demo Checks (v2 CONTRAST.md) ---
+            ContrastCheck("Brand: Control outline on raisedHover", brand.control, health.raisedHover, 3.0),
+            ContrastCheck("Badges: Unavailable readiness text on unavailableSurface / canvas", health.unavailable.foreground, health.unavailable.surface.compositeOver(brand.canvas), 4.5),
+            ContrastCheck("Movement demo: Demo overlay text", brand.text, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Demo overlay secondary text", brand.secondary, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Demo fallback icon on studio", brand.secondary, brand.raised, 3.0),
+            ContrastCheck("Movement demo: Push phase label on overlay", brand.push, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Push trace on studio", brand.push, brand.raised, 3.0),
+            ContrastCheck("Movement demo: Push progress on progress track", brand.push, brand.surface, 3.0),
+            ContrastCheck("Movement demo: Pull phase label on overlay", brand.pull, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Pull trace on studio", brand.pull, brand.raised, 3.0),
+            ContrastCheck("Movement demo: Pull progress on progress track", brand.pull, brand.surface, 3.0),
+            ContrastCheck("Movement demo: Legs phase label on overlay", brand.legs, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Legs trace on studio", brand.legs, brand.raised, 3.0),
+            ContrastCheck("Movement demo: Legs progress on progress track", brand.legs, brand.surface, 3.0),
+            ContrastCheck("Movement demo: Core phase label on overlay", brand.success, brand.surface, 4.5),
+            ContrastCheck("Movement demo: Core trace on studio", brand.success, brand.raised, 3.0),
+            ContrastCheck("Movement demo: Core progress on progress track", brand.success, brand.surface, 3.0),
         )
     }
 
@@ -142,7 +161,7 @@ class ThemePaletteContrastTest {
     fun refinedLightPaletteMeetsWcagAaContrastWithZeroExceptions() {
         assertSame(LightPaletteProvisional.brandColors, LightHearthColors)
         val checks = checksFor(LightHearthColors)
-        assertEquals(78, checks.size)
+        assertEquals(95, checks.size)
         for (check in checks) {
             val ratio = contrastRatio(check.foreground, check.background)
             assertTrue(
@@ -153,22 +172,33 @@ class ThemePaletteContrastTest {
     }
 
     @Test
-    fun darkPaletteMatchesDocumentedAuditAllowlist() {
-        val belowThreshold = checksFor(DarkHearthColors)
-            .filter { contrastRatio(it.foreground, it.background) < it.minimum }
-            .map { it.id }
-            .toSet()
+    fun darkPaletteMeetsWcagAaContrastWithZeroExceptions() {
+        val checks = checksFor(DarkHearthColors)
+        assertEquals(95, checks.size)
+        for (check in checks) {
+            val ratio = contrastRatio(check.foreground, check.background)
+            assertTrue(
+                "Dark token pair '${check.id}' contrast ${"%.2f".format(ratio)}:1 is below ${check.minimum}:1",
+                ratio >= check.minimum,
+            )
+        }
+    }
 
-        val unexpectedFailures = belowThreshold - KNOWN_DARK_EXCEPTIONS
-        assertTrue(
-            "Unexpected dark palette contrast regressions: ${unexpectedFailures.sorted()}",
-            unexpectedFailures.isEmpty(),
-        )
-        assertEquals(
-            "Dark audit allowlist drifted from actual shipped dark tokens",
-            KNOWN_DARK_EXCEPTIONS,
-            belowThreshold,
-        )
+    @Test
+    fun sleepRemAndActivityCardioUseDedicatedTokensIndependentOfPull() {
+        val darkHealth = HealthColors(DarkHearthColors)
+        assertEquals(Color(0xFFBCA6FF), DarkHearthColors.pull)
+        assertEquals(Color(0xFFA592E0), darkHealth.sleep.rem)
+        assertEquals(Color(0xFFA592E0), darkHealth.dailyActivityLoad.cardio)
+        assertNotEquals(DarkHearthColors.pull, darkHealth.sleep.rem)
+        assertNotEquals(DarkHearthColors.pull, darkHealth.dailyActivityLoad.cardio)
+
+        val lightHealth = HealthColors(LightHearthColors)
+        assertEquals(Color(0xFF5E46B0), LightHearthColors.pull)
+        assertEquals(Color(0xFF5B3DA6), lightHealth.sleep.rem)
+        assertEquals(Color(0xFF825EE0), lightHealth.dailyActivityLoad.cardio)
+        assertNotEquals(LightHearthColors.pull, lightHealth.sleep.rem)
+        assertNotEquals(LightHearthColors.pull, lightHealth.dailyActivityLoad.cardio)
     }
 
     @Test
@@ -184,33 +214,5 @@ class ThemePaletteContrastTest {
         assertFalse(AppAppearance.Light.resolvesDark(systemIsDark = false))
         assertTrue(AppAppearance.Dark.resolvesDark(systemIsDark = false))
         assertTrue(AppAppearance.Dark.resolvesDark(systemIsDark = true))
-    }
-
-    companion object {
-        /**
-         * Known unmodified shipped dark palette audit exceptions from `CONTRAST.md`
-         * (19 mobile pairs; the remaining 2 of 21 are Vault web faint text pairs).
-         */
-        private val KNOWN_DARK_EXCEPTIONS = setOf(
-            "Brand: Control label/icon on raised",
-            "Badges: Unavailable readiness text on unavailableSurface / surface",
-            "Badges: Accent border on surface",
-            "Badges: Success border on surface",
-            "Badges: Caution border on surface",
-            "Badges: Danger border on surface",
-            "Badges: Neutral border on surface",
-            "Day Rail: Rail spine on canvas",
-            "Day Rail: NOW horizontal rule on canvas",
-            "Day Rail: Bedtime token border on surface",
-            "Day Rail: Travel banner border on surface",
-            "Scale: Scale track border on surface",
-            "Scale: Usual range border on scaleTrack",
-            "Scale: Empty night block border on surface",
-            "Charts: Adjacent sleep: Core vs REM",
-            "Charts: Adjacent sleep: REM vs Awake",
-            "Charts: Adjacent load: Lifting vs Cardio",
-            "Charts: Adjacent load: Cardio vs Steps",
-            "Charts: HRV/RHR usual-range stroke on surface",
-        )
     }
 }

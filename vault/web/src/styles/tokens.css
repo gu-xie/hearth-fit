@@ -4,63 +4,63 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces */
-  --bg-canvas: #0e1014;
-  --bg-sidebar: #111318;
-  --bg-surface: #16191f;
-  --bg-elevated: #1f2228;
-  --bg-input: #0d0f12;
-  --bg-hover: #272b32;
-  --bg-selected: rgba(216, 224, 236, 0.14);
-  --bg-glass: rgba(22, 24, 29, 0.80);
+  /* Surfaces (Blue Steel Dark) */
+  --bg-canvas: #0b111b;
+  --bg-sidebar: #121b28;
+  --bg-surface: #151e2c;
+  --bg-elevated: #202d40;
+  --bg-input: #0b111b;
+  --bg-hover: #28374e;
+  --bg-selected: rgba(105, 206, 255, 0.12);
+  --bg-glass: rgba(17, 26, 39, 0.88);
   --glass-backdrop: blur(18px) saturate(140%);
 
   /* Edges and depth */
-  --border-hairline: rgba(235, 240, 248, 0.085);
-  --border-strong: rgba(235, 240, 248, 0.16);
-  --border-specular: rgba(255, 255, 255, 0.14);
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.085);
+  --border-hairline: #304055;
+  --border-strong: #8598ae;
+  --border-specular: rgba(244, 248, 255, 0.14);
+  --specular-top: inset 0 1px 0 rgba(244, 248, 255, 0.085);
   --plate-shadow: 0 1px 2px rgba(4, 8, 15, 0.35);
-  --shadow-overlay: 0 16px 48px rgba(0, 0, 0, 0.32);
-  --backdrop-scrim: rgba(0, 0, 0, 0.56);
-  --focus: #c7d1df;
+  --shadow-overlay: 0 16px 48px rgba(4, 8, 15, 0.32);
+  --backdrop-scrim: rgba(4, 8, 15, 0.68);
+  --focus: #69ceff;
 
   /* Ink */
-  --text-primary: #f0f2f5;
-  --text-secondary: #b7bec9;
-  --text-muted: #9aa2b0;
-  --text-faint: #6e7684;
-  --action-bg: #e4e9f0;
-  --action-fg: #16191e;
-  --action-hover: #ffffff;
+  --text-primary: #f4f8ff;
+  --text-secondary: #aab9cd;
+  --text-muted: #aab9cd;
+  --text-faint: #8598ae;
+  --action-bg: #69ceff;
+  --action-fg: #071828;
+  --action-hover: #7bd4ff;
   --on-caution: #141008;
 
-  /* Device identity (fixed across themes/policies) */
-  --apple: #6cc0f5;
-  --apple-soft: rgba(108, 192, 245, 0.12);
-  --fitbit: #f28b66;
-  --fitbit-soft: rgba(242, 139, 102, 0.12);
+  /* Device identity (Blue Steel) */
+  --apple: #69ceff;
+  --apple-soft: rgba(105, 206, 255, 0.12);
+  --fitbit: #ffb47e;
+  --fitbit-soft: rgba(255, 180, 126, 0.12);
 
   /* Operational semantics */
-  --success: #4ade9a;
-  --success-soft: rgba(74, 222, 154, 0.12);
-  --attention: #f0b44c;
-  --attention-soft: rgba(240, 180, 76, 0.13);
-  --error: #f98a98;
-  --error-soft: rgba(249, 138, 152, 0.13);
-  --neutral-soft: rgba(216, 224, 236, 0.09);
+  --success: #72ddb6;
+  --success-soft: rgba(114, 221, 182, 0.12);
+  --attention: #f6c567;
+  --attention-soft: rgba(246, 197, 103, 0.12);
+  --error: #ff92a1;
+  --error-soft: rgba(255, 146, 161, 0.12);
+  --neutral-soft: rgba(133, 152, 174, 0.14);
 
   /* Charts & vector maps */
-  --chart-grid: rgba(235, 240, 248, 0.07);
-  --chart-axis: #9aa2b0;
-  --chart-band: rgba(216, 224, 236, 0.09);
-  --chart-gap: #838c9c;
-  --chart-crosshair: #c7d1df;
+  --chart-grid: #304055;
+  --chart-axis: #aab9cd;
+  --chart-band: rgba(105, 206, 255, 0.12);
+  --chart-gap: #5c728e;
+  --chart-crosshair: #f4f8ff;
   --chart-stripe-overlay: rgba(0, 0, 0, 0.25);
-  --map-land: #191d23;
-  --map-park: #1c2422;
-  --map-road: #353b45;
-  --map-water: #202c36;
+  --map-land: #151e2c;
+  --map-park: #172a2e;
+  --map-road: #304055;
+  --map-water: #102a40;
 }
 
 :root,

@@ -182,6 +182,13 @@ function readRelativeText(relPath: string): string {
   return fs.readFileSync(fileURLToPath(new URL(relPath, import.meta.url)), "utf8");
 }
 
+function runThemeInitBootstrap() {
+  const script = readRelativeText("../../public/theme-init.js");
+  // eslint-disable-next-line no-new-func
+  new Function(script)();
+  return window.hearthTheme;
+}
+
 describe("Vault Web Appearance & Token Contrast", () => {
   let memoryStorage: Storage;
 
@@ -192,27 +199,31 @@ describe("Vault Web Appearance & Token Contrast", () => {
       configurable: true,
       writable: true,
     });
+    delete window.hearthTheme;
+    document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
   });
 
   afterEach(() => {
     memoryStorage.clear();
+    delete window.hearthTheme;
     document.documentElement.removeAttribute("data-theme");
-    document.documentElement.removeAttribute("data-appearance");
     document.documentElement.style.colorScheme = "";
+    document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
     vi.unstubAllGlobals();
   });
 
-  it("follows prefers-color-scheme by default, updates live without losing state, and persists Light/Dark overrides", async () => {
+  it("follows prefers-color-scheme by default (removing data-theme), updates live without losing state, and persists Light/Dark via hf_theme", async () => {
     const media = createMockMatchMedia(true);
     stubMinimalVaultApi();
+    runThemeInitBootstrap();
 
     const { unmount } = render(<App />);
 
-    // 1. Default System follows OS light preference immediately
+    // 1. Default System removes data-theme so CSS @media (prefers-color-scheme: light) applies
     await waitFor(() => {
-      expect(document.documentElement.getAttribute("data-appearance")).toBe("system");
-      expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
       expect(document.documentElement.style.colorScheme).toBe("light");
+      expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe("#EDF2F7");
     });
 
     // Navigate to Triage to prove live OS change preserves active UI state
@@ -225,25 +236,31 @@ describe("Vault Web Appearance & Token Contrast", () => {
     // 2. OS flips to dark -> app updates live without losing active tab
     media.setPrefersLight(false);
     await waitFor(() => {
-      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
+      expect(document.documentElement.style.colorScheme).toBe("dark");
+      expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe("#0B111B");
     });
     expect(screen.getByTestId("nav-triage")).toHaveAttribute("aria-current", "page");
 
-    // 3. Explicit Light override persists in localStorage and ignores OS dark
+    // 3. Explicit Light override persists in hf_theme and ignores OS dark
     fireEvent.click(screen.getByTestId("appearance-light"));
     expect(window.localStorage.getItem(APPEARANCE_STORAGE_KEY)).toBe("light");
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(document.documentElement.style.colorScheme).toBe("light");
+      expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe("#EDF2F7");
     });
     media.setPrefersLight(false);
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
 
     // 4. Remounting (simulating relaunch) restores Light override
     unmount();
+    delete window.hearthTheme;
+    runThemeInitBootstrap();
     render(<App />);
     await waitFor(() => {
-      expect(document.documentElement.getAttribute("data-appearance")).toBe("light");
       expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+      expect(document.documentElement.style.colorScheme).toBe("light");
     });
 
     // 5. Explicit Dark override persists and ignores OS light
@@ -252,38 +269,101 @@ describe("Vault Web Appearance & Token Contrast", () => {
     media.setPrefersLight(true);
     await waitFor(() => {
       expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(document.documentElement.style.colorScheme).toBe("dark");
+    });
+
+    // 6. Returning to System removes hf_theme & data-theme and resumes OS tracking
+    fireEvent.click(screen.getByTestId("appearance-system"));
+    expect(window.localStorage.getItem(APPEARANCE_STORAGE_KEY)).toBeNull();
+    await waitFor(() => {
+      expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
+      expect(document.documentElement.style.colorScheme).toBe("light");
+    });
+
+    // 7. Cross-tab storage event updates live
+    memoryStorage.setItem(APPEARANCE_STORAGE_KEY, "dark");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: APPEARANCE_STORAGE_KEY, newValue: "dark" }));
+    });
+    await waitFor(() => {
+      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(screen.getByTestId("appearance-dark")).toHaveAttribute("aria-pressed", "true");
     });
   });
 
-  it("sets theme before paint in index.html with no hardcoded dark attribute", () => {
+  it("handles blocked localStorage and invalid saved values gracefully in theme-init.js", () => {
+    createMockMatchMedia(true);
+    memoryStorage.setItem(APPEARANCE_STORAGE_KEY, "bogus-value");
+    runThemeInitBootstrap();
+    expect(window.hearthTheme?.get()).toBe("system");
+    expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
+    expect(document.documentElement.style.colorScheme).toBe("light");
+
+    // Blocked storage must not throw and still allows in-memory switching
+    Object.defineProperty(window, "localStorage", {
+      value: {
+        getItem: () => {
+          throw new Error("SecurityError");
+        },
+        setItem: () => {
+          throw new Error("SecurityError");
+        },
+        removeItem: () => {
+          throw new Error("SecurityError");
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    delete window.hearthTheme;
+    const controller = runThemeInitBootstrap();
+    expect(controller?.get()).toBe("system");
+    controller?.set("dark");
+    expect(controller?.get()).toBe("dark");
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+  });
+
+  it("loads external synchronous /theme-init.js in index.html with no inline script or hardcoded dark theme", () => {
     const indexHtml = readRelativeText("../../index.html");
     expect(indexHtml).not.toContain('data-theme="dark"');
     expect(indexHtml).toContain('name="color-scheme" content="dark light"');
-    expect(indexHtml).toContain("hearthfit.vault.appearance");
-    expect(indexHtml).toContain("prefers-color-scheme: light");
+    expect(indexHtml).toContain('<script src="/theme-init.js"></script>');
+    expect(indexHtml).not.toMatch(/<script(?![^>]*\bsrc=)/i);
   });
 
-  it("enforces WCAG AA contrast on Vault light tokens (0 failures) and matches documented dark audit allowlist", () => {
+  it("enforces WCAG AA contrast on all 32 Vault Blue Steel pairs in BOTH Light and Dark with zero allowlist", () => {
     const tokensCss = readRelativeText("../styles/tokens.css");
     const lightCss = readRelativeText("../styles/theme-light.provisional.css");
 
     expect(tokensCss).toContain("theme-light.provisional.css");
     expect(lightCss).toContain("@media (prefers-color-scheme: light)");
+    expect(lightCss).toContain(":root:not([data-theme])");
 
     const dark = parseCssVars(tokensCss, '[data-theme="dark"]');
-    const light = parseCssVars(lightCss, '[data-theme="light"]');
+    const light = parseCssVars(lightCss, ':root[data-theme="light"]');
 
-    // Exact 18 Vault Web pairs from CONTRAST.md
+    // All 32 Vault Web pairs from v2 CONTRAST.md
     const buildChecks = (t: Record<string, string>): Array<[string, string, string, number, string?]> => [
       ["Vault Web: Primary text on vault canvas", t["--text-primary"], t["--bg-canvas"], 4.5],
       ["Vault Web: Primary text on vault surface", t["--text-primary"], t["--bg-surface"], 4.5],
       ["Vault Web: Primary text on vault elevated", t["--text-primary"], t["--bg-elevated"], 4.5],
+      ["Vault Web: Primary text on vault sidebar", t["--text-primary"], t["--bg-sidebar"], 4.5],
+      ["Vault Web: Primary text on vault input", t["--text-primary"], t["--bg-input"], 4.5],
+      ["Vault Web: Primary text on vault hover", t["--text-primary"], t["--bg-hover"], 4.5],
+      ["Vault Web: Primary text on vault selected", t["--text-primary"], t["--bg-selected"], 4.5, t["--bg-surface"]],
       ["Vault Web: Secondary text on vault surface", t["--text-secondary"], t["--bg-surface"], 4.5],
       ["Vault Web: Secondary text on vault sidebar", t["--text-secondary"], t["--bg-sidebar"], 4.5],
+      ["Vault Web: Secondary text on vault hover", t["--text-secondary"], t["--bg-hover"], 4.5],
+      ["Vault Web: Secondary text on vault selected", t["--text-secondary"], t["--bg-selected"], 4.5, t["--bg-surface"]],
       ["Vault Web: Muted text on vault surface", t["--text-muted"], t["--bg-surface"], 4.5],
+      ["Vault Web: Muted text on vault canvas", t["--text-muted"], t["--bg-canvas"], 4.5],
+      ["Vault Web: Muted text on vault elevated", t["--text-muted"], t["--bg-elevated"], 4.5],
       ["Vault Web: Faint text on vault surface", t["--text-faint"], t["--bg-surface"], 4.5],
       ["Vault Web: Faint text on vault canvas", t["--text-faint"], t["--bg-canvas"], 4.5],
+      ["Vault Web: Faint text on vault sidebar", t["--text-faint"], t["--bg-sidebar"], 4.5],
+      ["Vault Web: Faint text on vault elevated", t["--text-faint"], t["--bg-elevated"], 4.5],
       ["Vault Web: Primary action button (action-fg on action-bg)", t["--action-fg"], t["--action-bg"], 4.5],
+      ["Vault Web: Vault action text on hover", t["--action-fg"], t["--action-hover"], 4.5],
       ["Vault Web: Apple badge text on apple-soft / surface", t["--apple"], t["--apple-soft"], 4.5, t["--bg-surface"]],
       ["Vault Web: Fitbit badge text on fitbit-soft / surface", t["--fitbit"], t["--fitbit-soft"], 4.5, t["--bg-surface"]],
       ["Vault Web: Success pill text on success-soft / surface", t["--success"], t["--success-soft"], 4.5, t["--bg-surface"]],
@@ -293,26 +373,21 @@ describe("Vault Web Appearance & Token Contrast", () => {
       ["Vault Web: Chart gap stroke/label on vault surface", t["--chart-gap"], t["--bg-surface"], 3.0],
       ["Vault Web: Chart crosshair on vault surface", t["--chart-crosshair"], t["--bg-surface"], 3.0],
       ["Vault Web: Focus ring on vault surface", t["--focus"], t["--bg-surface"], 3.0],
+      ["Vault Web: Vault strong control border on surface", t["--border-strong"], t["--bg-surface"], 3.0],
+      ["Vault Web: Apple line on vault canvas", t["--apple"], t["--bg-canvas"], 3.0],
+      ["Vault Web: Fitbit line on vault canvas", t["--fitbit"], t["--bg-canvas"], 3.0],
     ];
 
-    // Refined Light: 0 failures permitted across all 18 Vault pairs
-    const lightChecks = buildChecks(light);
-    expect(lightChecks).toHaveLength(18);
-    for (const [label, fg, bg, min, base] of lightChecks) {
-      const ratio = contrastRatio(fg, bg, base);
-      expect(ratio, `vault-light: ${label} (${fg} on ${bg}) was ${ratio.toFixed(2)}:1 < ${min}:1`).toBeGreaterThanOrEqual(min);
+    for (const [themeName, tokens] of [
+      ["vault-light", light],
+      ["vault-dark", dark],
+    ] as const) {
+      const checks = buildChecks(tokens);
+      expect(checks).toHaveLength(32);
+      for (const [label, fg, bg, min, base] of checks) {
+        const ratio = contrastRatio(fg, bg, base);
+        expect(ratio, `${themeName}: ${label} (${fg} on ${bg}) was ${ratio.toFixed(2)}:1 < ${min}:1`).toBeGreaterThanOrEqual(min);
+      }
     }
-
-    // Shipped Dark: unmodified; known pre-existing faint-text exceptions from CONTRAST.md
-    const knownDarkExceptions = new Set([
-      "Vault Web: Faint text on vault surface",
-      "Vault Web: Faint text on vault canvas",
-    ]);
-    const darkBelow = new Set<string>();
-    for (const [label, fg, bg, min, base] of buildChecks(dark)) {
-      const ratio = contrastRatio(fg, bg, base);
-      if (ratio < min) darkBelow.add(label);
-    }
-    expect(Array.from(darkBelow).sort()).toEqual(Array.from(knownDarkExceptions).sort());
   });
 });

@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,38 +60,37 @@ import app.hearthfit.core.MovementGuide
 import app.hearthfit.core.TrainingGroup
 
 /**
- * The composited films and cover PNGs share one studio floor color in both appearances.
+ * The exercise demo follows the resolved app appearance via [Brand] semantic tokens.
  */
 object MovementStagePalette {
-    val studioBackdrop: Color = Color(0xFFC8CDD3)
-    val darkGlassFill: Color = Color(0xFF121C2E).copy(alpha = 0.80f)
-    val darkGlassStroke: Color = Color.Black.copy(alpha = 0.15f)
-    val progressTrack: Color = Color.White.copy(alpha = 0.50f)
+    val studioBackdrop: Color
+        @Composable @ReadOnlyComposable get() = Brand.raised
+
+    val darkGlassFill: Color
+        @Composable @ReadOnlyComposable get() = Brand.surface
+
+    val darkGlassStroke: Color
+        @Composable @ReadOnlyComposable get() = Brand.separator
+
+    val progressTrack: Color
+        @Composable @ReadOnlyComposable get() = Brand.surface
+
     val thumbnailShadow: Color = Color.Black.copy(alpha = 0.10f)
 
     fun shadowColor(isDark: Boolean): Color =
         if (isDark) Color.Black.copy(alpha = 0.32f) else Color(0xFF0A121F).copy(alpha = 0.10f)
 
-    /** Luminous accents for labels and icons seated inside dark frosted pills. */
-    fun tint(group: TrainingGroup): Color = when (group) {
-        TrainingGroup.push -> Color(0xFF69CEFF)
-        TrainingGroup.pull -> Color(0xFFBCA6FF)
-        TrainingGroup.legs -> Color(0xFFFFB47E)
-        TrainingGroup.core -> Color(0xFF72DDB6)
-    }
+    @Composable
+    @ReadOnlyComposable
+    fun tint(group: TrainingGroup): Color = Brand.color(group)
 
-    /** Same high-contrast dark ink on the studio floor and progress track in either appearance. */
-    fun traceTint(group: TrainingGroup): Color = when (group) {
-        TrainingGroup.push -> Color(0xFF0964BB)
-        TrainingGroup.pull -> Color(0xFF6851B7)
-        TrainingGroup.legs -> Color(0xFF9E511C)
-        TrainingGroup.core -> Color(0xFF0A7156)
-    }
+    @Composable
+    @ReadOnlyComposable
+    fun traceTint(group: TrainingGroup): Color = Brand.color(group)
 }
 
 /**
- * Only the surrounding border and shadow adapt to light/dark theme; the studio
- * interior always matches the composited `#C8CDD3` backdrop.
+ * Adapts the stage backdrop, border, and shadow to the app's resolved appearance.
  */
 fun Modifier.stageViewportFrame(cornerRadius: Dp = 16.dp): Modifier = composed {
     val isDark = Brand.isDark
@@ -139,7 +139,7 @@ fun MovementThumbnail(
             Icon(
                 imageVector = Icons.Rounded.FitnessCenter,
                 contentDescription = null,
-                tint = Color.Black.copy(alpha = 0.50f),
+                tint = Brand.secondary,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -212,7 +212,7 @@ fun WatchExerciseButton(
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = Brand.text,
                     modifier = Modifier.size(12.dp),
                 )
             }
@@ -222,8 +222,8 @@ fun WatchExerciseButton(
 
 /**
  * Projects the normalized landmark path(s) for the current phase over the 6:5 film:
- * white-haloed dashed full path, solid traced segment, endpoint dots, and a layered
- * current-position cursor.
+ * surface-haloed dashed secondary full path, solid traced segment, endpoint dots,
+ * and a layered current-position cursor.
  */
 @Composable
 fun MotionPath(
@@ -232,6 +232,9 @@ fun MotionPath(
     tint: Color,
     modifier: Modifier = Modifier,
 ) {
+    val haloColor = Brand.surface
+    val dashedColor = Brand.secondary
+
     Canvas(
         modifier = modifier.clearAndSetSemantics {},
     ) {
@@ -274,8 +277,8 @@ fun MotionPath(
                     lineTo(points[i].x, points[i].y)
                 }
             }
-            drawPath(path = allPath, color = Color.White.copy(alpha = 0.78f), style = haloAllStroke)
-            drawPath(path = allPath, color = Color.Black.copy(alpha = 0.42f), style = dashedAllStroke)
+            drawPath(path = allPath, color = haloColor, style = haloAllStroke)
+            drawPath(path = allPath, color = dashedColor, style = dashedAllStroke)
 
             val returning = position.cue == 1 && position.path.first > 0
             val traceStart = if (returning) sample else 0
@@ -287,30 +290,30 @@ fun MotionPath(
                         lineTo(points[i].x, points[i].y)
                     }
                 }
-                drawPath(path = tracePath, color = Color.White.copy(alpha = 0.82f), style = haloTraceStroke)
+                drawPath(path = tracePath, color = haloColor, style = haloTraceStroke)
                 drawPath(path = tracePath, color = tint, style = colorTraceStroke)
             }
 
             // Endpoint dots
             for (endpoint in listOf(points.first(), points.last())) {
-                drawCircle(color = Color.White.copy(alpha = 0.92f), radius = endOuterR, center = endpoint)
+                drawCircle(color = haloColor, radius = endOuterR, center = endpoint)
                 drawCircle(color = tint, radius = endInnerR, center = endpoint)
             }
 
             // Layered current-position cursor
             val current = points[sample]
             drawCircle(color = Color.Black.copy(alpha = 0.22f), radius = cursorShadowR, center = current)
-            drawCircle(color = Color.White.copy(alpha = 0.95f), radius = cursorHaloR, center = current)
+            drawCircle(color = haloColor, radius = cursorHaloR, center = current)
             drawCircle(color = tint, radius = cursorBodyR, center = current)
-            drawCircle(color = Color.White, radius = cursorCoreR, center = current)
+            drawCircle(color = haloColor, radius = cursorCoreR, center = current)
         }
     }
 }
 
 /**
  * Fits the video and its projected landmark path to identical 6:5 (`1.2f`) bounds.
- * Covers the player with the bundled PNG thumbnail on `#C8CDD3` until the first frame
- * is rendered to avoid any black shutter flash.
+ * Covers the player with the bundled PNG thumbnail on [MovementStagePalette.studioBackdrop]
+ * until the first frame is rendered to avoid any black or gray shutter flash.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -325,12 +328,13 @@ fun MovementFilm(
     val context = LocalContext.current
     val guide = remember(exercise) { MovementLibrary.guide(context, exercise) }
     val traceTint = MovementStagePalette.traceTint(exercise.muscle.group)
-    val backdropArgb = remember { MovementStagePalette.studioBackdrop.toArgb() }
+    val backdropColor = MovementStagePalette.studioBackdrop
+    val backdropArgb = backdropColor.toArgb()
 
     Box(
         modifier = modifier
             .aspectRatio(1.2f)
-            .background(MovementStagePalette.studioBackdrop),
+            .background(backdropColor),
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
@@ -354,6 +358,8 @@ fun MovementFilm(
                 }
             },
             update = { view ->
+                view.setShutterBackgroundColor(backdropArgb)
+                view.setBackgroundColor(backdropArgb)
                 if (view.player !== player.exoPlayer) {
                     view.player = player.exoPlayer
                 }
@@ -367,7 +373,7 @@ fun MovementFilm(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MovementStagePalette.studioBackdrop),
+                    .background(backdropColor),
                 contentAlignment = Alignment.Center,
             ) {
                 MovementThumbnail(
@@ -391,7 +397,7 @@ fun MovementFilm(
             Text(
                 text = "This demo is unavailable.",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = Color.White,
+                color = Brand.text,
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(MovementStagePalette.darkGlassFill, CircleShape)

@@ -588,7 +588,7 @@ private fun PreviewStageViewport(
             Text(
                 text = "Lift ${index + 1} of $totalItems",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabular,
-                color = Color.White,
+                color = Brand.text,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
@@ -604,7 +604,7 @@ private fun PreviewStageViewport(
             Text(
                 text = status,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = Brand.text,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
@@ -676,7 +676,7 @@ private fun PreviewOverlayToggle(
                 .background(MovementStagePalette.darkGlassFill, CircleShape)
                 .border(
                     width = 0.75.dp,
-                    color = if (active) tint.copy(alpha = 0.65f) else MovementStagePalette.darkGlassStroke,
+                    color = if (active) tint else MovementStagePalette.darkGlassStroke,
                     shape = CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -684,7 +684,7 @@ private fun PreviewOverlayToggle(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) tint else Color.White,
+                tint = if (active) tint else Brand.text,
                 modifier = Modifier.size(18.dp),
             )
         }

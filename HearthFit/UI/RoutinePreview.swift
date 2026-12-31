@@ -242,7 +242,7 @@ struct RoutinePreview: View {
             if multiple {
                 Text("Lift \(index + 1) of \(items.count)")
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Brand.text)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(MovementStagePalette.darkGlassFill, in: Capsule())
@@ -293,7 +293,7 @@ struct RoutinePreview: View {
         .overlay(alignment: .topTrailing) {
             if let status {
                 Text(status).font(.caption.bold())
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Brand.text)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(MovementStagePalette.darkGlassFill, in: Capsule())
                     .overlay {
@@ -312,12 +312,12 @@ struct RoutinePreview: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 17, weight: .medium))
-                .foregroundStyle(on ? tint : .white)
+                .foregroundStyle(on ? tint : Brand.text)
                 .frame(width: 36, height: 36)
                 .background(MovementStagePalette.darkGlassFill, in: Circle())
                 .overlay {
                     Circle().stroke(
-                        on ? tint.opacity(0.65) : MovementStagePalette.darkGlassStroke,
+                        on ? tint : MovementStagePalette.darkGlassStroke,
                         lineWidth: 0.75
                     )
                 }

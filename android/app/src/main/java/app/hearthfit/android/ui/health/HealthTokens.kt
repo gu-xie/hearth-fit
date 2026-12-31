@@ -151,14 +151,14 @@ internal class HealthColors(val brand: HearthColors) {
 
     // ---- Day Rail Spine, Live Now Line & Bedtime Token ----
     val dayRail = DayRailColors(
-        rail = tone(0xFF2C3E56, lightHealth.dayRailSpine),
+        rail = tone(0xFF536276, lightHealth.dayRailSpine),
         node = brand.accent,
         nodeMuted = tone(0xFF5C728E, lightHealth.dayRailNodeMuted),
         now = brand.accent,
-        nowLine = if (dark) brand.accent.copy(alpha = 0.42f) else lightHealth.nowLine,
+        nowLine = if (dark) brand.accent.copy(alpha = 0.45f) else lightHealth.nowLine,
         nowHalo = if (dark) brand.accent.copy(alpha = 0.16f) else lightHealth.nowHalo,
         bedtimeTokenBg = if (dark) brand.pull.copy(alpha = 0.14f) else lightHealth.bedtimeTokenBg,
-        bedtimeTokenBorder = if (dark) brand.pull.copy(alpha = 0.42f) else lightHealth.bedtimeTokenBorder,
+        bedtimeTokenBorder = if (dark) brand.pull.copy(alpha = 0.51f) else lightHealth.bedtimeTokenBorder,
         bedtimeTokenFg = tone(0xFFD7C8FF, lightHealth.bedtimeTokenFg),
         morningTint = if (dark) brand.accent.copy(alpha = 0.08f) else lightHealth.morningTint,
         morningWarm = if (dark) brand.caution.copy(alpha = 0.08f) else lightHealth.morningWarm,
@@ -168,9 +168,9 @@ internal class HealthColors(val brand: HearthColors) {
     // ---- Labeled Readiness Scale / Usual Range Bar ----
     val scale = ReadinessScaleColors(
         track = tone(0xFF1B2738, lightHealth.scaleTrack),
-        trackBorder = tone(0xFF2C3D54, lightHealth.scaleTrackBorder),
+        trackBorder = tone(0xFF5D6A7B, lightHealth.scaleTrackBorder),
         usualRangeFill = if (dark) brand.accent.copy(alpha = 0.17f) else lightHealth.usualRangeFill,
-        usualRangeBorder = if (dark) brand.accent.copy(alpha = 0.42f) else lightHealth.usualRangeBorder,
+        usualRangeBorder = if (dark) brand.accent.copy(alpha = 0.48f) else lightHealth.usualRangeBorder,
         tick = tone(0xFF445974, lightHealth.scaleTick),
         tickMajor = tone(0xFF687F9C, lightHealth.scaleTickMajor),
         usualMidpoint = tone(0xFFF4F8FF, lightHealth.usualMidpoint),
@@ -181,7 +181,7 @@ internal class HealthColors(val brand: HearthColors) {
     // ---- Sleep Stages ----
     val sleep = SleepColors(
         deep = tone(0xFF5B8EF4, lightHealth.sleepDeep),
-        rem = if (dark) brand.pull else lightHealth.sleepRem,
+        rem = tone(0xFFA592E0, lightHealth.sleepRem),
         core = if (dark) brand.accent else lightHealth.sleepCore,
         awake = if (dark) brand.legs else lightHealth.sleepAwake,
     )
@@ -222,35 +222,35 @@ internal class HealthColors(val brand: HearthColors) {
     // ---- First-Week 7-Night Blocks & Travel Tokens ----
     val nightFilled = brand.accent
     val nightEmpty = tone(0xFF1B2738, lightHealth.nightEmpty)
-    val nightEmptyBorder = tone(0xFF3A4E68, lightHealth.nightEmptyBorder)
+    val nightEmptyBorder = tone(0xFF5A6B80, lightHealth.nightEmptyBorder)
     val travelBg = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.travelBg
-    val travelBorder = if (dark) brand.accent.copy(alpha = 0.36f) else lightHealth.travelBorder
+    val travelBorder = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.travelBorder
 
     // ---- Status / Pill / Banner Tones ----
     val neutral = ToneColors(
         foreground = brand.secondary,
         surface = if (dark) brand.control.copy(alpha = 0.14f) else lightHealth.neutralSubtle,
-        border = if (dark) brand.control.copy(alpha = 0.30f) else lightHealth.neutralBorder,
+        border = if (dark) brand.control.copy(alpha = 0.63f) else lightHealth.neutralBorder,
     )
     val info = ToneColors(
         foreground = brand.accent,
         surface = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.accentSubtle,
-        border = if (dark) brand.accent.copy(alpha = 0.32f) else lightHealth.accentBorder,
+        border = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.accentBorder,
     )
     val successTone = ToneColors(
         foreground = brand.success,
         surface = if (dark) brand.success.copy(alpha = 0.12f) else lightHealth.successSubtle,
-        border = if (dark) brand.success.copy(alpha = 0.30f) else lightHealth.successBorder,
+        border = if (dark) brand.success.copy(alpha = 0.44f) else lightHealth.successBorder,
     )
     val cautionTone = ToneColors(
         foreground = brand.caution,
         surface = if (dark) brand.caution.copy(alpha = 0.12f) else lightHealth.cautionSubtle,
-        border = if (dark) brand.caution.copy(alpha = 0.34f) else lightHealth.cautionBorder,
+        border = if (dark) brand.caution.copy(alpha = 0.44f) else lightHealth.cautionBorder,
     )
     val dangerTone = ToneColors(
         foreground = brand.danger,
         surface = if (dark) brand.danger.copy(alpha = 0.12f) else lightHealth.dangerSubtle,
-        border = if (dark) brand.danger.copy(alpha = 0.32f) else lightHealth.dangerBorder,
+        border = if (dark) brand.danger.copy(alpha = 0.52f) else lightHealth.dangerBorder,
     )
     val onCaution = tone(0xFF141008, lightHealth.onCaution)
 
@@ -265,7 +265,7 @@ internal class HealthColors(val brand: HearthColors) {
     // ---- Daily Activity Load (Lifting / Cardio / Steps) ----
     val dailyActivityLoad = DailyActivityLoadColors(
         lifting = brand.accent,
-        cardio = if (dark) brand.pull else lightHealth.loadCardio,
+        cardio = tone(0xFFA592E0, lightHealth.loadCardio),
         steps = brand.success,
         total = brand.accent,
         averageMarker = brand.text,
@@ -278,7 +278,7 @@ internal class HealthColors(val brand: HearthColors) {
         fitbitHeartbeatSpacing = brand.accent,
         restingPulse = brand.pull,
         usualRangeBand = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.heartBand,
-        usualRangeStroke = if (dark) brand.accent.copy(alpha = 0.28f) else lightHealth.heartBandStroke,
+        usualRangeStroke = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.heartBandStroke,
     )
 
     // ---- Material 3 Surface & Navigation Tokens (100% Opaque Chrome) ----

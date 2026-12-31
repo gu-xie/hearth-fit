@@ -1,33 +1,34 @@
 /*
- * Refined Blue Steel light palette tokens for the Hearth Fit Vault web dashboard /
- * control panel from Pixel's light-mode specification (design sign-off pending).
- *
- * Isolated in this single file so future light palette adjustments drop in without
- * changing component or stylesheet code.
+ * Blue Steel light palette tokens for the Hearth Fit Vault web dashboard /
+ * control panel (signed off for Issue #86).
  *
  * Applies automatically when:
- *   1. User explicitly chose Light (`[data-theme="light"]`), OR
- *   2. User is on System (no explicit `data-theme="dark"`) and OS prefers light.
+ *   1. User explicitly chose Light (`:root[data-theme="light"]`), OR
+ *   2. User is on System (`data-theme` absent) and OS prefers light.
+ *
+ * Note: `:root[data-theme="light"]` and `:root:not([data-theme])` carry
+ * specificity (0, 2, 0) so they reliably override `:root` (0, 1, 0) in
+ * `tokens.css` regardless of `@import` order.
  */
-[data-theme="light"] {
+:root[data-theme="light"] {
   color-scheme: light;
 
   /* Surfaces */
   --bg-canvas: #edf2f7;
-  --bg-sidebar: #f4f7fb;
+  --bg-sidebar: #e8eff7;
   --bg-surface: #f8fafc;
-  --bg-elevated: #eff4fa;
-  --bg-input: #fafcfe;
-  --bg-hover: #e2ebf4;
-  --bg-selected: rgba(8, 88, 168, 0.10);
-  --bg-glass: rgba(244, 247, 251, 0.88);
+  --bg-elevated: #e2ebf4;
+  --bg-input: #f8fafc;
+  --bg-hover: #d5e2f0;
+  --bg-selected: rgba(8, 88, 168, 0.09);
+  --bg-glass: rgba(248, 250, 252, 0.92);
   --glass-backdrop: blur(16px) saturate(130%);
 
   /* Edges and depth */
-  --border-hairline: rgba(16, 25, 37, 0.12);
-  --border-strong: rgba(16, 25, 37, 0.24);
-  --border-specular: rgba(255, 255, 255, 0.82);
-  --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(16, 25, 37, 0.05);
+  --border-hairline: #c6d4e3;
+  --border-strong: #52657a;
+  --border-specular: rgba(248, 250, 252, 0.82);
+  --specular-top: inset 0 1px 0 rgba(248, 250, 252, 0.85), 0 1px 2px rgba(16, 25, 37, 0.05);
   --plate-shadow: 0 1px 2px rgba(16, 25, 37, 0.06), 0 4px 12px rgba(16, 25, 37, 0.05);
   --shadow-overlay: 0 16px 44px rgba(16, 25, 37, 0.14);
   --backdrop-scrim: rgba(16, 25, 37, 0.46);
@@ -35,96 +36,96 @@
 
   /* Ink */
   --text-primary: #101925;
-  --text-secondary: #3e4f63;
-  --text-muted: #4d5e72;
-  --text-faint: #55667a;
-  --action-bg: #1c2a3b;
+  --text-secondary: #45576b;
+  --text-muted: #45576b;
+  --text-faint: #52657a;
+  --action-bg: #0858a8;
   --action-fg: #ffffff;
-  --action-hover: #101925;
+  --action-hover: #074d94;
   --on-caution: #ffffff;
 
   /* Device identity */
   --apple: #0858a8;
-  --apple-soft: rgba(8, 88, 168, 0.10);
+  --apple-soft: rgba(8, 88, 168, 0.09);
   --fitbit: #984b14;
   --fitbit-soft: rgba(152, 75, 20, 0.10);
 
   /* Operational semantics */
   --success: #07654b;
-  --success-soft: rgba(7, 101, 75, 0.10);
+  --success-soft: rgba(7, 101, 75, 0.09);
   --attention: #854d08;
-  --attention-soft: rgba(133, 77, 8, 0.10);
+  --attention-soft: rgba(133, 77, 8, 0.09);
   --error: #a8243a;
-  --error-soft: rgba(168, 36, 58, 0.10);
-  --neutral-soft: rgba(82, 101, 122, 0.10);
+  --error-soft: rgba(168, 36, 58, 0.09);
+  --neutral-soft: rgba(82, 101, 122, 0.11);
 
   /* Charts & vector maps */
-  --chart-grid: rgba(16, 25, 37, 0.10);
-  --chart-axis: #4d5e72;
-  --chart-band: rgba(8, 88, 168, 0.10);
-  --chart-gap: #55667a;
-  --chart-crosshair: #3e4f63;
+  --chart-grid: #c6d4e3;
+  --chart-axis: #45576b;
+  --chart-band: rgba(8, 88, 168, 0.12);
+  --chart-gap: #596e85;
+  --chart-crosshair: #101925;
   --chart-stripe-overlay: rgba(255, 255, 255, 0.25);
-  --map-land: #ebf0f5;
+  --map-land: #edf2f7;
   --map-park: #dde8e3;
-  --map-road: #c5d2df;
+  --map-road: #c6d4e3;
   --map-water: #d4e3f0;
 }
 
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
+  :root:not([data-theme]) {
     color-scheme: light;
 
     --bg-canvas: #edf2f7;
-    --bg-sidebar: #f4f7fb;
+    --bg-sidebar: #e8eff7;
     --bg-surface: #f8fafc;
-    --bg-elevated: #eff4fa;
-    --bg-input: #fafcfe;
-    --bg-hover: #e2ebf4;
-    --bg-selected: rgba(8, 88, 168, 0.10);
-    --bg-glass: rgba(244, 247, 251, 0.88);
+    --bg-elevated: #e2ebf4;
+    --bg-input: #f8fafc;
+    --bg-hover: #d5e2f0;
+    --bg-selected: rgba(8, 88, 168, 0.09);
+    --bg-glass: rgba(248, 250, 252, 0.92);
     --glass-backdrop: blur(16px) saturate(130%);
 
-    --border-hairline: rgba(16, 25, 37, 0.12);
-    --border-strong: rgba(16, 25, 37, 0.24);
-    --border-specular: rgba(255, 255, 255, 0.82);
-    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(16, 25, 37, 0.05);
+    --border-hairline: #c6d4e3;
+    --border-strong: #52657a;
+    --border-specular: rgba(248, 250, 252, 0.82);
+    --specular-top: inset 0 1px 0 rgba(248, 250, 252, 0.85), 0 1px 2px rgba(16, 25, 37, 0.05);
     --plate-shadow: 0 1px 2px rgba(16, 25, 37, 0.06), 0 4px 12px rgba(16, 25, 37, 0.05);
     --shadow-overlay: 0 16px 44px rgba(16, 25, 37, 0.14);
     --backdrop-scrim: rgba(16, 25, 37, 0.46);
     --focus: #0858a8;
 
     --text-primary: #101925;
-    --text-secondary: #3e4f63;
-    --text-muted: #4d5e72;
-    --text-faint: #55667a;
-    --action-bg: #1c2a3b;
+    --text-secondary: #45576b;
+    --text-muted: #45576b;
+    --text-faint: #52657a;
+    --action-bg: #0858a8;
     --action-fg: #ffffff;
-    --action-hover: #101925;
+    --action-hover: #074d94;
     --on-caution: #ffffff;
 
     --apple: #0858a8;
-    --apple-soft: rgba(8, 88, 168, 0.10);
+    --apple-soft: rgba(8, 88, 168, 0.09);
     --fitbit: #984b14;
     --fitbit-soft: rgba(152, 75, 20, 0.10);
 
     --success: #07654b;
-    --success-soft: rgba(7, 101, 75, 0.10);
+    --success-soft: rgba(7, 101, 75, 0.09);
     --attention: #854d08;
-    --attention-soft: rgba(133, 77, 8, 0.10);
+    --attention-soft: rgba(133, 77, 8, 0.09);
     --error: #a8243a;
-    --error-soft: rgba(168, 36, 58, 0.10);
-    --neutral-soft: rgba(82, 101, 122, 0.10);
+    --error-soft: rgba(168, 36, 58, 0.09);
+    --neutral-soft: rgba(82, 101, 122, 0.11);
 
-    --chart-grid: rgba(16, 25, 37, 0.10);
-    --chart-axis: #4d5e72;
-    --chart-band: rgba(8, 88, 168, 0.10);
-    --chart-gap: #55667a;
-    --chart-crosshair: #3e4f63;
+    --chart-grid: #c6d4e3;
+    --chart-axis: #45576b;
+    --chart-band: rgba(8, 88, 168, 0.12);
+    --chart-gap: #596e85;
+    --chart-crosshair: #101925;
     --chart-stripe-overlay: rgba(255, 255, 255, 0.25);
-    --map-land: #ebf0f5;
+    --map-land: #edf2f7;
     --map-park: #dde8e3;
-    --map-road: #c5d2df;
+    --map-road: #c6d4e3;
     --map-water: #d4e3f0;
   }
 }

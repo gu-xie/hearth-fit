@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,8 +110,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private val StudioBackdrop = Color(0xFFC8CDD3)
-
 @Composable
 internal fun CoachExerciseThumbnail(
     exercise: Exercise,
@@ -130,7 +129,7 @@ internal fun CoachExerciseThumbnail(
     Box(
         modifier = modifier
             .aspectRatio(1.2f)
-            .background(StudioBackdrop),
+            .background(Brand.raised),
         contentAlignment = Alignment.Center,
     ) {
         val loaded = bitmap
@@ -145,7 +144,7 @@ internal fun CoachExerciseThumbnail(
             Icon(
                 imageVector = Icons.Rounded.FitnessCenter,
                 contentDescription = null,
-                tint = Color.Black.copy(alpha = 0.50f),
+                tint = Brand.secondary,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -645,7 +644,7 @@ fun CoachGuideCard(
                 .fillMaxWidth()
                 .aspectRatio(1.2f)
                 .clip(clipShape)
-                .background(StudioBackdrop),
+                .background(Brand.raised),
             contentAlignment = Alignment.Center,
         ) {
             CoachExerciseThumbnail(
@@ -669,13 +668,15 @@ fun CoachGuideCard(
                     .alpha(if (isReady && !failed) 1f else 0f),
             )
             if (failed) {
+                val pillShape = PlateShape(cut = 6.dp)
                 Text(
                     text = "This demo is unavailable.",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = Color.White,
+                    color = Brand.text,
                     modifier = Modifier
-                        .clip(PlateShape(cut = 6.dp))
-                        .background(Color(0xCC121C2E))
+                        .clip(pillShape)
+                        .background(Brand.surface, pillShape)
+                        .border(0.75.dp, Brand.separator, pillShape)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 )
             }

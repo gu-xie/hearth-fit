@@ -86,31 +86,24 @@ footer a { color: var(--accent); text-decoration: none; }
 
 const ACCOUNT_UI_JS = `
 (function () {
-  const APPEARANCE_KEY = "${ACCOUNT_APPEARANCE_STORAGE_KEY}";
   const root = document.getElementById("app");
   if (!root) return;
   const page = root.dataset.page || "account";
 
-  function readAppearance() {
+  function currentAppearance() {
+    if (window.hearthTheme && typeof window.hearthTheme.get === "function") {
+      return window.hearthTheme.get();
+    }
     try {
-      const v = window.localStorage.getItem(APPEARANCE_KEY);
-      if (v === "light" || v === "dark" || v === "system") return v;
-    } catch (e) {}
-    return "system";
+      const v = window.localStorage.getItem("${ACCOUNT_APPEARANCE_STORAGE_KEY}");
+      return v === "light" || v === "dark" ? v : "system";
+    } catch (e) {
+      return "system";
+    }
   }
 
-  function applyAppearance(mode) {
-    const prefersLight =
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-color-scheme: light)").matches;
-    const resolved =
-      mode === "light" ? "light" : mode === "dark" ? "dark" : prefersLight ? "light" : "dark";
-    const docEl = document.documentElement;
-    docEl.setAttribute("data-appearance", mode);
-    docEl.setAttribute("data-theme", resolved);
-    docEl.style.colorScheme = resolved;
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", resolved === "light" ? "#edf2f7" : "#0b111b");
+  function syncThemeButtons() {
+    const mode = currentAppearance();
     const btns = document.querySelectorAll("[data-appearance-option]");
     for (const btn of btns) {
       btn.setAttribute("aria-pressed", btn.getAttribute("data-appearance-option") === mode ? "true" : "false");
@@ -118,25 +111,18 @@ const ACCOUNT_UI_JS = `
   }
 
   function initThemeControls() {
-    const current = readAppearance();
-    applyAppearance(current);
+    syncThemeButtons();
     const btns = document.querySelectorAll("[data-appearance-option]");
     for (const btn of btns) {
       btn.addEventListener("click", () => {
         const next = btn.getAttribute("data-appearance-option") || "system";
-        try {
-          if (next === "system") window.localStorage.removeItem(APPEARANCE_KEY);
-          else window.localStorage.setItem(APPEARANCE_KEY, next);
-        } catch (e) {}
-        applyAppearance(next);
+        if (window.hearthTheme && typeof window.hearthTheme.set === "function") {
+          window.hearthTheme.set(next);
+        }
+        syncThemeButtons();
       });
     }
-    if (typeof window.matchMedia === "function") {
-      const mql = window.matchMedia("(prefers-color-scheme: light)");
-      const onChange = () => applyAppearance(readAppearance());
-      if (typeof mql.addEventListener === "function") mql.addEventListener("change", onChange);
-      else if (typeof mql.addListener === "function") mql.addListener(onChange);
-    }
+    window.addEventListener("hearth-theme-change", syncThemeButtons);
   }
 
   initThemeControls();
@@ -349,7 +335,7 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="theme-color" content="#0b111b">
+  <meta name="theme-color" content="#0B111B">
   <title>${title} — Hearth Fit</title>
   <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/account-ui.css">
