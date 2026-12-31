@@ -10,6 +10,7 @@ import app.hearthfit.android.account.AccountConnectionManager
 import app.hearthfit.android.account.AccountControlPlaneClient
 import app.hearthfit.android.account.AccountSessionStore
 import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.live.VaultAiKeysClient
 import app.hearthfit.android.ui.theme.AppAppearanceStore
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.HealthSession
@@ -97,6 +98,16 @@ class HearthFitApplication : Application() {
             },
             scope = applicationScope,
             allowDebugLoopbackHttp = BuildConfig.DEBUG,
+            onVaultLinked = { creds ->
+                if (::liveAccess.isInitialized) {
+                    liveAccess.onVaultLinked(creds)
+                }
+            },
+            onVaultUnlinked = {
+                if (::liveAccess.isInitialized) {
+                    liveAccess.clearVaultCache()
+                }
+            },
         )
     }
 
@@ -181,6 +192,7 @@ class HearthFitApplication : Application() {
         restAlertClient = RestAlertAndroidClient(this)
         activeLogFile = defaultLogFile()
         liveAccess = LiveAccess(this)
+        bindLiveAccessToVault(liveAccess)
         store = WorkoutStore(
             file = LocalLog(activeLogFile),
             healthClient = healthConnectAdapter,
@@ -202,6 +214,10 @@ class HearthFitApplication : Application() {
     }
 
     internal fun onForegroundSync(trigger: TrainingSyncTrigger) {
+        if (::liveAccess.isInitialized) {
+            liveAccess.refresh()
+            applicationScope.launch { liveAccess.syncWithVault() }
+        }
         if (!::trainingSyncController.isInitialized) return
         if (!trainingSyncController.isConfigured) {
             val newlyPaired = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
@@ -221,8 +237,14 @@ class HearthFitApplication : Application() {
     internal fun configureVaultCredentials(credentials: VaultSyncCredentials?) {
         if (credentials == null) {
             vaultCredentialsStore.clear()
+            if (::liveAccess.isInitialized) {
+                liveAccess.clearVaultCache()
+            }
         } else {
             vaultCredentialsStore.save(credentials)
+            if (::liveAccess.isInitialized) {
+                liveAccess.refresh()
+            }
         }
         wireTrainingSync(
             credentials = credentials,
@@ -330,6 +352,7 @@ class HearthFitApplication : Application() {
         activeTestSignature = signature
         activeLogFile = logFile
         liveAccess = resolvedLiveAccess
+        bindLiveAccessToVault(liveAccess)
         store = WorkoutStore(
             file = LocalLog(logFile),
             healthClient = resolvedHealthClient,
@@ -356,6 +379,7 @@ class HearthFitApplication : Application() {
         activeTestSignature = signature
         activeLogFile = testStore.logFile
         liveAccess = testLiveAccess
+        bindLiveAccessToVault(liveAccess)
         store = testStore
         val resolvedVaultCreds = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
             ?: activeDebugVaultCredentials
@@ -390,9 +414,34 @@ class HearthFitApplication : Application() {
                 withContext(Dispatchers.Main.immediate) { block() }
             },
             sleepGoalMinutesProvider = { healthSession.currentGoalMinutes },
+            onSyncSucceeded = {
+                if (::liveAccess.isInitialized) {
+                    liveAccess.syncWithVault()
+                }
+            },
+            onDeviceRevoked = {
+                accountConnectionManager.handleRevokedByVault()
+            },
         )
         _trainingSyncControllerFlow.value = trainingSyncController
         trainingSyncController.triggerSyncAsync(trigger)
+    }
+
+    private fun bindLiveAccessToVault(target: LiveAccess) {
+        target.bindVaultSync(
+            credentialsProvider = {
+                activeDebugVaultCredentials ?: vaultCredentialsStore.loadOrNull()
+            },
+            transportFactory = { creds ->
+                VaultAiKeysClient.fromCredentials(
+                    credentials = creds,
+                    keyStoreProvider = { phoneE2eeKeyStore },
+                )
+            },
+            onDeviceRevoked = {
+                accountConnectionManager.handleRevokedByVault()
+            },
+        )
     }
 
     private fun registerReconnectCallback() {

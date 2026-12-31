@@ -151,6 +151,8 @@ fun SettingsSheet(
     rememberStoreRevision(store)
 
     val liveConfigured by liveAccess.configuredFlow.collectAsState()
+    val liveCacheExpired by liveAccess.isCacheExpiredFlow.collectAsState()
+    val liveMetadata by liveAccess.metadataFlow.collectAsState()
     val restAlertState by store.restAlerts.state.collectAsState()
     val restActivityState by store.restActivity.state.collectAsState()
     val healthState by store.health.state.collectAsState()
@@ -510,7 +512,12 @@ fun SettingsSheet(
                         SettingsNavRow(
                             icon = Icons.Rounded.GraphicEq,
                             title = "Live Coach",
-                            trailingText = if (liveConfigured) "Key saved" else "Off",
+                            trailingText = when {
+                                liveCacheExpired -> "Reconnect vault"
+                                liveConfigured && !liveMetadata.last4.isNullOrEmpty() -> "Set · ••••${liveMetadata.last4}"
+                                liveConfigured -> "Key saved"
+                                else -> "Off"
+                            },
                             tag = "liveSettings",
                             onClick = { actions.openLiveSettings() },
                         )

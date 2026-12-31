@@ -314,6 +314,20 @@ export interface RevokeDeviceOutcome {
   queued_for_retry?: boolean;
 }
 
+export interface AiKeyMetadata {
+  provider: string;
+  display_name: string;
+  configured: boolean;
+  last4: string | null;
+  updated_at: string | null;
+  revision: number;
+  stored_in_keychain: boolean;
+}
+
+export interface AiKeysResponse {
+  providers: AiKeyMetadata[];
+}
+
 export interface DiagnosticsResponse {
   sensitive_values_hidden: boolean;
   outbox_pending: number;

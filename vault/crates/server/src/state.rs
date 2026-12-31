@@ -1,4 +1,5 @@
 use crate::account::{AccountCredentialStore, AccountLinkService, InMemoryCredentialStore};
+use crate::ai_keys::{AiKeyService, AiKeyStore, InMemoryAiKeyStore};
 use crate::control_plane::DEFAULT_CONTROL_PLANE_URL;
 use anyhow::Result;
 use pulsebridge_core::db::{Database, MasterKey};
@@ -40,6 +41,7 @@ pub struct AppState {
     pub vault: Arc<EncryptedSqlVault>,
     pub e2ee: E2eeKeypair,
     pub account: AccountLinkService,
+    pub ai_keys: AiKeyService,
     pub owner_token: String,
     owner_token_hash: String,
     pub db_path: Option<PathBuf>,
@@ -148,11 +150,13 @@ impl AppState {
         };
 
         let (events_tx, _) = broadcast::channel(128);
+        let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
             db: db_arc,
             vault,
             e2ee,
             account,
+            ai_keys,
             owner_token,
             owner_token_hash,
             db_path,
@@ -168,6 +172,11 @@ impl AppState {
 
     pub fn with_debug_health_inventory(mut self, enabled: bool) -> Self {
         self.debug_health_inventory_enabled = enabled;
+        self
+    }
+
+    pub fn with_ai_key_store(mut self, store: Arc<dyn AiKeyStore>) -> Self {
+        self.ai_keys = AiKeyService::new(store);
         self
     }
 

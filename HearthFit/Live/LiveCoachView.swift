@@ -10,7 +10,7 @@ struct LiveCoachButton: View {
     var edited: (SetPosition, SetTarget)?
 
     var body: some View {
-        if access.configured, store.log.strengthProfile?.age != .under18 {
+        if access.hasKeyOrExpiredCache, store.log.strengthProfile?.age != .under18 {
             Button { presented = true } label: {
                 Image(systemName: "waveform")
                     .font(.body.weight(.semibold)).foregroundStyle(Brand.accent)
@@ -46,6 +46,12 @@ struct LiveCoachView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         context.id("context")
+                        if access.isCacheExpired {
+                            Label(VaultAIKeyConstants.expiredMessage, systemImage: "exclamationmark.triangle")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(Brand.caution)
+                                .accessibilityIdentifier("liveCacheExpiredBanner")
+                        }
                         if !live.heard.isEmpty || !live.reply.isEmpty { conversation }
                         if let failure = live.failure {
                             Label(failure.localizedDescription, systemImage: "exclamationmark.circle")
@@ -98,7 +104,12 @@ struct LiveCoachView: View {
         .onChange(of: phase) {
             if phase == .background || (phase == .inactive && live.state != .permission) { live.stop() }
         }
-        .onChange(of: access.configured) { if !access.configured { live.stop(); dismiss() } }
+        .onChange(of: access.hasKeyOrExpiredCache) {
+            if !access.hasKeyOrExpiredCache { live.stop(); dismiss() }
+        }
+        .onChange(of: access.isCacheExpired) {
+            if access.isCacheExpired { live.stop(.vaultCacheExpired) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { _ in
             if live.running { live.stop(.interrupted) }
@@ -186,9 +197,18 @@ struct LiveCoachView: View {
                             .background(Brand.danger.opacity(0.14), in: Plate(cut: 8))
                     }.foregroundStyle(Brand.danger).accessibilityIdentifier("stopLive")
                 } else {
-                    Button { live.start(access: access) } label: {
+                    Button {
+                        if access.isCacheExpired {
+                            live.stop(.vaultCacheExpired)
+                        } else {
+                            live.start(access: access)
+                        }
+                    } label: {
                         Label("Start Live", systemImage: "waveform")
-                    }.buttonStyle(MainActionStyle()).accessibilityIdentifier("startLive")
+                    }
+                    .buttonStyle(MainActionStyle())
+                    .disabled(access.isCacheExpired)
+                    .accessibilityIdentifier("startLive")
                 }
             }.padding(.horizontal, 18).padding(.bottom, 7)
         }.background(Brand.canvas)

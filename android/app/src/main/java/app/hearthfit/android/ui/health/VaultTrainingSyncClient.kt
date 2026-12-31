@@ -18,6 +18,11 @@ private const val VAULT_TRAINING_PULL_PATH = "/api/v1/sync/training/pull"
  * (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`).
  * Enforces HTTPS, disables redirects, and fails closed on plaintext responses.
  */
+internal class VaultSyncRevokedException(
+    val statusCode: Int,
+    message: String,
+) : IOException(message)
+
 internal class VaultTrainingSyncClient(
     base: HttpUrl,
     private val deviceToken: () -> String,
@@ -120,6 +125,12 @@ internal class VaultTrainingSyncClient(
             .build()
         http.newCall(built).execute().use { response ->
             if (!response.isSuccessful) {
+                if (response.code == 401 || response.code == 403) {
+                    throw VaultSyncRevokedException(
+                        statusCode = response.code,
+                        message = "Vault training sync request failed (${response.code})",
+                    )
+                }
                 throw IOException("Vault training sync request failed (${response.code})")
             }
             val contentType = response.header("Content-Type").orEmpty()

@@ -121,9 +121,9 @@ fun LiveCoachButton(
     val liveAccess = LocalLiveAccess.current
     val actions = LocalAppActions.current
     rememberStoreRevision(store)
-    val configured by liveAccess.configuredFlow.collectAsState()
+    val hasKeyOrExpired by liveAccess.hasKeyOrExpiredCacheFlow.collectAsState()
 
-    if (configured && store.log.strengthProfile?.age != StrengthProfile.AgeBand.under18) {
+    if (hasKeyOrExpired && store.log.strengthProfile?.age != StrengthProfile.AgeBand.under18) {
         IconButton(
             onClick = {
                 actions.openLiveCoach(
@@ -160,7 +160,8 @@ fun LiveCoachSheet(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     rememberStoreRevision(store)
-    val configured by liveAccess.configuredFlow.collectAsState()
+    val hasKeyOrExpired by liveAccess.hasKeyOrExpiredCacheFlow.collectAsState()
+    val isCacheExpired by liveAccess.isCacheExpiredFlow.collectAsState()
 
     val liveScope = remember(request) { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
     val review = remember(request, store, actions) {
@@ -226,11 +227,17 @@ fun LiveCoachSheet(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Dismiss immediately if the user's API key is forgotten.
-    LaunchedEffect(configured) {
-        if (!configured) {
+    // Dismiss immediately if the user's API key is forgotten or revoked (keep open when expired to show notice).
+    LaunchedEffect(hasKeyOrExpired) {
+        if (!hasKeyOrExpired) {
             live.stop()
             onDismiss()
+        }
+    }
+
+    LaunchedEffect(isCacheExpired) {
+        if (isCacheExpired && live.running) {
+            live.stop(LiveError.vaultCacheExpired)
         }
     }
 
@@ -240,6 +247,10 @@ fun LiveCoachSheet(
     }
 
     fun startLive() {
+        if (liveAccess.isCacheExpired) {
+            live.stop(LiveError.vaultCacheExpired)
+            return
+        }
         val services = CoachServices(
             available = {
                 liveAccess.configured &&
@@ -322,6 +333,7 @@ fun LiveCoachSheet(
                 restUntil = store.log.active?.restUntil,
                 liveState = liveState,
                 micTitle = micTitle,
+                startEnabled = !isCacheExpired,
                 onExtendRest = { store.adjustRest(15) },
                 onSkipRest = { store.skipRest() },
                 onStartLive = ::startLive,
@@ -346,6 +358,26 @@ fun LiveCoachSheet(
             ) {
                 // Context header
                 LiveCoachContextHeader(review = review)
+
+                if (isCacheExpired) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.testTag("liveCacheExpiredBanner"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = Brand.caution,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = VAULT_CACHE_EXPIRED_MESSAGE,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = Brand.caution,
+                        )
+                    }
+                }
 
                 // Transient heard / reply transcripts
                 if (liveState.heard.isNotEmpty() || liveState.reply.isNotEmpty()) {
@@ -693,6 +725,7 @@ private fun LiveCoachBottomControls(
     restUntil: Instant?,
     liveState: LiveConversation.Snapshot,
     micTitle: String,
+    startEnabled: Boolean = true,
     onExtendRest: () -> Unit,
     onSkipRest: () -> Unit,
     onStartLive: () -> Unit,
@@ -782,6 +815,7 @@ private fun LiveCoachBottomControls(
             } else {
                 MainActionButton(
                     onClick = onStartLive,
+                    enabled = startEnabled,
                     modifier = Modifier.testTag("startLive"),
                 ) {
                     Icon(

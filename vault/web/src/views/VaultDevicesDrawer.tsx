@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { SourceMark } from "../components/SourceMark";
 import type {
   AccountStatusResponse,
+  AiKeyMetadata,
   DevicesResponse,
   DiagnosticsResponse,
   RevokeDeviceOutcome,
@@ -15,7 +16,10 @@ interface VaultDevicesDrawerProps {
   devices: DevicesResponse | null;
   diagnostics: DiagnosticsResponse | null;
   accountStatus: AccountStatusResponse | null;
+  aiKeys: AiKeyMetadata[];
   onClose: () => void;
+  onSaveAiKey: (provider: string, apiKey: string) => Promise<void>;
+  onDeleteAiKey: (provider: string) => Promise<void>;
   onTogglePause: (paused: boolean) => Promise<void>;
   onInitPairing: () => Promise<{ code: string; expires_at: string; vault_pubkey_x25519: string }>;
   onRevokeDevice: (id: string) => Promise<RevokeDeviceOutcome>;
@@ -36,7 +40,10 @@ export function VaultDevicesDrawer({
   devices,
   diagnostics,
   accountStatus,
+  aiKeys,
   onClose,
+  onSaveAiKey,
+  onDeleteAiKey,
   onTogglePause,
   onInitPairing,
   onRevokeDevice,
@@ -58,6 +65,8 @@ export function VaultDevicesDrawer({
   const [busy, setBusy] = useState(false);
   const [accountNotice, setAccountNotice] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<"unlink" | "sign_out_everywhere" | null>(null);
+  const [aiKeyInput, setAiKeyInput] = useState("");
+  const [aiKeyNotice, setAiKeyNotice] = useState<string | null>(null);
 
   const isPendingLink = open && accountStatus?.phase === "pending_link";
   useEffect(() => {
@@ -457,6 +466,139 @@ export function VaultDevicesDrawer({
             </div>
           </div>
         )}
+
+        <div className="card" style={{ padding: 14 }} data-testid="ai-provider-keys-card">
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>AI Provider Keys (Live Coach)</div>
+          <p className="card-subtitle" style={{ marginTop: 0, marginBottom: 10 }}>
+            Stored in macOS Keychain on this Mac (never in SQLCipher, exports, or the account server). Paired phones
+            receive a 7-day cache over E2EE v2.
+          </p>
+          {(aiKeys.length > 0
+            ? aiKeys
+            : [
+                {
+                  provider: "gemini",
+                  display_name: "Google Gemini",
+                  configured: false,
+                  last4: null,
+                  updated_at: null,
+                  revision: 0,
+                  stored_in_keychain: false,
+                },
+              ]
+          ).map((entry) => (
+            <div
+              key={entry.provider}
+              style={{
+                padding: 12,
+                borderRadius: "var(--radius-control)",
+                background: "var(--bg-elevated)",
+                border: "1px solid var(--border-strong)",
+                marginBottom: 10,
+              }}
+              data-testid={`ai-key-row-${entry.provider}`}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <div style={{ fontWeight: 600 }}>{entry.display_name}</div>
+                  <div className="card-subtitle" data-testid={`ai-key-meta-${entry.provider}`}>
+                    {entry.configured ? (
+                      <>
+                        Set · ending <span className="mono">••••{entry.last4 ?? ""}</span>
+                        {entry.updated_at ? ` · Updated ${entry.updated_at}` : ""}
+                      </>
+                    ) : (
+                      <>
+                        Not set{entry.updated_at ? ` · Removed ${entry.updated_at}` : ""}
+                      </>
+                    )}
+                  </div>
+                </div>
+                <span
+                  className={`pill ${entry.configured ? "" : "attention"}`}
+                  data-testid={`ai-key-status-${entry.provider}`}
+                >
+                  {entry.configured ? "Set" : "Not set"}
+                </span>
+              </div>
+
+              {entry.provider === "gemini" && (
+                <form
+                  style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = aiKeyInput.trim();
+                    if (!trimmed) return;
+                    setBusy(true);
+                    setAiKeyNotice(null);
+                    setAiKeyInput("");
+                    void onSaveAiKey("gemini", trimmed)
+                      .then(() => {
+                        setAiKeyNotice("Gemini key saved in Mac vault. Paired phones will update on their next sync.");
+                      })
+                      .catch((err) => {
+                        setAiKeyNotice(err instanceof Error ? err.message : "Failed to save AI key.");
+                      })
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={aiKeyInput}
+                    onChange={(e) => setAiKeyInput(e.target.value)}
+                    placeholder={entry.configured ? "Enter new Gemini API key to rotate" : "Enter Gemini API key"}
+                    data-testid="ai-key-gemini-input"
+                    style={{
+                      flex: 1,
+                      minWidth: 180,
+                      padding: "6px 10px",
+                      borderRadius: "var(--radius-control)",
+                      border: "1px solid var(--border-strong)",
+                      background: "var(--bg-input)",
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn sm primary"
+                    disabled={busy || aiKeyInput.trim().length === 0}
+                    data-testid="ai-key-gemini-save-btn"
+                  >
+                    {entry.configured ? "Rotate Key" : "Save Key"}
+                  </button>
+                  {entry.configured && (
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy}
+                      data-testid="ai-key-gemini-delete-btn"
+                      onClick={() => {
+                        setBusy(true);
+                        setAiKeyNotice(null);
+                        setAiKeyInput("");
+                        void onDeleteAiKey("gemini")
+                          .then(() => {
+                            setAiKeyNotice("Gemini key removed. Paired phones will clear their cache on next sync.");
+                          })
+                          .catch((err) => {
+                            setAiKeyNotice(err instanceof Error ? err.message : "Failed to remove AI key.");
+                          })
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </form>
+              )}
+            </div>
+          ))}
+          {aiKeyNotice && (
+            <div className="card-subtitle" data-testid="ai-key-notice">
+              {aiKeyNotice}
+            </div>
+          )}
+        </div>
 
         <div className="card" style={{ padding: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>

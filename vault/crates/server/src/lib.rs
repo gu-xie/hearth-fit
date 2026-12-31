@@ -1,5 +1,7 @@
 pub mod account;
 pub mod account_routes;
+pub mod ai_keys;
+pub mod ai_keys_routes;
 pub mod canonical_feed_routes;
 pub mod control_plane;
 pub mod routes;

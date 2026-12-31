@@ -8,6 +8,7 @@ import {
 } from "./api";
 import type {
   AccountStatusResponse,
+  AiKeyMetadata,
   AuditResponse,
   ComparisonDetail,
   ComparisonSummary,
@@ -45,6 +46,7 @@ export function App() {
   const [devices, setDevices] = useState<DevicesResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
   const [accountStatus, setAccountStatus] = useState<AccountStatusResponse | null>(null);
+  const [aiKeys, setAiKeys] = useState<AiKeyMetadata[]>([]);
   const [unpairedSnapshot, setUnpairedSnapshot] = useState<{
     ios_workout_id: string;
     android_workout_id: string;
@@ -53,7 +55,7 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [h, ov, tr, cmps, aud, pol, devs, diag, acct] = await Promise.all([
+      const [h, ov, tr, cmps, aud, pol, devs, diag, acct, keysResp] = await Promise.all([
         api.getHealth(),
         api.getOverview(),
         api.getTriage(),
@@ -63,6 +65,7 @@ export function App() {
         api.getDevices(),
         api.getDiagnostics(),
         api.getAccountStatus().catch(() => null),
+        api.getAiKeys().catch(() => null),
       ]);
       setHealth(h);
       setOverview(ov);
@@ -73,6 +76,7 @@ export function App() {
       setDevices(devs);
       setDiagnostics(diag);
       setAccountStatus(acct && acct.phase ? acct : null);
+      setAiKeys(Array.isArray(keysResp?.providers) ? keysResp.providers : []);
 
       if (cmps.comparisons.length > 0) {
         const det = await api.getComparisonDetail(cmps.comparisons[0].pair_id);
@@ -342,7 +346,16 @@ export function App() {
         devices={devices}
         diagnostics={diagnostics}
         accountStatus={accountStatus}
+        aiKeys={aiKeys}
         onClose={() => setDrawerOpen(false)}
+        onSaveAiKey={async (provider, apiKey) => {
+          await api.saveAiKey(provider, apiKey);
+          await refreshAll();
+        }}
+        onDeleteAiKey={async (provider) => {
+          await api.deleteAiKey(provider);
+          await refreshAll();
+        }}
         onTogglePause={async (paused) => {
           await api.setVaultPaused(paused);
           await refreshAll();

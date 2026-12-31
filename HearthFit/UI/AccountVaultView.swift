@@ -42,6 +42,7 @@ struct AccountVaultSheet: View {
 struct AccountVaultView: View {
     @Environment(AccountVaultController.self) private var account
     @Environment(TrainingSyncController.self) private var trainingSync
+    @Environment(LiveAccess.self) private var liveAccess
 
     var expandManualFallbackInitially: Bool = false
     var autoStartSignIn: Bool = false
@@ -79,6 +80,16 @@ struct AccountVaultView: View {
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("account.statusBanner")
+                }
+            }
+
+            if let aiNotice = liveAccess.linkNotice, !aiNotice.isEmpty {
+                Section {
+                    Text(aiNotice)
+                        .font(.subheadline)
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("account.aiKeyVaultWinsNotice")
                 }
             }
 

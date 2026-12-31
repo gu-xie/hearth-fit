@@ -140,6 +140,8 @@ internal class AccountConnectionManager(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val sleepMs: suspend (Long) -> Unit = { delay(it) },
     private val allowDebugLoopbackHttp: Boolean = false,
+    private val onVaultLinked: suspend (VaultSyncCredentials) -> Unit = {},
+    private val onVaultUnlinked: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow(AccountConnectionUiState())
     val state: StateFlow<AccountConnectionUiState> = _state.asStateFlow()
@@ -166,6 +168,16 @@ internal class AccountConnectionManager(
 
     init {
         restoreLocalState()
+    }
+
+    /** Entry point for onboarding v2 (#84) or external link flows to run post-link hooks. */
+    suspend fun notifyVaultLinked(credentials: VaultSyncCredentials) {
+        onVaultLinked(credentials)
+    }
+
+    /** Alias entry point for onboarding v2 (#84). */
+    suspend fun onPaired(credentials: VaultSyncCredentials) {
+        onVaultLinked(credentials)
     }
 
     /**
@@ -767,6 +779,7 @@ internal class AccountConnectionManager(
         val currentPhase = _state.value.phase as? AccountPairingPhase.VaultChangedConfirmation ?: return
         cancelApprovalPolling()
         applyVaultCredentials(null)
+        onVaultUnlinked()
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session != null) {
             runCatching {
@@ -1232,6 +1245,7 @@ internal class AccountConnectionManager(
         sessionStore.clearPendingAuth()
         sessionStore.clearSession()
         applyVaultCredentials(null)
+        onVaultUnlinked()
 
         val remoteNeeded = creds != null || session != null
         val offlineWarning = if (remoteNeeded && !vaultRevoked && !controlPlaneRevoked) {
@@ -1285,6 +1299,7 @@ internal class AccountConnectionManager(
                 sessionStore.clearPendingAuth()
                 sessionStore.clearSession()
                 applyVaultCredentials(null)
+                onVaultUnlinked()
                 _state.update {
                     it.copy(
                         signedInUser = null,
@@ -1333,6 +1348,7 @@ internal class AccountConnectionManager(
         return result.fold(
             onSuccess = {
                 applyVaultCredentials(null)
+                onVaultUnlinked()
                 runCatching {
                     sessionStore.saveSession(
                         session.copy(
@@ -1419,6 +1435,7 @@ internal class AccountConnectionManager(
                         busy = false,
                     )
                 }
+                onVaultLinked(creds)
                 true
             },
             onFailure = { err ->
@@ -1438,6 +1455,7 @@ internal class AccountConnectionManager(
     fun disconnectManualVaultLocally() {
         cancelApprovalPolling()
         applyVaultCredentials(null)
+        onVaultUnlinked()
         _state.update {
             it.copy(
                 pairedVault = null,
@@ -1464,6 +1482,7 @@ internal class AccountConnectionManager(
         cancelApprovalPolling()
         cancelAllDiscoveryWork()
         applyVaultCredentials(null)
+        onVaultUnlinked()
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session != null) {
             runCatching {
@@ -1572,6 +1591,7 @@ internal class AccountConnectionManager(
         }
 
         refreshPairedVaultPeerState(existingCreds, updatedSession.sessionToken)
+        onVaultLinked(existingCreds)
     }
 
     private suspend fun completeSealedEnrollment(
@@ -1672,6 +1692,7 @@ internal class AccountConnectionManager(
         }
 
         refreshPairedVaultPeerState(credentials, updatedSession.sessionToken)
+        onVaultLinked(credentials)
     }
 
     private suspend fun refreshPairedVaultPeerState(
@@ -1740,6 +1761,7 @@ internal class AccountConnectionManager(
 
         if (wasLinkedToAccountVault) {
             applyVaultCredentials(null)
+            onVaultUnlinked()
             runCatching {
                 sessionStore.saveSession(
                     session.copy(

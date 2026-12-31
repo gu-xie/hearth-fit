@@ -66,6 +66,7 @@ import app.hearthfit.android.account.AccountDeviceView
 import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.account.ChromeCustomTabsAuthLauncher
 import app.hearthfit.android.account.VaultPendingEnrollmentView
+import app.hearthfit.android.ui.LocalLiveAccess
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.IndexLabel
 import app.hearthfit.android.ui.theme.MainActionButton
@@ -94,6 +95,8 @@ internal fun AccountConnectionSheet(
     onDismiss: () -> Unit,
 ) {
     val state by manager.state.collectAsState()
+    val liveAccess = LocalLiveAccess.current
+    val aiKeyLinkNotice by liveAccess.linkNoticeFlow.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -109,6 +112,7 @@ internal fun AccountConnectionSheet(
 
     AccountConnectionSheetContent(
         state = state,
+        aiKeyLinkNotice = aiKeyLinkNotice,
         showManualPairing = showManualPairing,
         onToggleManualPairing = { showManualPairing = !showManualPairing },
         onDismiss = onDismiss,
@@ -278,6 +282,7 @@ internal fun AccountConnectionSheet(
 @Composable
 internal fun AccountConnectionSheetContent(
     state: AccountConnectionUiState,
+    aiKeyLinkNotice: String? = null,
     showManualPairing: Boolean,
     onToggleManualPairing: () -> Unit,
     onDismiss: () -> Unit,
@@ -382,6 +387,16 @@ internal fun AccountConnectionSheetContent(
                     title = "Updated",
                     message = msg,
                     testTag = "account.statusBanner",
+                )
+            }
+
+            aiKeyLinkNotice?.let { notice ->
+                NoticeBanner(
+                    icon = Icons.Outlined.Key,
+                    tint = Brand.accent,
+                    title = "Live Coach",
+                    message = notice,
+                    testTag = "account.aiKeyVaultWinsNotice",
                 )
             }
 

@@ -24,6 +24,8 @@ const KEYCHAIN_MASTER_KEY_USER: &str = "master_key";
 const KEYCHAIN_RELAY_TOKEN_USER: &str = "relay_token";
 #[cfg(feature = "keychain")]
 const KEYCHAIN_ACCOUNT_LINK_TOKEN_USER: &str = "account_link_token";
+#[cfg(feature = "keychain")]
+const KEYCHAIN_AI_KEY_USER_PREFIX: &str = "ai_provider_key:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultConfig {
@@ -530,6 +532,340 @@ impl pulsebridge_server::account::AccountCredentialStore for VaultPaths {
 
     fn delete_account_link_token(&self) -> Result<()> {
         VaultPaths::delete_account_link_token(self)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredAiKeyMetaEntry {
+    configured: bool,
+    #[serde(default)]
+    last4: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    revision: u64,
+    #[serde(default)]
+    stored_in_keychain: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredAiKeysManifest {
+    revision_seq: u64,
+    #[serde(default)]
+    providers: std::collections::BTreeMap<String, StoredAiKeyMetaEntry>,
+}
+
+/// Persistent AI provider key store backed by macOS Keychain (`--features keychain` on default
+/// data dir) or mode-0600 files outside SQLCipher (`<root>/ai_keys/<provider>.key`).
+/// Strictly excluded from SQLCipher, encrypted vault backups, JSON exports, and logs.
+pub struct VaultAiKeyStore {
+    paths: VaultPaths,
+    lock: std::sync::Mutex<()>,
+}
+
+impl VaultAiKeyStore {
+    pub fn new(paths: VaultPaths) -> Self {
+        Self {
+            paths,
+            lock: std::sync::Mutex::new(()),
+        }
+    }
+
+    fn meta_path(&self) -> PathBuf {
+        self.paths.root.join("ai_keys_meta.json")
+    }
+
+    fn secret_file_path(&self, provider: &str) -> PathBuf {
+        self.paths.root.join("ai_keys").join(format!("{provider}.key"))
+    }
+
+    fn load_manifest(&self) -> Result<StoredAiKeysManifest> {
+        let path = self.meta_path();
+        if !path.exists() {
+            return Ok(StoredAiKeysManifest::default());
+        }
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("reading AI key metadata {}", path.display()))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    fn save_manifest(&self, manifest: &StoredAiKeysManifest) -> Result<()> {
+        self.paths.ensure_dir()?;
+        let raw = serde_json::to_string_pretty(manifest)?;
+        write_secret_file(&self.meta_path(), &raw)
+    }
+
+    fn load_secret(&self, provider: &str) -> Result<Option<(Zeroizing<String>, bool)>> {
+        #[cfg(feature = "keychain")]
+        if self.paths.use_keychain() {
+            let user = format!("{KEYCHAIN_AI_KEY_USER_PREFIX}{provider}");
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &user)
+                .context("initializing macOS Keychain entry for AI provider key")?;
+            match entry.get_password() {
+                Ok(val) => {
+                    let trimmed = val.trim().to_string();
+                    if !trimmed.is_empty() {
+                        return Ok(Some((Zeroizing::new(trimmed), true)));
+                    }
+                }
+                Err(keyring::Error::NoEntry) => {}
+                Err(other) => {
+                    anyhow::bail!("macOS Keychain lookup failed for AI provider key ({other})");
+                }
+            }
+        }
+
+        let path = self.secret_file_path(provider);
+        if path.exists() {
+            let raw = fs::read_to_string(&path)
+                .with_context(|| format!("reading AI provider key file {}", path.display()))?;
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() {
+                return Ok(Some((Zeroizing::new(trimmed), false)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn store_secret(&self, provider: &str, api_key: &str) -> Result<bool> {
+        #[cfg(feature = "keychain")]
+        if self.paths.use_keychain() {
+            let user = format!("{KEYCHAIN_AI_KEY_USER_PREFIX}{provider}");
+            let entry = keyring::Entry::new(KEYCHAIN_SERVICE, &user)
+                .context("initializing macOS Keychain entry for AI provider key")?;
+            entry
+                .set_password(api_key)
+                .context("writing AI provider key to macOS Keychain")?;
+            let file_path = self.secret_file_path(provider);
+            if file_path.exists() {
+                let _ = Self::wipe_and_remove_file(&file_path);
+            }
+            return Ok(true);
+        }
+
+        self.paths.ensure_dir()?;
+        let path = self.secret_file_path(provider);
+        write_secret_file(&path, api_key)?;
+        Ok(false)
+    }
+
+    fn delete_secret(&self, provider: &str) -> Result<()> {
+        #[cfg(feature = "keychain")]
+        if self.paths.use_keychain() {
+            let user = format!("{KEYCHAIN_AI_KEY_USER_PREFIX}{provider}");
+            if let Ok(entry) = keyring::Entry::new(KEYCHAIN_SERVICE, &user) {
+                match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(other) => {
+                        tracing::warn!(error = %other, "failed to delete AI provider key from macOS Keychain");
+                    }
+                }
+            }
+        }
+
+        let path = self.secret_file_path(provider);
+        if path.exists() {
+            Self::wipe_and_remove_file(&path)?;
+        }
+        Ok(())
+    }
+
+    fn wipe_and_remove_file(path: &Path) -> Result<()> {
+        if let Ok(meta) = fs::metadata(path) {
+            let len = (meta.len() as usize).min(64 * 1024);
+            if len > 0 {
+                if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
+                    let _ = f.write_all(&vec![0u8; len]);
+                    let _ = f.sync_all();
+                }
+            }
+        }
+        fs::remove_file(path)
+            .with_context(|| format!("removing AI provider key file {}", path.display()))?;
+        Ok(())
+    }
+
+    fn build_metadata(
+        provider: &str,
+        entry: Option<&StoredAiKeyMetaEntry>,
+        secret_present: bool,
+        in_keychain: bool,
+    ) -> pulsebridge_server::ai_keys::AiKeyMetadata {
+        match entry {
+            Some(e) if e.configured && secret_present => {
+                pulsebridge_server::ai_keys::AiKeyMetadata {
+                    provider: provider.to_string(),
+                    display_name: pulsebridge_server::ai_keys::provider_display_name(provider),
+                    configured: true,
+                    last4: e.last4.clone(),
+                    updated_at: e.updated_at.clone(),
+                    revision: e.revision,
+                    stored_in_keychain: in_keychain || e.stored_in_keychain,
+                }
+            }
+            Some(e) => pulsebridge_server::ai_keys::AiKeyMetadata::unconfigured(
+                provider,
+                e.revision,
+                e.updated_at.clone(),
+            ),
+            None => pulsebridge_server::ai_keys::AiKeyMetadata::unconfigured(provider, 0, None),
+        }
+    }
+}
+
+impl pulsebridge_server::ai_keys::AiKeyStore for VaultAiKeyStore {
+    fn list_metadata(&self) -> Result<Vec<pulsebridge_server::ai_keys::AiKeyMetadata>> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("AI key store lock poisoned"))?;
+        let manifest = self.load_manifest()?;
+        let mut providers: std::collections::BTreeSet<String> =
+            manifest.providers.keys().cloned().collect();
+        providers.insert(pulsebridge_server::ai_keys::DEFAULT_AI_PROVIDER.to_string());
+
+        let mut out = Vec::with_capacity(providers.len());
+        for provider in providers {
+            let entry = manifest.providers.get(&provider);
+            let configured = entry.is_some_and(|e| e.configured);
+            let meta = if configured {
+                let loaded = self.load_secret(&provider)?;
+                let (present, in_kc) = match loaded {
+                    Some((_, kc)) => (true, kc),
+                    None => (false, false),
+                };
+                Self::build_metadata(&provider, entry, present, in_kc)
+            } else {
+                Self::build_metadata(&provider, entry, false, false)
+            };
+            out.push(meta);
+        }
+        Ok(out)
+    }
+
+    fn list_secrets(&self) -> Result<Vec<pulsebridge_server::ai_keys::AiKeySecretRecord>> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("AI key store lock poisoned"))?;
+        let manifest = self.load_manifest()?;
+        let mut providers: std::collections::BTreeSet<String> =
+            manifest.providers.keys().cloned().collect();
+        providers.insert(pulsebridge_server::ai_keys::DEFAULT_AI_PROVIDER.to_string());
+
+        let mut out = Vec::with_capacity(providers.len());
+        for provider in providers {
+            let entry = manifest.providers.get(&provider);
+            let loaded = if entry.is_some_and(|e| e.configured) {
+                self.load_secret(&provider)?
+            } else {
+                None
+            };
+            let (api_key, in_kc) = match loaded {
+                Some((k, kc)) => (Some(k), kc),
+                None => (None, false),
+            };
+            let metadata = Self::build_metadata(&provider, entry, api_key.is_some(), in_kc);
+            out.push(pulsebridge_server::ai_keys::AiKeySecretRecord { metadata, api_key });
+        }
+        Ok(out)
+    }
+
+    fn get_secret(&self, provider: &str) -> Result<pulsebridge_server::ai_keys::AiKeySecretRecord> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("AI key store lock poisoned"))?;
+        let manifest = self.load_manifest()?;
+        let entry = manifest.providers.get(provider);
+        let loaded = if entry.is_some_and(|e| e.configured) {
+            self.load_secret(provider)?
+        } else {
+            None
+        };
+        let (api_key, in_kc) = match loaded {
+            Some((k, kc)) => (Some(k), kc),
+            None => (None, false),
+        };
+        let metadata = Self::build_metadata(provider, entry, api_key.is_some(), in_kc);
+        Ok(pulsebridge_server::ai_keys::AiKeySecretRecord { metadata, api_key })
+    }
+
+    fn save_key(
+        &self,
+        provider: &str,
+        api_key: &str,
+        if_absent: bool,
+    ) -> Result<pulsebridge_server::ai_keys::AiKeySaveOutcome> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("AI key store lock poisoned"))?;
+        let mut manifest = self.load_manifest()?;
+
+        if if_absent {
+            if let Some(entry) = manifest.providers.get(provider) {
+                if entry.configured {
+                    if let Some((existing_key, in_kc)) = self.load_secret(provider)? {
+                        let metadata = Self::build_metadata(provider, Some(entry), true, in_kc);
+                        return Ok(pulsebridge_server::ai_keys::AiKeySaveOutcome::VaultWins(
+                            pulsebridge_server::ai_keys::AiKeySecretRecord {
+                                metadata,
+                                api_key: Some(existing_key),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+
+        let stored_in_keychain = self.store_secret(provider, api_key)?;
+        manifest.revision_seq = manifest.revision_seq.saturating_add(1);
+        let rev = manifest.revision_seq;
+        let now = chrono::Utc::now().to_rfc3339();
+        let last4 = pulsebridge_server::ai_keys::key_last4(api_key);
+        let entry = StoredAiKeyMetaEntry {
+            configured: true,
+            last4: Some(last4.clone()),
+            updated_at: Some(now.clone()),
+            revision: rev,
+            stored_in_keychain,
+        };
+        manifest.providers.insert(provider.to_string(), entry.clone());
+        self.save_manifest(&manifest)?;
+
+        let metadata = Self::build_metadata(provider, Some(&entry), true, stored_in_keychain);
+        Ok(pulsebridge_server::ai_keys::AiKeySaveOutcome::Stored(
+            pulsebridge_server::ai_keys::AiKeySecretRecord {
+                metadata,
+                api_key: Some(Zeroizing::new(api_key.to_string())),
+            },
+        ))
+    }
+
+    fn delete_key(&self, provider: &str) -> Result<pulsebridge_server::ai_keys::AiKeyMetadata> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("AI key store lock poisoned"))?;
+        self.delete_secret(provider)?;
+        let mut manifest = self.load_manifest()?;
+        manifest.revision_seq = manifest.revision_seq.saturating_add(1);
+        let rev = manifest.revision_seq;
+        let now = chrono::Utc::now().to_rfc3339();
+        let entry = StoredAiKeyMetaEntry {
+            configured: false,
+            last4: None,
+            updated_at: Some(now.clone()),
+            revision: rev,
+            stored_in_keychain: false,
+        };
+        manifest.providers.insert(provider.to_string(), entry);
+        self.save_manifest(&manifest)?;
+        Ok(pulsebridge_server::ai_keys::AiKeyMetadata::unconfigured(
+            provider,
+            rev,
+            Some(now),
+        ))
     }
 }
 

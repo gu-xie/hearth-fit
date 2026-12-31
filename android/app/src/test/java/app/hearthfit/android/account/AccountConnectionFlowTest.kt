@@ -81,6 +81,8 @@ class AccountConnectionFlowTest {
         var currentVaultCreds: VaultSyncCredentials? = null
         var syncPausedKeepingKeys: Boolean = false
         var unsyncedCount: Int = 0
+        val linkedHookDeviceIds = mutableListOf<String>()
+        var unlinkedHookCount: Int = 0
 
         val vaultKeypair = E2eeKeypair.generate()
         val vaultPubB64: String = Base64.getEncoder().encodeToString(vaultKeypair.publicBytes())
@@ -531,6 +533,8 @@ class AccountConnectionFlowTest {
                 )
             },
             deviceDisplayNameProvider = { "Pixel Test Phone" },
+            onVaultLinked = { creds -> linkedHookDeviceIds += creds.deviceId },
+            onVaultUnlinked = { unlinkedHookCount += 1 },
         )
     }
 
@@ -1018,5 +1022,40 @@ class AccountConnectionFlowTest {
                 isDebug = false,
             ).toString(),
         )
+    }
+
+    @Test
+    fun invokesAiKeyLinkAndUnlinkHooksOnPairRevokeSignOutAndUnlink() = runBlocking {
+        val h = MockHarness(tempFolder.newFolder("ai-hooks"), testScope)
+
+        // Complete Google approval link -> onVaultLinked hook fires.
+        val startUrl = Uri.parse(h.manager.startGoogleSignIn { true }!!)
+        val state = startUrl.getQueryParameter("state")!!
+        assertTrue(
+            h.manager.handleAuthCallbackUri(
+                Uri.parse("$ANDROID_AUTH_REDIRECT_URI?code=${h.activeMobileCode}&state=$state"),
+            ),
+        )
+        h.approvalStatus = "approved"
+        h.manager.pollApprovalOnce()
+        assertEquals(1, h.linkedHookDeviceIds.size)
+
+        // Revocation -> onVaultUnlinked hook fires immediately.
+        h.manager.handleRevokedByVault()
+        assertEquals(1, h.unlinkedHookCount)
+
+        // Onboarding v2 (#84) hook entry points invoke onVaultLinked cleanly.
+        val dummyCreds = VaultSyncCredentials(
+            baseUrl = "https://relay.hearthfit.app",
+            deviceId = "pixel-onboard-hook",
+            deviceToken = "tok-onboard",
+            vaultPublicKeyHex = h.vaultPubHex,
+        )
+        h.manager.onPaired(dummyCreds)
+        assertEquals("pixel-onboard-hook", h.linkedHookDeviceIds.last())
+
+        // Sign out -> onVaultUnlinked hook fires immediately.
+        h.manager.signOut()
+        assertEquals(2, h.unlinkedHookCount)
     }
 }

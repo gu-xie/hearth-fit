@@ -12,7 +12,9 @@ use pulsebridge_core::migration::{
 use pulsebridge_server::control_plane::DEFAULT_CONTROL_PLANE_URL;
 use pulsebridge_server::{build_router, seed_canonical_scenario, AppState};
 use pulsebridge_vault::account_tunnel::run_account_tunnel_with_shutdown;
-use pulsebridge_vault::storage::{default_data_dir, load_recovery_key_file, VaultPaths};
+use pulsebridge_vault::storage::{
+    default_data_dir, load_recovery_key_file, VaultAiKeyStore, VaultPaths,
+};
 use pulsebridge_vault::tunnel::run_tunnel_with_shutdown;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -475,7 +477,8 @@ async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
         resolved_control_plane,
         cfg.device_name.clone(),
         lan_only,
-    )?;
+    )?
+    .with_ai_key_store(Arc::new(VaultAiKeyStore::new(paths.clone())));
     let router = build_router(state.clone());
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
