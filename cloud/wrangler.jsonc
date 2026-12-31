@@ -1,0 +1,57 @@
+// Hearth Fit — Account Control Plane Cloudflare Worker (app.hearthfit.app)
+// Separate Worker & Cloudflare D1 database from Hearth Money and from vault/cloud relay.
+//
+// Secrets (set via `wrangler secret put --env production`, NEVER committed):
+//   GOOGLE_OAUTH_CLIENT_ID
+//   GOOGLE_OAUTH_CLIENT_SECRET
+//   ALLOWED_ACCOUNT_EMAIL
+//
+// Deploy runbook: docs/ACCOUNT_CLOUDFLARE_DEPLOY.md
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "hearth-fit-account",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "vars": {
+    "PUBLIC_URL": "https://app.hearthfit.app",
+    "SESSION_TTL_DAYS": "14"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hearth-fit-account-db",
+      // Placeholder ID: replace after running `npx wrangler d1 create hearth-fit-account-db`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1
+  },
+  "env": {
+    "production": {
+      "routes": [
+        {
+          "pattern": "app.hearthfit.app",
+          "custom_domain": true
+        }
+      ],
+      "vars": {
+        "PUBLIC_URL": "https://app.hearthfit.app",
+        "SESSION_TTL_DAYS": "14"
+      },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "hearth-fit-account-db",
+          // Placeholder ID: replace after running `npx wrangler d1 create hearth-fit-account-db`.
+          "database_id": "00000000-0000-0000-0000-000000000000",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
+}

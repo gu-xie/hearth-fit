@@ -118,3 +118,33 @@ test("dip bar unlocks the two Push dips and each preview matches the offline gui
     }
   }
 });
+
+test("privacy and terms pages exist, comply with strict CSP, and state accurate data & encryption boundaries", async () => {
+  const root = new URL("./public/", import.meta.url);
+  const [indexHtml, privacyHtml, termsHtml] = await Promise.all([
+    readFile(new URL("index.html", root), "utf8"),
+    readFile(new URL("privacy.html", root), "utf8"),
+    readFile(new URL("terms.html", root), "utf8"),
+  ]);
+
+  assert.ok(indexHtml.includes('href="/privacy"'), "index.html should link to /privacy");
+  assert.ok(indexHtml.includes('href="/terms"'), "index.html should link to /terms");
+
+  for (const [name, html] of [["privacy.html", privacyHtml], ["terms.html", termsHtml]]) {
+    assert.ok(!/<script\b/i.test(html), name + " must not embed inline scripts");
+    assert.ok(!/<style\b/i.test(html), name + " must not embed inline styles");
+    assert.ok(!/\sstyle="/i.test(html), name + " must not use inline style attributes");
+  }
+
+  assert.match(privacyHtml, /end-to-end encrypted/i);
+  assert.match(privacyHtml, /Cloudflare and the relay can\s+read web dashboard data in transit/i);
+  assert.match(privacyHtml, /Mac Vault/i);
+  assert.match(privacyHtml, /zero health values/i);
+  assert.match(privacyHtml, /openid/i);
+  assert.match(privacyHtml, /SHA-256/i);
+
+  assert.match(termsHtml, /AGPL-3\.0/i);
+  assert.match(termsHtml, /not medical advice/i);
+  assert.match(termsHtml, /end-to-end encrypted/i);
+  assert.match(termsHtml, /Cloudflare\s+and the relay can read web dashboard data in transit/i);
+});

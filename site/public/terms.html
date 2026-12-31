@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Terms of Service — Hearth Fit</title>
+  <meta name="description" content="Plain-language Terms of Service for Hearth Fit software, local Mac Vault, and optional account linking service.">
+  <link rel="canonical" href="https://hearthfit.app/terms">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css?v=7">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/" aria-label="Hearth Fit home">
+        <img class="brand-logo logo-dark" src="/assets/brand/reverse.svg" alt="Hearth Fit" width="154" height="30">
+        <img class="brand-logo logo-light" src="/assets/brand/lockup.svg" alt="Hearth Fit" width="154" height="30">
+      </a>
+      <nav class="main-nav" aria-label="Legal navigation">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms" aria-current="page">Terms</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="plate-btn plate-btn--sm plate-btn--ghost" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="legal-page">
+    <div class="container">
+      <article class="legal-article plate-surface">
+        <p class="section-kicker mono">TERMS OF SERVICE</p>
+        <h1>Terms of using Hearth Fit.</h1>
+        <p class="legal-meta mono">Effective December 31, 2026 · Applies to hearthfit.app, app.hearthfit.app, and Hearth Fit apps</p>
+
+        <section class="legal-section">
+          <h2>1. Open-source software</h2>
+          <p>
+            Hearth Fit is open-source software licensed under the GNU Affero General Public License
+            v3.0 (AGPL-3.0). Source code and license terms are published in the
+            <a class="legal-link" href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">Hearth Fit GitHub repository</a>.
+            Where these Terms conflict with the AGPL-3.0 regarding rights to the source code itself,
+            the AGPL-3.0 governs.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>2. Not medical advice</h2>
+          <p>
+            Hearth Fit is a personal strength training journal and local health summary viewer.
+            Suggested starting weights, warm-up ramps, readiness scores, sleep summaries, and strain
+            metrics are informational estimates only. Hearth Fit does not provide medical advice,
+            diagnosis, or treatment. Use sound judgment when lifting weights and consult a qualified
+            healthcare professional for medical questions.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>3. Optional account service &amp; private access</h2>
+          <p>
+            You can log workouts offline and pair devices manually over your local network or
+            Tailscale without signing in. The hosted account control plane at
+            <code>app.hearthfit.app</code> is an optional private companion service configured for a
+            single allowlisted Google account. Unauthorized accounts are refused.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>4. Encryption &amp; your responsibilities</h2>
+          <ul class="legal-list">
+            <li>
+              <strong>Phone sync vs. web dashboard:</strong> Phone sync to your Mac Vault is
+              end-to-end encrypted (E2EE v2). The optional read-only web dashboard on
+              <code>app.hearthfit.app</code> is encrypted in transit over TLS, meaning Cloudflare
+              and the relay can read web dashboard data in transit. See the
+              <a class="legal-link" href="/privacy">Privacy Policy</a> for full details.
+            </li>
+            <li>
+              <strong>Verify before approving:</strong> Always verify the public key fingerprint when
+              linking your Mac Vault and compare the matching code shown on both devices before
+              approving a new phone.
+            </li>
+            <li>
+              <strong>Backups:</strong> Because your health and workout records live locally on
+              your devices and Mac Vault rather than in a cloud database, you are responsible for
+              keeping encrypted backups of your Mac Vault.
+            </li>
+          </ul>
+        </section>
+
+        <section class="legal-section">
+          <h2>5. Unlinking &amp; revocation</h2>
+          <p>
+            You may revoke a paired phone, sign out everywhere, or unlink your Mac Vault at any
+            time. Unlinking stops automatic discovery and web dashboard access without deleting
+            local data stored on your Mac Vault or phones.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>6. No warranty &amp; limitation of liability</h2>
+          <p>
+            Hearth Fit and the optional account and relay services are provided “as is” and “as
+            available,” without warranties of any kind, express or implied, including fitness for a
+            particular purpose, merchantability, or uninterrupted availability. To the maximum
+            extent permitted by law, the maintainers are not liable for indirect, incidental, or
+            consequential damages, data loss, or physical injury arising from use of the software or
+            services.
+          </p>
+        </section>
+
+        <section class="legal-section">
+          <h2>7. Changes &amp; contact</h2>
+          <p>
+            These terms may be updated as Hearth Fit evolves, with the effective date shown at the
+            top of this page. Questions or bug reports can be filed on
+            <a class="legal-link" href="https://github.com/gu-xie/hearth-fit/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>.
+          </p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <img class="footer-mark" src="/assets/brand/mark.svg" alt="" width="24" height="24" aria-hidden="true">
+        <span><strong>Hearth Fit</strong> · Blue Steel identity</span>
+      </div>
+      <div class="footer-links mono">
+        <a href="/">Home</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/gu-xie/hearth-fit" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+      <p class="footer-note">No ad trackers · No analytics scripts · Hosted on Cloudflare</p>
+    </div>
+  </footer>
+</body>
+</html>

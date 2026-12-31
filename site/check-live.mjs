@@ -32,7 +32,13 @@ for (const host of ["https://hearthfit.app/", "https://www.hearthfit.app/"]) {
     await Promise.all(paths.slice(start, start + 5).map(async file => {
       const expected = await readFile(new URL(file, root));
       const missing = file === "404.html";
-      const path = missing ? "missing-page" : file === "index.html" ? "" : file;
+      const path = missing
+        ? "missing-page"
+        : file === "index.html"
+          ? ""
+          : file.endsWith(".html")
+            ? file.slice(0, -".html".length)
+            : file;
       await check(host, path, expected, missing ? 404 : 200);
       if (file.endsWith(".mp4")) {
         await check(host, path, expected.subarray(0, 2), 206, "0-1");
