@@ -106,6 +106,11 @@ class WorkoutStore(
     private var previousLineup: LineupChange? = null
 
     private var _message: String? = null
+    /**
+     * Callback invoked whenever a local user action updates or clears today's [TrainingLog.dayPlanOverride].
+     * Not invoked when applying remote synced snapshots to avoid echo loops.
+     */
+    var onDayPlanOverrideChange: ((DayPlanOverrideChange) -> Unit)? = null
     var message: String?
         get() = _message
         set(value) {
@@ -694,14 +699,104 @@ class WorkoutStore(
         if (!save { it.copy(dayPlanOverride = override) }) return false
         lighterSwap = null
         bumpRevision()
+        onDayPlanOverrideChange?.invoke(DayPlanOverrideChange.Upsert(override))
         return true
     }
 
     fun clearDayPlanOverride(): Boolean {
-        if (log.dayPlanOverride == null) return true
+        val previous = log.dayPlanOverride ?: return true
         if (!save { it.copy(dayPlanOverride = null) }) return false
         bumpRevision()
+        if (previous.date == today().toString()) {
+            onDayPlanOverrideChange?.invoke(DayPlanOverrideChange.Clear(previous.date))
+        }
         return true
+    }
+
+    /**
+     * Applies day-plan override records and tombstones from a decrypted Vault training sync pull payload.
+     * Does not emit [onDayPlanOverrideChange] so pulled state never echoes back to the Vault.
+     */
+    fun applySyncedDayPlanPull(
+        payload: TrainingSyncPullPayload,
+        knownDateRevisions: Map<String, Long> = emptyMap(),
+        skipDates: Set<String> = emptySet(),
+    ): Map<String, Long> {
+        require(payload.currentRevision >= payload.sinceRevision) {
+            "Invalid pull payload: current_revision=${payload.currentRevision} < since_revision=${payload.sinceRevision}"
+        }
+
+        val resolvedKind = LinkedHashMap<String, DayPlanKind?>()
+        val resolvedRevision = LinkedHashMap<String, Long>()
+
+        for (record in payload.dayPlanOverrides) {
+            require(
+                DayPlanOverride.isValidDateKey(record.date) &&
+                    record.revision in 1L..payload.currentRevision,
+            ) {
+                "Invalid synced day plan override record for date='${record.date}' rev=${record.revision}"
+            }
+            val existingRev = resolvedRevision[record.date]
+            if (existingRev == null || record.revision > existingRev) {
+                resolvedRevision[record.date] = record.revision
+                resolvedKind[record.date] = record.kind
+            }
+        }
+
+        for (marker in payload.tombstones) {
+            if (marker.entityType != "day_plan_override") continue
+            require(
+                DayPlanOverride.isValidDateKey(marker.entityId) &&
+                    marker.deletedRevision in 1L..payload.currentRevision,
+            ) {
+                "Invalid day plan override tombstone for entity='${marker.entityId}' rev=${marker.deletedRevision}"
+            }
+            val existingRev = resolvedRevision[marker.entityId]
+            // Tombstone wins same-revision or newer ties.
+            if (existingRev == null || marker.deletedRevision >= existingRev) {
+                resolvedRevision[marker.entityId] = marker.deletedRevision
+                resolvedKind[marker.entityId] = null
+            }
+        }
+
+        val todayKey = today().toString()
+        if (!loadFailed) {
+            if (todayKey in resolvedRevision && todayKey !in skipDates) {
+                val rev = resolvedRevision.getValue(todayKey)
+                val knownRev = knownDateRevisions[todayKey] ?: 0L
+                if (rev >= knownRev) {
+                    val kind = resolvedKind[todayKey]
+                    if (kind != null) {
+                        val incoming = DayPlanOverride(date = todayKey, kind = kind)
+                        if (log.dayPlanOverride != incoming) {
+                            save { it.copy(dayPlanOverride = incoming) }
+                        }
+                        lighterSwap = null
+                    } else if (log.dayPlanOverride?.date == todayKey) {
+                        save { it.copy(dayPlanOverride = null) }
+                    }
+                }
+            } else {
+                val existingDate = log.dayPlanOverride?.date
+                if (existingDate != null &&
+                    existingDate != todayKey &&
+                    existingDate !in skipDates &&
+                    existingDate in resolvedRevision &&
+                    resolvedKind[existingDate] == null &&
+                    resolvedRevision.getValue(existingDate) >= (knownDateRevisions[existingDate] ?: 0L)
+                ) {
+                    save { it.copy(dayPlanOverride = null) }
+                }
+            }
+        }
+
+        return resolvedRevision
+    }
+
+    fun applySyncedDayPlanPullJson(rawJson: String): Long {
+        val payload = TrainingSyncWireJson.decodeFromString(TrainingSyncPullPayload.serializer(), rawJson)
+        applySyncedDayPlanPull(payload)
+        return payload.currentRevision
     }
 
     fun canUseLighterPlan(readiness: Int?, day: LocalDate): Boolean =
@@ -749,7 +844,7 @@ class WorkoutStore(
 
     fun switchTo(value: Split) {
         if (log.dayPlanOverride != null && log.active == null && !loadFailed) {
-            save { it.copy(dayPlanOverride = null) }
+            clearDayPlanOverride()
         }
         lighterSwap = null
         completedSummarySessionID = null
