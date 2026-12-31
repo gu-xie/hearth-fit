@@ -7,6 +7,7 @@ import {
   UnauthorizedError,
 } from "./api";
 import type {
+  AccountStatusResponse,
   AuditResponse,
   ComparisonDetail,
   ComparisonSummary,
@@ -42,6 +43,7 @@ export function App() {
   const [policy, setPolicy] = useState<PolicyResponse | null>(null);
   const [devices, setDevices] = useState<DevicesResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
+  const [accountStatus, setAccountStatus] = useState<AccountStatusResponse | null>(null);
   const [unpairedSnapshot, setUnpairedSnapshot] = useState<{
     ios_workout_id: string;
     android_workout_id: string;
@@ -54,7 +56,7 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [h, ov, tr, cmps, aud, pol, devs, diag] = await Promise.all([
+      const [h, ov, tr, cmps, aud, pol, devs, diag, acct] = await Promise.all([
         api.getHealth(),
         api.getOverview(),
         api.getTriage(),
@@ -63,6 +65,7 @@ export function App() {
         api.getPolicy(),
         api.getDevices(),
         api.getDiagnostics(),
+        api.getAccountStatus().catch(() => null),
       ]);
       setHealth(h);
       setOverview(ov);
@@ -72,6 +75,7 @@ export function App() {
       setPolicy(pol);
       setDevices(devs);
       setDiagnostics(diag);
+      setAccountStatus(acct && acct.phase ? acct : null);
 
       if (cmps.comparisons.length > 0) {
         const det = await api.getComparisonDetail(cmps.comparisons[0].pair_id);
@@ -215,6 +219,11 @@ export function App() {
               onClick={() => setDrawerOpen(true)}
             >
               Vault &amp; Devices
+              {(accountStatus?.pending_enrollments?.length ?? 0) > 0 && (
+                <span className="pill attention" style={{ marginLeft: 6 }} data-testid="pending-approvals-badge">
+                  {accountStatus?.pending_enrollments.length}
+                </span>
+              )}
             </button>
           </div>
         </header>
@@ -324,6 +333,7 @@ export function App() {
         health={health}
         devices={devices}
         diagnostics={diagnostics}
+        accountStatus={accountStatus}
         onClose={() => setDrawerOpen(false)}
         onTogglePause={async (paused) => {
           await api.setVaultPaused(paused);
@@ -331,7 +341,45 @@ export function App() {
         }}
         onInitPairing={async () => api.initPairing()}
         onRevokeDevice={async (id) => {
-          await api.revokeDevice(id);
+          const res = await api.revokeDevice(id);
+          await refreshAll();
+          return res;
+        }}
+        onStartAccountLink={async () => {
+          const res = await api.startAccountLink();
+          await refreshAll();
+          return res;
+        }}
+        onPollAccountLink={async () => {
+          await api.pollAccountLink();
+          await refreshAll();
+        }}
+        onCancelAccountLink={async () => {
+          await api.cancelAccountLink();
+          await refreshAll();
+        }}
+        onConfirmAccountLink={async (expectedSub, expectedEmail) => {
+          await api.confirmAccountLink(expectedSub, expectedEmail);
+          await refreshAll();
+        }}
+        onApproveEnrollment={async (requestId, matchingCode) => {
+          await api.approveEnrollment(requestId, matchingCode);
+          await refreshAll();
+        }}
+        onDenyEnrollment={async (requestId) => {
+          await api.denyEnrollment(requestId);
+          await refreshAll();
+        }}
+        onUnlinkAccount={async () => {
+          await api.unlinkAccount();
+          await refreshAll();
+        }}
+        onSignOutEverywhere={async () => {
+          await api.signOutEverywhere();
+          await refreshAll();
+        }}
+        onDrainRevocations={async () => {
+          await api.drainPendingRevocations();
           await refreshAll();
         }}
       />

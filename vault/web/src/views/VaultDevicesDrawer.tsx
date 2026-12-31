@@ -1,16 +1,33 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SourceMark } from "../components/SourceMark";
-import type { DevicesResponse, DiagnosticsResponse, VaultHealth } from "../types";
+import type {
+  AccountStatusResponse,
+  DevicesResponse,
+  DiagnosticsResponse,
+  RevokeDeviceOutcome,
+  StartLinkResult,
+  VaultHealth,
+} from "../types";
 
 interface VaultDevicesDrawerProps {
   open: boolean;
   health: VaultHealth | null;
   devices: DevicesResponse | null;
   diagnostics: DiagnosticsResponse | null;
+  accountStatus: AccountStatusResponse | null;
   onClose: () => void;
   onTogglePause: (paused: boolean) => Promise<void>;
   onInitPairing: () => Promise<{ code: string; expires_at: string; vault_pubkey_x25519: string }>;
-  onRevokeDevice: (id: string) => Promise<void>;
+  onRevokeDevice: (id: string) => Promise<RevokeDeviceOutcome>;
+  onStartAccountLink: () => Promise<StartLinkResult>;
+  onPollAccountLink: () => Promise<void>;
+  onCancelAccountLink: () => Promise<void>;
+  onConfirmAccountLink: (expectedSub?: string, expectedEmail?: string) => Promise<void>;
+  onApproveEnrollment: (requestId: string, matchingCode: string) => Promise<void>;
+  onDenyEnrollment: (requestId: string) => Promise<void>;
+  onUnlinkAccount: () => Promise<void>;
+  onSignOutEverywhere: () => Promise<void>;
+  onDrainRevocations: () => Promise<void>;
 }
 
 export function VaultDevicesDrawer({
@@ -18,10 +35,20 @@ export function VaultDevicesDrawer({
   health,
   devices,
   diagnostics,
+  accountStatus,
   onClose,
   onTogglePause,
   onInitPairing,
   onRevokeDevice,
+  onStartAccountLink,
+  onPollAccountLink,
+  onCancelAccountLink,
+  onConfirmAccountLink,
+  onApproveEnrollment,
+  onDenyEnrollment,
+  onUnlinkAccount,
+  onSignOutEverywhere,
+  onDrainRevocations,
 }: VaultDevicesDrawerProps) {
   const [pairing, setPairing] = useState<{
     code: string;
@@ -29,8 +56,23 @@ export function VaultDevicesDrawer({
     vault_pubkey_x25519: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"unlink" | "sign_out_everywhere" | null>(null);
+
+  const isPendingLink = open && accountStatus?.phase === "pending_link";
+  useEffect(() => {
+    if (!isPendingLink) return;
+    const id = window.setInterval(() => {
+      void onPollAccountLink();
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [isPendingLink, onPollAccountLink]);
 
   if (!open) return null;
+
+  const pendingEnrollments = accountStatus?.pending_enrollments ?? [];
+  const linkedAccount = accountStatus?.linked_account ?? null;
+  const pendingLink = accountStatus?.pending_link ?? null;
 
   return (
     <div
@@ -47,7 +89,8 @@ export function VaultDevicesDrawer({
           <div>
             <h2 className="card-title">Mac mini Privacy Vault</h2>
             <p className="card-subtitle">
-              SQLCipher AES-256 · macOS Keychain {health?.keychain_active ? "Active" : "Fallback"} · v{health?.version ?? "0.2.0"}
+              SQLCipher AES-256 · macOS Keychain {health?.keychain_active ? "Active" : "Fallback"} · v
+              {health?.version ?? "0.2.0"}
             </p>
           </div>
           <button type="button" className="btn sm" onClick={onClose}>
@@ -58,9 +101,7 @@ export function VaultDevicesDrawer({
         <div className="card" style={{ padding: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 600 }}>
-                {health?.paused ? "Sync Paused" : "Sync Active"}
-              </div>
+              <div style={{ fontWeight: 600 }}>{health?.paused ? "Sync Paused" : "Sync Active"}</div>
               <div className="card-subtitle">
                 Relay mode: {health?.relay.mode ?? "local"} · {devices?.verified_keys_count ?? 0} verified E2EE keys
               </div>
@@ -80,9 +121,346 @@ export function VaultDevicesDrawer({
           </div>
         </div>
 
+        {accountStatus && (
+          <div className="card" style={{ padding: 14 }} data-testid="google-account-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div>
+                <div style={{ fontWeight: 600 }}>Google Account &amp; Automatic Phone Pairing</div>
+                <div className="card-subtitle">
+                  Vault fingerprint:{" "}
+                  <span className="mono" data-testid="vault-key-fingerprint">
+                    {accountStatus.vault_key_fingerprint}
+                  </span>
+                </div>
+              </div>
+              {accountStatus.phase === "active" && (
+                <span className="pill" data-testid="account-connection-badge">
+                  {accountStatus.control_plane_connection}
+                </span>
+              )}
+            </div>
+
+            {accountNotice && (
+              <div className="card-subtitle" style={{ marginTop: 8 }} data-testid="account-notice">
+                {accountNotice}
+              </div>
+            )}
+
+            {accountStatus.lan_only ? (
+              <p className="card-subtitle" style={{ marginTop: 8, marginBottom: 0 }} data-testid="lan-only-notice">
+                LAN/Tailscale-only mode is enabled. Automatic account pairing requires the relay — use the manual
+                5-minute pairing code below instead.
+              </p>
+            ) : accountStatus.phase === "unlinked" || accountStatus.phase === "replaced" ? (
+              <div style={{ marginTop: 10 }}>
+                {accountStatus.phase === "replaced" && (
+                  <p className="card-subtitle" style={{ marginTop: 0, color: "var(--attention)" }} data-testid="vault-replaced-notice">
+                    Another Mac vault replaced this vault as primary. Your local health data is preserved.
+                  </p>
+                )}
+                <p className="card-subtitle" style={{ marginTop: 0 }}>
+                  Link this Mac vault once so phones signed in with your Google account can discover it and request
+                  one-tap approval.
+                </p>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={busy}
+                  data-testid="link-google-account-btn"
+                  onClick={() => {
+                    setBusy(true);
+                    setAccountNotice(null);
+                    void onStartAccountLink()
+                      .then((res) => {
+                        window.open(res.verify_url, "_blank", "noopener,noreferrer");
+                      })
+                      .catch((e) => setAccountNotice(e instanceof Error ? e.message : "Failed to start link"))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Link to Google account
+                </button>
+              </div>
+            ) : accountStatus.phase === "pending_link" && pendingLink ? (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 12,
+                  borderRadius: "var(--radius-control)",
+                  background: "var(--bg-elevated)",
+                  border: "1px solid var(--border-strong)",
+                }}
+                data-testid="pending-account-link-box"
+              >
+                <div className="card-subtitle">Enter or confirm this 8-character code on app.hearthfit.app (10-min TTL)</div>
+                <div
+                  className="mono"
+                  style={{ fontSize: 22, fontWeight: 700, letterSpacing: "0.08em", margin: "6px 0" }}
+                  data-testid="account-link-code"
+                >
+                  {pendingLink.code}
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                  <a
+                    href={pendingLink.verify_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn sm primary"
+                    data-testid="open-control-plane-link"
+                  >
+                    Open app.hearthfit.app
+                  </a>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy}
+                    data-testid="poll-account-link-btn"
+                    onClick={() => {
+                      setBusy(true);
+                      void onPollAccountLink().finally(() => setBusy(false));
+                    }}
+                  >
+                    Check Now
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busy}
+                    data-testid="cancel-account-link-btn"
+                    onClick={() => {
+                      setBusy(true);
+                      void onCancelAccountLink().finally(() => setBusy(false));
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : accountStatus.phase === "awaiting_local_confirmation" && linkedAccount ? (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 12,
+                  borderRadius: "var(--radius-control)",
+                  background: "var(--bg-elevated)",
+                  border: "1px solid var(--border-strong)",
+                }}
+                data-testid="local-confirmation-box"
+              >
+                <div style={{ fontWeight: 600 }}>Confirm linked Google account on this Mac</div>
+                <p className="card-subtitle" style={{ margin: "6px 0" }}>
+                  Linked account: <strong data-testid="linked-account-email">{linkedAccount.email}</strong>. Automatic
+                  phone requests stay disabled until you confirm this is the account you expect.
+                </p>
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    disabled={busy}
+                    data-testid="confirm-local-account-btn"
+                    onClick={() => {
+                      setBusy(true);
+                      void onConfirmAccountLink(linkedAccount.google_sub, linkedAccount.email)
+                        .then(() => setAccountNotice("Account confirmed. Automatic phone enrollment requests enabled."))
+                        .catch((e) => setAccountNotice(e instanceof Error ? e.message : "Confirmation failed"))
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    Confirm &amp; Enable Auto Pairing
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    disabled={busy}
+                    data-testid="reject-local-account-btn"
+                    onClick={() => {
+                      setBusy(true);
+                      void onUnlinkAccount().finally(() => setBusy(false));
+                    }}
+                  >
+                    Reject &amp; Unlink
+                  </button>
+                </div>
+              </div>
+            ) : accountStatus.phase === "active" && linkedAccount ? (
+              <div style={{ marginTop: 10 }}>
+                <div className="card-subtitle" style={{ marginBottom: 8 }}>
+                  Linked to <strong data-testid="active-account-email">{linkedAccount.email}</strong> · Credential in{" "}
+                  {linkedAccount.stored_in_keychain ? "macOS Keychain" : "0600 Vault Store"}
+                </div>
+
+                {accountStatus.pending_revocations_count > 0 && (
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      marginBottom: 8,
+                    }}
+                    data-testid="pending-revocations-banner"
+                  >
+                    <span className="card-subtitle">
+                      {accountStatus.pending_revocations_count} offline revocation(s) queued for control plane sync
+                    </span>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      onClick={() => {
+                        setBusy(true);
+                        void onDrainRevocations().finally(() => setBusy(false));
+                      }}
+                    >
+                      Retry Sync
+                    </button>
+                  </div>
+                )}
+
+                {confirmAction === null ? (
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      data-testid="sign-out-everywhere-open-btn"
+                      onClick={() => setConfirmAction("sign_out_everywhere")}
+                    >
+                      Sign Out Everywhere
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy}
+                      data-testid="unlink-account-open-btn"
+                      onClick={() => setConfirmAction("unlink")}
+                    >
+                      Unlink Google Account
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: "var(--radius-control)",
+                      background: "var(--bg-elevated)",
+                      border: "1px solid var(--border-strong)",
+                    }}
+                    data-testid="destructive-account-confirm-box"
+                  >
+                    <p className="card-subtitle" style={{ margin: "0 0 8px 0" }}>
+                      {confirmAction === "unlink"
+                        ? "Unlinking stops automatic discovery and revokes account-linked phones (they will need to pair again). Manually paired phones and local health data stay untouched."
+                        : "Signing out everywhere ends all web and phone sessions and revokes account-linked phones. Manually paired phones stay unaffected."}
+                    </p>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn sm danger"
+                        disabled={busy}
+                        data-testid="confirm-destructive-account-btn"
+                        onClick={() => {
+                          setBusy(true);
+                          const action = confirmAction === "unlink" ? onUnlinkAccount() : onSignOutEverywhere();
+                          void action
+                            .then(() => {
+                              setConfirmAction(null);
+                              setAccountNotice(
+                                confirmAction === "unlink"
+                                  ? "Google account unlinked. Local health data preserved."
+                                  : "Signed out everywhere; account-linked phones revoked.",
+                              );
+                            })
+                            .finally(() => setBusy(false));
+                        }}
+                      >
+                        {confirmAction === "unlink" ? "Confirm Unlink" : "Confirm Sign Out Everywhere"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() => setConfirmAction(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {pendingEnrollments.length > 0 && (
+          <div className="card" style={{ padding: 14 }} data-testid="pending-enrollments-card">
+            <div style={{ fontWeight: 600, marginBottom: 8 }}>
+              Approve New Phone ({pendingEnrollments.length})
+            </div>
+            <p className="card-subtitle" style={{ marginTop: 0, marginBottom: 10 }}>
+              Verify that the matching key code below matches the code shown on your phone before approving.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {pendingEnrollments.map((req) => (
+                <div
+                  key={req.request_id}
+                  style={{
+                    padding: 12,
+                    borderRadius: "var(--radius-control)",
+                    background: "var(--bg-elevated)",
+                    border: "1px solid var(--border-strong)",
+                  }}
+                  data-testid={`pending-enrollment-${req.request_id}`}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>
+                        {req.display_name} · <span style={{ textTransform: "uppercase" }}>{req.platform}</span>
+                      </div>
+                      <div className="card-subtitle">
+                        Matching code (compare on phone):{" "}
+                        <strong className="mono" data-testid={`matching-code-${req.request_id}`}>
+                          {req.matching_code}
+                        </strong>
+                      </div>
+                    </div>
+                    <SourceMark source={req.ecosystem === "ios" ? "apple" : "fitbit"} />
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      disabled={busy}
+                      data-testid={`deny-enrollment-${req.request_id}`}
+                      onClick={() => {
+                        setBusy(true);
+                        void onDenyEnrollment(req.request_id).finally(() => setBusy(false));
+                      }}
+                    >
+                      Deny
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={busy}
+                      data-testid={`approve-enrollment-${req.request_id}`}
+                      onClick={() => {
+                        setBusy(true);
+                        void onApproveEnrollment(req.request_id, req.matching_code).finally(() => setBusy(false));
+                      }}
+                    >
+                      Approve
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="card" style={{ padding: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <div style={{ fontWeight: 600 }}>Pair New Phone (X25519 QR)</div>
+            <div style={{ fontWeight: 600 }}>Pair New Phone (Manual 5-Min Code / QR)</div>
             <button
               type="button"
               className="btn sm primary"
@@ -99,9 +477,20 @@ export function VaultDevicesDrawer({
             </button>
           </div>
           {pairing ? (
-            <div style={{ padding: 12, borderRadius: "var(--radius-control)", background: "var(--bg-elevated)", border: "1px solid var(--border-strong)" }}>
-              <div className="card-subtitle">One-time 5-minute pairing code</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 700, letterSpacing: "0.08em", margin: "6px 0" }} data-testid="pairing-code-value">
+            <div
+              style={{
+                padding: 12,
+                borderRadius: "var(--radius-control)",
+                background: "var(--bg-elevated)",
+                border: "1px solid var(--border-strong)",
+              }}
+            >
+              <div className="card-subtitle">One-time 5-minute manual pairing code</div>
+              <div
+                className="mono"
+                style={{ fontSize: 22, fontWeight: 700, letterSpacing: "0.08em", margin: "6px 0" }}
+                data-testid="pairing-code-value"
+              >
                 {pairing.code}
               </div>
               <div className="card-subtitle" style={{ marginTop: 8 }}>
@@ -122,7 +511,7 @@ export function VaultDevicesDrawer({
             </div>
           ) : (
             <p className="card-subtitle" style={{ margin: 0 }}>
-              Generate a short-lived code to establish end-to-end encryption with iPhone or Pixel.
+              Generate a short-lived code to pair over LAN/Tailscale without a Google account.
             </p>
           )}
         </div>
@@ -137,8 +526,15 @@ export function VaultDevicesDrawer({
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
                 <div>
-                  <div style={{ fontWeight: 600 }}>
-                    {dev.display_name} {dev.watch_name ? `· ${dev.watch_name}` : ""}
+                  <div style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <span>
+                      {dev.display_name} {dev.watch_name ? `· ${dev.watch_name}` : ""}
+                    </span>
+                    {!dev.revoked && (
+                      <span className="pill" style={{ fontSize: 11 }}>
+                        {dev.account_linked ? "Account-linked" : "Manual"}
+                      </span>
+                    )}
                   </div>
                   <div className="card-subtitle" style={{ marginTop: 4, color: "var(--text-secondary)" }}>
                     {dev.revoked
@@ -160,7 +556,15 @@ export function VaultDevicesDrawer({
                     disabled={busy}
                     onClick={() => {
                       setBusy(true);
-                      void onRevokeDevice(dev.id).finally(() => setBusy(false));
+                      void onRevokeDevice(dev.id)
+                        .then((res) => {
+                          if (res?.queued_for_retry) {
+                            setAccountNotice(
+                              "Device revoked locally; control plane offline — session revocation queued for retry.",
+                            );
+                          }
+                        })
+                        .finally(() => setBusy(false));
                     }}
                   >
                     Revoke Access

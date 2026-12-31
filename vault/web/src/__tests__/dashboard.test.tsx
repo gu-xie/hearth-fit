@@ -253,4 +253,217 @@ describe("PulseBridge Web Dashboard", () => {
       expect(screen.getByTestId("triage-needs-review-count")).toHaveTextContent("1 needs review");
     });
   });
+
+  it("supports Google account link, local confirmation, and one-tap phone enrollment approval in Vault Drawer", async () => {
+    let phase: "unlinked" | "pending_link" | "awaiting_local_confirmation" | "active" = "unlinked";
+    let pendingEnrollments: Array<{
+      request_id: string;
+      device_id: string;
+      ecosystem: "ios" | "android";
+      platform: string;
+      display_name: string;
+      watch_name: string | null;
+      device_pubkey_fingerprint: string;
+      matching_code: string;
+      status: "pending";
+      created_at: string;
+      expires_at: string;
+    }> = [];
+    const approvedIds: string[] = [];
+
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const json = (data: unknown) =>
+          new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+
+        if (url.includes("/api/v1/account/link/init") && method === "POST") {
+          phase = "pending_link";
+          return json({
+            code: "ABCD-EF23",
+            verify_url: "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
+            expires_at: "2026-12-31T20:10:00Z",
+            vault_key_fingerprint: "99AA-BBCC",
+          });
+        }
+        if (url.includes("/api/v1/account/link/poll") && method === "POST") {
+          phase = "awaiting_local_confirmation";
+          return json({
+            status: "awaiting_local_confirmation",
+            account: {
+              vault_id: "vault-01",
+              google_sub: "sub-synthetic-1",
+              email: "owner@example.com",
+              display_name: "Synthetic Owner",
+              relay_ws_url: null,
+              linked_at: "2026-12-31T20:01:00Z",
+              local_confirmed: false,
+              local_confirmed_at: null,
+              auto_phone_requests_enabled: false,
+              stored_in_keychain: true,
+            },
+          });
+        }
+        if (url.includes("/api/v1/account/confirm") && method === "POST") {
+          phase = "active";
+          pendingEnrollments = [
+            {
+              request_id: "req-iphone-1",
+              device_id: "iphone_new",
+              ecosystem: "ios",
+              platform: "ios",
+              display_name: "Synthetic iPhone",
+              watch_name: null,
+              device_pubkey_fingerprint: "1122-3344",
+              matching_code: "707-216",
+              status: "pending",
+              created_at: "2026-12-31T20:02:00Z",
+              expires_at: "2026-12-31T20:12:00Z",
+            },
+          ];
+          return json({ ok: true });
+        }
+        if (url.includes("/api/v1/account/enrollments/req-iphone-1/approve") && method === "POST") {
+          approvedIds.push("req-iphone-1");
+          pendingEnrollments = [];
+          return json({
+            request_id: "req-iphone-1",
+            device_id: "iphone_new",
+            matching_code: "707-216",
+            control_plane_notified: true,
+          });
+        }
+        if (url.includes("/api/v1/account/status")) {
+          return json({
+            phase,
+            lan_only: false,
+            control_plane_url: "https://app.hearthfit.app",
+            control_plane_connection: phase === "active" ? "connected" : "disconnected",
+            vault_name: "Mac mini Vault",
+            vault_pubkey_x25519: "abcd".repeat(16),
+            vault_key_fingerprint: "99AA-BBCC",
+            pending_link:
+              phase === "pending_link"
+                ? {
+                    code: "ABCD-EF23",
+                    verify_url: "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
+                    vault_name: "Mac mini Vault",
+                    expires_at: "2026-12-31T20:10:00Z",
+                    created_at: "2026-12-31T20:00:00Z",
+                  }
+                : null,
+            linked_account:
+              phase === "awaiting_local_confirmation" || phase === "active"
+                ? {
+                    vault_id: "vault-01",
+                    google_sub: "sub-synthetic-1",
+                    email: "owner@example.com",
+                    display_name: "Synthetic Owner",
+                    relay_ws_url: null,
+                    linked_at: "2026-12-31T20:01:00Z",
+                    local_confirmed: phase === "active",
+                    local_confirmed_at: phase === "active" ? "2026-12-31T20:02:00Z" : null,
+                    auto_phone_requests_enabled: phase === "active",
+                    stored_in_keychain: true,
+                  }
+                : null,
+            pending_enrollments: pendingEnrollments,
+            pending_revocations_count: 0,
+            account_linked_device_ids: approvedIds.length > 0 ? ["iphone_new"] : [],
+            replaced_at: null,
+            replaced_reason: null,
+          });
+        }
+        if (url.includes("/api/v1/healthz")) {
+          return json({
+            ok: true,
+            service: "pulsebridge-vault",
+            version: "0.2.0",
+            paused: false,
+            keychain_active: true,
+            db_size_bytes: 102400,
+            vault_pubkey_x25519: "abcd".repeat(16),
+            relay: { mode: "local", relay_url: null, latency_ms: 12 },
+          });
+        }
+        if (url.includes("/api/v1/overview")) {
+          return json({
+            date: "2026-12-30",
+            unified: {
+              steps: 1000,
+              apple_steps: 1000,
+              fitbit_steps: 0,
+              distance_km: 1.0,
+              active_kcal: 50,
+              active_kcal_partial_coverage: false,
+              active_kcal_note: "",
+            },
+            policy: { version: 1, primary_watch_id: "apple_watch_ultra_3" },
+            counts: { pending_gps: 0, needs_review: 0, active_pairs: 0 },
+            workouts: [],
+          });
+        }
+        if (url.includes("/api/v1/triage")) return json({ needs_review_count: 0, pairs: [] });
+        if (url.includes("/api/v1/comparisons")) return json({ comparisons: [] });
+        if (url.includes("/api/v1/audit")) return json({ intervals: [], raw_dual_minutes: [] });
+        if (url.includes("/api/v1/policy")) return json({ current: null, history: [] });
+        if (url.includes("/api/v1/devices")) {
+          return json({ devices: [], verified_keys_count: 0, vault_pubkey_x25519: "abcd".repeat(16) });
+        }
+        if (url.includes("/api/v1/diagnostics")) return json({ sensitive_values_hidden: true, outbox_pending: 0, logs: [] });
+        return json({});
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("open-vault-drawer-btn")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId("open-vault-drawer-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("link-google-account-btn")).toBeInTheDocument();
+    });
+
+    // 1. Start link -> displays 8-char code and opens app.hearthfit.app with code.
+    fireEvent.click(screen.getByTestId("link-google-account-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("account-link-code")).toHaveTextContent("ABCD-EF23");
+    });
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // 2. Poll completes -> asks local Mac confirmation before enabling auto phone pairing.
+    fireEvent.click(screen.getByTestId("poll-account-link-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("local-confirmation-box")).toBeInTheDocument();
+      expect(screen.getByTestId("linked-account-email")).toHaveTextContent("owner@example.com");
+    });
+
+    // 3. Confirm locally -> shows active account & pending phone approval with matching code.
+    fireEvent.click(screen.getByTestId("confirm-local-account-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("active-account-email")).toHaveTextContent("owner@example.com");
+      expect(screen.getByTestId("matching-code-req-iphone-1")).toHaveTextContent("707-216");
+    });
+
+    // 4. One-tap approve enrolls the phone and clears the pending card.
+    fireEvent.click(screen.getByTestId("approve-enrollment-req-iphone-1"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("pending-enrollments-card")).not.toBeInTheDocument();
+    });
+    expect(approvedIds).toEqual(["req-iphone-1"]);
+
+    openSpy.mockRestore();
+  });
 });

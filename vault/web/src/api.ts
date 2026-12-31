@@ -1,4 +1,5 @@
 import type {
+  AccountStatusResponse,
   AuditResponse,
   ComparisonDetail,
   ComparisonSummary,
@@ -6,6 +7,9 @@ import type {
   DiagnosticsResponse,
   OverviewResponse,
   PolicyResponse,
+  PollLinkOutcome,
+  RevokeDeviceOutcome,
+  StartLinkResult,
   TriageResponse,
   VaultHealth,
 } from "./types";
@@ -128,10 +132,47 @@ export const api = {
       vault_pubkey_x25519: string;
     }>("/api/v1/devices/pair/init", { method: "POST", body: "{}" }),
   revokeDevice: (deviceId: string) =>
-    req<{ ok: boolean; device_id: string; revoked_at: string }>(
+    req<RevokeDeviceOutcome>(
       `/api/v1/devices/${encodeURIComponent(deviceId)}/revoke`,
       { method: "POST", body: "{}" },
     ),
+  getAccountStatus: () => req<AccountStatusResponse>("/api/v1/account/status"),
+  startAccountLink: () =>
+    req<StartLinkResult>("/api/v1/account/link/init", { method: "POST", body: "{}" }),
+  pollAccountLink: () =>
+    req<PollLinkOutcome>("/api/v1/account/link/poll", { method: "POST", body: "{}" }),
+  cancelAccountLink: () =>
+    req<{ ok: boolean }>("/api/v1/account/link/cancel", { method: "POST", body: "{}" }),
+  confirmAccountLink: (expected_google_sub?: string, expected_email?: string) =>
+    req<{ ok: boolean }>("/api/v1/account/confirm", {
+      method: "POST",
+      body: JSON.stringify({ expected_google_sub, expected_email }),
+    }),
+  approveEnrollment: (requestId: string, matching_code?: string) =>
+    req<{ request_id: string; device_id: string; matching_code: string; control_plane_notified: boolean }>(
+      `/api/v1/account/enrollments/${encodeURIComponent(requestId)}/approve`,
+      { method: "POST", body: JSON.stringify({ matching_code }) },
+    ),
+  denyEnrollment: (requestId: string, reason?: string) =>
+    req<{ request_id: string; device_id: string; control_plane_notified: boolean }>(
+      `/api/v1/account/enrollments/${encodeURIComponent(requestId)}/deny`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  unlinkAccount: () =>
+    req<{ ok: boolean; revoked_account_devices: string[] }>("/api/v1/account/unlink", {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    }),
+  signOutEverywhere: () =>
+    req<{ ok: boolean; revoked_account_devices: string[] }>(
+      "/api/v1/account/sign-out-everywhere",
+      { method: "POST", body: JSON.stringify({ confirm: true }) },
+    ),
+  drainPendingRevocations: () =>
+    req<{ ok: boolean; delivered: number }>("/api/v1/account/revocations/drain", {
+      method: "POST",
+      body: "{}",
+    }),
   setVaultPaused: (paused: boolean) =>
     req<{ paused: boolean }>("/api/v1/vault/pause", {
       method: "POST",

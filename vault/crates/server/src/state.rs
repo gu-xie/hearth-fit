@@ -1,3 +1,5 @@
+use crate::account::{AccountCredentialStore, AccountLinkService, InMemoryCredentialStore};
+use crate::control_plane::DEFAULT_CONTROL_PLANE_URL;
 use anyhow::Result;
 use pulsebridge_core::db::{Database, MasterKey};
 use pulsebridge_core::e2ee::{generate_token_hex, sha256_hex, E2eeKeypair};
@@ -37,6 +39,7 @@ pub struct AppState {
     pub db: Arc<Mutex<Database>>,
     pub vault: Arc<EncryptedSqlVault>,
     pub e2ee: E2eeKeypair,
+    pub account: AccountLinkService,
     pub owner_token: String,
     owner_token_hash: String,
     pub db_path: Option<PathBuf>,
@@ -51,11 +54,41 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
+        db: Database,
+        master_key: &MasterKey,
+        db_path: Option<PathBuf>,
+        static_dir: Option<PathBuf>,
+        keychain_active: bool,
+    ) -> Result<Self> {
+        let control_plane_url = std::env::var("HEARTHFIT_CONTROL_PLANE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_CONTROL_PLANE_URL.to_string());
+        Self::with_account_config(
+            db,
+            master_key,
+            db_path,
+            static_dir,
+            keychain_active,
+            Arc::new(InMemoryCredentialStore::new()),
+            control_plane_url,
+            "Hearth Fit Vault".to_string(),
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_account_config(
         mut db: Database,
         master_key: &MasterKey,
         db_path: Option<PathBuf>,
         static_dir: Option<PathBuf>,
         keychain_active: bool,
+        credential_store: Arc<dyn AccountCredentialStore>,
+        control_plane_url: String,
+        vault_name: String,
+        lan_only: bool,
     ) -> Result<Self> {
         let cutover = pulsebridge_reconcile::cutover::enforce_readonly_cutover(&mut db)?;
         if cutover.newly_blocked_outbox_ops > 0 {
@@ -94,6 +127,17 @@ impl AppState {
             Self::load_or_create_owner_token(&vault)?
         };
         let owner_token_hash = sha256_hex(owner_token.as_bytes());
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let account = AccountLinkService::new(
+            db_arc.clone(),
+            vault.clone(),
+            e2ee.clone(),
+            credential_store,
+            control_plane_url,
+            vault_name,
+            lan_only,
+            version.clone(),
+        );
 
         let debug_health_inventory_enabled = match std::env::var("PULSEBRIDGE_DEBUG_HEALTH_VIEW") {
             Ok(raw) => matches!(
@@ -108,6 +152,7 @@ impl AppState {
             db: db_arc,
             vault,
             e2ee,
+            account,
             owner_token,
             owner_token_hash,
             db_path,
@@ -117,7 +162,7 @@ impl AppState {
             relay_status: Arc::new(RwLock::new(RelayRuntimeStatus::default())),
             keychain_active,
             debug_health_inventory_enabled,
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version,
         })
     }
 

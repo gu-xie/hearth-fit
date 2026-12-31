@@ -120,6 +120,17 @@ impl EncryptedSqlVault {
         let s = String::from_utf8(plaintext).map_err(|_| VaultError::Decrypt)?;
         Ok(Some(Zeroizing::new(s)))
     }
+
+    pub fn delete(&self, key: &str) -> Result<bool, VaultError> {
+        if key.is_empty() {
+            return Err(VaultError::EmptyKey);
+        }
+        let db = self.db.lock().map_err(|_| VaultError::LockPoisoned)?;
+        let rows = db
+            .conn()
+            .execute("DELETE FROM secrets WHERE key = ?1", [key])?;
+        Ok(rows > 0)
+    }
 }
 
 #[cfg(test)]

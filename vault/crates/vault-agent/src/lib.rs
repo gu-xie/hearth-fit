@@ -1,3 +1,4 @@
+pub mod account_tunnel;
 pub mod dispatch;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub mod gui;

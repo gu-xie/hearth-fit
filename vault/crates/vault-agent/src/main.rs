@@ -9,10 +9,13 @@ use pulsebridge_core::export::write_full_vault_export_with_options;
 use pulsebridge_core::migration::{
     migrate_vault_and_hearthfit_snapshots, MigrationInput, PhoneTrainingExport,
 };
+use pulsebridge_server::control_plane::DEFAULT_CONTROL_PLANE_URL;
 use pulsebridge_server::{build_router, seed_canonical_scenario, AppState};
+use pulsebridge_vault::account_tunnel::run_account_tunnel_with_shutdown;
 use pulsebridge_vault::storage::{default_data_dir, load_recovery_key_file, VaultPaths};
 use pulsebridge_vault::tunnel::run_tunnel_with_shutdown;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::watch;
 
 fn print_usage() {
@@ -20,8 +23,8 @@ fn print_usage() {
         "pulsebridge-vault {} — Hearth Fit Vault (SQLCipher + E2EE + Menu Bar)
 
 USAGE:
-  pulsebridge-vault run [--port 8787] [--bind 127.0.0.1] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--relay-token TOKEN]
-  pulsebridge-vault --gui [--port 8787] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...]
+  pulsebridge-vault run [--port 8787] [--bind 127.0.0.1] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--relay-token TOKEN] [--control-plane-url https://app.hearthfit.app] [--lan-only]
+  pulsebridge-vault --gui [--port 8787] [--demo] [--data-dir PATH] [--static-dir PATH] [--relay-url wss://...] [--control-plane-url https://app.hearthfit.app] [--lan-only]
   pulsebridge-vault status [--data-dir PATH]
   pulsebridge-vault export-recovery-key [--data-dir PATH]
   pulsebridge-vault backup --out DIR [--data-dir PATH] [--json]
@@ -43,6 +46,8 @@ struct Opts {
     static_dir: Option<PathBuf>,
     relay_url: Option<String>,
     relay_token: Option<String>,
+    control_plane_url: Option<String>,
+    lan_only: bool,
     out_path: Option<PathBuf>,
     backup_dir: Option<PathBuf>,
     recovery_key_file: Option<PathBuf>,
@@ -99,6 +104,8 @@ fn parse_args() -> Result<Opts> {
         static_dir: None,
         relay_url: None,
         relay_token: None,
+        control_plane_url: None,
+        lan_only: false,
         out_path: None,
         backup_dir: None,
         recovery_key_file: None,
@@ -130,6 +137,11 @@ fn parse_args() -> Result<Opts> {
             "--relay-token" => {
                 opts.relay_token = Some(args.next().context("missing --relay-token")?)
             }
+            "--control-plane-url" => {
+                opts.control_plane_url =
+                    Some(args.next().context("missing --control-plane-url")?)
+            }
+            "--lan-only" => opts.lan_only = true,
             "--out" => opts.out_path = Some(PathBuf::from(args.next().context("missing --out")?)),
             "--backup-dir" => {
                 opts.backup_dir = Some(PathBuf::from(args.next().context("missing --backup-dir")?))
@@ -437,7 +449,19 @@ async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
         bundled.join("index.html").exists().then_some(bundled)
     });
 
-    let state = AppState::new(
+    let resolved_control_plane = opts
+        .control_plane_url
+        .or(cfg.control_plane_url.clone())
+        .or_else(|| {
+            std::env::var("HEARTHFIT_CONTROL_PLANE_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| DEFAULT_CONTROL_PLANE_URL.to_string());
+    let lan_only = opts.lan_only || cfg.lan_only;
+
+    let state = AppState::with_account_config(
         db,
         &master_key,
         if opts.demo && opts.data_dir.is_none() {
@@ -447,25 +471,50 @@ async fn cmd_run(paths: VaultPaths, opts: Opts) -> Result<()> {
         },
         resolved_static,
         keychain_active,
+        Arc::new(paths.clone()),
+        resolved_control_plane,
+        cfg.device_name.clone(),
+        lan_only,
     )?;
     let router = build_router(state.clone());
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    if let Some(relay_url) = opts.relay_url.or(cfg.relay_url) {
-        let token = opts.relay_token.or_else(|| {
-            paths
-                .load_relay_token()
-                .ok()
-                .flatten()
-                .map(|z| z.to_string())
+
+    // Outbound account control-plane tunnel (activates automatically once Mac vault link is locally confirmed).
+    {
+        let acct_router = router.clone();
+        let acct_state = state.clone();
+        let acct_shutdown = shutdown_rx.clone();
+        tokio::spawn(async move {
+            run_account_tunnel_with_shutdown(acct_router, acct_state, acct_shutdown).await;
         });
-        if let Some(tok) = token {
-            let tunnel_router = router.clone();
-            let tunnel_state = state.clone();
-            tokio::spawn(async move {
-                run_tunnel_with_shutdown(relay_url, tok, tunnel_router, tunnel_state, shutdown_rx)
-                    .await;
+    }
+
+    // Legacy single-vault relay tunnel (preserved unchanged so existing paired phones keep syncing).
+    if !lan_only {
+        if let Some(relay_url) = opts.relay_url.or(cfg.relay_url) {
+            let token = opts.relay_token.or_else(|| {
+                paths
+                    .load_relay_token()
+                    .ok()
+                    .flatten()
+                    .map(|z| z.to_string())
             });
+            if let Some(tok) = token {
+                let tunnel_router = router.clone();
+                let tunnel_state = state.clone();
+                let legacy_shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    run_tunnel_with_shutdown(
+                        relay_url,
+                        tok,
+                        tunnel_router,
+                        tunnel_state,
+                        legacy_shutdown,
+                    )
+                    .await;
+                });
+            }
         }
     }
 
@@ -508,6 +557,8 @@ fn main() -> Result<()> {
                     opts.demo,
                     opts.static_dir,
                     opts.relay_url,
+                    opts.control_plane_url,
+                    opts.lan_only,
                 )
             }
             #[cfg(not(all(feature = "gui", target_os = "macos")))]
@@ -522,10 +573,17 @@ fn main() -> Result<()> {
         "status" => {
             let cfg = paths.load_config()?;
             println!("Hearth Fit Vault {}", env!("CARGO_PKG_VERSION"));
-            println!("  Data dir: {}", paths.root.display());
-            println!("  Device:   {}", cfg.device_name);
-            println!("  Port:     {}", cfg.local_port);
-            println!("  DB ready: {}", paths.db_path.exists());
+            println!("  Data dir:      {}", paths.root.display());
+            println!("  Device:        {}", cfg.device_name);
+            println!("  Port:          {}", cfg.local_port);
+            println!("  LAN-only:      {}", cfg.lan_only);
+            println!(
+                "  Control plane: {}",
+                cfg.control_plane_url
+                    .as_deref()
+                    .unwrap_or(DEFAULT_CONTROL_PLANE_URL)
+            );
+            println!("  DB ready:      {}", paths.db_path.exists());
             Ok(())
         }
         "export-recovery-key" => {
