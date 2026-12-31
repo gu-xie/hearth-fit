@@ -1319,6 +1319,10 @@ struct HealthReviewQueueView: View {
         snapshot.canonicalWorkouts.filter { $0.conflict != nil }
     }
 
+    private var replicaTriageItems: [HealthV5ReplicaTriageItem] {
+        snapshot.replicaTriageItems
+    }
+
     private var pendingDuplicates: [HealthV5CanonicalWorkout] {
         snapshot.canonicalWorkouts.filter { $0.decision == .pending && $0.conflict == nil }
     }
@@ -1355,6 +1359,17 @@ struct HealthReviewQueueView: View {
             ForEach(conflictWorkouts) { workout in
                 if let conflict = workout.conflict {
                     conflictCard(workout: workout, conflict: conflict)
+                }
+            }
+
+            // Private iCloud replica mismatches (same-revision conflict; Mac vault remains authoritative)
+            if !replicaTriageItems.isEmpty {
+                Text("Private replica (\(snapshot.openReplicaTriageItems.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(HealthV5Colors.secondary)
+
+                ForEach(replicaTriageItems) { item in
+                    replicaTriageCard(item: item)
                 }
             }
 
@@ -1442,6 +1457,157 @@ struct HealthReviewQueueView: View {
                 }
             }
         }
+    }
+
+    private func replicaTriageCard(item: HealthV5ReplicaTriageItem) -> some View {
+        let cols = Array(
+            repeating: GridItem(.flexible(), spacing: 8),
+            count: dynamicTypeSize.isAccessibilitySize ? 1 : 2
+        )
+
+        return HealthV5ChamferCard(
+            borderColor: item.isResolved ? HealthV5Colors.successBorder : HealthV5Colors.dangerBorder,
+            background: HealthV5Colors.surface
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                HealthV5AdaptiveRow(spacing: 8) {
+                    Text("Private replica mismatch")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(item.isResolved ? HealthV5Colors.success : HealthV5Colors.danger)
+                } trailing: {
+                    HealthV5StatusTag(
+                        text: item.isResolved ? "Aligned to vault" : "Vault confirmation",
+                        tone: item.isResolved ? .success : .danger
+                    )
+                }
+
+                Text("\(item.entityLabel) · Revision \(item.revision)")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(HealthV5Colors.text)
+
+                Text("Your stored private iCloud copy differs from your Mac vault at revision \(item.revision). Nothing was overwritten and the replica cursor stayed unchanged. Your Mac vault remains authoritative.")
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HealthV5AdaptiveRow(spacing: 8) {
+                        Text("Entity")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } trailing: {
+                        Text("\(item.entityLabel) · \(item.key.id)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(HealthV5Colors.text)
+                    }
+                    HealthV5AdaptiveRow(spacing: 8) {
+                        Text("Revision")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    } trailing: {
+                        Text("\(item.revision)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(HealthV5Colors.text)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(HealthV5Colors.separator, lineWidth: 1)
+                )
+
+                LazyVGrid(columns: cols, spacing: 8) {
+                    replicaCopyBox(
+                        title: "iCloud copy",
+                        value: item.iCloudCopy,
+                        highlighted: false,
+                        identifier: "healthv5.triage.replica.icloud.\(item.id)"
+                    )
+                    replicaCopyBox(
+                        title: "Mac vault copy",
+                        value: item.macVaultCopy,
+                        highlighted: item.isResolved,
+                        identifier: "healthv5.triage.replica.vault.\(item.id)"
+                    )
+                }
+
+                if let note = healthV5.replicaStatusNote, !item.isResolved {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.caution)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if item.isResolved {
+                    Text("Aligned to authoritative Mac vault · Local log unchanged.")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.success)
+                } else {
+                    WrapLayout(spacing: 8, lineSpacing: 8) {
+                        HealthV5CompactActionButton(
+                            title: "Use Mac vault copy",
+                            emphasis: .primary
+                        ) {
+                            Task { await healthV5.confirmAuthoritativeVaultForReplica(itemID: item.id) }
+                        }
+                        .disabled(healthV5.replicaActionBusy)
+                        .accessibilityIdentifier("healthv5.triage.replica.useVault.\(item.id)")
+
+                        HealthV5CompactActionButton(
+                            title: "Recheck vault",
+                            emphasis: .secondary,
+                            minHeight: 44
+                        ) {
+                            Task { await healthV5.recheckReplicaTriageItem(itemID: item.id) }
+                        }
+                        .disabled(healthV5.replicaActionBusy)
+                        .accessibilityIdentifier("healthv5.triage.replica.recheck.\(item.id)")
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(
+            HealthV5Accessibility.replicaTriageItemLabel(
+                entityLabel: item.entityLabel,
+                entityID: item.key.id,
+                revision: item.revision,
+                isResolved: item.isResolved
+            )
+        )
+        .accessibilityIdentifier("healthv5.triage.replica.\(item.id)")
+    }
+
+    private func replicaCopyBox(
+        title: String,
+        value: String,
+        highlighted: Bool,
+        identifier: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(highlighted ? HealthV5Colors.success : HealthV5Colors.secondary)
+            Text(value)
+                .font(.caption)
+                .foregroundStyle(HealthV5Colors.text)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(10)
+        .background(
+            highlighted ? HealthV5Colors.successSubtle : HealthV5Colors.raised,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(highlighted ? HealthV5Colors.successBorder : HealthV5Colors.separator, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     private func conflictCard(workout: HealthV5CanonicalWorkout, conflict: HealthV5OfflineConflict) -> some View {

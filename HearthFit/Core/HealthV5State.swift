@@ -271,6 +271,16 @@ enum HealthV5Accessibility {
         "PM offline conflict. \(title): \(localSummary), \(remoteSummary)."
     }
 
+    static func replicaTriageItemLabel(
+        entityLabel: String,
+        entityID: String,
+        revision: Int64,
+        isResolved: Bool
+    ) -> String {
+        let state = isResolved ? "Aligned to Mac vault." : "Waiting for vault confirmation."
+        return "Private replica mismatch. \(entityLabel) \(entityID) at revision \(revision). \(state)"
+    }
+
     static func travelBannerLabel(offsetText: String, cityName: String) -> String {
         let spokenOffset = offsetText
             .replacingOccurrences(of: "+", with: "plus ")
@@ -1003,17 +1013,60 @@ struct HealthV5CanonicalWorkout: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Surfaces a `PrivateReplica` same-revision mismatch into the Health review queue with
+/// local summaries of both the iCloud copy and the authoritative Mac vault copy.
+/// Never log `iCloudCopy` or `macVaultCopy`.
+struct HealthV5ReplicaTriageItem: Identifiable, Equatable, Sendable {
+    let key: ReplicaSnapshot.Key
+    let revision: Int64
+    let iCloudCopy: String
+    let macVaultCopy: String
+    var isResolved: Bool
+
+    init(
+        key: ReplicaSnapshot.Key,
+        revision: Int64,
+        iCloudCopy: String,
+        macVaultCopy: String,
+        isResolved: Bool = false
+    ) {
+        self.key = key
+        self.revision = revision
+        self.iCloudCopy = iCloudCopy
+        self.macVaultCopy = macVaultCopy
+        self.isResolved = isResolved
+    }
+
+    var id: String {
+        "replica-\(key.kind.rawValue)-\(key.id)-r\(revision)"
+    }
+
+    var entityLabel: String {
+        key.kind.label
+    }
+
+    var title: String {
+        "Private replica mismatch · \(entityLabel)"
+    }
+
+    var summary: String {
+        "Stored iCloud copy of \(entityLabel.lowercased()) (\(key.id)) differs from your Mac vault at revision \(revision). Nothing was overwritten."
+    }
+}
+
 // MARK: - Alerts, Travel, Lighter-Plan Swap & Day Rail Models
 
 enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
     case duplicateWorkout(id: String, workoutID: String, title: String, summary: String)
     case offlineConflict(id: String, workoutID: String, title: String, localSummary: String, remoteSummary: String)
+    case replicaConflict(id: String, key: ReplicaSnapshot.Key, revision: Int64, title: String, summary: String)
     case staleSync(id: String, sourceName: String, summary: String)
 
     var id: String {
         switch self {
         case .duplicateWorkout(let id, _, _, _),
              .offlineConflict(let id, _, _, _, _),
+             .replicaConflict(let id, _, _, _, _),
              .staleSync(let id, _, _):
             return id
         }
@@ -1021,9 +1074,9 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .duplicateWorkout(_, _, let title, _):
-            return title
-        case .offlineConflict(_, _, let title, _, _):
+        case .duplicateWorkout(_, _, let title, _),
+             .offlineConflict(_, _, let title, _, _),
+             .replicaConflict(_, _, _, let title, _):
             return title
         case .staleSync(_, let sourceName, _):
             return "\(sourceName) sync is out of date"
@@ -1033,6 +1086,7 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
     var summary: String {
         switch self {
         case .duplicateWorkout(_, _, _, let summary),
+             .replicaConflict(_, _, _, _, let summary),
              .staleSync(_, _, let summary):
             return summary
         case .offlineConflict(_, _, _, let localSummary, let remoteSummary):
@@ -1041,8 +1095,12 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
     }
 
     var isConflict: Bool {
-        if case .offlineConflict = self { return true }
-        return false
+        switch self {
+        case .offlineConflict, .replicaConflict:
+            return true
+        case .duplicateWorkout, .staleSync:
+            return false
+        }
     }
 }
 
@@ -1164,6 +1222,7 @@ struct HealthV5Snapshot: Equatable, Sendable {
     var rhr: HealthV5RHRReading
     var activityLoad: HealthV5ActivityLoad
     var canonicalWorkouts: [HealthV5CanonicalWorkout]
+    var replicaTriageItems: [HealthV5ReplicaTriageItem] = []
     var alerts: [HealthV5AlertItem]
     var recordedSources: [HealthV5RecordedSource]
     var travelNotice: HealthV5TravelNotice?
@@ -1201,6 +1260,24 @@ struct HealthV5Snapshot: Equatable, Sendable {
 
     var hasConflictAlert: Bool {
         alerts.contains(where: \.isConflict)
+    }
+
+    var openReplicaTriageItems: [HealthV5ReplicaTriageItem] {
+        replicaTriageItems.filter { !$0.isResolved }
+    }
+
+    var hasReplicaConflictAlert: Bool {
+        alerts.contains {
+            if case .replicaConflict = $0 { return true }
+            return false
+        }
+    }
+
+    var hasOfflineWorkoutConflictAlert: Bool {
+        alerts.contains {
+            if case .offlineConflict = $0 { return true }
+            return false
+        }
     }
 
     var bedtimeSurfaceSubtitle: String {
@@ -1292,6 +1369,11 @@ final class HealthV5Store {
     var snapshot: HealthV5Snapshot
     var trendsRepository: any HealthV5TrendsRepository
     var usesDayRailOnToday: Bool
+    /// Optional private CloudKit training replica. Stays `nil` (off by default) unless
+    /// explicitly opted in and paired.
+    var privateReplica: PrivateReplica?
+    var replicaActionBusy: Bool = false
+    var replicaStatusNote: String?
     var dayMode: HealthV5DayMode = .morning
     var reminderPromptVisible: Bool = false
     var reminderBackupTime: HealthV5ReminderTime = .t700
@@ -1310,11 +1392,13 @@ final class HealthV5Store {
     init(
         snapshot: HealthV5Snapshot = .empty,
         trendsRepository: any HealthV5TrendsRepository = EmptyHealthV5TrendsRepository(),
-        usesDayRailOnToday: Bool = false
+        usesDayRailOnToday: Bool = false,
+        privateReplica: PrivateReplica? = nil
     ) {
         self.snapshot = snapshot
         self.trendsRepository = trendsRepository
         self.usesDayRailOnToday = usesDayRailOnToday
+        self.privateReplica = privateReplica
     }
 
     var currentNowTimeText: String {
@@ -1453,6 +1537,134 @@ final class HealthV5Store {
         snapshot.alerts.removeAll { $0.id == id }
     }
 
+    /// Marks the paired private replica for authoritative stored-row verification on next refresh.
+    /// Strict no-op when the replica is absent or disabled (the default).
+    func markPrivateReplicaReconnectPending() {
+        guard let replica = privateReplica, replica.enabled else { return }
+        replica.markReconnectPending()
+    }
+
+    /// Bridges a `PrivateReplica.Status` outcome into the Health review queue without logging
+    /// stored training values. `.disabled` is always a no-op.
+    func applyReplicaStatus(_ status: PrivateReplica.Status) {
+        switch status {
+        case .disabled:
+            return
+        case .deferred:
+            replicaStatusNote = "Mac vault is unreachable right now. Try rechecking once reconnected."
+        case .current:
+            replicaStatusNote = nil
+            clearOpenReplicaTriageItems()
+        case .needsTriage(let mismatches):
+            replicaStatusNote = nil
+            replaceOpenReplicaTriageItems(with: mismatches)
+        }
+    }
+
+    /// Runs a private replica refresh if (and only if) a paired replica is attached and enabled.
+    @discardableResult
+    func refreshPrivateReplica(recheckStoredRows: Bool = false) async -> PrivateReplica.Status {
+        guard let replica = privateReplica, replica.enabled else { return .disabled }
+        replicaActionBusy = true
+        defer { replicaActionBusy = false }
+        let status = await replica.refresh(recheckStoredRows: recheckStoredRows)
+        applyReplicaStatus(status)
+        return status
+    }
+
+    /// Performs an authoritative reconnect recheck (`since_revision = 0`) when enabled.
+    @discardableResult
+    func recheckPrivateReplicaOnReconnect() async -> PrivateReplica.Status {
+        await refreshPrivateReplica(recheckStoredRows: true)
+    }
+
+    /// Rechecks stored replica rows against the vault from the triage queue without overwriting
+    /// a same-revision mismatch.
+    @discardableResult
+    func recheckReplicaTriageItem(itemID: String) async -> PrivateReplica.Status {
+        guard let replica = privateReplica else {
+            replicaStatusNote = "Connect your paired Mac vault to recheck stored replica rows."
+            return .disabled
+        }
+        guard replica.enabled else { return .disabled }
+        let status = await refreshPrivateReplica(recheckStoredRows: true)
+        if case .current = status {
+            toast = HealthV5Toast(message: "Private replica rechecked and current", undoTitle: nil, undoAction: nil)
+        }
+        return status
+    }
+
+    /// Explicit user confirmation from the triage queue that the Mac vault copy is authoritative.
+    @discardableResult
+    func confirmAuthoritativeVaultForReplica(itemID: String? = nil) async -> PrivateReplica.Status {
+        if let replica = privateReplica {
+            guard replica.enabled else { return .disabled }
+            replicaActionBusy = true
+            defer { replicaActionBusy = false }
+            let status = await replica.resolveTriageWithVault()
+            applyReplicaStatus(status)
+            if case .current = status {
+                toast = HealthV5Toast(message: "Private replica aligned to Mac vault", undoTitle: nil, undoAction: nil)
+            }
+            return status
+        }
+
+        // Detached state (e.g. preview or externally reconciled status): mark the selected item resolved.
+        resolveReplicaTriageItemsInState(matchingID: itemID)
+        replicaStatusNote = nil
+        toast = HealthV5Toast(message: "Private replica aligned to Mac vault", undoTitle: nil, undoAction: nil)
+        return .disabled
+    }
+
+    private func replaceOpenReplicaTriageItems(with mismatches: [ReplicaMismatch]) {
+        let newItems = mismatches.map {
+            HealthV5ReplicaTriageItem(
+                key: $0.key,
+                revision: $0.revision,
+                iCloudCopy: $0.iCloudCopy,
+                macVaultCopy: $0.macVaultCopy,
+                isResolved: false
+            )
+        }
+        let newIDs = Set(newItems.map(\.id))
+        let previouslyResolved = snapshot.replicaTriageItems.filter { $0.isResolved && !newIDs.contains($0.id) }
+        snapshot.replicaTriageItems = newItems + previouslyResolved
+
+        snapshot.alerts.removeAll { alert in
+            if case .replicaConflict = alert { return true }
+            return false
+        }
+        for item in newItems {
+            snapshot.alerts.append(
+                .replicaConflict(
+                    id: item.id,
+                    key: item.key,
+                    revision: item.revision,
+                    title: item.title,
+                    summary: item.summary
+                )
+            )
+        }
+    }
+
+    private func clearOpenReplicaTriageItems() {
+        resolveReplicaTriageItemsInState(matchingID: nil)
+    }
+
+    private func resolveReplicaTriageItemsInState(matchingID: String?) {
+        for index in snapshot.replicaTriageItems.indices {
+            if matchingID == nil || snapshot.replicaTriageItems[index].id == matchingID {
+                snapshot.replicaTriageItems[index].isResolved = true
+            }
+        }
+        snapshot.alerts.removeAll { alert in
+            if case .replicaConflict(let id, _, _, _, _) = alert {
+                return matchingID == nil || id == matchingID
+            }
+            return false
+        }
+    }
+
     func moveMissedWorkoutToTomorrow() {
         guard var rail = snapshot.railWorkout, rail.isMissed else { return }
         rail.movedToTomorrow = true
@@ -1503,7 +1715,7 @@ final class HealthV5Store {
             case .duplicateWorkout(_, let wid, _, _),
                  .offlineConflict(_, let wid, _, _, _):
                 return wid == workoutID
-            case .staleSync:
+            case .replicaConflict, .staleSync:
                 return false
             }
         }
@@ -1619,6 +1831,31 @@ enum HealthV5DebugLaunch {
         case "show": true
         case "hide": false
         default: nil
+        }
+    }
+
+    static func replicaTriageSeeds(in arguments: [String] = ProcessInfo.processInfo.arguments) -> [ReplicaMismatch] {
+        guard let raw = argumentValue(after: "-healthv5-replica-triage", in: arguments) else {
+            return []
+        }
+        return raw.split(separator: ";").compactMap { entry in
+            let segments = entry.split(separator: "|", maxSplits: 2).map(String.init)
+            let parts = segments[0].split(separator: ":", maxSplits: 2)
+            guard parts.count == 3,
+                  let kind = ReplicaSnapshot.Kind(rawValue: String(parts[0])),
+                  !parts[1].isEmpty,
+                  let revision = Int64(parts[2]),
+                  revision > 0 else {
+                return nil
+            }
+            let iCloudCopy = segments.count > 1 && !segments[1].isEmpty ? segments[1] : "Minutes: 45"
+            let macVaultCopy = segments.count > 2 && !segments[2].isEmpty ? segments[2] : "Minutes: 52"
+            return ReplicaMismatch(
+                key: ReplicaSnapshot.Key(kind: kind, id: String(parts[1])),
+                revision: revision,
+                iCloudCopy: iCloudCopy,
+                macVaultCopy: macVaultCopy
+            )
         }
     }
 
@@ -2284,6 +2521,11 @@ extension HealthV5Store {
 
         if let tab = HealthV5DebugLaunch.initialTab(in: arguments) {
             requestedTab = tab
+        }
+
+        let replicaSeeds = HealthV5DebugLaunch.replicaTriageSeeds(in: arguments)
+        if !replicaSeeds.isEmpty {
+            applyReplicaStatus(.needsTriage(replicaSeeds))
         }
 
         if let route = HealthV5DebugLaunch.debugRoute(in: arguments) {
