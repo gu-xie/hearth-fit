@@ -470,6 +470,19 @@ fn seed_comprehensive_v5_vault(db_path: &Path, master_key: &MasterKey) {
 
     db.conn()
         .execute(
+            "INSERT INTO training_tombstones (
+                entity_type, entity_id, deleted_revision, deleted_by_device_id,
+                pre_delete_snapshot_json, deleted_at
+             ) VALUES (
+                'training_routine', 'routine_deleted_1', 3, 'phone_ios_1',
+                '{\"id\":\"routine_deleted_1\",\"name\":\"Synthetic Retired Split\"}', ?1
+             )",
+            [now],
+        )
+        .unwrap();
+
+    db.conn()
+        .execute(
             "INSERT INTO triage_decision_log (
                 pair_key, ios_workout_id, android_workout_id, decision, vault_revision,
                 decided_by_device_id, updated_at
@@ -758,6 +771,21 @@ fn full_vault_export_covers_all_data_types_and_excludes_all_secrets() {
     assert_eq!(exported.comparison_reports.len(), 1);
     assert_eq!(exported.mirror_components.len(), 1);
     assert_eq!(exported.tombstones.len(), 1);
+    assert_eq!(exported.training_tombstones.len(), 1);
+    assert_eq!(
+        exported.training_tombstones[0].entity_type,
+        "training_routine"
+    );
+    assert_eq!(
+        exported.training_tombstones[0].entity_id,
+        "routine_deleted_1"
+    );
+    assert_eq!(exported.training_tombstones[0].deleted_revision, 3);
+    assert_eq!(
+        exported.training_tombstones[0].pre_delete_snapshot["name"],
+        "Synthetic Retired Split"
+    );
+    assert_eq!(exported.counts.get("training_tombstones"), Some(&1));
     assert_eq!(exported.canonical_triage_decisions.len(), 1);
     assert_eq!(exported.canonical_triage_conflicts.len(), 1);
     assert_eq!(exported.triage_decision_log.len(), 1);

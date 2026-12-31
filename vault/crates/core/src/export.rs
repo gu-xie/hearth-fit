@@ -382,6 +382,16 @@ pub struct ExportTombstone {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportTrainingTombstone {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub deleted_revision: i64,
+    pub deleted_by_device_id: String,
+    pub pre_delete_snapshot: Value,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportCanonicalTriageDecision {
     pub target_key: String,
     pub decision_id: String,
@@ -496,6 +506,8 @@ pub struct FullVaultExport {
     pub comparison_reports: Vec<ExportComparisonReport>,
     pub mirror_components: Vec<ExportMirrorComponent>,
     pub tombstones: Vec<ExportTombstone>,
+    #[serde(default)]
+    pub training_tombstones: Vec<ExportTrainingTombstone>,
     pub canonical_triage_decisions: Vec<ExportCanonicalTriageDecision>,
     pub canonical_triage_conflicts: Vec<ExportCanonicalTriageConflict>,
     pub triage_decision_log: Vec<ExportTriageDecisionLogEntry>,
@@ -575,6 +587,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     let comparison_reports = query_comparison_reports(conn)?;
     let mirror_components = query_mirror_components(conn)?;
     let tombstones = query_tombstones(conn)?;
+    let training_tombstones = query_training_tombstones(conn)?;
     let canonical_triage_decisions = query_canonical_triage_decisions(conn)?;
     let canonical_triage_conflicts = query_canonical_triage_conflicts(conn)?;
     let triage_decision_log = query_triage_decision_log(conn)?;
@@ -625,6 +638,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     counts.insert("comparison_reports".to_string(), comparison_reports.len());
     counts.insert("mirror_components".to_string(), mirror_components.len());
     counts.insert("tombstones".to_string(), tombstones.len());
+    counts.insert("training_tombstones".to_string(), training_tombstones.len());
     counts.insert(
         "canonical_triage_decisions".to_string(),
         canonical_triage_decisions.len(),
@@ -670,6 +684,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
         comparison_reports,
         mirror_components,
         tombstones,
+        training_tombstones,
         canonical_triage_decisions,
         canonical_triage_conflicts,
         triage_decision_log,
@@ -1379,6 +1394,30 @@ fn query_tombstones(conn: &Connection) -> Result<Vec<ExportTombstone>> {
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("querying tombstones for full export")
+}
+
+fn query_training_tombstones(conn: &Connection) -> Result<Vec<ExportTrainingTombstone>> {
+    if !table_exists(conn, "training_tombstones")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT entity_type, entity_id, deleted_revision, deleted_by_device_id,
+                pre_delete_snapshot_json, deleted_at
+         FROM training_tombstones
+         ORDER BY entity_type ASC, entity_id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ExportTrainingTombstone {
+            entity_type: r.get(0)?,
+            entity_id: r.get(1)?,
+            deleted_revision: r.get(2)?,
+            deleted_by_device_id: r.get(3)?,
+            pre_delete_snapshot: parse_json_or_string(r.get::<_, String>(4)?),
+            deleted_at: r.get(5)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("querying training_tombstones for full export")
 }
 
 fn query_canonical_triage_decisions(
