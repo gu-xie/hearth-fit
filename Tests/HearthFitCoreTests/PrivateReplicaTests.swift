@@ -996,4 +996,45 @@ struct PrivateReplicaTests {
         #expect(await cloud.version?.snapshot == storedTombstone)
     }
     #endif
+
+    @Test func cardioAndRestDayPlanOverridesSurvivePrivateReplicaRoundTrip() async throws {
+        struct PreferenceRecord: Decodable {
+            let scope: String
+            let pref_key: String
+            let value: DayPlanOverride
+        }
+
+        let cloud = FakeCloud()
+        let cardioPref = #"{"scope":"setting","pref_key":"day_plan_override","value":{"date":"2026-06-15","kind":"cardio","secret":"drop-me"},"revision":1}"#
+        let restPref = #"{"scope":"setting","pref_key":"day_plan_override","value":{"date":"2026-06-15","kind":"rest"},"revision":2}"#
+        let clearTombstone = #"{"entity_type":"preference","entity_id":"setting:day_plan_override","deleted_revision":3}"#
+
+        let vault = SyntheticVault([
+            0: delta(0, 1, preferences: cardioPref),
+            1: delta(1, 2, preferences: restPref),
+            2: delta(2, 3, tombstones: clearTombstone)
+        ])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        let prefKey = ReplicaSnapshot.Key(kind: .preference, id: "setting:day_plan_override")
+
+        // 1. Cardio override round-trips through PrivateReplica + FakeCloud JSON encoding while stripping unknown keys
+        #expect(await replica.refresh() == .current(1))
+        let cardioPayload = try #require(await replica.cached(atLeast: 1)?.rows[prefKey]?.payload)
+        let cardioJSON = String(decoding: cardioPayload, as: UTF8.self)
+        #expect(!cardioJSON.contains("drop-me"))
+        let decodedCardio = try JSONDecoder().decode(PreferenceRecord.self, from: cardioPayload)
+        #expect(decodedCardio.value == DayPlanOverride(date: "2026-06-15", kind: .cardio))
+
+        // 2. Switching to Rest override round-trips cleanly to .rest
+        #expect(await replica.refresh() == .current(2))
+        let restPayload = try #require(await replica.cached(atLeast: 2)?.rows[prefKey]?.payload)
+        let decodedRest = try JSONDecoder().decode(PreferenceRecord.self, from: restPayload)
+        #expect(decodedRest.value == DayPlanOverride(date: "2026-06-15", kind: .rest))
+
+        // 3. Tombstone clears override when user switches back to strength
+        #expect(await replica.refresh() == .current(3))
+        let clearedRow = try #require(await replica.cached(atLeast: 3)?.rows[prefKey])
+        #expect(clearedRow.revision == 3)
+        #expect(clearedRow.payload == nil)
+    }
 }

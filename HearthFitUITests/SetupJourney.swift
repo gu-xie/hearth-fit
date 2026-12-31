@@ -42,7 +42,16 @@ extension XCUIApplication {
         XCTAssertTrue(custom.exists || custom.waitForExistence(timeout: 6))
     }
 
-    func finishSetupFromGym(requireReview: Bool = true) {
+    func openFullWorkoutIfOnDayRail() {
+        let fullView = buttons["today.workout.fullView"]
+        if fullView.exists || fullView.waitForExistence(timeout: 4) {
+            fullView.tap()
+        }
+        let settings = buttons["settings"]
+        XCTAssertTrue(settings.exists || settings.waitForExistence(timeout: 8))
+    }
+
+    func finishSetupFromGym(requireReview: Bool = true, openFullView: Bool = true) {
         let next = buttons["setup.next"]
         XCTAssertTrue(next.exists || next.waitForExistence(timeout: 6))
         XCTAssertEqual(next.label, "Continue")
@@ -59,15 +68,19 @@ extension XCUIApplication {
         }
         XCTAssertEqual(next.label, "Finish setup")
         next.tap()
-        let settings = buttons["settings"]
-        XCTAssertTrue(settings.exists || settings.waitForExistence(timeout: 8))
+        if openFullView {
+            openFullWorkoutIfOnDayRail()
+        } else {
+            let fullView = buttons["today.workout.fullView"]
+            XCTAssertTrue(fullView.exists || fullView.waitForExistence(timeout: 8))
+        }
     }
 
-    func finishSetup(_ name: String, days: Int = 1, requireReview: Bool = true) {
+    func finishSetup(_ name: String, days: Int = 1, requireReview: Bool = true, openFullView: Bool = true) {
         openGymChoices(days: days)
         let gym = buttons["setup.\(name)"]
         XCTAssertTrue(gym.exists || gym.waitForExistence(timeout: 6))
         if !gym.isSelected { gym.tap() }
-        finishSetupFromGym(requireReview: requireReview)
+        finishSetupFromGym(requireReview: requireReview, openFullView: openFullView)
     }
 }

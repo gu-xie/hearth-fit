@@ -142,6 +142,7 @@ private struct HealthV5DetailContainer<Content: View>: View {
 // MARK: - Detail 1: Readiness Detail (Global Editable Sleep Goal 6.0h-10.0h, 0.5h Steps)
 
 struct HealthReadinessDetailView: View {
+    @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
 
     var wide: Bool = false
@@ -153,6 +154,7 @@ struct HealthReadinessDetailView: View {
     var body: some View {
         let score = snapshot.readiness.effectiveScore
         let band = snapshot.readinessBand
+        let wakeHeadline = snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride)
         let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
             bedtime: snapshot.bedtime,
             primarySleep: snapshot.primarySleepSelection?.primary
@@ -178,7 +180,8 @@ struct HealthReadinessDetailView: View {
                     } trailing: {
                         WrapLayout(spacing: 6, lineSpacing: 6) {
                             HealthV5ReadinessBadge(band: band)
-                            HealthV5StatusTag(text: snapshot.wakeHeadline, tone: .neutral, allowTruncation: true)
+                            HealthV5StatusTag(text: wakeHeadline, tone: .neutral, allowTruncation: true)
+                                .accessibilityIdentifier("healthv5.readinessDetail.headline")
                         }
                     }
 

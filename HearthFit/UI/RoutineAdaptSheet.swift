@@ -121,7 +121,7 @@ struct RoutineAdaptSheet: View {
                 RoutinePreview(
                     routine: guide.routine,
                     firstLift: guide.firstLift,
-                    onStart: gymChange == nil && guide.adaptation.readyToStart && store.log.active == nil
+                    onStart: gymChange == nil && guide.adaptation.readyToStart && store.log.active == nil && store.activeDayPlanOverride != .cardio
                         ? { apply(guide.adaptation, start: true) } : nil
                 )
             }
@@ -518,6 +518,10 @@ struct RoutineAdaptSheet: View {
     }
 
     private func apply(_ adaptation: RoutineAdaptation, start: Bool) {
+        if start, let cardioBlocked = store.cardioStartBlockedMessage {
+            applyError = cardioBlocked
+            return
+        }
         guard store.applyRoutine(adaptation) else {
             applyError = "Couldn’t load this routine for \(adaptation.targetGym.name). Review your equipment or exclusions and try again."
             return

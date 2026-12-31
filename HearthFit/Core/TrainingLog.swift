@@ -1,5 +1,43 @@
 import Foundation
 
+enum DayPlanKind: String, Codable, Equatable, Sendable {
+    case cardio
+    case rest
+}
+
+struct DayPlanOverride: Codable, Equatable, Sendable {
+    let date: String
+    let kind: DayPlanKind
+
+    var isValid: Bool {
+        Self.isValidDateKey(date)
+    }
+
+    static func dateKey(for date: Date, calendar: Calendar = .current) -> String {
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
+        guard let year = components.year, let month = components.month, let day = components.day else {
+            return ""
+        }
+        return String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    static func isValidDateKey(_ value: String) -> Bool {
+        guard value.count == 10 else { return false }
+        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              (1970...9999).contains(year), (1...12).contains(month), (1...31).contains(day)
+        else { return false }
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.year = year
+        components.month = month
+        components.day = day
+        return components.isValidDate
+    }
+}
+
 struct TrainingLog: Codable, Equatable {
     private(set) var version = 1
     var gyms = Gym.starters
@@ -34,6 +72,8 @@ struct TrainingLog: Codable, Equatable {
     var coachPriority: CoachPriority?
     var stationNotes: [StationNote]?
     var temporaryGymReturnID: UUID?
+    // Optional per-date non-strength day plan override (Cardio / Rest) persisted & synced in TrainingLog.
+    var dayPlanOverride: DayPlanOverride?
     static let noteLimit = 160
     var weeklyGoal: [TrainingGroup: Int] = [.push: 12, .pull: 12, .legs: 12]
     private(set) var active: TrainingSession?
@@ -337,6 +377,7 @@ struct TrainingLog: Codable, Equatable {
             && Set((routines ?? []).map(\.id)).count == (routines ?? []).count
             && (pausedDays?.allSatisfy { $0.key.days.contains($0.value) } ?? true)
             && (preferenceNotes?.values.allSatisfy { $0.count <= Self.noteLimit } ?? true)
+            && (dayPlanOverride?.isValid ?? true)
             && Set(gyms.map(\.id)).count == gyms.count && (selectedGymID == nil || gym != nil)
             && (setupGymID == nil || (selectedGymID == nil && gyms.contains { $0.id == setupGymID }))
             && weeklyGoal.count == TrainingGroup.splitGroups.count

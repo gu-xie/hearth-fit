@@ -274,7 +274,10 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
 
     // Arbitrary device preferences may contain credentials or private consent settings.
     private static func safePreference(_ scope: String, _ key: String) -> Bool {
-        scope == "setting" && ["default_split", "unit", "sleep_goal_minutes", "rest_seconds", "default_gym_id"].contains(key)
+        scope == "setting" && [
+            "default_split", "unit", "sleep_goal_minutes", "rest_seconds", "default_gym_id",
+            "day_plan_override", "dayPlanOverride"
+        ].contains(key)
     }
 
     // Replica opt-in never grants route consent. Project only known training
@@ -287,6 +290,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         "completed_index", "exercise", "load", "reps", "is_warmup", "reps_in_reserve", "logged_at",
         "scope", "pref_key", "value", "review_id", "target_kind", "training_workout_id",
         "custom_muscles", "effort", "feelings", "notes",
+        "day_plan_override", "dayPlanOverride", "date", "kind",
         "gym", "sets", "isReplay", "isCustom", "pinned", "supersetID", "weightUnconfirmed", "isWarmup",
         "bar", "dumbbell", "singleDumbbell", "barPlates", "barPlatePairs", "usePlateIncrements",
         "customRanges", "minimum", "maximum", "increment", "available", "repsInReserve"

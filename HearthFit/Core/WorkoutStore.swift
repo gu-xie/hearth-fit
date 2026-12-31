@@ -477,9 +477,139 @@ final class WorkoutStore {
 
     private var lighterSwap: LighterSwap?
 
+    var activeDayPlanOverride: DayPlanKind? {
+        guard let override = log.dayPlanOverride,
+              override.date == DayPlanOverride.dateKey(for: now()) else {
+            return nil
+        }
+        return override.kind
+    }
+
+    @discardableResult
+    func selectDayPlan(_ kind: DayPlanKind) -> Bool {
+        guard !loadFailed, log.active == nil else { return false }
+        let override = DayPlanOverride(date: DayPlanOverride.dateKey(for: now()), kind: kind)
+        guard save({ $0.dayPlanOverride = override }) else { return false }
+        lighterSwap = nil
+        return true
+    }
+
+    @discardableResult
+    func clearDayPlanOverride() -> Bool {
+        guard log.dayPlanOverride != nil else { return true }
+        return save { $0.dayPlanOverride = nil }
+    }
+
+    /// Real planned working set count computed from the actual draft lifts (never an estimate).
+    var plannedWorkingSetCount: Int? {
+        guard log.gym != nil, !exercises.isEmpty else { return nil }
+        let lifts = draftLifts
+        guard lifts.count == exercises.count else { return nil }
+        return lifts.reduce(0) { $0 + $1.workingSets }
+    }
+
+    /// Real plan title for Today (no forced suffix; nil when no active gym/plan exists).
+    var realPlanTitle: String? {
+        if let override = activeDayPlanOverride {
+            return override == .rest ? "Rest Day" : "Cardio"
+        }
+        if let routineName = activeRoutineName, !routineName.isEmpty {
+            return routineName
+        }
+        guard log.gym != nil, !exercises.isEmpty else { return nil }
+        return split.rawValue
+    }
+
+    /// Tomorrow's real plan derived from the active rotation and planner (nil when unavailable).
+    var realTomorrowPlan: HealthV5TomorrowPlan? {
+        guard let gym = log.gym else { return nil }
+        let currentDate = now()
+        let tomorrowDate = Calendar.current.date(byAdding: .day, value: 1, to: currentDate) ?? currentDate
+        let tomorrowSplit: Split = activeDayPlanOverride != nil
+            ? nextDay
+            : (upcomingDays.dropFirst().first ?? log.method.after(split))
+        let tomorrowPlanner = log.planner(
+            for: gym,
+            split: tomorrowSplit,
+            minutes: log.minutes,
+            at: tomorrowDate,
+            including: recoveryActivities
+        )
+        let tomorrowExercises = tomorrowPlanner.exercises()
+        return Self.buildTomorrowPlan(
+            exercises: tomorrowExercises,
+            split: tomorrowSplit,
+            date: tomorrowDate,
+            minutes: log.minutes
+        ) { lift in
+            let suggestion = log.suggestion(for: lift, in: gym, light: tomorrowSplit == .light, at: tomorrowDate)
+            let load = suggestion?.load ?? gym.range(for: lift)?.minimum
+            return try? PlannedLift.build(
+                lift,
+                in: gym,
+                topLoad: load,
+                light: tomorrowSplit == .light,
+                scheme: log.loadingScheme(for: lift),
+                history: log.history,
+                goal: log.effectiveGoal,
+                heroWarmup: Planner.usesDumbbellHeroWarmup(lift, in: tomorrowExercises, split: tomorrowSplit)
+            )
+        }
+    }
+
+    static func buildTomorrowPlan(
+        exercises tomorrowExercises: [Exercise],
+        split tomorrowSplit: Split,
+        date tomorrowDate: Date,
+        minutes: Int,
+        liftBuilder: (Exercise) -> PlannedLift?
+    ) -> HealthV5TomorrowPlan? {
+        guard !tomorrowExercises.isEmpty else { return nil }
+        let builtLifts = tomorrowExercises.map(liftBuilder)
+        let lifts = builtLifts.compactMap { $0 }
+        let allLiftsBuilt = lifts.count == tomorrowExercises.count
+
+        let totalSets: Int?
+        let estimatedMinutes: Int?
+        let openingSummary: String?
+        if allLiftsBuilt, let opening = lifts.first {
+            totalSets = lifts.reduce(0) { $0 + $1.workingSets }
+            estimatedMinutes = WorkoutTiming(lifts: lifts, minutes: minutes).estimatedMinutes
+            let working = opening.sets.filter { !$0.isWarmup }
+            let repsList = working.map(\.reps)
+            if let firstRep = repsList.first, !repsList.isEmpty, repsList.allSatisfy({ $0 == firstRep }) {
+                openingSummary = "\(opening.exercise.title) \(working.count)×\(firstRep)"
+            } else {
+                openingSummary = "\(opening.exercise.title) · \(opening.workingSets) sets"
+            }
+        } else {
+            // Never return partial/undercounted sets, duration, or opening lift if any lift failed to build.
+            totalSets = nil
+            estimatedMinutes = nil
+            openingSummary = nil
+        }
+
+        let abbrFormatter = DateFormatter()
+        abbrFormatter.locale = Locale(identifier: "en_US_POSIX")
+        abbrFormatter.dateFormat = "EEE"
+        let fullFormatter = DateFormatter()
+        fullFormatter.locale = Locale(identifier: "en_US_POSIX")
+        fullFormatter.dateFormat = "EEEE"
+
+        return HealthV5TomorrowPlan(
+            dayAbbreviation: abbrFormatter.string(from: tomorrowDate),
+            dayFullName: fullFormatter.string(from: tomorrowDate),
+            title: tomorrowSplit.rawValue,
+            durationMinutes: estimatedMinutes,
+            totalSets: totalSets,
+            openingSummary: openingSummary
+        )
+    }
+
     func canUseLighterPlan(readiness: Int?, day: Date) -> Bool {
         guard let readiness, (0..<55).contains(readiness) else { return false }
         return Calendar.current.isDate(day, inSameDayAs: now()) && followsRotation && canReplanForHealth
+            && activeDayPlanOverride == nil
             && !loadFailed && completedSummarySessionID == nil && split != .light && !exercises.isEmpty
     }
 
@@ -524,6 +654,9 @@ final class WorkoutStore {
     }
 
     func switchTo(_ value: Split) {
+        if log.dayPlanOverride != nil && log.active == nil && !loadFailed {
+            _ = save { $0.dayPlanOverride = nil }
+        }
         lighterSwap = nil
         completedSummarySessionID = nil
         followsRotation = false
@@ -635,6 +768,23 @@ final class WorkoutStore {
         draftSupersets = previousLineup.supersets
         self.previousLineup = nil
         updateSuggestions()
+    }
+
+    var canMixUnpinnedLifts: Bool {
+        guard log.active == nil, activeDayPlanOverride == nil, let planner, !exercises.isEmpty, held.count < exercises.count else {
+            return false
+        }
+        let fixed = keptSlots
+        var nextVariation = variation
+        for _ in planner.candidates {
+            nextVariation += 1
+            if planner.exercises(variation: nextVariation, keeping: fixed) != exercises {
+                return true
+            }
+        }
+        return exercises.contains { lift in
+            !held.contains(lift) && !planner.replacements(for: lift, in: exercises).isEmpty
+        }
     }
 
     func replace(_ old: Exercise, with alternative: Exercise) {
@@ -1099,7 +1249,12 @@ final class WorkoutStore {
         return routine
     }
 
+    var cardioStartBlockedMessage: String? {
+        activeDayPlanOverride == .cardio ? HealthV5Copy.cardioRecordNotice : nil
+    }
+
     func start() {
+        guard activeDayPlanOverride != .cardio else { return }
         if let lighterSwap, !Calendar.current.isDate(lighterSwap.day, inSameDayAs: now()), canReplanForHealth {
             expireLighterPlan()
             return

@@ -27,9 +27,20 @@ struct HearthFitApp: App {
             }
         }
         #endif
-        let healthV5 = HealthV5Store()
         #if DEBUG
+        let pinnedClock: (@Sendable () -> Date)?
+        if let fixedDate = HealthV5DebugLaunch.debugClockDate() {
+            pinnedClock = { fixedDate }
+        } else {
+            pinnedClock = nil
+        }
+        let healthV5 = HealthV5Store(
+            defaults: Self.healthV5Defaults,
+            clock: pinnedClock
+        )
         healthV5.applyDebugLaunch()
+        #else
+        let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #endif
         _store = State(initialValue: store)
         _healthV5 = State(initialValue: healthV5)
@@ -92,6 +103,17 @@ struct HearthFitApp: App {
         #endif
         guard HKHealthStore.isHealthDataAvailable() else { return nil }
         return AppleHealthClient()
+    }
+
+    private static var healthV5Defaults: UserDefaults {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
+           let key = UUID(uuidString: value),
+           let suite = UserDefaults(suiteName: "app.hearthfit.uitest.\(key.uuidString)") {
+            return suite
+        }
+        #endif
+        return .standard
     }
 
     private static var logFile: LocalLog {
@@ -240,7 +262,7 @@ struct RootView: View {
                         } else if let summary = store.completedSummarySession {
                             WorkoutSummarySheet(session: summary)
                         } else {
-                            WorkoutView(gym: gym)
+                            TodayV5ContainerView(gym: gym)
                         }
                     }
                     .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
