@@ -5,6 +5,9 @@ use pulsebridge_core::db::{Database, MasterKey};
 use pulsebridge_core::e2ee::{
     open_authenticated_envelope, seal_authenticated_envelope, E2eeEnvelope, E2eeKeypair,
 };
+use pulsebridge_core::migration::{
+    migrate_vault_and_hearthfit_snapshots, MigrationInput, PhoneTrainingExport,
+};
 use pulsebridge_core::sync_conflicts::{
     ConflictKind, ConflictListResponse, ConflictResolutionChoice, ConflictStatus,
     DayPlanOverrideUpsertPayload, MutationOutcomeStatus, ResolveConflictRequest,
@@ -1205,4 +1208,402 @@ async fn dual_phone_e2ee_day_plan_override_roundtrip_and_conflict_safety() {
         .await
         .unwrap();
     assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn dual_phone_e2ee_offline_sets_killed_retry_conflicts_and_legacy_reimport_tombstone() {
+    let key = MasterKey::from_bytes([0x64; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_token = state.owner_token.clone();
+    let db_handle = state.db.clone();
+    let app = build_router(state);
+
+    let ios_phone = pair_phone(&app, &owner_token, "ios-sim-1", "ios", "Synthetic iPhone").await;
+    let and_phone = pair_phone(
+        &app,
+        &owner_token,
+        "android-emu-1",
+        "android",
+        "Synthetic Android",
+    )
+    .await;
+
+    let workout_id = "90000000-0000-4000-8000-000000000001";
+    let shared_set_id = "91000000-0000-4000-8000-000000000001";
+    let ios_offline_set_id = "91000000-0000-4000-8000-000000000002";
+    let and_offline_set_id = "91000000-0000-4000-8000-000000000003";
+
+    // 1. Seed shared workout + 1 set + day-plan override on 2026-08-10 (rev 1).
+    let seed_req = TrainingSyncPushRequest {
+        batch_id: "e2e-acc-seed".to_string(),
+        client_sent_at: Some("2026-08-10T08:00:00Z".to_string()),
+        mutations: vec![
+            TrainingSyncMutation {
+                mutation_id: "m-acc-w1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertWorkout(WorkoutUpsertPayload {
+                    id: workout_id.to_string(),
+                    status: Some("active".to_string()),
+                    gym_id: Some("gym-home".to_string()),
+                    split: Some("Upper".to_string()),
+                    minutes: Some(45),
+                    plan: Some(json!({ "split": "Upper", "lifts": [] })),
+                    started_at: Some("2026-08-10T08:00:00Z".to_string()),
+                    finished_at: Some(None),
+                    prepared_set: Some(None),
+                    rest_started_at: Some(None),
+                    rest_until: Some(None),
+                    origin_record_id: Some(workout_id.to_string()),
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-s1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertSet(SetUpsertPayload {
+                    id: shared_set_id.to_string(),
+                    workout_id: workout_id.to_string(),
+                    completed_index: Some(0),
+                    exercise: Some("Bench Press".to_string()),
+                    load: Some(185.0),
+                    reps: Some(8),
+                    is_warmup: Some(false),
+                    reps_in_reserve: Some(Some(2)),
+                    logged_at: Some("2026-08-10T08:05:00Z".to_string()),
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-dpo1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-08-10".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            },
+        ],
+    };
+    let seed_resp: TrainingSyncPushResponse =
+        e2ee_post(&app, &ios_phone, "/api/v1/sync/training/push", &seed_req).await;
+    assert_eq!(seed_resp.vault_revision, 1);
+    assert!(!seed_resp.idempotent_replay);
+
+    // 2. Both phones log distinct offline sets AND concurrently edit shared set reps + 2026-08-10 override.
+    //    iOS pushes first -> rev 2. Simulate app force-kill before iOS clears in-flight batch and
+    //    re-send the exact same batch_id + mutation_ids -> idempotent_replay == true, zero duplicates!
+    let ios_offline_batch = TrainingSyncPushRequest {
+        batch_id: "e2e-acc-ios-offline".to_string(),
+        client_sent_at: Some("2026-08-10T08:15:00Z".to_string()),
+        mutations: vec![
+            TrainingSyncMutation {
+                mutation_id: "m-acc-ios-set2".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertSet(SetUpsertPayload {
+                    id: ios_offline_set_id.to_string(),
+                    workout_id: workout_id.to_string(),
+                    completed_index: Some(1),
+                    exercise: Some("Bench Press".to_string()),
+                    load: Some(185.0),
+                    reps: Some(8),
+                    is_warmup: Some(false),
+                    reps_in_reserve: Some(Some(1)),
+                    logged_at: Some("2026-08-10T08:10:00Z".to_string()),
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-ios-edit-s1".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: Some(vec!["reps".to_string()]),
+                op: TrainingMutationOp::UpsertSet(SetUpsertPayload {
+                    id: shared_set_id.to_string(),
+                    workout_id: workout_id.to_string(),
+                    completed_index: None,
+                    exercise: None,
+                    load: None,
+                    reps: Some(9),
+                    is_warmup: None,
+                    reps_in_reserve: None,
+                    logged_at: None,
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-ios-edit-dpo".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-08-10".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            },
+        ],
+    };
+    let ios_push1: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/push",
+        &ios_offline_batch,
+    )
+    .await;
+    assert_eq!(ios_push1.vault_revision, 2);
+    assert!(!ios_push1.idempotent_replay);
+    assert!(ios_push1.conflicts.is_empty());
+
+    // Simulated force-kill + relaunch retry of the exact same in-flight batch:
+    let ios_retry: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/push",
+        &ios_offline_batch,
+    )
+    .await;
+    assert!(ios_retry.idempotent_replay);
+    assert_eq!(ios_retry.vault_revision, 2);
+
+    // Android reconnects from base_revision = 1 with its own offline set + competing edits:
+    let and_offline_batch = TrainingSyncPushRequest {
+        batch_id: "e2e-acc-and-offline".to_string(),
+        client_sent_at: Some("2026-08-10T08:16:00Z".to_string()),
+        mutations: vec![
+            TrainingSyncMutation {
+                mutation_id: "m-acc-and-set3".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertSet(SetUpsertPayload {
+                    id: and_offline_set_id.to_string(),
+                    workout_id: workout_id.to_string(),
+                    completed_index: Some(2),
+                    exercise: Some("Incline DB Press".to_string()),
+                    load: Some(65.0),
+                    reps: Some(10),
+                    is_warmup: Some(false),
+                    reps_in_reserve: Some(Some(2)),
+                    logged_at: Some("2026-08-10T08:12:00Z".to_string()),
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-and-edit-s1".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: Some(vec!["reps".to_string()]),
+                op: TrainingMutationOp::UpsertSet(SetUpsertPayload {
+                    id: shared_set_id.to_string(),
+                    workout_id: workout_id.to_string(),
+                    completed_index: None,
+                    exercise: None,
+                    load: None,
+                    reps: Some(10),
+                    is_warmup: None,
+                    reps_in_reserve: None,
+                    logged_at: None,
+                }),
+            },
+            TrainingSyncMutation {
+                mutation_id: "m-acc-and-edit-dpo".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-08-10".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            },
+        ],
+    };
+    let and_push: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/push",
+        &and_offline_batch,
+    )
+    .await;
+    assert_eq!(and_push.vault_revision, 3);
+    assert_eq!(and_push.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert_eq!(and_push.outcomes[1].status, MutationOutcomeStatus::Conflicted);
+    assert_eq!(and_push.outcomes[2].status, MutationOutcomeStatus::Conflicted);
+    assert_eq!(and_push.conflicts.len(), 2);
+
+    // 3. Both phones pull + query `/api/v1/sync/conflicts?status=open`:
+    //    - All 3 sets exist with ZERO duplicates;
+    //    - Both conflicts (set.reps + day_plan_override.kind) surface on BOTH phones.
+    let ios_pull: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    let and_pull: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(ios_pull.sets.len(), 3);
+    assert_eq!(and_pull.sets.len(), 3);
+    assert_eq!(ios_pull.open_conflicts.len(), 2);
+    assert_eq!(and_pull.open_conflicts.len(), 2);
+
+    let ios_conflicts: ConflictListResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/conflicts?status=open",
+        "/api/v1/sync/conflicts",
+    )
+    .await;
+    let and_conflicts: ConflictListResponse = e2ee_get(
+        &app,
+        &and_phone,
+        "/api/v1/sync/conflicts?status=open",
+        "/api/v1/sync/conflicts",
+    )
+    .await;
+    assert_eq!(ios_conflicts.open_count, 2);
+    assert_eq!(and_conflicts.open_count, 2);
+
+    // Resolve both conflicts so both phones converge cleanly.
+    for c in &ios_conflicts.conflicts {
+        let _: ResolveConflictResponse = e2ee_post(
+            &app,
+            &ios_phone,
+            &format!("/api/v1/sync/conflicts/{}/resolve", c.conflict_id),
+            &ResolveConflictRequest {
+                choice: ConflictResolutionChoice::KeepAccepted,
+                custom_value: None,
+            },
+        )
+        .await;
+    }
+
+    // 4. Delete day-plan override 2026-08-10 over E2EE.
+    let pre_del: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert!(pre_del.open_conflicts.is_empty());
+
+    let del_resp: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-acc-del-dpo".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "m-acc-del-dpo".to_string(),
+                base_revision: pre_del.current_revision,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::DeleteDayPlanOverride {
+                    date: "2026-08-10".to_string(),
+                },
+            }],
+        },
+    )
+    .await;
+    assert_eq!(del_resp.outcomes[0].status, MutationOutcomeStatus::Deleted);
+    let rev_after_del = del_resp.vault_revision;
+
+    // 5. Re-run legacy migration with a snapshot still containing deleted 2026-08-10 PLUS
+    //    a brand-new 2026-08-11 override.
+    let legacy_deleted = json!({
+        "version": 1,
+        "gyms": [],
+        "preferences": {},
+        "weeklyGoal": {},
+        "history": [],
+        "dayPlanOverride": { "date": "2026-08-10", "kind": "cardio" }
+    });
+    let legacy_new = json!({
+        "version": 1,
+        "gyms": [],
+        "preferences": {},
+        "weeklyGoal": {},
+        "history": [],
+        "dayPlanOverride": { "date": "2026-08-11", "kind": "rest" }
+    });
+    {
+        let mut db_guard = db_handle.lock().unwrap();
+        let rep = migrate_vault_and_hearthfit_snapshots(
+            &mut db_guard,
+            &MigrationInput {
+                exports: vec![
+                    PhoneTrainingExport {
+                        platform: "ios".to_string(),
+                        device_id: "ios-legacy".to_string(),
+                        training_log_json: legacy_deleted.to_string(),
+                        imported_reviews_json: None,
+                        review_namespace: None,
+                    },
+                    PhoneTrainingExport {
+                        platform: "android".to_string(),
+                        device_id: "android-legacy".to_string(),
+                        training_log_json: legacy_new.to_string(),
+                        imported_reviews_json: None,
+                        review_namespace: None,
+                    },
+                ],
+                explicit_links: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.day_plan_overrides.inserted, 1);
+        assert_eq!(rep.day_plan_overrides.updated, 0);
+        assert_eq!(rep.day_plan_overrides.unchanged, 1);
+    }
+
+    // 6. Both phones pull incrementally since rev_after_del:
+    //    - 2026-08-10 stays deleted (never resurrected);
+    //    - 2026-08-11 arrives with monotonic revision rev_after_del + 1.
+    let inc_ios: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        &format!("/api/v1/sync/training/pull?since_revision={rev_after_del}"),
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    let inc_and: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &and_phone,
+        &format!("/api/v1/sync/training/pull?since_revision={rev_after_del}"),
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(inc_ios.current_revision, rev_after_del + 1);
+    assert_eq!(inc_and.current_revision, rev_after_del + 1);
+    assert_eq!(inc_ios.day_plan_overrides.len(), 1);
+    assert_eq!(inc_ios.day_plan_overrides[0].date, "2026-08-11");
+    assert_eq!(inc_ios.day_plan_overrides[0].kind, "rest");
+    assert_eq!(inc_ios.day_plan_overrides[0].revision, rev_after_del + 1);
+    assert_eq!(inc_ios.day_plan_overrides, inc_and.day_plan_overrides);
+
+    // Full pull confirms 2026-08-10 is absent from live overrides and its tombstone remains intact.
+    let full_ios: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert!(!full_ios
+        .day_plan_overrides
+        .iter()
+        .any(|o| o.date == "2026-08-10"));
+    assert!(full_ios
+        .tombstones
+        .iter()
+        .any(|t| t.entity_type == "day_plan_override" && t.entity_id == "2026-08-10"));
 }

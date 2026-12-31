@@ -141,7 +141,10 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
                         continue
                     }
                 case .dayPlanOverride:
-                    guard let date = record["date"] as? String, DayPlanOverride.isValidDateKey(date)
+                    guard let date = record["date"] as? String,
+                          DayPlanOverride.isValidDateKey(date),
+                          let rawKind = record["kind"] as? String,
+                          DayPlanKind(rawValue: rawKind) != nil
                     else { throw ReplicaError.invalid }
                     id = date
                 default: id = record["id"] as? String
@@ -167,6 +170,9 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
                 let parts = id.split(separator: ":", maxSplits: 1)
                 guard parts.count == 2 else { throw ReplicaError.invalid }
                 guard Self.safePreference(String(parts[0]), String(parts[1])) else { continue }
+            }
+            if kind == .dayPlanOverride {
+                guard DayPlanOverride.isValidDateKey(id) else { throw ReplicaError.invalid }
             }
             try put(kind, id, marker["deleted_revision"], nil)
         }
@@ -210,6 +216,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             excludedReviewRevisions[id] = max(excludedReviewRevisions[id] ?? 0, version)
         }
 
+        var merged = authoritative
         let sortedKeys = rows.keys.sorted { ($0.kind.rawValue, $0.id) < ($1.kind.rawValue, $1.id) }
         var mismatches: [ReplicaMismatch] = []
         for key in sortedKeys {
@@ -240,6 +247,12 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
                 )
                 continue
             }
+            // If this key is already tombstoned locally and the authoritative vault snapshot
+            // has no live row for it, keep the tombstone and never resurrect or flag drift.
+            if old.payload == nil {
+                merged.rows[key] = old
+                continue
+            }
             if key.kind == .review, let excludedRev = excludedReviewRevisions[key.id] {
                 if excludedRev > old.revision { continue }
                 mismatches.append(
@@ -266,7 +279,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         if !mismatches.isEmpty {
             throw ReplicaError.mismatch(mismatches)
         }
-        return authoritative
+        return merged
     }
 
     /// Explicit vault-authoritative replacement used only after the user confirms a triage item.

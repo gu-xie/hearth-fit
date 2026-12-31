@@ -101,29 +101,33 @@ struct TrainingSyncMutationOutcome: Codable, Equatable, Sendable {
     }
 }
 
-struct TrainingSyncPushResponse: Codable, Equatable, Sendable {
+struct TrainingSyncPushResponse: Decodable, Equatable, Sendable {
     let batchId: String
     let vaultRevision: Int64
     let idempotentReplay: Bool
     let outcomes: [TrainingSyncMutationOutcome]
+    let conflicts: [VaultConflict]
 
     enum CodingKeys: String, CodingKey {
         case batchId = "batch_id"
         case vaultRevision = "vault_revision"
         case idempotentReplay = "idempotent_replay"
         case outcomes
+        case conflicts
     }
 
     init(
         batchId: String,
         vaultRevision: Int64,
         idempotentReplay: Bool = false,
-        outcomes: [TrainingSyncMutationOutcome] = []
+        outcomes: [TrainingSyncMutationOutcome] = [],
+        conflicts: [VaultConflict] = []
     ) {
         self.batchId = batchId
         self.vaultRevision = vaultRevision
         self.idempotentReplay = idempotentReplay
         self.outcomes = outcomes
+        self.conflicts = conflicts
     }
 
     init(from decoder: Decoder) throws {
@@ -132,6 +136,17 @@ struct TrainingSyncPushResponse: Codable, Equatable, Sendable {
         vaultRevision = try container.decode(Int64.self, forKey: .vaultRevision)
         idempotentReplay = try container.decodeIfPresent(Bool.self, forKey: .idempotentReplay) ?? false
         outcomes = try container.decodeIfPresent([TrainingSyncMutationOutcome].self, forKey: .outcomes) ?? []
+        conflicts = try container.decodeIfPresent([VaultConflict].self, forKey: .conflicts) ?? []
+    }
+}
+
+extension TrainingSyncPushResponse: Encodable {
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(batchId, forKey: .batchId)
+        try container.encode(vaultRevision, forKey: .vaultRevision)
+        try container.encode(idempotentReplay, forKey: .idempotentReplay)
+        try container.encode(outcomes, forKey: .outcomes)
     }
 }
 
@@ -158,6 +173,7 @@ struct SyncedTombstoneRecord: Codable, Equatable, Sendable {
     let entityId: String
     let deletedRevision: Int64
     let deletedByDeviceId: String?
+    let preDeleteSnapshot: TrainingJSONValue?
     let deletedAt: String?
 
     enum CodingKeys: String, CodingKey {
@@ -165,41 +181,103 @@ struct SyncedTombstoneRecord: Codable, Equatable, Sendable {
         case entityId = "entity_id"
         case deletedRevision = "deleted_revision"
         case deletedByDeviceId = "deleted_by_device_id"
+        case preDeleteSnapshot = "pre_delete_snapshot"
         case deletedAt = "deleted_at"
+    }
+
+    init(
+        entityType: String,
+        entityId: String,
+        deletedRevision: Int64,
+        deletedByDeviceId: String? = nil,
+        preDeleteSnapshot: TrainingJSONValue? = nil,
+        deletedAt: String? = nil
+    ) {
+        self.entityType = entityType
+        self.entityId = entityId
+        self.deletedRevision = deletedRevision
+        self.deletedByDeviceId = deletedByDeviceId
+        self.preDeleteSnapshot = preDeleteSnapshot
+        self.deletedAt = deletedAt
     }
 }
 
-struct TrainingSyncPullPayload: Codable, Equatable, Sendable {
+struct TrainingSyncPullPayload: Decodable, Equatable, Sendable {
     let currentRevision: Int64
     let sinceRevision: Int64
+    let workouts: [SyncedWorkoutRecord]
+    let sets: [SyncedSetRecord]
+    let routines: [SyncedRoutineRecord]
+    let gyms: [SyncedGymRecord]
+    let preferences: [SyncedPreferenceRecord]
+    let reviews: [SyncedReviewRecord]
+    let triageDecisions: [SyncedTriageDecisionRecord]
     let dayPlanOverrides: [SyncedDayPlanOverrideRecord]
     let tombstones: [SyncedTombstoneRecord]
+    let openConflicts: [VaultConflict]
+    let resolvedConflicts: [VaultConflict]
 
     enum CodingKeys: String, CodingKey {
         case currentRevision = "current_revision"
         case sinceRevision = "since_revision"
+        case workouts
+        case sets
+        case routines
+        case gyms
+        case preferences
+        case reviews
+        case triageDecisions = "triage_decisions"
         case dayPlanOverrides = "day_plan_overrides"
         case tombstones
+        case openConflicts = "open_conflicts"
+        case resolvedConflicts = "resolved_conflicts"
     }
 
     init(
         currentRevision: Int64,
         sinceRevision: Int64,
+        workouts: [SyncedWorkoutRecord] = [],
+        sets: [SyncedSetRecord] = [],
+        routines: [SyncedRoutineRecord] = [],
+        gyms: [SyncedGymRecord] = [],
+        preferences: [SyncedPreferenceRecord] = [],
+        reviews: [SyncedReviewRecord] = [],
+        triageDecisions: [SyncedTriageDecisionRecord] = [],
         dayPlanOverrides: [SyncedDayPlanOverrideRecord] = [],
-        tombstones: [SyncedTombstoneRecord] = []
+        tombstones: [SyncedTombstoneRecord] = [],
+        openConflicts: [VaultConflict] = [],
+        resolvedConflicts: [VaultConflict] = []
     ) {
         self.currentRevision = currentRevision
         self.sinceRevision = sinceRevision
+        self.workouts = workouts
+        self.sets = sets
+        self.routines = routines
+        self.gyms = gyms
+        self.preferences = preferences
+        self.reviews = reviews
+        self.triageDecisions = triageDecisions
         self.dayPlanOverrides = dayPlanOverrides
         self.tombstones = tombstones
+        self.openConflicts = openConflicts
+        self.resolvedConflicts = resolvedConflicts
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         currentRevision = try container.decode(Int64.self, forKey: .currentRevision)
         sinceRevision = try container.decode(Int64.self, forKey: .sinceRevision)
+        workouts = try container.decodeIfPresent([SyncedWorkoutRecord].self, forKey: .workouts) ?? []
+        sets = try container.decodeIfPresent([SyncedSetRecord].self, forKey: .sets) ?? []
+        routines = try container.decodeIfPresent([SyncedRoutineRecord].self, forKey: .routines) ?? []
+        gyms = try container.decodeIfPresent([SyncedGymRecord].self, forKey: .gyms) ?? []
+        preferences = try container.decodeIfPresent([SyncedPreferenceRecord].self, forKey: .preferences) ?? []
+        reviews = try container.decodeIfPresent([SyncedReviewRecord].self, forKey: .reviews) ?? []
+        triageDecisions = try container.decodeIfPresent([SyncedTriageDecisionRecord].self, forKey: .triageDecisions) ?? []
         dayPlanOverrides = try container.decodeIfPresent([SyncedDayPlanOverrideRecord].self, forKey: .dayPlanOverrides) ?? []
         tombstones = try container.decodeIfPresent([SyncedTombstoneRecord].self, forKey: .tombstones) ?? []
+        openConflicts = try container.decodeIfPresent([VaultConflict].self, forKey: .openConflicts) ?? []
+        resolvedConflicts = try container.decodeIfPresent([VaultConflict].self, forKey: .resolvedConflicts) ?? []
     }
 }
 
@@ -212,13 +290,16 @@ struct PairedReplicaVault: TrainingSyncVault {
 
     func trainingPull(sinceRevision: Int64) async throws -> Data {
         let path = "/api/v1/sync/training/pull"
-        guard credentials.baseURL.scheme == "https", sinceRevision >= 0 else { throw ReplicaError.invalid }
+        guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL), sinceRevision >= 0 else {
+            throw ReplicaError.invalid
+        }
         let url = credentials.baseURL.appending(path: path).appending(queryItems: [
             .init(name: "since_revision", value: String(sinceRevision))
         ])
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer " + credentials.deviceToken, forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
+        request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await send(request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ReplicaError.unavailable }
         return try E2EECrypto.openAuthenticated(
@@ -230,7 +311,7 @@ struct PairedReplicaVault: TrainingSyncVault {
 
     func trainingPush(_ payload: Data) async throws -> Data {
         let path = "/api/v1/sync/training/push"
-        guard credentials.baseURL.scheme == "https" else { throw ReplicaError.invalid }
+        guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL) else { throw ReplicaError.invalid }
         let envelope = try E2EECrypto.sealAuthenticated(
             senderPrivateKey: credentials.devicePrivateKey,
             recipientPubkeyHex: credentials.vaultPubkeyHex,
@@ -244,6 +325,7 @@ struct PairedReplicaVault: TrainingSyncVault {
         request.httpMethod = "POST"
         request.setValue("Bearer " + credentials.deviceToken, forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Accept")
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.httpBody = try JSONEncoder().encode(envelope)
         let (data, response) = try await send(request)
@@ -257,24 +339,63 @@ struct PairedReplicaVault: TrainingSyncVault {
 }
 
 /// Wires `WorkoutStore` day-plan overrides (`Cardio` / `Rest` / Clear) into Vault training sync
-/// (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`).
+/// (`POST /api/v1/sync/training/push` and `GET /api/v1/sync/training/pull`), backed by an
+/// atomic on-disk pending queue (`TrainingSyncQueueStore`) with idempotent `batch_id`/`mutation_id`
+/// retry and first-start local-before-pull ordering.
 @MainActor
 final class DayPlanOverrideSyncCoordinator {
     private unowned let store: WorkoutStore
     private let vault: any TrainingSyncVault
+    private let queueStore: TrainingSyncQueueStore
     private let now: () -> Date
-    private(set) var lastSyncedRevision: Int64 = 0
-    private(set) var dateRevisions: [String: Int64] = [:]
-    private(set) var pendingChanges: [DayPlanOverrideChange] = []
+    private var state: TrainingSyncQueueState
+    private(set) var queueFailure: TrainingSyncQueueError?
+    var isFailedClosed: Bool { queueFailure != nil }
+
+    var lastSyncedRevision: Int64 { state.lastPulledRevision }
+    var hasCompletedInitialSync: Bool { state.hasCompletedInitialSync }
+
+    var dateRevisions: [String: Int64] {
+        var result: [String: Int64] = [:]
+        for (key, rev) in state.entityRevisions where key.hasPrefix("day_plan_override:") {
+            let date = String(key.dropFirst("day_plan_override:".count))
+            result[date] = rev
+        }
+        return result
+    }
+
+    var pendingChanges: [DayPlanOverrideChange] {
+        let inFlight = state.inFlightBatch?.mutations.compactMap(\.op.dayPlanOverrideChange) ?? []
+        let pending = state.pendingMutations.compactMap(\.op.dayPlanOverrideChange)
+        return inFlight + pending
+    }
+
+    var pendingMutationIDs: [String] {
+        let inFlight = state.inFlightBatch?.mutations.map(\.mutationId) ?? []
+        return inFlight + state.pendingMutations.map(\.mutationId)
+    }
 
     init(
         store: WorkoutStore,
         vault: any TrainingSyncVault,
+        queueStore: TrainingSyncQueueStore? = nil,
         now: @escaping () -> Date = { .now }
     ) {
         self.store = store
         self.vault = vault
+        self.queueStore = queueStore ?? TrainingSyncQueueStore.forLogURL(store.logURL)
         self.now = now
+        switch self.queueStore.loadChecked() {
+        case .empty:
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = nil
+        case .loaded(let loaded):
+            self.state = loaded
+            self.queueFailure = nil
+        case .failedClosed(let error):
+            self.state = TrainingSyncQueueState()
+            self.queueFailure = error
+        }
         store.onDayPlanOverrideChange = { [weak self] change in
             self?.enqueue(change)
         }
@@ -284,80 +405,133 @@ final class DayPlanOverrideSyncCoordinator {
         // Store holds a weak-capturing closure; no retain cycle.
     }
 
-    func enqueue(_ change: DayPlanOverrideChange) {
-        if let existingIndex = pendingChanges.firstIndex(where: { $0.date == change.date }) {
-            pendingChanges[existingIndex] = change
-        } else {
-            pendingChanges.append(change)
+    @discardableResult
+    private func persistState() -> Bool {
+        guard queueFailure == nil else { return false }
+        do {
+            try queueStore.save(state)
+            return true
+        } catch {
+            queueFailure = .writeFailed(reason: error.localizedDescription)
+            return false
         }
+    }
+
+    private func saveStateOrFailClosed() throws {
+        if let failure = queueFailure {
+            throw failure
+        }
+        do {
+            try queueStore.save(state)
+        } catch {
+            let failure = TrainingSyncQueueError.writeFailed(reason: error.localizedDescription)
+            queueFailure = failure
+            throw failure
+        }
+    }
+
+    func enqueue(_ change: DayPlanOverrideChange) {
+        guard queueFailure == nil else { return }
+        let op: TrainingMutationOp = switch change {
+        case .upsert(let override):
+            .upsertDayPlanOverride(date: override.date, dayPlanKind: override.kind)
+        case .clear(let date):
+            .deleteDayPlanOverride(date: date)
+        }
+        state.enqueue(op)
+        persistState()
+    }
+
+    /// Seeds any pre-existing local `TrainingLog.dayPlanOverride` into the durable queue BEFORE
+    /// the first full pull so Vault cannot overwrite a newer local value on first connect.
+    private func seedInitialLocalStateIfNeeded() {
+        guard queueFailure == nil, !state.hasCompletedInitialSync else { return }
+        guard let localOverride = store.log.dayPlanOverride, localOverride.isValid else { return }
+        let key = "day_plan_override:\(localOverride.date)"
+        guard !state.protectedEntityKeys.contains(key),
+              state.entityRevisions[key] == nil else {
+            return
+        }
+        state.enqueue(
+            .upsertDayPlanOverride(date: localOverride.date, dayPlanKind: localOverride.kind),
+            baseRevision: 0,
+            hasUserEdit: true
+        )
+        persistState()
     }
 
     @discardableResult
     func pushPendingChanges() async throws -> TrainingSyncPushResponse? {
-        guard !pendingChanges.isEmpty else { return nil }
-        let snapshot = pendingChanges
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-
-        let mutations = snapshot.map { change -> TrainingSyncMutation in
-            let date = change.date
-            let baseRev = dateRevisions[date] ?? lastSyncedRevision
-            let op: DayPlanOverrideMutationOp = switch change {
-            case .upsert(let override):
-                .upsert(date: override.date, dayPlanKind: override.kind)
-            case .clear(let clearDate):
-                .delete(date: clearDate)
+        if let failure = queueFailure {
+            throw failure
+        }
+        var lastResponse: TrainingSyncPushResponse?
+        while state.inFlightBatch != nil || !state.pendingMutations.isEmpty {
+            let batch: InFlightTrainingBatch
+            if let existing = state.inFlightBatch {
+                // Re-send exact in-flight batch with identical batch_id & mutation_ids -> idempotent replay.
+                batch = existing
+            } else {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime]
+                batch = InFlightTrainingBatch(
+                    batchId: UUID().uuidString.lowercased(),
+                    clientSentAt: formatter.string(from: now()),
+                    mutations: state.pendingMutations
+                )
+                state.inFlightBatch = batch
+                state.pendingMutations = []
+                try saveStateOrFailClosed()
             }
-            return TrainingSyncMutation(
-                mutationId: UUID().uuidString.lowercased(),
-                baseRevision: baseRev,
-                hasUserEdit: true,
-                op: op
-            )
-        }
 
-        let request = TrainingSyncPushRequest(
-            batchId: UUID().uuidString.lowercased(),
-            clientSentAt: formatter.string(from: now()),
-            mutations: mutations
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let payload = try encoder.encode(request)
-        let responseData = try await vault.trainingPush(payload)
-        let response = try JSONDecoder().decode(TrainingSyncPushResponse.self, from: responseData)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let payload = try encoder.encode(batch.pushRequest)
+            let responseData = try await vault.trainingPush(payload)
+            let response = try JSONDecoder().decode(TrainingSyncPushResponse.self, from: responseData)
 
-        // Remove only the exact changes we just sent (keep any newer edits queued while in flight).
-        pendingChanges.removeAll { pending in
-            snapshot.contains(pending)
-        }
-
-        for outcome in response.outcomes where outcome.entityType == "day_plan_override" {
-            if let entityRev = outcome.entityRevision {
-                dateRevisions[outcome.entityId] = max(dateRevisions[outcome.entityId] ?? 0, entityRev)
-            }
-        }
-        for change in snapshot {
-            if dateRevisions[change.date] == nil || (dateRevisions[change.date] ?? 0) < response.vaultRevision {
-                // Only advance if no conflicting/rejected outcome contradicted it.
-                let matchingOutcome = response.outcomes.first {
-                    $0.entityType == "day_plan_override" && $0.entityId == change.date
-                }
-                if matchingOutcome == nil || matchingOutcome?.status == "applied" || matchingOutcome?.status == "deleted" {
-                    dateRevisions[change.date] = max(dateRevisions[change.date] ?? 0, response.vaultRevision)
+            for outcome in response.outcomes where outcome.entityType == "day_plan_override" {
+                if let entityRev = outcome.entityRevision {
+                    let key = "day_plan_override:\(outcome.entityId)"
+                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, entityRev)
                 }
             }
-        }
+            var cleanlyAcceptedRevisions: [String: Int64] = [:]
+            for mutation in batch.mutations where mutation.op.entityType == "day_plan_override" {
+                let date = mutation.op.entityId
+                let key = "day_plan_override:\(date)"
+                let matchingOutcome = response.outcomes.first { $0.mutationId == mutation.mutationId }
+                    ?? response.outcomes.first {
+                        $0.entityType == "day_plan_override" && $0.entityId == date
+                    }
+                let isCleanlyAccepted = matchingOutcome == nil
+                    || matchingOutcome?.status == "applied"
+                    || matchingOutcome?.status == "deleted"
+                    || matchingOutcome?.status == "no_op"
+                if isCleanlyAccepted {
+                    let acceptedRev = matchingOutcome?.entityRevision ?? response.vaultRevision
+                    state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, acceptedRev)
+                    cleanlyAcceptedRevisions[key] = max(cleanlyAcceptedRevisions[key] ?? 0, acceptedRev)
+                }
+            }
 
-        return response
+            state.advancePendingBaseRevisions(cleanlyAcceptedRevisions)
+            state.inFlightBatch = nil
+            try saveStateOrFailClosed()
+            lastResponse = response
+        }
+        return lastResponse
     }
 
     @discardableResult
     func pullAndApply() async throws -> Int64 {
-        let data = try await vault.trainingPull(sinceRevision: lastSyncedRevision)
+        if let failure = queueFailure {
+            throw failure
+        }
+        let data = try await vault.trainingPull(sinceRevision: state.lastPulledRevision)
         let payload = try JSONDecoder().decode(TrainingSyncPullPayload.self, from: data)
-        guard payload.sinceRevision == lastSyncedRevision,
-              payload.currentRevision >= lastSyncedRevision else {
+        guard payload.sinceRevision == state.lastPulledRevision,
+              payload.currentRevision >= state.lastPulledRevision else {
             throw ReplicaError.invalid
         }
         let pendingDates = Set(pendingChanges.map(\.date))
@@ -367,14 +541,24 @@ final class DayPlanOverrideSyncCoordinator {
             skipDates: pendingDates
         )
         for (date, rev) in updatedRevisions {
-            dateRevisions[date] = max(dateRevisions[date] ?? 0, rev)
+            let key = "day_plan_override:\(date)"
+            state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, rev)
         }
-        lastSyncedRevision = payload.currentRevision
-        return lastSyncedRevision
+        state.lastPulledRevision = payload.currentRevision
+        state.hasCompletedInitialSync = true
+        try saveStateOrFailClosed()
+        return state.lastPulledRevision
     }
 
     @discardableResult
     func sync() async throws -> Int64 {
+        if let failure = queueFailure {
+            throw failure
+        }
+        seedInitialLocalStateIfNeeded()
+        if let failure = queueFailure {
+            throw failure
+        }
         _ = try await pushPendingChanges()
         return try await pullAndApply()
     }

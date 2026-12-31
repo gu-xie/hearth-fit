@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ import app.hearthfit.android.ui.AppTab
 import app.hearthfit.android.ui.RootView
 import app.hearthfit.android.ui.health.HealthV5DebugProvider
 import app.hearthfit.android.ui.health.HealthV5LaunchBundle
+import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.LogImportPreview
 import kotlinx.coroutines.CompletableDeferred
@@ -165,6 +167,7 @@ class MainActivity : ComponentActivity() {
             val epoch = storeEpoch
             val activeStore = hearthApp.store
             val activeLiveAccess = hearthApp.liveAccess
+            val activeSyncController by hearthApp.trainingSyncControllerFlow.collectAsState()
             val systemDark = isSystemInDarkTheme()
             val darkTheme = appearanceOverride ?: systemDark
 
@@ -211,6 +214,11 @@ class MainActivity : ComponentActivity() {
                             useApplicationHealthSession = !hasDebugHealthOverride,
                             trendRepository = debugHealthBundle?.trendRepository,
                             conflictInbox = debugHealthBundle?.conflictInbox,
+                            trainingSyncController = if (!hasDebugHealthOverride) {
+                                activeSyncController ?: hearthApp.trainingSyncController
+                            } else {
+                                null
+                            },
                             initialHealthUi = debugHealthBundle?.uiState,
                             healthLaunchSignal = healthLaunchSignal,
                             onSecureWindowChange = ::applySecureWindowFlag,
@@ -227,9 +235,15 @@ class MainActivity : ComponentActivity() {
         handleLaunchIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundStart)
+    }
+
     override fun onResume() {
         super.onResume()
         RestTimerBridge.isAppForeground = true
+        hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundResume)
     }
 
     override fun onPause() {

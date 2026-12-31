@@ -16,7 +16,7 @@ All responses send `Cache-Control: no-store`. Health payloads and credentials ar
 3. Vault verifies the hashed code (single-use, constant-time), mints a 256-bit bearer token (storing only its SHA-256 hash), binds `(device_id, ecosystem, device_pubkey_x25519)` server-side, and returns `{ device_token, vault_pubkey_x25519 }`.
 
 ### 1.2 Authenticated v2 E2EE Sync Envelope (Phone Agents ↔ Mac Vault)
-Phone sync endpoints over the Cloudflare relay—and **all** canonical phone feed endpoints (`/api/v1/sync/canonical/*`) on every transport—require a sender-authenticated **v2 E2EE Envelope** (`Content-Type: application/vnd.pulsebridge.e2ee+json`):
+Phone sync endpoints over the Cloudflare relay—and **all** training sync/conflict endpoints (`/api/v1/sync/training/*`, `/api/v1/sync/conflicts*`) and canonical phone feed endpoints (`/api/v1/sync/canonical/*`) on every transport (LAN and relay)—require a sender-authenticated **v2 E2EE Envelope** (`Content-Type: application/vnd.pulsebridge.e2ee+json`):
 ```json
 {
   "version": 2,
@@ -48,8 +48,9 @@ Stage-2 Android foreground GPS route attachment (Vault-only under read-only cuto
 - Stores the route stream in the Vault, increments `route_revision`, invalidates cached `comparison_reports`, and emits zero outbound iOS/HealthKit write operations (`emitted_route_outbox_seq: null`).
 
 ### 2.3 Training Log & Sync Conflict Endpoints (`/api/v1/sync/training/*` & `/api/v1/sync/conflicts*`)
-- `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews, day plan overrides) with per-field conflict detection. Supports `upsert_day_plan_override` (`{ date: "YYYY-MM-DD", day_plan_kind: "cardio" | "rest" }`) and `delete_day_plan_override` (`{ date: "YYYY-MM-DD" }`).
-- `GET /api/v1/sync/training/pull` — Delta pull of training entities (including `day_plan_overrides`) and tombstones since a Vault revision.
+All four device-authenticated training sync and conflict endpoints enforce mandatory sender-authenticated **v2 E2EE** on both LAN and relay (rejecting plaintext POST requests and explicit plaintext GET opt-outs with `415 e2ee_required`, non-v2 envelopes with `400 e2ee_v2_required`, devices lacking an enrolled X25519 pubkey with `403 missing_device_pubkey`, and owner/dashboard credentials with `403 dashboard_path_forbidden`, while always sealing responses as v2 E2EE envelopes):
+- `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews, triage decisions, day plan overrides) with per-field conflict detection. Supports `upsert_day_plan_override` (`{ date: "YYYY-MM-DD", day_plan_kind: "cardio" | "rest" }`) and `delete_day_plan_override` (`{ date: "YYYY-MM-DD" }`).
+- `GET /api/v1/sync/training/pull` — Delta pull of training entities (including `day_plan_overrides`, `triage_decisions`) and tombstones since a Vault revision.
 - `GET /api/v1/sync/conflicts` & `POST /api/v1/sync/conflicts/{conflict_id}/resolve` — Inspect and explicitly resolve field-level or delete/update training sync conflicts.
 
 ### 2.4 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152` (Disabled by Read-Only Cutover)

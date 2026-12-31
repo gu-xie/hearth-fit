@@ -12,6 +12,7 @@
 //!   `training_reviews`, while preserving unresolved reviews losslessly.
 
 use crate::db::{Database, LATEST_SCHEMA_VERSION};
+use crate::sync_conflicts::{preference_entity_id, LazyBatchRevision};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -1192,25 +1193,38 @@ pub fn migrate_vault_and_hearthfit_snapshots(
     let tx = db
         .conn_mut()
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut batch_rev = LazyBatchRevision::new(&tx, now_rfc3339.clone())?;
 
-    // 1-4. Upsert merged gyms, routines, workouts, sets, and preferences.
+    // 1-4. Upsert merged gyms, routines, workouts, sets, preferences, and day-plan overrides.
     for gym in merged_gyms.values() {
-        upsert_gym(&tx, gym, &now_rfc3339, &mut report.gyms)?;
+        upsert_gym(&tx, gym, &now_rfc3339, &mut batch_rev, &mut report.gyms)?;
     }
     for routine in merged_routines.values() {
-        upsert_routine(&tx, routine, &mut report.routines)?;
+        upsert_routine(&tx, routine, &mut batch_rev, &mut report.routines)?;
     }
     for workout in merged_workouts.values() {
-        upsert_workout(&tx, workout, &mut report.workouts)?;
+        upsert_workout(&tx, workout, &mut batch_rev, &mut report.workouts)?;
     }
     for set in merged_sets.values() {
-        upsert_set(&tx, set, &now_rfc3339, &mut report.sets)?;
+        upsert_set(&tx, set, &now_rfc3339, &mut batch_rev, &mut report.sets)?;
     }
     for pref in merged_prefs.values() {
-        upsert_preference(&tx, pref, &now_rfc3339, &mut report.preferences)?;
+        upsert_preference(
+            &tx,
+            pref,
+            &now_rfc3339,
+            &mut batch_rev,
+            &mut report.preferences,
+        )?;
     }
     for ov in merged_day_plan_overrides.values() {
-        upsert_day_plan_override(&tx, ov, &now_rfc3339, &mut report.day_plan_overrides)?;
+        upsert_day_plan_override(
+            &tx,
+            ov,
+            &now_rfc3339,
+            &mut batch_rev,
+            &mut report.day_plan_overrides,
+        )?;
     }
 
     // 5. Merge HealthKit / Health Connect links across Vault raw_workouts + workout_pairs +
@@ -1379,7 +1393,13 @@ pub fn migrate_vault_and_hearthfit_snapshots(
     }
 
     for review in merged_reviews.values() {
-        upsert_review(&tx, review, &now_rfc3339, &mut report.reviews)?;
+        upsert_review(
+            &tx,
+            review,
+            &now_rfc3339,
+            &mut batch_rev,
+            &mut report.reviews,
+        )?;
     }
 
     // 7. Record deterministic migration_runs audit entry (idempotent per input fingerprint).
@@ -1552,12 +1572,64 @@ fn collect_preferences(
     Ok(())
 }
 
+fn has_training_tombstone(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+) -> Result<bool> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM training_tombstones
+            WHERE entity_type = ?1 AND entity_id = ?2
+        )",
+        params![entity_type, entity_id],
+        |r| r.get::<_, i64>(0).map(|n| n != 0),
+    )?;
+    Ok(exists)
+}
+
+fn is_workout_deleted_or_missing(tx: &Transaction<'_>, workout_id: &str) -> Result<bool> {
+    if has_training_tombstone(tx, "workout", workout_id)? {
+        return Ok(true);
+    }
+    let is_deleted: Option<i64> = tx
+        .query_row(
+            "SELECT is_deleted FROM training_workouts WHERE id = ?1",
+            [workout_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match is_deleted {
+        None => true,
+        Some(flag) => flag != 0,
+    })
+}
+
+fn clear_entity_revision_meta(
+    tx: &Transaction<'_>,
+    entity_type: &str,
+    entity_id: &str,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM training_entity_revisions
+         WHERE entity_type = ?1 AND entity_id = ?2",
+        params![entity_type, entity_id],
+    )?;
+    Ok(())
+}
+
 fn upsert_gym(
     tx: &Transaction<'_>,
     gym: &MergedGym,
     now: &str,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "gym", &gym.id)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     type GymRow = (
         String,
         String,
@@ -1612,13 +1684,17 @@ fn upsert_gym(
     );
 
     match existing {
+        Some(prev) if prev.10 != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_gyms (
                     id, name, unit, equipment_json, bar_range_json, dumbbell_range_json,
                     single_dumbbell, bar_plates_json, bar_plate_pairs_json, use_plate_increments,
                     custom_ranges_json, source_platform, source_device_id, revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, 0, ?14)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15)",
                 params![
                     gym.id,
                     gym.name,
@@ -1633,22 +1709,25 @@ fn upsert_gym(
                     gym.custom_ranges_json,
                     gym.source_platform,
                     gym.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "gym", &gym.id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == incoming => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_gyms SET
                     name = ?2, unit = ?3, equipment_json = ?4, bar_range_json = ?5,
                     dumbbell_range_json = ?6, single_dumbbell = ?7, bar_plates_json = ?8,
                     bar_plate_pairs_json = ?9, use_plate_increments = ?10, custom_ranges_json = ?11,
-                    source_platform = ?12, source_device_id = ?13, revision = revision + 1,
-                    is_deleted = 0, updated_at = ?14
+                    source_platform = ?12, source_device_id = ?13, revision = ?14,
+                    is_deleted = 0, updated_at = ?15
                  WHERE id = ?1",
                 params![
                     gym.id,
@@ -1664,9 +1743,11 @@ fn upsert_gym(
                     gym.custom_ranges_json,
                     gym.source_platform,
                     gym.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "gym", &gym.id)?;
             counts.updated += 1;
         }
     }
@@ -1676,8 +1757,14 @@ fn upsert_gym(
 fn upsert_routine(
     tx: &Transaction<'_>,
     routine: &MergedRoutine,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "routine", &routine.id)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     type RoutineRow = (
         String,
         String,
@@ -1721,12 +1808,16 @@ fn upsert_routine(
     );
 
     match existing {
+        Some(prev) if prev.7 != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_routines (
                     id, name, split, minutes, unit, source_gym_name, default_mode, lifts_json,
                     source_platform, source_device_id, revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, 0, ?11)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)",
                 params![
                     routine.id,
                     routine.name,
@@ -1738,20 +1829,23 @@ fn upsert_routine(
                     routine.lifts_json,
                     routine.source_platform,
                     routine.source_device_id,
+                    rev,
                     routine.updated_at
                 ],
             )?;
+            clear_entity_revision_meta(tx, "routine", &routine.id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == incoming => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_routines SET
                     name = ?2, split = ?3, minutes = ?4, unit = ?5, source_gym_name = ?6,
                     default_mode = ?7, lifts_json = ?8, source_platform = ?9,
-                    source_device_id = ?10, revision = revision + 1, is_deleted = 0, updated_at = ?11
+                    source_device_id = ?10, revision = ?11, is_deleted = 0, updated_at = ?12
                  WHERE id = ?1",
                 params![
                     routine.id,
@@ -1764,9 +1858,11 @@ fn upsert_routine(
                     routine.lifts_json,
                     routine.source_platform,
                     routine.source_device_id,
+                    rev,
                     routine.updated_at
                 ],
             )?;
+            clear_entity_revision_meta(tx, "routine", &routine.id)?;
             counts.updated += 1;
         }
     }
@@ -1776,8 +1872,14 @@ fn upsert_routine(
 fn upsert_workout(
     tx: &Transaction<'_>,
     workout: &MergedWorkout,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "workout", &workout.id)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     type WorkoutRow = (
         String,
         String,
@@ -1834,13 +1936,17 @@ fn upsert_workout(
     );
 
     match existing {
+        Some(prev) if prev.11 != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_workouts (
                     id, status, gym_id, split, minutes, plan_json, started_at, finished_at,
                     prepared_set_json, rest_started_at, rest_until, source_platform,
                     source_device_id, origin_record_id, revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 0, ?15)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)",
                 params![
                     workout.id,
                     workout.status,
@@ -1856,22 +1962,25 @@ fn upsert_workout(
                     workout.source_platform,
                     workout.source_device_id,
                     workout.origin_record_id,
+                    rev,
                     workout.updated_at
                 ],
             )?;
+            clear_entity_revision_meta(tx, "workout", &workout.id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == incoming => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_workouts SET
                     status = ?2, gym_id = ?3, split = ?4, minutes = ?5, plan_json = ?6,
                     started_at = ?7, finished_at = ?8, prepared_set_json = ?9,
                     rest_started_at = ?10, rest_until = ?11, source_platform = ?12,
-                    source_device_id = ?13, origin_record_id = ?14, revision = revision + 1,
-                    is_deleted = 0, updated_at = ?15
+                    source_device_id = ?13, origin_record_id = ?14, revision = ?15,
+                    is_deleted = 0, updated_at = ?16
                  WHERE id = ?1",
                 params![
                     workout.id,
@@ -1888,9 +1997,11 @@ fn upsert_workout(
                     workout.source_platform,
                     workout.source_device_id,
                     workout.origin_record_id,
+                    rev,
                     workout.updated_at
                 ],
             )?;
+            clear_entity_revision_meta(tx, "workout", &workout.id)?;
             counts.updated += 1;
         }
     }
@@ -1901,8 +2012,16 @@ fn upsert_set(
     tx: &Transaction<'_>,
     set: &MergedSet,
     now: &str,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "set", &set.id)?
+        || is_workout_deleted_or_missing(tx, &set.workout_id)?
+    {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     type SetRow = (String, i64, String, u64, i64, i64, Option<i64>, String, i64);
 
     let existing_set: Option<SetRow> = tx
@@ -1942,13 +2061,17 @@ fn upsert_set(
     );
 
     match existing_set {
+        Some(prev) if prev.8 != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_sets (
                     id, workout_id, completed_index, exercise, load, reps, is_warmup,
                     reps_in_reserve, logged_at, source_platform, source_device_id,
                     revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 0, ?12)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)",
                 params![
                     set.id,
                     set.workout_id,
@@ -1961,21 +2084,24 @@ fn upsert_set(
                     set.logged_at,
                     set.source_platform,
                     set.source_device_id,
+                    rev,
                     set.logged_at
                 ],
             )?;
+            clear_entity_revision_meta(tx, "set", &set.id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == incoming_set => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_sets SET
                     workout_id = ?2, completed_index = ?3, exercise = ?4, load = ?5,
                     reps = ?6, is_warmup = ?7, reps_in_reserve = ?8, logged_at = ?9,
-                    source_platform = ?10, source_device_id = ?11, revision = revision + 1,
-                    is_deleted = 0, updated_at = ?12
+                    source_platform = ?10, source_device_id = ?11, revision = ?12,
+                    is_deleted = 0, updated_at = ?13
                  WHERE id = ?1",
                 params![
                     set.id,
@@ -1989,9 +2115,11 @@ fn upsert_set(
                     set.logged_at,
                     set.source_platform,
                     set.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "set", &set.id)?;
             counts.updated += 1;
         }
     }
@@ -2002,8 +2130,15 @@ fn upsert_preference(
     tx: &Transaction<'_>,
     pref: &MergedPreference,
     now: &str,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    let entity_id = preference_entity_id(&pref.scope, &pref.pref_key);
+    if has_training_tombstone(tx, "preference", &entity_id)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     let existing: Option<String> = tx
         .query_row(
             "SELECT value_json FROM training_preferences WHERE scope = ?1 AND pref_key = ?2",
@@ -2014,29 +2149,33 @@ fn upsert_preference(
 
     match existing {
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_preferences (
                     scope, pref_key, value_json, source_platform, source_device_id, revision, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     pref.scope,
                     pref.pref_key,
                     pref.value_json,
                     pref.source_platform,
                     pref.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "preference", &entity_id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == pref.value_json => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_preferences SET
                     value_json = ?3, source_platform = ?4, source_device_id = ?5,
-                    revision = revision + 1, updated_at = ?6
+                    revision = ?6, updated_at = ?7
                  WHERE scope = ?1 AND pref_key = ?2",
                 params![
                     pref.scope,
@@ -2044,9 +2183,11 @@ fn upsert_preference(
                     pref.value_json,
                     pref.source_platform,
                     pref.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "preference", &entity_id)?;
             counts.updated += 1;
         }
     }
@@ -2057,8 +2198,20 @@ fn upsert_review(
     tx: &Transaction<'_>,
     review: &MergedReview,
     now: &str,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "review", &review.review_id)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+    if let Some(ref wid) = review.training_workout_id {
+        if is_workout_deleted_or_missing(tx, wid)? {
+            counts.unchanged += 1;
+            return Ok(());
+        }
+    }
+
     type ReviewRow = (
         String,
         Option<String>,
@@ -2116,14 +2269,18 @@ fn upsert_review(
     );
 
     match existing {
+        Some(prev) if prev.11 != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_reviews (
                     review_id, target_kind, training_workout_id, ecosystem, external_workout_id,
                     review_namespace, opaque_key_hash, split, custom_muscles_json, effort,
                     feelings_json, notes, source_platform, source_device_id, revision,
                     is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 1, 0, ?15)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)",
                 params![
                     review.review_id,
                     review.target_kind,
@@ -2139,22 +2296,25 @@ fn upsert_review(
                     review.notes,
                     review.source_platform,
                     review.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "review", &review.review_id)?;
             counts.inserted += 1;
         }
         Some(prev) if prev == incoming => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_reviews SET
                     target_kind = ?2, training_workout_id = ?3, ecosystem = ?4,
                     external_workout_id = ?5, review_namespace = ?6, opaque_key_hash = ?7,
                     split = ?8, custom_muscles_json = ?9, effort = ?10, feelings_json = ?11,
                     notes = ?12, source_platform = ?13, source_device_id = ?14,
-                    revision = revision + 1, is_deleted = 0, updated_at = ?15
+                    revision = ?15, is_deleted = 0, updated_at = ?16
                  WHERE review_id = ?1",
                 params![
                     review.review_id,
@@ -2171,9 +2331,11 @@ fn upsert_review(
                     review.notes,
                     review.source_platform,
                     review.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "review", &review.review_id)?;
             counts.updated += 1;
         }
     }
@@ -2256,8 +2418,14 @@ fn upsert_day_plan_override(
     tx: &Transaction<'_>,
     ov: &MergedDayPlanOverride,
     now: &str,
+    batch_rev: &mut LazyBatchRevision,
     counts: &mut EntityCounts,
 ) -> Result<()> {
+    if has_training_tombstone(tx, "day_plan_override", &ov.date)? {
+        counts.unchanged += 1;
+        return Ok(());
+    }
+
     let existing: Option<(String, i64)> = tx
         .query_row(
             "SELECT kind, is_deleted FROM training_day_plan_overrides WHERE date = ?1",
@@ -2267,42 +2435,51 @@ fn upsert_day_plan_override(
         .optional()?;
 
     match existing {
+        Some((_, is_deleted)) if is_deleted != 0 => {
+            counts.unchanged += 1;
+        }
         None => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "INSERT INTO training_day_plan_overrides (
                     date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
                 params![
                     ov.date,
                     ov.kind,
                     ov.source_platform,
                     ov.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "day_plan_override", &ov.date)?;
             counts.inserted += 1;
         }
         Some((prev_kind, 0)) if prev_kind == ov.kind => {
             counts.unchanged += 1;
         }
         Some(_) => {
+            let rev = batch_rev.allocate(tx)?;
             tx.execute(
                 "UPDATE training_day_plan_overrides SET
                     kind = ?2,
                     source_platform = ?3,
                     source_device_id = ?4,
-                    revision = revision + 1,
+                    revision = ?5,
                     is_deleted = 0,
-                    updated_at = ?5
+                    updated_at = ?6
                  WHERE date = ?1",
                 params![
                     ov.date,
                     ov.kind,
                     ov.source_platform,
                     ov.source_device_id,
+                    rev,
                     now
                 ],
             )?;
+            clear_entity_revision_meta(tx, "day_plan_override", &ov.date)?;
             counts.updated += 1;
         }
     }

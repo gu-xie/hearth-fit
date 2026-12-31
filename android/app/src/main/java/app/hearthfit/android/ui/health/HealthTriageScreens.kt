@@ -50,6 +50,7 @@ internal fun UnifiedWorkoutDetail(
     state: HealthV5UiState,
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
     val colors = rememberHealthColors()
     val workoutKey = remember(workout.ids) { workout.ids.sorted().joinToString("|") }
@@ -70,6 +71,10 @@ internal fun UnifiedWorkoutDetail(
                 whyDetails = whyDetails,
                 onResolve = { choice ->
                     onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
+                    onTriageDecision(
+                        workout,
+                        if (choice.decision is Decision.Merge) "pair" else "keep_separate",
+                    )
                     onUiChange(state.withToast("Applied ${choice.device} choice · Tap Undo to restore"))
                 },
             )
@@ -306,6 +311,7 @@ internal fun UnifiedWorkoutDetail(
                                 text = "Pick primary",
                                 onClick = {
                                     onCoreChange { it.pickPrimaryFor(workout.ids, recording) }
+                                    onTriageDecision(workout, "pair")
                                     onUiChange(
                                         state.withToast(
                                             "Primary source set to ${recording.source} · Kept across syncs",
@@ -334,6 +340,7 @@ internal fun UnifiedWorkoutDetail(
                         text = "Merge (${workout.primary.source})",
                         onClick = {
                             onCoreChange { it.mergeWorkout(workout.ids, workout.primary) }
+                            onTriageDecision(workout, "pair")
                             onUiChange(state.withToast("Merged ${workout.title} · Primary: ${workout.primary.source}"))
                         },
                         style = ActionChipStyle.Primary,
@@ -343,6 +350,7 @@ internal fun UnifiedWorkoutDetail(
                         text = "Keep separate",
                         onClick = {
                             onCoreChange { it.separateWorkout(workout.ids) }
+                            onTriageDecision(workout, "keep_separate")
                             onUiChange(state.withToast("Kept ${workout.title} as separate entries"))
                         },
                         style = ActionChipStyle.Secondary,
@@ -391,6 +399,7 @@ internal fun UnifiedWorkoutDetail(
                                 onClick = {
                                     confirmingSplit = false
                                     onCoreChange { it.separateWorkout(workout.ids) }
+                                    onTriageDecision(workout, "keep_separate")
                                     onUiChange(state.withToast("Split ${workout.title} into separate entries · Originals intact"))
                                 },
                                 style = ActionChipStyle.Caution,
@@ -422,6 +431,7 @@ internal fun DuplicateTriageInbox(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
     onRefreshConflicts: () -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
     val vaultConflicts = state.vaultConflicts
     val localConflictWorkouts = state.core.conflicts
@@ -440,6 +450,18 @@ internal fun DuplicateTriageInbox(
             leadingIcon = Icons.Rounded.Shield,
             testTag = "health.triage.preservation",
         )
+
+        if (!state.syncError.isNullOrBlank()) {
+            InfoBanner(
+                title = "Vault sync paused",
+                message = state.syncError,
+                tone = HealthTone.Danger,
+                leadingIcon = Icons.Rounded.WarningAmber,
+                actionLabel = "Retry",
+                onAction = onRefreshConflicts,
+                testTag = "health.triage.syncError",
+            )
+        }
 
         if (!state.conflictError.isNullOrBlank()) {
             InfoBanner(
@@ -472,6 +494,10 @@ internal fun DuplicateTriageInbox(
                     whyDetails = whySourceDetailsFor(workout, meta),
                     onResolve = { choice ->
                         onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
+                        onTriageDecision(
+                            workout,
+                            if (choice.decision is Decision.Merge) "pair" else "keep_separate",
+                        )
                         onUiChange(state.withToast("Applied ${choice.device} choice · Tap Undo to restore"))
                     },
                 )
@@ -508,10 +534,12 @@ internal fun DuplicateTriageInbox(
                         whyDetails = whySourceDetailsFor(item, meta),
                         onMerge = { primary ->
                             onCoreChange { it.mergeWorkout(item.ids, primary) }
+                            onTriageDecision(item, "pair")
                             onUiChange(state.withToast("Merged ${item.title} · Primary: ${primary.source}"))
                         },
                         onSeparate = {
                             onCoreChange { it.separateWorkout(item.ids) }
+                            onTriageDecision(item, "keep_separate")
                             onUiChange(state.withToast("Kept ${item.title} as separate entries"))
                         },
                         onInspect = { onCoreChange { it.open(item) } },

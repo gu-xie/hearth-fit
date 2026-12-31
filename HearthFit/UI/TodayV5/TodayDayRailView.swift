@@ -237,10 +237,30 @@ struct TodayDayRailView: View {
         }
     }
 
-    // MARK: - System Status Banners (Offline / Permission / Travel / Empty)
+    // MARK: - System Status Banners (Sync Error / Offline / Permission / Travel / Empty)
 
     @ViewBuilder
     private var systemStatusBanners: some View {
+        if let syncError = snapshot.trainingSyncError, !syncError.isEmpty {
+            HealthV5ChamferCard(
+                cut: 8,
+                borderColor: HealthV5Colors.dangerBorder,
+                background: HealthV5Colors.dangerSubtle,
+                padding: 12
+            ) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Sync paused")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.danger)
+                    Text(syncError)
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityIdentifier("today.banner.syncError")
+        }
+
         if snapshot.connection == .offline {
             HealthV5ChamferCard(
                 cut: 8,
@@ -1580,6 +1600,12 @@ struct TodayDayRailView: View {
                 )
             case .replicaConflict(_, _, _, let title, let summary):
                 return "\(title). \(summary)"
+            case .vaultSyncConflict(_, _, let title, let acceptedSummary, let incomingSummary):
+                return HealthV5Accessibility.pmOfflineConflictStopLabel(
+                    title: title,
+                    localSummary: acceptedSummary,
+                    remoteSummary: incomingSummary
+                )
             case .staleSync:
                 return HealthV5Accessibility.pmAlertsStopLabel(count: snapshot.openAlertCount, isExpanded: true)
             }
@@ -1589,7 +1615,7 @@ struct TodayDayRailView: View {
             switch alert {
             case .replicaConflict:
                 return "Private replica mismatch"
-            case .offlineConflict:
+            case .offlineConflict, .vaultSyncConflict:
                 return "Devices disagree"
             case .duplicateWorkout, .staleSync:
                 return "Possible duplicate · \(snapshot.openAlertCount) open"
@@ -1680,6 +1706,16 @@ struct TodayDayRailView: View {
                         }
                     }
                     .accessibilityIdentifier("today.alert.reviewReplica.\(id)")
+
+                case .vaultSyncConflict(_, let conflictId, _, _, _):
+                    HealthV5CompactActionButton(title: "Review conflict", emphasis: .primary) {
+                        if wide, let onSelectInspector {
+                            onSelectInspector(.triage)
+                        } else {
+                            healthV5.openDetail(.triage)
+                        }
+                    }
+                    .accessibilityIdentifier("today.alert.reviewVaultConflict.\(conflictId)")
 
                 case .staleSync(let id, let sourceName, _):
                     HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .primary) {

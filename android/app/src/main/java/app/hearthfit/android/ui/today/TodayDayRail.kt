@@ -96,6 +96,7 @@ import app.hearthfit.android.ui.health.ColorBlindReadinessBadge
 import app.hearthfit.android.ui.health.DailyActivityLoadBar
 import app.hearthfit.android.ui.health.DayPhase
 import app.hearthfit.android.ui.health.DayRailStop
+import app.hearthfit.android.ui.health.Decision
 import app.hearthfit.android.ui.health.EdgeDayMode
 import app.hearthfit.android.ui.health.ExpandableDisclosure
 import app.hearthfit.android.ui.health.FirstWeekProgressBar
@@ -153,6 +154,8 @@ internal fun TodayDayRail(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
+    onUndoTriage: () -> Unit = {},
     onEnableMorningReminder: (HealthV5ReminderTime) -> Unit = {},
     onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit,
@@ -186,6 +189,7 @@ internal fun TodayDayRail(
             onBack = { onUiChange(healthUi.dismissPostWorkoutSummary()) },
             onUiChange = onUiChange,
             onCoreChange = onCoreChange,
+            onTriageDecision = onTriageDecision,
         )
         return
     }
@@ -556,6 +560,17 @@ internal fun TodayDayRail(
                 }
 
                 // 2. Contextual Status & Permission Prompts (strictly below the Wake verdict; never modal)
+                if (!healthUi.syncError.isNullOrBlank()) {
+                    InfoBanner(
+                        title = "Vault sync paused",
+                        message = healthUi.syncError,
+                        tone = HealthTone.Danger,
+                        leadingIcon = Icons.Rounded.WarningAmber,
+                        chamfered = true,
+                        testTag = "today.banner.syncError",
+                    )
+                }
+
                 healthUi.travelNotice?.let { travel ->
                     InfoBanner(
                         title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
@@ -1683,6 +1698,7 @@ internal fun TodayDayRail(
                                         onUiChange = onUiChange,
                                         onCoreChange = onCoreChange,
                                         onResolveVaultConflict = onResolveVaultConflict,
+                                        onTriageDecision = onTriageDecision,
                                     )
                                 }
                             }
@@ -1699,6 +1715,7 @@ internal fun TodayDayRail(
                                     onUiChange = onUiChange,
                                     onCoreChange = onCoreChange,
                                     onResolveVaultConflict = onResolveVaultConflict,
+                                    onTriageDecision = onTriageDecision,
                                 )
                                 ActionChip(
                                     text = "Open review queue",
@@ -1880,6 +1897,7 @@ internal fun TodayDayRail(
                     if (healthUi.canUndo) {
                         TextButton(
                             onClick = {
+                                onUndoTriage()
                                 onCoreChange { it.undo() }
                                 onUiChange(healthUi.dismissToast())
                             },
@@ -2410,6 +2428,7 @@ private fun InlineAlertsExpansionList(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
         if (!healthUi.conflictError.isNullOrBlank()) {
@@ -2475,6 +2494,10 @@ private fun InlineAlertsExpansionList(
                             text = "${choice.device}: ${workout.choiceLabel(choice)}",
                             onClick = {
                                 onCoreChange { it.resolveLocalConflict(workout.ids, choice) }
+                                onTriageDecision(
+                                    workout,
+                                    if (choice.decision is Decision.Merge) "pair" else "keep_separate",
+                                )
                                 onUiChange(healthUi.withToast("Applied ${choice.device} decision"))
                             },
                             style = if (idx == 0) ActionChipStyle.Primary else ActionChipStyle.Secondary,
@@ -2506,6 +2529,7 @@ private fun InlineAlertsExpansionList(
                         text = "Merge",
                         onClick = {
                             onCoreChange { it.mergeWorkout(workout.ids) }
+                            onTriageDecision(workout, "pair")
                             onUiChange(healthUi.withToast("Merged ${workout.title}"))
                         },
                         style = ActionChipStyle.Primary,
@@ -2514,6 +2538,7 @@ private fun InlineAlertsExpansionList(
                         text = "Keep separate",
                         onClick = {
                             onCoreChange { it.separateWorkout(workout.ids) }
+                            onTriageDecision(workout, "keep_separate")
                             onUiChange(healthUi.withToast("Kept ${workout.title} separate"))
                         },
                         style = ActionChipStyle.Secondary,
@@ -2552,6 +2577,7 @@ private fun PostWorkoutSummaryView(
     onBack: () -> Unit,
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
+    onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
 ) {
     val colors = rememberHealthColors()
     val workout = healthUi.canonicalWorkouts.firstOrNull()
@@ -2800,6 +2826,7 @@ private fun PostWorkoutSummaryView(
                         text = "Undo merge (keep separate)",
                         onClick = {
                             onCoreChange { it.separateWorkout(workout.ids) }
+                            onTriageDecision(workout, "keep_separate")
                             onUiChange(
                                 healthUi.copy(postWorkoutUndoMergeDone = true)
                                     .withToast("Kept ${workout.title} recordings separate"),

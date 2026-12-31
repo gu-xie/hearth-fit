@@ -93,7 +93,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/devices/pair/complete", post(pair_complete));
 
     // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay;
-    //    canonical feed/triage/health routes enforce mandatory v2 E2EE everywhere and reject dashboard auth)
+    //    training sync/conflict routes and canonical feed/triage/health routes enforce mandatory
+    //    v2 E2EE everywhere on both LAN and relay and reject dashboard/owner auth)
     let sync_routes = Router::new()
         .route("/api/v1/sync/push", post(sync_push))
         .route("/api/v1/sync/pull", get(sync_pull))
@@ -204,6 +205,175 @@ pub(crate) fn is_relayed_request(headers: &HeaderMap) -> bool {
         .get("x-pulsebridge-relayed")
         .and_then(|v| v.to_str().ok())
         == Some("1")
+}
+
+pub(crate) fn reject_dashboard_or_owner_access(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(), Response> {
+    if headers.contains_key("x-pulsebridge-owner-token") {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "dashboard_path_forbidden",
+            "Device sync endpoints cannot be accessed with owner/dashboard credentials",
+        ));
+    }
+    if let Some(bearer) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    {
+        if state.verify_owner_token(bearer.trim()) {
+            return Err(json_err(
+                StatusCode::FORBIDDEN,
+                "dashboard_path_forbidden",
+                "Device sync endpoints cannot be accessed with owner/dashboard credentials",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn authenticate_mandatory_e2ee_device(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(AuthedDevice, String), Response> {
+    reject_dashboard_or_owner_access(state, headers)?;
+    let dev = authenticate_device(state, headers)?;
+    let Some(pubkey) = dev
+        .e2ee_pubkey_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "missing_device_pubkey",
+            "Enrolled device must have a verified X25519 public key for mandatory v2 E2EE sync",
+        ));
+    };
+    Ok((dev, pubkey))
+}
+
+fn is_e2ee_media_type(raw: &str) -> bool {
+    raw.split(';')
+        .next()
+        .map(str::trim)
+        .is_some_and(|mt| mt.eq_ignore_ascii_case(E2EE_CONTENT_TYPE))
+}
+
+pub(crate) fn reject_plaintext_e2ee_headers(headers: &HeaderMap) -> Result<(), Response> {
+    if let Some(raw) = headers.get("x-pulsebridge-e2ee").and_then(|v| v.to_str().ok()) {
+        let trimmed = raw.trim();
+        if trimmed != "1" && !trimmed.eq_ignore_ascii_case("true") {
+            return Err(json_err(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "e2ee_required",
+                "Authenticated v2 E2EE is mandatory on training sync endpoints and cannot be disabled",
+            ));
+        }
+    }
+    if let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) {
+        let trimmed = accept.trim();
+        if !trimmed.is_empty() {
+            let allows_e2ee = trimmed.split(',').any(|part| {
+                let mt = part.split(';').next().map(str::trim).unwrap_or("");
+                mt.eq_ignore_ascii_case(E2EE_CONTENT_TYPE)
+                    || mt == "*/*"
+                    || mt.eq_ignore_ascii_case("application/*")
+            });
+            if !allows_e2ee {
+                return Err(json_err(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "e2ee_required",
+                    "Authenticated v2 E2EE response (application/vnd.pulsebridge.e2ee+json) is mandatory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_mandatory_e2ee_v2<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    expected_sender_pub: &str,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &Bytes,
+) -> Result<T, Response> {
+    reject_plaintext_e2ee_headers(headers)?;
+    let is_e2ee = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(is_e2ee_media_type);
+    if !is_e2ee {
+        return Err(json_err(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "e2ee_required",
+            "Authenticated v2 E2EE envelope (application/vnd.pulsebridge.e2ee+json) is mandatory",
+        ));
+    }
+
+    let env: E2eeEnvelope = serde_json::from_slice(body)
+        .map_err(|e| json_err(StatusCode::BAD_REQUEST, "bad_envelope", e.to_string()))?;
+    if env.version != 2 {
+        return Err(json_err(
+            StatusCode::BAD_REQUEST,
+            "e2ee_v2_required",
+            format!("Sync requires E2EE envelope v2, got v{}", env.version),
+        ));
+    }
+    if env.device_id != dev.device_id {
+        return Err(json_err(
+            StatusCode::FORBIDDEN,
+            "device_mismatch",
+            "Envelope device_id does not match authenticated token",
+        ));
+    }
+    let plain = open_authenticated_envelope(&state.e2ee, expected_sender_pub, method, path, &env)
+        .map_err(|e| {
+            json_err(
+                StatusCode::BAD_REQUEST,
+                "e2ee_decrypt_failed",
+                e.to_string(),
+            )
+        })?;
+    serde_json::from_slice(&plain)
+        .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))
+}
+
+pub(crate) fn encode_mandatory_e2ee_v2<T: Serialize>(
+    state: &AppState,
+    dev: &AuthedDevice,
+    peer_pubkey: &str,
+    method: &str,
+    path: &str,
+    payload: &T,
+) -> Response {
+    let Ok(bytes) = serde_json::to_vec(payload) else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "e2ee_serialize_failed",
+            "Failed to serialize response payload for E2EE",
+        );
+    };
+    match seal_authenticated_envelope(&state.e2ee, peer_pubkey, &dev.device_id, method, path, &bytes)
+    {
+        Ok(env) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, E2EE_CONTENT_TYPE)],
+            Json(env),
+        )
+            .into_response(),
+        Err(_) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "e2ee_seal_failed",
+            "Failed to seal E2EE response envelope",
+        ),
+    }
 }
 
 pub(crate) fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(

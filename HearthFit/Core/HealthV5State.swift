@@ -957,6 +957,58 @@ struct HealthV5CanonicalWorkout: Identifiable, Equatable, Sendable {
     var decision: HealthV5MergeDecision
     var conflict: HealthV5OfflineConflict?
     var previousDecision: HealthV5MergeDecision?
+    var iosWorkoutId: String? = nil
+    var androidWorkoutId: String? = nil
+
+    var triagePair: (iosWorkoutId: String, androidWorkoutId: String)? {
+        if let ios = iosWorkoutId?.trimmingCharacters(in: .whitespacesAndNewlines), !ios.isEmpty,
+           let android = androidWorkoutId?.trimmingCharacters(in: .whitespacesAndNewlines), !android.isEmpty {
+            return (ios, android)
+        }
+        if let separator = id.range(of: "::") {
+            let ios = String(id[..<separator.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let android = String(id[separator.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ios.isEmpty && !android.isEmpty {
+                return (ios, android)
+            }
+        }
+        guard recordings.count >= 2 else { return nil }
+        let isIOSHint: (HealthV5SourceRecording) -> Bool = { rec in
+            let hay = "\(rec.id) \(rec.sourceName)".lowercased()
+            return rec.isWatch || hay.contains("ios") || hay.contains("iphone") || hay.contains("apple")
+        }
+        let isAndroidHint: (HealthV5SourceRecording) -> Bool = { rec in
+            let hay = "\(rec.id) \(rec.sourceName)".lowercased()
+            return hay.contains("android") || hay.contains("pixel") || hay.contains("health connect") || hay.contains("fitbit")
+        }
+        if let iosRec = recordings.first(where: isIOSHint),
+           let otherRec = recordings.first(where: { $0.id != iosRec.id }) {
+            return (iosRec.id, otherRec.id)
+        }
+        if let androidRec = recordings.first(where: isAndroidHint),
+           let otherRec = recordings.first(where: { $0.id != androidRec.id }) {
+            return (otherRec.id, androidRec.id)
+        }
+        return (recordings[0].id, recordings[1].id)
+    }
+
+    func matchesTriageEntry(_ entry: TriageDecisionEntry) -> Bool {
+        if let pair = triagePair,
+           pair.iosWorkoutId == entry.iosWorkoutId && pair.androidWorkoutId == entry.androidWorkoutId {
+            return true
+        }
+        if id == entry.pairKey {
+            return true
+        }
+        let recordingIDs = Set(recordings.map(\.id))
+        return recordingIDs.contains(entry.iosWorkoutId) && recordingIDs.contains(entry.androidWorkoutId)
+    }
+
+    mutating func applySyncedDecision(_ newDecision: HealthV5MergeDecision) {
+        guard decision != newDecision else { return }
+        decision = newDecision
+        previousDecision = nil
+    }
 
     var primaryRecording: HealthV5SourceRecording? {
         switch decision {
@@ -1083,6 +1135,7 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
     case duplicateWorkout(id: String, workoutID: String, title: String, summary: String)
     case offlineConflict(id: String, workoutID: String, title: String, localSummary: String, remoteSummary: String)
     case replicaConflict(id: String, key: ReplicaSnapshot.Key, revision: Int64, title: String, summary: String)
+    case vaultSyncConflict(id: String, conflictId: String, title: String, acceptedSummary: String, incomingSummary: String)
     case staleSync(id: String, sourceName: String, summary: String)
 
     var id: String {
@@ -1090,6 +1143,7 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
         case .duplicateWorkout(let id, _, _, _),
              .offlineConflict(let id, _, _, _, _),
              .replicaConflict(let id, _, _, _, _),
+             .vaultSyncConflict(let id, _, _, _, _),
              .staleSync(let id, _, _):
             return id
         }
@@ -1099,7 +1153,8 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
         switch self {
         case .duplicateWorkout(_, _, let title, _),
              .offlineConflict(_, _, let title, _, _),
-             .replicaConflict(_, _, _, let title, _):
+             .replicaConflict(_, _, _, let title, _),
+             .vaultSyncConflict(_, _, let title, _, _):
             return title
         case .staleSync(_, let sourceName, _):
             return "\(sourceName) sync is out of date"
@@ -1114,12 +1169,14 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
             return summary
         case .offlineConflict(_, _, _, let localSummary, let remoteSummary):
             return "\(localSummary) · \(remoteSummary). Both stay saved."
+        case .vaultSyncConflict(_, _, _, let acceptedSummary, let incomingSummary):
+            return "\(acceptedSummary) · \(incomingSummary). Pick 1 choice."
         }
     }
 
     var isConflict: Bool {
         switch self {
-        case .offlineConflict, .replicaConflict:
+        case .offlineConflict, .replicaConflict, .vaultSyncConflict:
             return true
         case .duplicateWorkout, .staleSync:
             return false
@@ -1263,6 +1320,9 @@ struct HealthV5Snapshot: Equatable, Sendable {
     var activityLoad: HealthV5ActivityLoad
     var canonicalWorkouts: [HealthV5CanonicalWorkout]
     var replicaTriageItems: [HealthV5ReplicaTriageItem] = []
+    var vaultSyncConflicts: [VaultConflict] = []
+    var syncedTriageDecisions: [String: TriageDecisionEntry] = [:]
+    var trainingSyncError: String? = nil
     var alerts: [HealthV5AlertItem]
     var recordedSources: [HealthV5RecordedSource]
     var travelNotice: HealthV5TravelNotice?
@@ -1358,6 +1418,10 @@ struct HealthV5Snapshot: Equatable, Sendable {
             if case .offlineConflict = $0 { return true }
             return false
         }
+    }
+
+    var hasVaultSyncConflictAlert: Bool {
+        !vaultSyncConflicts.isEmpty
     }
 
     var bedtimeSurfaceSubtitle: String {
@@ -1464,6 +1528,11 @@ final class HealthV5Store {
     var privateReplica: PrivateReplica?
     var replicaActionBusy: Bool = false
     var replicaStatusNote: String?
+    /// Handler wired by `TrainingSyncController` to resolve live Vault training/triage conflicts.
+    var onResolveVaultSyncConflict: ((VaultConflict, VaultChoice) async -> Bool)?
+    /// Handler wired by `TrainingSyncController` to persist & enqueue duplicate-workout triage decisions.
+    var onTriageDecision: ((_ iosWorkoutId: String, _ androidWorkoutId: String, _ decision: TriageDecisionKind) -> Void)?
+    var vaultConflictActionBusy: Bool = false
     var dayMode: HealthV5DayMode
     var usesPinnedFixtureClock: Bool = false
     var pinnedDateText: String? = nil
@@ -1698,10 +1767,22 @@ final class HealthV5Store {
         toast = nil
     }
 
+    private func emitTriageDecision(for workout: HealthV5CanonicalWorkout, decision: TriageDecisionKind) {
+        guard let pair = workout.triagePair else { return }
+        let entry = TriageDecisionEntry(
+            iosWorkoutId: pair.iosWorkoutId,
+            androidWorkoutId: pair.androidWorkoutId,
+            decision: decision
+        )
+        snapshot.syncedTriageDecisions[entry.pairKey] = entry
+        onTriageDecision?(pair.iosWorkoutId, pair.androidWorkoutId, decision)
+    }
+
     func mergeCanonicalWorkout(id: String, primaryID: String? = nil) {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == id }) else { return }
         snapshot.canonicalWorkouts[index].merge(primaryID: primaryID)
         removeAlerts(forWorkoutID: id)
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: .pair)
         toast = HealthV5Toast(
             message: "Combined recordings · originals kept",
             undoTitle: "Undo",
@@ -1713,6 +1794,7 @@ final class HealthV5Store {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == id }) else { return }
         snapshot.canonicalWorkouts[index].keepSeparate()
         removeAlerts(forWorkoutID: id)
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: .keepSeparate)
         toast = HealthV5Toast(
             message: "Kept recordings separate",
             undoTitle: "Undo",
@@ -1723,6 +1805,7 @@ final class HealthV5Store {
     func splitCanonicalWorkout(id: String) {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == id }) else { return }
         snapshot.canonicalWorkouts[index].split()
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: .keepSeparate)
         toast = HealthV5Toast(
             message: "Separated recordings · originals intact",
             undoTitle: "Undo",
@@ -1734,12 +1817,15 @@ final class HealthV5Store {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == workoutID }) else { return }
         snapshot.canonicalWorkouts[index].pickPrimary(recordingID)
         removeAlerts(forWorkoutID: workoutID)
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: .pair)
     }
 
     func resolveOfflineConflict(workoutID: String, keepLocal: Bool) {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == workoutID }) else { return }
         snapshot.canonicalWorkouts[index].resolveConflict(keepLocal: keepLocal)
         removeAlerts(forWorkoutID: workoutID)
+        let decision: TriageDecisionKind = snapshot.canonicalWorkouts[index].decision == .separate ? .keepSeparate : .pair
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: decision)
         toast = HealthV5Toast(
             message: "Sync conflict resolved · originals kept",
             undoTitle: "Undo",
@@ -1751,11 +1837,90 @@ final class HealthV5Store {
         guard let index = snapshot.canonicalWorkouts.firstIndex(where: { $0.id == id }) else { return }
         snapshot.canonicalWorkouts[index].undo()
         restoreAlertIfNeeded(for: snapshot.canonicalWorkouts[index])
+        let syncedDecision: TriageDecisionKind = switch snapshot.canonicalWorkouts[index].decision {
+        case .pending: .undo
+        case .separate: .keepSeparate
+        case .merged: .pair
+        }
+        emitTriageDecision(for: snapshot.canonicalWorkouts[index], decision: syncedDecision)
         toast = nil
+    }
+
+    /// Applies pulled Vault triage decisions to local canonical workouts and alerts without
+    /// emitting `onTriageDecision` (preventing echo loops back to the Vault).
+    func applySyncedTriageDecisions(_ decisions: [String: TriageDecisionEntry]) {
+        snapshot.syncedTriageDecisions = decisions
+        guard !decisions.isEmpty else { return }
+        for index in snapshot.canonicalWorkouts.indices {
+            guard let match = decisions.values.first(where: { snapshot.canonicalWorkouts[index].matchesTriageEntry($0) }) else {
+                continue
+            }
+            let workoutID = snapshot.canonicalWorkouts[index].id
+            switch match.decision {
+            case .pair:
+                if case .merged = snapshot.canonicalWorkouts[index].decision {
+                    // Already merged; preserve chosen primary.
+                } else if let primaryID = HealthV5CanonicalWorkout.preferredPrimary(from: snapshot.canonicalWorkouts[index].recordings)?.id {
+                    snapshot.canonicalWorkouts[index].applySyncedDecision(.merged(primaryID: primaryID))
+                }
+                removeAlerts(forWorkoutID: workoutID)
+            case .keepSeparate:
+                snapshot.canonicalWorkouts[index].applySyncedDecision(.separate)
+                removeAlerts(forWorkoutID: workoutID)
+            case .undo:
+                snapshot.canonicalWorkouts[index].applySyncedDecision(.pending)
+                restoreAlertIfNeeded(for: snapshot.canonicalWorkouts[index])
+            }
+        }
+    }
+
+    /// Surfaces an inline (non-modal) training sync / queue error banner in iOS & Duo UI.
+    func applyTrainingSyncError(_ message: String?) {
+        snapshot.trainingSyncError = message
     }
 
     func dismissStaleAlert(id: String) {
         snapshot.alerts.removeAll { $0.id == id }
+    }
+
+    /// Surfaces open Vault training/triage sync conflicts into the Health review queue and tab badge.
+    func applyVaultSyncConflicts(_ conflicts: [VaultConflict]) {
+        let open = conflicts.filter { $0.status == "open" }
+        snapshot.vaultSyncConflicts = open
+        snapshot.alerts.removeAll { alert in
+            if case .vaultSyncConflict = alert { return true }
+            return false
+        }
+        for conflict in open {
+            snapshot.alerts.append(
+                .vaultSyncConflict(
+                    id: "vault-conflict-\(conflict.conflictId)",
+                    conflictId: conflict.conflictId,
+                    title: conflict.displayTitle,
+                    acceptedSummary: "\(conflict.acceptedByDeviceId): \(conflict.acceptedLabel)",
+                    incomingSummary: "\(conflict.incomingByDeviceId): \(conflict.incomingLabel)"
+                )
+            )
+        }
+    }
+
+    @discardableResult
+    func resolveVaultSyncConflict(_ conflict: VaultConflict, choice: VaultChoice) async -> Bool {
+        guard !vaultConflictActionBusy else { return false }
+        vaultConflictActionBusy = true
+        defer { vaultConflictActionBusy = false }
+        if let handler = onResolveVaultSyncConflict {
+            let resolved = await handler(conflict, choice)
+            if resolved {
+                toast = HealthV5Toast(
+                    message: "Sync conflict resolved · vault updated",
+                    undoTitle: nil,
+                    undoAction: nil
+                )
+            }
+            return resolved
+        }
+        return false
     }
 
     /// Marks the paired private replica for authoritative stored-row verification on next refresh.
@@ -1943,7 +2108,7 @@ final class HealthV5Store {
             case .duplicateWorkout(_, let wid, _, _),
                  .offlineConflict(_, let wid, _, _, _):
                 return wid == workoutID
-            case .replicaConflict, .staleSync:
+            case .replicaConflict, .vaultSyncConflict, .staleSync:
                 return false
             }
         }

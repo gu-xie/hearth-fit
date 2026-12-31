@@ -35,9 +35,44 @@ private actor InMemoryTrainingSyncVault: TrainingSyncVault {
         self.defaultDeviceId = defaultDeviceId
     }
 
+    private var offline = false
+    private var processedBatches: [String: Data] = [:]
+    private(set) var recordedBatchIDs: [String] = []
+    private(set) var recordedMutationIDs: [String] = []
+    private(set) var callOrder: [String] = []
+
+    func setOffline(_ value: Bool) { offline = value }
+
+    func seedOverride(date: String, kind: DayPlanKind, deviceId: String = "other-device") {
+        currentRevision += 1
+        tombstones.removeValue(forKey: date)
+        liveRows[date] = LiveRow(
+            date: date,
+            kind: kind,
+            sourcePlatform: "android",
+            sourceDeviceId: deviceId,
+            revision: currentRevision,
+            updatedAt: "2026-06-15T08:00:00Z"
+        )
+    }
+
     func trainingPush(_ payload: Data) async throws -> Data {
+        callOrder.append("push")
+        if offline { throw ReplicaError.unavailable }
         recordedPushPayloads.append(payload)
         let req = try JSONDecoder().decode(TrainingSyncPushRequest.self, from: payload)
+        recordedBatchIDs.append(req.batchId)
+        recordedMutationIDs.append(contentsOf: req.mutations.map(\.mutationId))
+        if let cached = processedBatches[req.batchId] {
+            var replay = try JSONDecoder().decode(TrainingSyncPushResponse.self, from: cached)
+            replay = TrainingSyncPushResponse(
+                batchId: replay.batchId,
+                vaultRevision: replay.vaultRevision,
+                idempotentReplay: true,
+                outcomes: replay.outcomes
+            )
+            return try JSONEncoder().encode(replay)
+        }
         var outcomes: [TrainingSyncMutationOutcome] = []
 
         for mutation in req.mutations {
@@ -131,10 +166,14 @@ private actor InMemoryTrainingSyncVault: TrainingSyncVault {
             idempotentReplay: false,
             outcomes: outcomes
         )
-        return try JSONEncoder().encode(response)
+        let encoded = try JSONEncoder().encode(response)
+        processedBatches[req.batchId] = encoded
+        return encoded
     }
 
     func trainingPull(sinceRevision: Int64) async throws -> Data {
+        callOrder.append("pull")
+        if offline { throw ReplicaError.unavailable }
         guard sinceRevision >= 0, sinceRevision <= currentRevision else {
             throw ReplicaError.invalid
         }
@@ -512,5 +551,87 @@ struct DayPlanOverrideSyncTests {
         let row2 = try #require(await replica.cached(atLeast: 2)?.rows[key])
         #expect(row2.revision == 2)
         #expect(row2.payload == nil)
+    }
+
+    @Test("DayPlanOverrideSyncCoordinator persists pending mutations on disk across simulated kill with stable mutation_id")
+    func diskQueueSurvivesKillWithStableMutationID() async throws {
+        let today = Self.fixedDate(year: 2026, month: 6, day: 15, hour: 13)
+        let vault = InMemoryTrainingSyncVault()
+        await vault.setOffline(true)
+
+        let (storeA, fileA) = makeStore(clock: { today })
+        let queueURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("day-plan-queue-\(UUID().uuidString).json")
+        let queueStore = TrainingSyncQueueStore(url: queueURL)
+
+        let mutationIDBeforeKill: String
+        do {
+            let coordA = DayPlanOverrideSyncCoordinator(
+                store: storeA,
+                vault: vault,
+                queueStore: queueStore,
+                now: { today }
+            )
+            #expect(storeA.selectDayPlan(.cardio))
+            #expect(coordA.pendingChanges == [.upsert(DayPlanOverride(date: "2026-06-15", kind: .cardio))])
+            mutationIDBeforeKill = try #require(coordA.pendingMutationIDs.first)
+            // Offline sync fails -> queue stays on disk!
+            do {
+                _ = try await coordA.sync()
+                Issue.record("Expected offline failure")
+            } catch {}
+        }
+
+        // Verify persisted queue on disk before relaunch
+        let diskState = try queueStore.load()
+        #expect(diskState.inFlightBatch?.mutations.first?.mutationId == mutationIDBeforeKill)
+
+        // Relaunch store + coordinator from disk after reconnect
+        await vault.setOffline(false)
+        let relaunchedStore = WorkoutStore(file: fileA, now: { today })
+        let relaunchedCoord = DayPlanOverrideSyncCoordinator(
+            store: relaunchedStore,
+            vault: vault,
+            queueStore: queueStore,
+            now: { today }
+        )
+        #expect(try await relaunchedCoord.sync() == 1)
+        #expect(relaunchedCoord.pendingChanges.isEmpty)
+        #expect(relaunchedCoord.hasCompletedInitialSync)
+        #expect(await vault.recordedMutationIDs == [mutationIDBeforeKill])
+    }
+
+    @Test("First-start DayPlanOverrideSyncCoordinator uploads local override before first full pull")
+    func firstStartUploadsLocalOverrideBeforeFirstPull() async throws {
+        let today = Self.fixedDate(year: 2026, month: 6, day: 15, hour: 14)
+        let vault = InMemoryTrainingSyncVault()
+
+        // Create local override BEFORE coordinator ever exists
+        let (store, file) = makeStore(clock: { today })
+        #expect(store.selectDayPlan(.cardio))
+
+        let queueStore = TrainingSyncQueueStore(
+            url: FileManager.default.temporaryDirectory
+                .appendingPathComponent("first-start-queue-\(UUID().uuidString).json")
+        )
+        let freshStore = WorkoutStore(file: file, now: { today })
+        let coordinator = DayPlanOverrideSyncCoordinator(
+            store: freshStore,
+            vault: vault,
+            queueStore: queueStore,
+            now: { today }
+        )
+
+        // First sync pushes local Cardio BEFORE pulling revision 0
+        #expect(try await coordinator.sync() == 1)
+        #expect(await vault.callOrder == ["push", "pull"])
+        #expect(freshStore.activeDayPlanOverride == .cardio)
+        #expect(coordinator.hasCompletedInitialSync)
+
+        // Another device pulling from Vault now sees Cardio!
+        let (storeB, _) = makeStore(clock: { today })
+        let coordB = DayPlanOverrideSyncCoordinator(store: storeB, vault: vault, now: { today })
+        #expect(try await coordB.sync() == 1)
+        #expect(storeB.activeDayPlanOverride == .cardio)
     }
 }

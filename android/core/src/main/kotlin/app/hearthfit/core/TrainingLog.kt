@@ -49,6 +49,25 @@ data class DayPlanOverride(
 }
 
 @Serializable
+data class TriageDecisionEntry(
+    val iosWorkoutId: String,
+    val androidWorkoutId: String,
+    val decision: String,
+) {
+    val pairKey: String
+        get() = "$iosWorkoutId::$androidWorkoutId"
+
+    val isValid: Boolean
+        get() = iosWorkoutId.isNotBlank() &&
+            androidWorkoutId.isNotBlank() &&
+            decision in VALID_DECISIONS
+
+    companion object {
+        val VALID_DECISIONS: Set<String> = setOf("pair", "keep_separate", "undo")
+    }
+}
+
+@Serializable
 data class TrainingLog(
     val version: Int = 1,
     val gyms: List<Gym> = Gym.starters,
@@ -90,6 +109,8 @@ data class TrainingLog(
     @Serializable(with = UuidSerializer::class) val temporaryGymReturnID: UUID? = null,
     // Optional per-date non-strength day plan override (Cardio / Rest) persisted & synced in TrainingLog.
     val dayPlanOverride: DayPlanOverride? = null,
+    // Optional synced duplicate-workout triage decisions keyed by "{ios_workout_id}::{android_workout_id}".
+    val triageDecisions: Map<String, TriageDecisionEntry>? = null,
     @Serializable(with = SwiftMapSerializer::class)
     val weeklyGoal: Map<TrainingGroup, Int> = mapOf(
         TrainingGroup.push to 12,
@@ -546,6 +567,7 @@ data class TrainingLog(
             if (pausedDays?.all { (m, split) -> split in m.days } == false) return false
             if (preferenceNotes?.values?.all { it.graphemeCount() <= noteLimit } == false) return false
             if (dayPlanOverride?.isValid == false) return false
+            if (triageDecisions?.all { (k, v) -> k == v.pairKey && v.isValid } == false) return false
             if (gyms.map { it.id }.toSet().size != gyms.size) return false
             if (selectedGymID != null && gym == null) return false
             if (setupGymID != null && (selectedGymID != null || gyms.none { it.id == setupGymID })) {
