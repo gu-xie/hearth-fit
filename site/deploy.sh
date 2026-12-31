@@ -10,8 +10,7 @@ elif [[ "${1:-}" == "--dry-run" ]]; then
   MODE="dry-run"
 fi
 
-echo "→ Syncing curated Hearth Fit assets into site/public/assets..."
-python3 sync-assets.py
+echo "→ Validating committed Hearth Fit site assets in site/public..."
 node --test media.test.mjs
 
 if [[ "$MODE" == "dry-run" ]]; then
