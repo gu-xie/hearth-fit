@@ -19,6 +19,7 @@ enum class AppTab(val label: String) {
     Week("Week"),
     Muscles("Muscles"),
     Journal("Journal"),
+    Health("Health"),
 }
 
 data class GuideRequest(

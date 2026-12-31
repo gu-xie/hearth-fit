@@ -1,0 +1,5 @@
+# Require owner review for CI workflows, repo guard, and secret-scan config.
+/.github/CODEOWNERS @gu-xie
+/.github/workflows/ @gu-xie
+/.github/scripts/ @gu-xie
+/.gitleaks.toml @gu-xie

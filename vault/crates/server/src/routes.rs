@@ -20,6 +20,7 @@ use pulsebridge_core::e2ee::{
     generate_pairing_code, generate_token_hex, normalize_pairing_code,
     open_authenticated_envelope, seal_authenticated_envelope, sha256_hex, E2eeEnvelope,
 };
+use pulsebridge_core::export::export_full_vault;
 use pulsebridge_core::sync_conflicts::apply_triage_decision_with_revision;
 use pulsebridge_core::types::{Ecosystem, GpsPoint, HrSamplePoint};
 use pulsebridge_reconcile::cutover::{read_cutover_status, CutoverStatus};
@@ -116,6 +117,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/audit", get(get_audit))
         .route("/api/v1/policy", get(get_policy).post(post_policy))
         .route("/api/v1/vault/pause", post(post_vault_pause))
+        .route("/api/v1/export/full", post(post_export_full))
         .route("/api/v1/diagnostics", get(get_diagnostics))
         .route("/api/v1/events", get(sse_events))
         .merge(training_owner_routes())
@@ -1593,6 +1595,43 @@ async fn post_vault_pause(
         );
     }
     Json(serde_json::json!({ "paused": req.paused }))
+}
+
+async fn post_export_full(State(state): State<AppState>) -> Response {
+    let Ok(db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+    match export_full_vault(&db) {
+        Ok(exported) => {
+            let _ = db.append_audit(
+                "ok",
+                "export",
+                &format!(
+                    "User-initiated full vault export ({} canonical workouts, {} raw workouts, {} sleep, {} HRV, {} RHR)",
+                    exported.canonical_workouts.len(),
+                    exported.raw_workouts.len(),
+                    exported.raw_sleep_sessions.len(),
+                    exported.raw_hrv_samples.len(),
+                    exported.raw_rhr_samples.len(),
+                ),
+            );
+            (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+                Json(exported),
+            )
+                .into_response()
+        }
+        Err(e) => json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "export_failed",
+            e.to_string(),
+        ),
+    }
 }
 
 async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {

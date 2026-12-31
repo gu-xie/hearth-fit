@@ -717,6 +717,52 @@ struct HealthV5Tests {
         #expect(!afterDismissMorning.shouldShowMorningReminderPrompt())
     }
 
+    @Test("Opening morning notification or expanding Wake card in evening never locks dayMode across evening boundary")
+    @MainActor
+    func morningNotificationAndEveningWakeExpansionKeepClockDrivenDayMode() {
+        final class MutableClock: @unchecked Sendable {
+            var current: Date
+            init(_ initial: Date) { self.current = initial }
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let suiteName = "healthv5-boundary-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let morning8am = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 8, minute: 0))!
+        let evening605pm = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 18, minute: 5))!
+        let evening730pm = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 19, minute: 30))!
+
+        // Case (a): Open morning notification at 08:00, then advance clock past 18:00
+        let clockA = MutableClock(morning8am)
+        let storeA = HealthV5Store(defaults: defaults, clock: { clockA.current }, calendar: calendar)
+        storeA.openTodayMorning()
+        #expect(storeA.requestedTab == .today)
+        #expect(storeA.effectiveDayMode() == .morning)
+        #expect(storeA.shouldShowMorningReminderPrompt())
+
+        clockA.current = evening605pm
+        #expect(storeA.effectiveDayMode() == .evening)
+        #expect(!storeA.shouldShowMorningReminderPrompt())
+        #expect(storeA.nowTimeText() == "6:05 PM")
+        #expect(storeA.nowDividerVoiceOverLabel() == "Current time 6:05 PM")
+
+        // Case (b): In the evening (19:30), expanding the folded Wake card expands ONLY that card;
+        // effectiveDayMode MUST remain .evening and reminder prompt MUST stay hidden.
+        let clockB = MutableClock(evening730pm)
+        let storeB = HealthV5Store(defaults: defaults, clock: { clockB.current }, calendar: calendar)
+        #expect(storeB.effectiveDayMode() == .evening)
+        #expect(!storeB.wakeCardExpandedInEvening)
+        #expect(!storeB.shouldShowMorningReminderPrompt())
+
+        storeB.expandWakeCardInEvening()
+        #expect(storeB.wakeCardExpandedInEvening)
+        #expect(storeB.effectiveDayMode() == .evening)
+        #expect(!storeB.shouldShowMorningReminderPrompt())
+    }
+
     // MARK: - 9. Privacy-Safe Local Morning Notification Scheduler
 
     @Test("Morning notification payload contains exact body, zero digits, and morning deep link")

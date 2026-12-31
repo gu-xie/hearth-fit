@@ -234,12 +234,15 @@ internal object HealthV5Copy {
     fun pmDuplicateStopA11yLabel(title: String, openCount: Int): String =
         "PM possible duplicate. $title saved twice. $openCount open."
 
+    fun pmConflictStopA11yLabel(title: String): String =
+        "PM offline conflict. $title: two devices made different choices."
+
     fun pmConflictStopA11yLabel(
         title: String,
-        firstDevice: String = "iPhone",
-        firstChoice: String = "Merge",
-        secondDevice: String = "Pixel",
-        secondChoice: String = "Keep separate",
+        firstDevice: String,
+        firstChoice: String,
+        secondDevice: String,
+        secondChoice: String,
     ): String =
         "PM offline conflict. $title: $firstDevice chose $firstChoice, $secondDevice chose $secondChoice."
 
@@ -260,9 +263,18 @@ internal object HealthV5Copy {
     fun tomorrowStopA11yLabel(
         dayName: String,
         tomorrowName: String,
-        durationMin: Int,
-        totalSets: Int,
+        durationMin: Int?,
+        totalSets: Int?,
         openingSummary: String,
-    ): String =
-        "Tomorrow stop, $dayName. $tomorrowName, $durationMin minutes, $totalSets sets. Opens with $openingSummary."
+    ): String {
+        val statsPart = buildList {
+            durationMin?.let { add("$it minutes") }
+            totalSets?.let { add("$it sets") }
+        }.joinToString(", ")
+        val statsClause = if (statsPart.isNotEmpty()) ", $statsPart" else ""
+        val openingClause = openingSummary.trim().takeIf { it.isNotEmpty() }
+            ?.let { " Opens with $it." }
+            .orEmpty()
+        return "Tomorrow stop, $dayName. $tomorrowName$statsClause.$openingClause"
+    }
 }

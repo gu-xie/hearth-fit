@@ -1,6 +1,21 @@
 # Hearth Fit for Android
 
-The Kotlin app supports Android 8.0 and later. The `:core` module handles training plans, workout logs, and backup compatibility with iOS. The `:app` module provides the Compose interface, offline exercise guides, rest notifications, optional read-only Health Connect access, and Live Coach.
+The Kotlin app supports Android 8.0 and later. The `:core` module handles training plans, workout logs, and backup compatibility with iOS. The `:app` module provides the 5-tab Material 3 Compose interface (`Today`, `Week`, `Muscles`, `Journal`, `Health`), offline exercise guides, rest notifications, optional read-only Health Connect access, and Live Coach.
+
+## Today Day Rail and Health v5
+
+- **Navigation, visual language, and accessibility:** An opaque 5-tab Material 3 bottom bar (`Today`, `Week`, `Muscles`, `Journal`, `Health`) displays review count and `!` conflict badges on `Health`. Styled in Blue Steel with zero circular gauges across Dark and Light themes, a `>= 12sp` readable type floor, full TalkBack semantics, and responsive reflow at up to 200% Android font scaling.
+- **Today tab (chronological Day Rail):** Opens on a top-to-bottom Day Rail anchored by a live `NOW` line:
+  - **Wake verdict** shows split-collision-free plain-language guidance (`Good day to train hard`, `Good day for steady training`, `Lighter day suggested`, `Follow your usual plan`, or `Time to recover` on scheduled rest days) with a labeled, color-blind-safe readiness gauge.
+  - **Workout anchor** keeps your scheduled session front and center with a one-tap **Customize** disclosure expanding all planning controls (splits including persisted Cardio and Rest day plans, modes, mix, pin, swap with Undo, like/avoid with reasons, and warm-up ramps), plus an optional non-binding lighter-day swap with one-tap Undo. Selecting Cardio persists across sessions and shows watch/Peloton merge guidance on Start.
+  - **Post-workout, alerts, bedtime, and tomorrow** adapt through the day: a quiet First-Morning reminder prompt after Workout, Post-Workout Summary, a collapsed PM alerts row when 3+ items need attention, a **Bedtime** stop (`Based on your wake time`) linked to a single global sleep goal sheet (`6.0h–10.0h`, default `8.0h`), and a zero-tap **Tomorrow** preview.
+- **Health tab (Body & Recovery Drill-Down):** Dedicated inspection views without duplicating Today's workout controls:
+  - **Readiness & First Week onboarding:** Displays `—` with honest 7-night progress (`N of 7 nights`) and an immediate night-7 ready transition; local `Why?` / `Why no score yet?` sheets explain real inputs and stay hidden when data is absent.
+  - **Sleep, Heart, and Daily Activity Load:** Sleep pairs plain-language primary source selection with separate daytime naps; Heartbeat spacing (HRV) keeps SDNN and RMSSD on strictly separate baselines alongside Resting HR; Daily Activity Load uses an unrescaled additive formula with 1–10 effort review (`Effort 5/10 (default) · Add review`) and Undo.
+  - **7D / 30D / 90D Trends:** Vault-backed multi-window charts with explicit empty states in release builds until the live vault feed connects (all synthetic preview scenarios stay strictly in `src/debug/`).
+  - **Review queue & Recorded sources:** Synced with Today's alerts; unified workouts show plain-language primary reasons with a collapsed **Why this source?** disclosure, while offline conflicts preserve both device decisions so newest never wins silently.
+- **Edge Days and local morning reminder:** Dedicated handling for Rest days, Two-workout days, Missed workouts, Travel timezone shifts, and 3+ alerts. The optional morning notification uses a real local AlarmManager schedule (rescheduling automatically on app launch and device reboot) and displays only `"Your day is ready"`—never health numbers on the lock screen.
+- **Read-only Health Connect and v1 scope:** Health Connect access is optional and strictly read-only (Hearth Fit never writes back) with a local Pixel offline cache. Android OS widgets and Live Activity equivalents are out of v1 scope.
 
 ## Build and test
 

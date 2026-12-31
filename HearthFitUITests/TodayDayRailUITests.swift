@@ -424,64 +424,46 @@ final class TodayDayRailUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
         app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = "dark"
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        // Pin clock deterministically (zero -healthv5-state / -healthv5-route / -healthv5-skip-setup args)
+        // so this test never flakes around the 6 PM or midnight boundaries.
+        app.launchArguments += [
+            "-AppleLanguages", "(en)",
+            "-AppleLocale", "en_US",
+            "-healthv5-clock", "2026-06-15T20:30"
+        ]
         app.launch()
 
-        // Complete real onboarding setup with ZERO -healthv5-* launch flags.
+        // Complete real onboarding setup without skipping setup or passing fixture state/route args.
         app.finishSetup("Full gym", days: 3, requireReview: false, openFullView: false)
 
-        // Capture live device clock expectations (allowing +/- 1 minute around minute boundary).
-        let now = Date()
-        let calendar = Calendar.current
-        let isEveningNow = calendar.component(.hour, from: now) >= 18
-        let expectedModeLabel = isEveningNow ? "Evening" : "Morning"
-
-        let dateFmt = DateFormatter()
-        dateFmt.calendar = calendar
-        dateFmt.timeZone = calendar.timeZone
-        dateFmt.locale = Locale(identifier: "en_US_POSIX")
-        dateFmt.dateFormat = "EEEE, MMM d"
-        let expectedDatePrefix = dateFmt.string(from: now)
-
-        let timeFmt = DateFormatter()
-        timeFmt.calendar = calendar
-        timeFmt.timeZone = calendar.timeZone
-        timeFmt.locale = Locale(identifier: "en_US_POSIX")
-        timeFmt.dateFormat = "h:mm a"
-        let allowedNowLabels: Set<String> = Set([-60.0, 0.0, 60.0].map { offset in
-            "Current time \(timeFmt.string(from: now.addingTimeInterval(offset)))"
-        })
-
-        // Lands directly on Today Day Rail with real local date & live dayMode.
+        // Lands directly on Today Day Rail with real formatted date & clock-derived Evening mode.
         XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 6))
         let subtitle = app.staticTexts["today.dateSubtitle"]
         XCTAssertTrue(subtitle.exists)
-        XCTAssertEqual(subtitle.label, "\(expectedDatePrefix) · \(expectedModeLabel)")
+        XCTAssertEqual(subtitle.label, "Monday, Jun 15 · Evening")
 
-        if isEveningNow {
-            let foldedWake = app.buttons["today.wake.folded"]
-            XCTAssertTrue(foldedWake.exists)
-            XCTAssertTrue(foldedWake.label.contains("Follow your usual plan"))
-            // Reminder prompt MUST be hidden at night!
-            XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
-        } else {
-            XCTAssertTrue(app.staticTexts["today.wake.headline"].exists)
-            XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
-        }
+        // Evening starts with folded Wake card and reminder prompt hidden at night.
+        let foldedWake = app.buttons["today.wake.folded"]
+        XCTAssertTrue(foldedWake.exists)
+        XCTAssertTrue(foldedWake.label.contains("Follow your usual plan"))
+        XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
+
+        // Tapping folded Wake card expands ONLY that card while keeping Evening mode & hiding reminder!
+        foldedWake.tap()
+        XCTAssertTrue(app.staticTexts["today.wake.headline"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
+        XCTAssertEqual(subtitle.label, "Monday, Jun 15 · Evening")
+        XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
 
         let titleBtn = app.buttons["today.workout.titleButton"]
         XCTAssertTrue(titleBtn.exists)
         XCTAssertEqual(titleBtn.label, "Push")
 
-        // Real device clock on NOW divider & VoiceOver label
-        let nowID = isEveningNow ? "today.nowDivider.evening" : "today.nowDivider.morning"
-        let nowDivider = app.otherElements[nowID]
+        // Clock-derived evening NOW divider & VoiceOver label
+        let nowDivider = app.otherElements["today.nowDivider.evening"]
         scrollTo(nowDivider, in: app, maxSwipes: 3)
         XCTAssertTrue(nowDivider.waitForExistence(timeout: 5))
-        XCTAssertTrue(
-            allowedNowLabels.contains(nowDivider.label),
-            "Expected live NOW label in \(allowedNowLabels), got '\(nowDivider.label)'"
-        )
+        XCTAssertEqual(nowDivider.label, "Current time 8:30 PM")
 
         // Full view > opens WorkoutView and Back returns to Day Rail.
         let fullView = app.buttons["today.workout.fullView"]

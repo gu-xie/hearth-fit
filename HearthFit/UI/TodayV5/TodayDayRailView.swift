@@ -102,7 +102,10 @@ struct TodayDayRailView: View {
     }
 
     private func foldWake(at liveDate: Date) -> Bool {
-        isEvening(at: liveDate) || (!wide && healthV5.workoutExpandedOnRail)
+        if !wide && healthV5.workoutExpandedOnRail {
+            return true
+        }
+        return isEvening(at: liveDate) && !healthV5.wakeCardExpandedInEvening
     }
 
     private var displayBedtimeText: String {
@@ -411,10 +414,10 @@ struct TodayDayRailView: View {
     private func foldedWakeCard(reason: String?, isEvening: Bool) -> some View {
         Button {
             withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                if isEvening {
-                    healthV5.setDayModeOverride(.morning)
-                } else {
+                if !wide && healthV5.workoutExpandedOnRail {
                     healthV5.workoutExpandedOnRail = false
+                } else if isEvening {
+                    healthV5.expandWakeCardInEvening()
                 }
             }
         } label: {
@@ -1565,8 +1568,21 @@ struct TodayDayRailView: View {
                     localSummary: localSummary,
                     remoteSummary: remoteSummary
                 )
+            case .replicaConflict(_, _, _, let title, let summary):
+                return "\(title). \(summary)"
             case .staleSync:
                 return HealthV5Accessibility.pmAlertsStopLabel(count: snapshot.openAlertCount, isExpanded: true)
+            }
+        }()
+
+        let kickerTitle: String = {
+            switch alert {
+            case .replicaConflict:
+                return "Private replica mismatch"
+            case .offlineConflict:
+                return "Devices disagree"
+            case .duplicateWorkout, .staleSync:
+                return "Possible duplicate · \(snapshot.openAlertCount) open"
             }
         }()
 
@@ -1578,7 +1594,7 @@ struct TodayDayRailView: View {
         ) {
             VStack(alignment: .leading, spacing: 6) {
                 HealthV5AdaptiveRow(spacing: 6) {
-                    Text(isConflict ? "Devices disagree" : "Possible duplicate · \(snapshot.openAlertCount) open")
+                    Text(kickerTitle)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tone)
                 } trailing: {
@@ -1644,6 +1660,16 @@ struct TodayDayRailView: View {
                         healthV5.resolveOfflineConflict(workoutID: workoutID, keepLocal: false)
                     }
                     .accessibilityIdentifier("today.alert.usePixel.\(alert.id)")
+
+                case .replicaConflict(let id, _, _, _, _):
+                    HealthV5CompactActionButton(title: "Review in Health", emphasis: .primary) {
+                        if wide, let onSelectInspector {
+                            onSelectInspector(.triage)
+                        } else {
+                            healthV5.openDetail(.triage)
+                        }
+                    }
+                    .accessibilityIdentifier("today.alert.reviewReplica.\(id)")
 
                 case .staleSync(let id, let sourceName, _):
                     HealthV5CompactActionButton(title: "Sync \(sourceName) now", emphasis: .primary) {
