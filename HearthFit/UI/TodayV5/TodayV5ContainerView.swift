@@ -342,14 +342,19 @@ struct TodayBedtimeSheetContent: View {
 // MARK: - Reusable Tomorrow Preview Content (Embeddable in Sheet or Duo Trailing Pane)
 
 struct TodayTomorrowPreviewContent: View {
+    @Environment(WorkoutStore.self) private var store
     @Environment(HealthV5Store.self) private var healthV5
 
     var wide: Bool = false
     var onDone: (() -> Void)? = nil
 
+    private var effectiveTomorrow: HealthV5TomorrowPlan? {
+        healthV5.snapshot.railWorkout?.tomorrowPlan ?? store.realTomorrowPlan
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let tomorrow = healthV5.snapshot.railWorkout?.tomorrowPlan {
+            if let tomorrow = effectiveTomorrow {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(tomorrow.dayFullName) · Up next")
                         .font(.caption.weight(.semibold))

@@ -6,12 +6,13 @@ final class TodayDayRailUITests: XCTestCase {
         state: String? = "normal",
         route: String? = nil,
         reminderPrompt: String? = nil,
+        storeID: String = UUID().uuidString,
         extraArgs: [String] = [],
         appearance: String = "dark"
     ) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
+        app.launchEnvironment["HEARTH_UI_TEST_STORE"] = storeID
         app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = appearance
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchArguments += ["-healthv5-skip-setup", "-healthv5-tab", "today"]
@@ -303,5 +304,93 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(tomorrowCard.waitForExistence(timeout: 5))
         app.swipeUp()
         XCTAssertGreaterThanOrEqual(app.workoutTabFrame.minY - tomorrowCard.frame.maxY, 15.0)
+    }
+
+    func testCardioAndRestPersistAcrossRelaunchAndCardioStartShowsMergeNotice() {
+        let storeID = UUID().uuidString
+        let app = launchV5(state: "normal", storeID: storeID)
+
+        // Open controls -> select Cardio -> never invents "30-min Tempo Run"
+        let customize = app.buttons["today.workout.customize"]
+        XCTAssertTrue(customize.waitForExistence(timeout: 8))
+        customize.tap()
+        app.buttons["today.controls.split.Cardio"].tap()
+        XCTAssertFalse(app.staticTexts["30-min Tempo Run"].exists)
+        XCTAssertTrue(app.staticTexts["today.controls.cardioNotice"].waitForExistence(timeout: 4))
+
+        // Collapse controls -> tap Start workout -> shows watch/Peloton merge notice & NEVER opens ActiveWorkoutView
+        customize.tap()
+        let startBtn = app.buttons["today.workout.start"]
+        XCTAssertTrue(startBtn.waitForExistence(timeout: 5))
+        startBtn.tap()
+
+        let alert = app.alerts["Cardio"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["Record it on your watch or Peloton — it'll merge here"].exists)
+        alert.buttons["OK"].tap()
+        XCTAssertFalse(app.buttons["logSet"].exists)
+
+        // Relaunch with same storeID -> Cardio override persisted in TrainingLog JSON!
+        app.terminate()
+        let relaunched = launchV5(state: "normal", storeID: storeID)
+        let titleBtn = relaunched.buttons["today.workout.titleButton"]
+        XCTAssertTrue(titleBtn.waitForExistence(timeout: 8))
+        XCTAssertEqual(titleBtn.label, "Cardio")
+        XCTAssertFalse(relaunched.staticTexts["30-min Tempo Run"].exists)
+
+        // Switch to Rest -> persists across relaunch -> switching back to Push clears Rest
+        relaunched.buttons["today.workout.customize"].tap()
+        relaunched.buttons["today.controls.split.Rest"].tap()
+        relaunched.terminate()
+
+        let relaunchedRest = launchV5(state: "normal", storeID: storeID)
+        XCTAssertTrue(relaunchedRest.staticTexts["Rest Day"].waitForExistence(timeout: 8))
+        relaunchedRest.buttons["today.rest.logAnyway"].tap()
+        relaunchedRest.buttons["today.controls.split.Push"].tap()
+        relaunchedRest.terminate()
+
+        let relaunchedPush = launchV5(state: "normal", storeID: storeID)
+        XCTAssertTrue(relaunchedPush.buttons["today.workout.titleButton"].waitForExistence(timeout: 8))
+        XCTAssertNotEqual(relaunchedPush.buttons["today.workout.titleButton"].label, "Cardio")
+        XCTAssertFalse(relaunchedPush.staticTexts["Rest Day"].exists)
+    }
+
+    func testReleaseModeReminderPromptAndRealPlanWithoutForcedSuffixOrFakeSets() {
+        let storeID = UUID().uuidString
+        // Launch Day Rail WITHOUT -healthv5-state or -healthv5-reminder-prompt (uses real WorkoutStore plan & default first-morning reminder!)
+        let app = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+
+        // 1. Real plan title has no forced " A" suffix, and Tomorrow derives from real rotation
+        let titleBtn = app.buttons["today.workout.titleButton"]
+        XCTAssertTrue(titleBtn.waitForExistence(timeout: 8))
+        XCTAssertFalse(titleBtn.label.hasSuffix(" A"), "Unexpected forced ' A' suffix in \(titleBtn.label)")
+        XCTAssertEqual(titleBtn.label, "Push")
+
+        // 2. First-morning reminder prompt is visible by default on first morning until handled
+        let reminderHeadline = app.staticTexts["today.reminder.headline"]
+        scrollTo(reminderHeadline, in: app, maxSwipes: 3)
+        XCTAssertTrue(reminderHeadline.waitForExistence(timeout: 5))
+        XCTAssertEqual(reminderHeadline.label, "Get a quiet nudge when your day is ready")
+
+        // 3. Tomorrow derives from real Pull rotation (no hardcoded "Pull A")
+        let tomorrowCard = app.buttons["today.tomorrow.card"]
+        scrollTo(tomorrowCard, in: app, maxSwipes: 5)
+        XCTAssertTrue(tomorrowCard.waitForExistence(timeout: 5))
+        XCTAssertTrue(tomorrowCard.label.contains("Pull"))
+        XCTAssertFalse(tomorrowCard.label.contains("Pull A"))
+
+        // 4. Dismissing ("Not now") persists across relaunch
+        app.terminate()
+        let app2 = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+        let notNow = app2.buttons["today.reminder.notNow"]
+        scrollTo(notNow, in: app2, maxSwipes: 4)
+        XCTAssertTrue(notNow.waitForExistence(timeout: 5))
+        notNow.tap()
+        XCTAssertFalse(app2.staticTexts["today.reminder.headline"].waitForExistence(timeout: 2))
+
+        app2.terminate()
+        let app3 = launchV5(state: nil, route: "overview", reminderPrompt: nil, storeID: storeID)
+        XCTAssertTrue(app3.buttons["today.workout.titleButton"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app3.staticTexts["today.reminder.headline"].exists)
     }
 }

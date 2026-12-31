@@ -83,6 +83,7 @@ struct TodayDayRailView: View {
 
     @State private var containerWidth: CGFloat = 393
     @State private var missedBackupTomorrow: HealthV5TomorrowPlan? = nil
+    @State private var showingCardioRecordNotice = false
     @State private var notificationScheduler = MorningNotificationScheduler(
         client: UserNotificationMorningClient()
     )
@@ -153,8 +154,10 @@ struct TodayDayRailView: View {
 
                 bedtimeStop
 
-                if let tomorrow = snapshot.railWorkout?.tomorrowPlan {
+                if let tomorrow = effectiveTomorrowPlan {
                     tomorrowStop(tomorrow)
+                } else {
+                    emptyTomorrowStop
                 }
             }
         }
@@ -171,6 +174,11 @@ struct TodayDayRailView: View {
                     }
             }
         )
+        .alert("Cardio", isPresented: $showingCardioRecordNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Record it on your watch or Peloton — it'll merge here")
+        }
     }
 
     // MARK: - Header
@@ -578,24 +586,62 @@ struct TodayDayRailView: View {
         }
     }
 
+    private var effectiveTomorrowPlan: HealthV5TomorrowPlan? {
+        snapshot.railWorkout?.tomorrowPlan ?? store.realTomorrowPlan
+    }
+
     private var effectiveRailWorkout: HealthV5RailWorkoutSummary {
+        if let override = store.activeDayPlanOverride {
+            switch override {
+            case .rest:
+                return HealthV5RailWorkoutSummary(
+                    timeText: "Day Off",
+                    title: "Rest Day",
+                    modeLabel: "Active recovery",
+                    durationMinutes: 0,
+                    totalSets: 0,
+                    volumeText: "Active recovery",
+                    isRestDay: true,
+                    isMissed: false,
+                    movedToTomorrow: false,
+                    secondWorkout: nil,
+                    tomorrowPlan: effectiveTomorrowPlan
+                )
+            case .cardio:
+                return HealthV5RailWorkoutSummary(
+                    timeText: "8:00 AM",
+                    title: "Cardio",
+                    modeLabel: "Cardio",
+                    durationMinutes: 0,
+                    totalSets: 0,
+                    volumeText: "",
+                    isRestDay: false,
+                    isMissed: false,
+                    movedToTomorrow: false,
+                    secondWorkout: nil,
+                    tomorrowPlan: effectiveTomorrowPlan
+                )
+            }
+        }
         if let rail = snapshot.railWorkout {
             return rail
         }
-        let duration = store.timing?.estimatedMinutes ?? store.minutes
-        let sets = store.exercises.count * 3
+        let duration = store.timing?.estimatedMinutes ?? 0
+        let sets = store.plannedWorkingSetCount ?? 0
+        let title = store.realPlanTitle ?? "—"
+        let volume = store.exercises.isEmpty ? "—" : "\(store.exercises.count) exercises"
         return HealthV5RailWorkoutSummary(
             timeText: "8:00 AM",
-            title: "\(store.split.shortTitle) A",
+            title: title,
             modeLabel: store.split == .light ? "Light" : "Normal",
             durationMinutes: duration,
             totalSets: sets,
-            volumeText: "\(store.exercises.count) exercises",
+            volumeText: volume,
             isRestDay: false,
             isMissed: false,
             movedToTomorrow: false,
             secondWorkout: nil,
-            tomorrowPlan: nil
+            tomorrowPlan: store.realTomorrowPlan
         )
     }
 
@@ -841,24 +887,54 @@ struct TodayDayRailView: View {
             && !snapshot.lighterSwap.isApplied
             && store.log.active == nil
         let showLighterActive = snapshot.lighterSwap.isApplied
-        let isCardio = rail.modeLabel.lowercased() == "cardio"
+        let isUserCardio = store.activeDayPlanOverride == .cardio
+        let isCardio = isUserCardio || rail.modeLabel.lowercased() == "cardio"
+        let hasFixtureRail = snapshot.railWorkout != nil && store.activeDayPlanOverride == nil
+        let hasRealPlanMetrics = hasFixtureRail || store.plannedWorkingSetCount != nil
         let displayDurationMinutes: Int = {
+            if isUserCardio { return 0 }
             guard isCardio else { return rail.durationMinutes }
             if rail.title.localizedCaseInsensitiveContains("20-min") { return 20 }
             if rail.title.localizedCaseInsensitiveContains("30-min") { return 30 }
             return rail.durationMinutes
         }()
-        let displayTotalSets: Int = isCardio ? 3 : rail.totalSets
+        let displayTotalSets: Int = {
+            if isUserCardio { return 0 }
+            if isCardio {
+                return rail.totalSets > 0 ? rail.totalSets : (hasFixtureRail ? 3 : 0)
+            }
+            return rail.totalSets
+        }()
         let displayVolumeText: String = {
+            if isUserCardio { return "Record it on your watch or Peloton — it'll merge here" }
             guard isCardio else { return rail.volumeText }
             if rail.title.localizedCaseInsensitiveContains("walk") {
                 return "\(displayDurationMinutes) min steady walk"
             }
-            return "\(displayDurationMinutes) min steady effort"
+            if displayDurationMinutes > 0 {
+                return "\(displayDurationMinutes) min steady effort"
+            }
+            return "—"
         }()
-        let statsLine = rail.isRestDay
-            ? "Active recovery"
-            : "\(displayDurationMinutes) min · \(displayTotalSets) sets · \(displayVolumeText)"
+        let statsLine: String = {
+            if rail.isRestDay { return "Active recovery" }
+            if isUserCardio { return "Record it on your watch or Peloton — it'll merge here" }
+            guard hasRealPlanMetrics else { return "—" }
+            if isCardio && displayDurationMinutes == 0 && displayTotalSets == 0 {
+                return "—"
+            }
+            var parts: [String] = []
+            if displayDurationMinutes > 0 { parts.append("\(displayDurationMinutes) min") }
+            if displayTotalSets > 0 { parts.append("\(displayTotalSets) sets") }
+            if !displayVolumeText.isEmpty && displayVolumeText != "—" { parts.append(displayVolumeText) }
+            return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+        }()
+        let kickerTrailingText: String = {
+            if rail.isRestDay { return "Day off" }
+            if isUserCardio { return "Cardio" }
+            guard hasRealPlanMetrics, displayTotalSets > 0 else { return "—" }
+            return "0 of \(displayTotalSets) sets"
+        }()
         let border = (wide && selectedInspector == .workoutControls)
             ? HealthV5Colors.accentBorder
             : HealthV5Colors.separator
@@ -875,9 +951,10 @@ struct TodayDayRailView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.secondary)
                 } trailing: {
-                    Text(rail.isRestDay ? "Day off" : "0 of \(displayTotalSets) sets")
+                    Text(kickerTrailingText)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(HealthV5Colors.secondary)
+                        .accessibilityIdentifier("today.workout.setCount")
                 }
 
                 HealthV5ChamferCard(cut: 8, borderColor: border, padding: 14) {
@@ -966,7 +1043,9 @@ struct TodayDayRailView: View {
                                     emphasis: .secondary,
                                     minHeight: 40
                                 ) {
-                                    if store.log.active != nil {
+                                    if isCardio {
+                                        showingCardioRecordNotice = true
+                                    } else if store.log.active != nil {
                                         // Active workout view takes over at RootView
                                     } else if store.needsWeights {
                                         onOpenFullWorkout()
@@ -1066,11 +1145,17 @@ struct TodayDayRailView: View {
     }
 
     private func nextExercisePreviewLine(for rail: HealthV5RailWorkoutSummary) -> String? {
+        if store.activeDayPlanOverride == .cardio {
+            return nil
+        }
         if rail.modeLabel.lowercased() == "cardio" {
             if rail.title.localizedCaseInsensitiveContains("walk") {
                 return "Next: Easy Warm-up Walk · 5 min"
             }
-            return "Next: Easy Warm-up Jog · 10 min"
+            if rail.title.localizedCaseInsensitiveContains("run") {
+                return "Next: Easy Warm-up Jog · 10 min"
+            }
+            return nil
         }
         guard let first = store.exercises.first else { return nil }
         if let firstWork = store.preview(first)?.sets.first(where: { !$0.isWarmup }) {
@@ -1709,6 +1794,40 @@ struct TodayDayRailView: View {
                 totalSets: tomorrow.totalSets,
                 openingSummary: tomorrow.openingSummary
             ))
+            .accessibilityIdentifier("today.stop.tomorrow")
+        }
+    }
+
+    private var emptyTomorrowStop: some View {
+        DayRailStopRow(
+            timeText: "Next",
+            nodeTint: HealthV5Colors.nodeMuted,
+            isHollow: true
+        ) {
+            VStack(alignment: .leading, spacing: 6) {
+                HealthV5AdaptiveRow(spacing: 6) {
+                    Text("Tomorrow")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } trailing: {
+                    Text("—")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HealthV5Colors.secondary)
+                }
+
+                HealthV5ChamferCard(cut: 8, padding: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("—")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(HealthV5Colors.text)
+                            .accessibilityIdentifier("today.tomorrow.emptyTitle")
+                        Text("No planned workout for tomorrow yet.")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("today.stop.tomorrow")
         }
     }

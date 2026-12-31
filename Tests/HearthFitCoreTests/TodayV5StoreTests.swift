@@ -3,17 +3,50 @@ import Testing
 @testable import HearthFitCore
 
 @MainActor
+private final class StubMorningClient: MorningNotificationClient {
+    var status: MorningNotificationAuthorization
+    var grantOnRequest: Bool
+    var scheduledPayloads: [MorningNotificationPayload] = []
+
+    init(status: MorningNotificationAuthorization = .notDetermined, grantOnRequest: Bool = true) {
+        self.status = status
+        self.grantOnRequest = grantOnRequest
+    }
+
+    func authorizationStatus() async -> MorningNotificationAuthorization { status }
+
+    func requestAuthorization() async -> Bool {
+        status = grantOnRequest ? .authorized : .denied
+        return grantOnRequest
+    }
+
+    func schedule(_ payload: MorningNotificationPayload) async throws {
+        scheduledPayloads.append(payload)
+    }
+
+    func cancel() async {}
+}
+
+@MainActor
 struct TodayV5StoreTests {
-    private func makeStore() -> WorkoutStore {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("today-v5-tests-\(UUID().uuidString).json")
-        let store = WorkoutStore(file: LocalLog(url: url))
-        var setup = TrainingSetup(log: store.log)
-        setup.days = 3
-        setup.goal = .balanced
-        setup.minutes = 45
-        setup.gym = Gym(name: "Full gym", equipment: Set(Equipment.allCases), unit: .lb)
-        _ = store.finishSetup(setup)
+    private func makeStore(
+        file: LocalLog? = nil,
+        now: @escaping () -> Date = { .now },
+        setupGym: Bool = true
+    ) -> WorkoutStore {
+        let logFile = file ?? LocalLog(
+            url: FileManager.default.temporaryDirectory
+                .appendingPathComponent("today-v5-tests-\(UUID().uuidString).json")
+        )
+        let store = WorkoutStore(file: logFile, now: now)
+        if setupGym {
+            var setup = TrainingSetup(log: store.log)
+            setup.days = 3
+            setup.goal = .balanced
+            setup.minutes = 45
+            setup.gym = Gym(name: "Full gym", equipment: Set(Equipment.allCases), unit: .lb)
+            _ = store.finishSetup(setup)
+        }
         return store
     }
 
@@ -82,5 +115,137 @@ struct TodayV5StoreTests {
             store.toggleHold(first)
         }
         #expect(store.canMixUnpinnedLifts)
+    }
+
+    @Test("Cardio and Rest persist in TrainingLog JSON across reloads and sync, expire next day, and clear on strength split")
+    func cardioAndRestPersistExpireClearAndSync() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("today-v5-day-override-\(UUID().uuidString).json")
+        let logFile = LocalLog(url: url)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        let dayOne = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 8))!
+        let dayTwo = calendar.date(from: DateComponents(year: 2026, month: 6, day: 16, hour: 8))!
+
+        let store = makeStore(file: logFile, now: { dayOne })
+        #expect(store.activeDayPlanOverride == nil)
+
+        // Select Cardio -> persists in TrainingLog JSON + matches cross-platform schema
+        #expect(store.selectDayPlan(.cardio))
+        #expect(store.activeDayPlanOverride == .cardio)
+        #expect(store.realPlanTitle == "Cardio")
+        #expect(store.realPlanTitle?.contains("30-min Tempo Run") == false)
+        #expect(store.log.dayPlanOverride == DayPlanOverride(date: "2026-06-15", kind: .cardio))
+        #expect(!store.canUseLighterPlan(readiness: 41, day: dayOne))
+        #expect(!store.canMixUnpinnedLifts)
+
+        // Survives reload from disk and JSON export/import round-trip
+        let reloadedSameDay = WorkoutStore(file: logFile, now: { dayOne })
+        #expect(reloadedSameDay.activeDayPlanOverride == .cardio)
+        #expect(reloadedSameDay.realPlanTitle == "Cardio")
+
+        let encoded = try Data(contentsOf: url)
+        let rawJSON = String(decoding: encoded, as: UTF8.self)
+        #expect(rawJSON.contains("\"dayPlanOverride\""))
+        #expect(rawJSON.contains("\"cardio\""))
+        #expect(rawJSON.contains("\"2026-06-15\""))
+        let preview = try LogImportPreview.inspect(encoded, now: dayOne)
+        #expect(preview.log.dayPlanOverride == DayPlanOverride(date: "2026-06-15", kind: .cardio))
+
+        // Expires automatically on the next calendar day
+        let nextDayStore = WorkoutStore(file: logFile, now: { dayTwo })
+        #expect(nextDayStore.activeDayPlanOverride == nil)
+
+        // Rest persists and clears when switching back to a strength split
+        #expect(reloadedSameDay.selectDayPlan(.rest))
+        #expect(reloadedSameDay.activeDayPlanOverride == .rest)
+        #expect(reloadedSameDay.realPlanTitle == "Rest Day")
+
+        let reloadedRest = WorkoutStore(file: logFile, now: { dayOne })
+        #expect(reloadedRest.activeDayPlanOverride == .rest)
+
+        reloadedRest.switchTo(.pull)
+        #expect(reloadedRest.activeDayPlanOverride == nil)
+        #expect(reloadedRest.log.dayPlanOverride == nil)
+        let reloadedAfterStrength = WorkoutStore(file: logFile, now: { dayOne })
+        #expect(reloadedAfterStrength.activeDayPlanOverride == nil)
+        #expect(reloadedAfterStrength.log.dayPlanOverride == nil)
+    }
+
+    @Test("Release HealthV5Store shows first-morning reminder prompt until handled and persists across reloads")
+    func releaseFirstMorningReminderPromptPersistence() async {
+        let suiteName = "today-v5-reminder-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // First launch: prompt visible before user handles it
+        let firstLaunch = HealthV5Store(defaults: defaults)
+        #expect(firstLaunch.reminderPromptVisible)
+        #expect(!firstLaunch.reminderEnabled)
+
+        // Second launch without handling: prompt stays visible
+        let secondLaunch = HealthV5Store(defaults: defaults)
+        #expect(secondLaunch.reminderPromptVisible)
+
+        // Dismiss ("Not now"): hidden now and stays hidden on reload
+        secondLaunch.dismissReminderPrompt()
+        #expect(!secondLaunch.reminderPromptVisible)
+        let afterDismiss = HealthV5Store(defaults: defaults)
+        #expect(!afterDismiss.reminderPromptVisible)
+
+        // Separate fresh suite: Enable reminder persists handled + enabled + backup time
+        let suite2 = "today-v5-reminder-enable-\(UUID().uuidString)"
+        let defaults2 = UserDefaults(suiteName: suite2)!
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+
+        let enableStore = HealthV5Store(defaults: defaults2)
+        #expect(enableStore.reminderPromptVisible)
+        enableStore.reminderBackupTime = .t730
+        let scheduler = MorningNotificationScheduler(client: StubMorningClient())
+        let enabled = await enableStore.enableMorningReminder(using: scheduler)
+        #expect(enabled)
+        #expect(!enableStore.reminderPromptVisible)
+        #expect(enableStore.reminderEnabled)
+
+        let afterEnableReload = HealthV5Store(defaults: defaults2)
+        #expect(!afterEnableReload.reminderPromptVisible)
+        #expect(afterEnableReload.reminderEnabled)
+        #expect(afterEnableReload.reminderBackupTime == .t730)
+    }
+
+    @Test("Real plan title has no forced A suffix, planned sets come from actual lifts, and Tomorrow derives from rotation")
+    func realPlanTitleSetCountAndTomorrowWithoutEstimates() {
+        // Without a gym: real title, set count, and tomorrow are all nil (UI renders "—")
+        let unconfigured = makeStore(setupGym: false)
+        #expect(unconfigured.realPlanTitle == nil)
+        #expect(unconfigured.plannedWorkingSetCount == nil)
+        #expect(unconfigured.realTomorrowPlan == nil)
+
+        // Configured 3-day Push/Pull/Legs gym
+        let store = makeStore()
+        #expect(store.realPlanTitle == store.split.rawValue)
+        #expect(store.realPlanTitle?.hasSuffix(" A") == false)
+
+        // Light day uses 2 working sets per lift (NOT exercises.count * 3)
+        store.switchTo(.light)
+        let lightSets = store.plannedWorkingSetCount
+        #expect(lightSets != nil)
+        #expect(lightSets == store.exercises.count * 2)
+        #expect(lightSets != store.exercises.count * 3)
+
+        // Switch back to Push: Tomorrow derives from real Pull rotation (no forced "Pull A")
+        store.switchTo(.push)
+        let tomorrow = store.realTomorrowPlan
+        #expect(tomorrow != nil)
+        #expect(tomorrow?.title == Split.pull.rawValue)
+        #expect(tomorrow?.title.hasSuffix(" A") == false)
+        #expect((tomorrow?.totalSets ?? 0) > 0)
+        #expect((tomorrow?.durationMinutes ?? 0) > 0)
+        #expect(!(tomorrow?.openingSummary.isEmpty ?? true))
+
+        // When Cardio override is active, Tomorrow keeps the unperformed scheduled split in rotation
+        #expect(store.selectDayPlan(.cardio))
+        let tomorrowOnCardio = store.realTomorrowPlan
+        #expect(tomorrowOnCardio?.title == store.nextDay.rawValue)
     }
 }

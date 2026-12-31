@@ -56,7 +56,6 @@ struct TodayWorkoutControlsView: View {
     var wide: Bool = false
     var onInlineToast: ((String, (() -> Void)?) -> Void)? = nil
 
-    @State private var railSplitOverride: TodaySplitChoice? = nil
     @State private var activeMode: TodaySessionMode = .normal
     @State private var showWarmupsGlobal: Bool = true
     @State private var warmupExpanded: [Exercise: Bool] = [:]
@@ -73,8 +72,8 @@ struct TodayWorkoutControlsView: View {
     }
 
     private var selectedSplit: TodaySplitChoice {
-        if let override = railSplitOverride {
-            return override
+        if let override = store.activeDayPlanOverride {
+            return override == .rest ? .rest : .cardio
         }
         if let rail = healthV5.snapshot.railWorkout {
             if rail.isRestDay { return .rest }
@@ -110,7 +109,7 @@ struct TodayWorkoutControlsView: View {
 
             splitSelectorSection
 
-            if !isRestSelected {
+            if !isRestSelected && !isCardioSelected {
                 modeAndMixSection
             }
 
@@ -583,61 +582,30 @@ struct TodayWorkoutControlsView: View {
     }
 
     private var cardioInlineList: some View {
-        let blocks: [(id: String, title: String, detail: String)] = {
-            switch activeMode {
-            case .quick:
-                return [
-                    ("warmup", "Easy Warm-up Jog", "5 min · conversational pace"),
-                    ("main", "Tempo Block", "10 min · steady threshold"),
-                    ("cool", "Cool-down Walk", "5 min · easy stride")
-                ]
-            case .light:
-                return [
-                    ("warmup", "Easy Walk", "10 min · relaxed pace"),
-                    ("main", "Zone 2 Stride", "10 min · nose breathing")
-                ]
-            case .normal:
-                return [
-                    ("warmup", "Easy Warm-up Jog", "10 min · conversational pace"),
-                    ("main", "Tempo Block", "15 min · steady effort"),
-                    ("cool", "Cool-down Walk", "5 min · recovery")
-                ]
-            }
-        }()
-
-        return VStack(alignment: .leading, spacing: 8) {
-            ForEach(blocks, id: \.id) { block in
-                let key = "cardio:\(block.id)"
-                let done = completedWorkingSets.contains(key)
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(block.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.text)
-                        Text(block.detail)
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                    }
-                    Spacer(minLength: 4)
-                    setCheckbox(
-                        isDone: done,
-                        accessibilityLabel: "Complete \(block.title)",
-                        identifier: "today.controls.cardio.\(block.id)"
-                    ) {
-                        toggleSetKey(key, in: &completedWorkingSets)
-                    }
-                }
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(HealthV5Colors.canvas)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(HealthV5Colors.separator, lineWidth: 1)
-                )
-            }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Cardio")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(HealthV5Colors.text)
+            Text("Record it on your watch or Peloton — it'll merge here")
+                .font(.caption)
+                .foregroundStyle(HealthV5Colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("today.controls.cardioNotice")
+            Text("Tap any strength split above to switch back.")
+                .font(.caption)
+                .foregroundStyle(HealthV5Colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(HealthV5Colors.canvas)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(HealthV5Colors.separator, lineWidth: 1)
+        )
     }
 
     private func inlineUndoBanner(_ toast: LocalWorkoutToast) -> some View {
@@ -686,16 +654,15 @@ struct TodayWorkoutControlsView: View {
     private func selectSplit(_ choice: TodaySplitChoice) {
         withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion, duration: HealthV5Motion.microDuration)) {
             if let split = choice.storeSplit {
-                railSplitOverride = nil
                 store.switchTo(split)
                 if activeMode == .light { activeMode = .normal }
-                syncRailSummary(title: "\(choice.rawValue) A", mode: activeMode.rawValue, isRest: false)
+                syncRailSummary(title: store.realPlanTitle ?? split.rawValue, mode: activeMode.rawValue, isRest: false)
             } else if choice == .rest {
-                railSplitOverride = .rest
+                _ = store.selectDayPlan(.rest)
                 syncRailSummary(title: "Rest Day", mode: "Active recovery", isRest: true)
             } else if choice == .cardio {
-                railSplitOverride = .cardio
-                syncRailSummary(title: "30-min Tempo Run", mode: "Cardio", isRest: false)
+                _ = store.selectDayPlan(.cardio)
+                syncRailSummary(title: "Cardio", mode: "Cardio", isRest: false)
             }
         }
     }
@@ -763,19 +730,14 @@ struct TodayWorkoutControlsView: View {
             rail.durationMinutes = 0
             rail.totalSets = 0
             rail.volumeText = "Active recovery"
-        } else if title.contains("Tempo Run") {
-            rail.durationMinutes = 30
-            rail.totalSets = 3
-            rail.volumeText = "30 min steady effort"
+        } else if mode.lowercased() == "cardio" {
+            rail.durationMinutes = 0
+            rail.totalSets = 0
+            rail.volumeText = ""
         } else {
-            let estimatedMin = store.timing?.estimatedMinutes ?? store.minutes
-            let workingCount = store.exercises.reduce(0) { sum, ex in
-                let sets = resolvedPreview(for: ex)?.workingSets ?? 3
-                return sum + sets
-            }
-            rail.durationMinutes = estimatedMin
-            rail.totalSets = workingCount
-            rail.volumeText = "\(store.exercises.count) exercises"
+            rail.durationMinutes = store.timing?.estimatedMinutes ?? 0
+            rail.totalSets = store.plannedWorkingSetCount ?? 0
+            rail.volumeText = store.exercises.isEmpty ? "—" : "\(store.exercises.count) exercises"
         }
         healthV5.snapshot.railWorkout = rail
     }

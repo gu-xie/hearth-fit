@@ -1287,15 +1287,22 @@ struct HealthV5Toast: Identifiable, Equatable, Sendable {
     let undoAction: HealthV5ToastAction?
 }
 
+enum HealthV5ReminderStorageKeys {
+    static let handled = "hearthfit.healthv5.morningReminder.handled"
+    static let enabled = "hearthfit.healthv5.morningReminder.enabled"
+    static let backupTime = "hearthfit.healthv5.morningReminder.backupTime"
+}
+
 @MainActor @Observable
 final class HealthV5Store {
+    private let defaults: UserDefaults
     var snapshot: HealthV5Snapshot
     var trendsRepository: any HealthV5TrendsRepository
     var usesDayRailOnToday: Bool
     var dayMode: HealthV5DayMode = .morning
-    var reminderPromptVisible: Bool = false
-    var reminderBackupTime: HealthV5ReminderTime = .t700
-    var reminderEnabled: Bool = false
+    var reminderPromptVisible: Bool
+    var reminderBackupTime: HealthV5ReminderTime
+    var reminderEnabled: Bool
     var workoutExpandedOnRail: Bool = false
     var alertsExpanded: Bool = false
 
@@ -1310,11 +1317,20 @@ final class HealthV5Store {
     init(
         snapshot: HealthV5Snapshot = .empty,
         trendsRepository: any HealthV5TrendsRepository = EmptyHealthV5TrendsRepository(),
-        usesDayRailOnToday: Bool = false
+        usesDayRailOnToday: Bool = false,
+        defaults: UserDefaults = .standard
     ) {
+        self.defaults = defaults
         self.snapshot = snapshot
         self.trendsRepository = trendsRepository
         self.usesDayRailOnToday = usesDayRailOnToday
+        let savedHandled = defaults.bool(forKey: HealthV5ReminderStorageKeys.handled)
+        let savedEnabled = defaults.bool(forKey: HealthV5ReminderStorageKeys.enabled)
+        let savedTime = defaults.string(forKey: HealthV5ReminderStorageKeys.backupTime)
+            .flatMap(HealthV5ReminderTime.init(rawValue:)) ?? .t700
+        self.reminderBackupTime = savedTime
+        self.reminderEnabled = savedEnabled
+        self.reminderPromptVisible = !savedHandled && !savedEnabled
     }
 
     var currentNowTimeText: String {
@@ -1486,6 +1502,7 @@ final class HealthV5Store {
 
     func dismissReminderPrompt() {
         reminderPromptVisible = false
+        defaults.set(true, forKey: HealthV5ReminderStorageKeys.handled)
     }
 
     func enableMorningReminder(using scheduler: MorningNotificationScheduler) async -> Bool {
@@ -1493,6 +1510,12 @@ final class HealthV5Store {
         reminderEnabled = enabled
         if enabled {
             reminderPromptVisible = false
+            defaults.set(true, forKey: HealthV5ReminderStorageKeys.handled)
+            defaults.set(true, forKey: HealthV5ReminderStorageKeys.enabled)
+            defaults.set(reminderBackupTime.rawValue, forKey: HealthV5ReminderStorageKeys.backupTime)
+        } else if scheduler.authorization == .denied {
+            reminderPromptVisible = false
+            defaults.set(true, forKey: HealthV5ReminderStorageKeys.handled)
         }
         return enabled
     }
@@ -2280,6 +2303,13 @@ extension HealthV5Store {
 
         if let reminderOverride = HealthV5DebugLaunch.reminderPromptOverride(in: arguments) {
             reminderPromptVisible = reminderOverride
+            if reminderOverride {
+                reminderEnabled = false
+            }
+        } else if HealthV5DebugLaunch.debugState(in: arguments) != nil {
+            // Deterministic debug fixture launches default to prompt hidden unless
+            // explicitly requested with -healthv5-reminder-prompt show.
+            reminderPromptVisible = false
         }
 
         if let tab = HealthV5DebugLaunch.initialTab(in: arguments) {

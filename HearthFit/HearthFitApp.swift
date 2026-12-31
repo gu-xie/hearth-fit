@@ -27,7 +27,7 @@ struct HearthFitApp: App {
             }
         }
         #endif
-        let healthV5 = HealthV5Store()
+        let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #if DEBUG
         healthV5.applyDebugLaunch()
         #endif
@@ -92,6 +92,17 @@ struct HearthFitApp: App {
         #endif
         guard HKHealthStore.isHealthDataAvailable() else { return nil }
         return AppleHealthClient()
+    }
+
+    private static var healthV5Defaults: UserDefaults {
+        #if DEBUG
+        if let value = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"],
+           let key = UUID(uuidString: value),
+           let suite = UserDefaults(suiteName: "app.hearthfit.uitest.\(key.uuidString)") {
+            return suite
+        }
+        #endif
+        return .standard
     }
 
     private static var logFile: LocalLog {
