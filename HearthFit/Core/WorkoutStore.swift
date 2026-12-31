@@ -64,6 +64,20 @@ final class WorkoutStore {
         completedSummarySessionID.flatMap { id in log.history.first { $0.id == id } }
     }
 
+    /// Most recent finished workout logged on the current day, if any.
+    var lastCompletedWorkout: TrainingSession? {
+        if let summary = completedSummarySession {
+            return summary
+        }
+        let today = coachDate
+        return log.history
+            .filter { session in
+                let stamp = session.finishedAt ?? session.startedAt
+                return Calendar.current.isDate(stamp, inSameDayAs: today)
+            }
+            .max { ($0.finishedAt ?? $0.startedAt) < ($1.finishedAt ?? $1.startedAt) }
+    }
+
     func dismissCompletedSummary() {
         completedSummarySessionID = nil
     }

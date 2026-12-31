@@ -236,7 +236,7 @@ struct TrainingPage<Content: View>: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 4)
-                .padding(.bottom, 14)
+                .padding(.bottom, 20)
                 .frame(maxWidth: wide ? 1180 : 640)
                 .frame(maxWidth: .infinity)
             }
@@ -300,7 +300,7 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                         ScrollView {
                             leading(true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.bottom, 18)
+                                .padding(.bottom, 20)
                         }
                         .frame(width: leadingWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -312,7 +312,7 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                         ScrollView {
                             trailing(true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.bottom, 18)
+                                .padding(.bottom, 20)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
@@ -330,7 +330,7 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 4)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 20)
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
                 }
