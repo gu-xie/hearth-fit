@@ -2,6 +2,10 @@
 
 The Kotlin app supports Android 8.0 and later. The `:core` module handles training plans, workout logs, and backup compatibility with iOS. The `:app` module provides the 5-tab Material 3 Compose interface (`Today`, `Week`, `Muscles`, `Journal`, `Health`), offline exercise guides, rest notifications, optional read-only Health Connect access, and Live Coach.
 
+## Screenshots and Recents
+
+Foreground screens and dialogs allow screenshots, including when Health Connect import is enabled. The app covers paused content and disables Recents thumbnails on Android 13 and later. Screenshots you take can include private workout and health details.
+
 ## Today Day Rail and Health v5
 
 - **Navigation, visual language, and accessibility:** An opaque 5-tab Material 3 bottom bar (`Today`, `Week`, `Muscles`, `Journal`, `Health`) displays review count and `!` conflict badges on `Health`. Styled in Blue Steel with zero circular gauges across Dark and Light themes, a `>= 12sp` readable type floor, full TalkBack semantics, and responsive reflow at up to 200% Android font scaling.
