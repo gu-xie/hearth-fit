@@ -13,18 +13,24 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.lifecycleScope
 import app.hearthfit.android.platform.HealthConnectAdapter
 import app.hearthfit.android.platform.RestTimerBridge
+import app.hearthfit.android.ui.AppTab
 import app.hearthfit.android.ui.RootView
+import app.hearthfit.android.ui.health.HealthV5DebugProvider
+import app.hearthfit.android.ui.health.HealthV5LaunchBundle
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.LogImportPreview
 import kotlinx.coroutines.CompletableDeferred
@@ -42,7 +48,14 @@ class MainActivity : ComponentActivity() {
         get() = application as HearthFitApplication
 
     private var openTodaySignal by mutableIntStateOf(0)
+    private var openTodayMorningSignal by mutableIntStateOf(0)
+    private var launchTab by mutableStateOf(AppTab.Today)
+    private var launchSignal by mutableIntStateOf(0)
     private var openHealthSettingsSignal by mutableIntStateOf(0)
+    private var debugHealthBundle by mutableStateOf<HealthV5LaunchBundle?>(null)
+    private var hasDebugHealthOverride by mutableStateOf(false)
+    private var healthLaunchSignal by mutableIntStateOf(0)
+    private var debugFontScaleOverride by mutableStateOf<Float?>(null)
     private var appearanceOverride by mutableStateOf<Boolean?>(null)
     private var storeEpoch by mutableIntStateOf(0)
 
@@ -167,22 +180,42 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            HearthFitTheme(darkTheme = darkTheme) {
-                // Reference epoch so test intent switches recompose cleanly.
-                if (epoch >= 0) {
-                    RootView(
-                        store = activeStore,
-                        liveAccess = activeLiveAccess,
-                        onRequestHealthPermissions = ::requestHealthPermissions,
-                        onRequestNotificationPermission = ::requestNotificationPermission,
-                        onExportJsonBackup = ::exportJsonBackup,
-                        onExportCsvSets = ::exportCsvSets,
-                        onPickImportJson = ::pickImportJson,
-                        onShareText = ::shareText,
-                        openTodaySignal = openTodaySignal,
-                        openHealthSettingsSignal = openHealthSettingsSignal,
-                        onSecureWindowChange = ::applySecureWindowFlag,
-                    )
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = if (BuildConfig.DEBUG && debugFontScaleOverride != null) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = debugFontScaleOverride!!,
+                )
+            } else {
+                baseDensity
+            }
+
+            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                HearthFitTheme(darkTheme = darkTheme) {
+                    // Reference epoch so test intent switches recompose cleanly.
+                    if (epoch >= 0) {
+                        RootView(
+                            store = activeStore,
+                            liveAccess = activeLiveAccess,
+                            onRequestHealthPermissions = ::requestHealthPermissions,
+                            onRequestNotificationPermission = ::requestNotificationPermission,
+                            onExportJsonBackup = ::exportJsonBackup,
+                            onExportCsvSets = ::exportCsvSets,
+                            onPickImportJson = ::pickImportJson,
+                            onShareText = ::shareText,
+                            openTodaySignal = openTodaySignal,
+                            openTodayMorningSignal = openTodayMorningSignal,
+                            launchSignal = launchSignal,
+                            launchTab = launchTab,
+                            openHealthSettingsSignal = openHealthSettingsSignal,
+                            useApplicationHealthSession = !hasDebugHealthOverride,
+                            trendRepository = debugHealthBundle?.trendRepository,
+                            conflictInbox = debugHealthBundle?.conflictInbox,
+                            initialHealthUi = debugHealthBundle?.uiState,
+                            healthLaunchSignal = healthLaunchSignal,
+                            onSecureWindowChange = ::applySecureWindowFlag,
+                        )
+                    }
                 }
             }
         }
@@ -276,12 +309,62 @@ class MainActivity : ComponentActivity() {
                     else -> if (hasTestStore) null else appearanceOverride
                 }
             }
+
+            val rawFontScale = intent.getFloatExtra(EXTRA_FONT_SCALE, 0f).takeIf { it > 0f }
+                ?: intent.getStringExtra(EXTRA_FONT_SCALE)?.trim()?.toFloatOrNull()?.takeIf { it > 0f }
+            if (rawFontScale != null) {
+                debugFontScaleOverride = rawFontScale.coerceIn(0.85f, 3.0f)
+            } else if (hasTestStore) {
+                debugFontScaleOverride = null
+            }
+        }
+
+        HealthV5DebugProvider.parseLaunchConfig(intent)?.let { debugConfig ->
+            debugConfig.darkThemeOverride?.let { appearanceOverride = it }
+            if (debugConfig.seedGym) {
+                val beforeSeed = hearthApp.store
+                HealthV5DebugProvider.seedDebugGymIfNeeded(this, hearthApp.store)
+                if (hearthApp.store !== beforeSeed) {
+                    storeEpoch += 1
+                }
+            }
+            if (debugConfig.hasHealthOverrides) {
+                hasDebugHealthOverride = true
+                lifecycleScope.launch {
+                    val bundle = HealthV5DebugProvider.createLaunchState(debugConfig)
+                    if (bundle != null) {
+                        debugHealthBundle = bundle
+                        healthLaunchSignal += 1
+                    }
+                }
+            }
+            parseDebugTab(debugConfig.tabName)?.let { targetTab ->
+                launchTab = targetTab
+                launchSignal += 1
+            }
         }
 
         val scheme = intent.data?.scheme
         val openActiveExtra = intent.getBooleanExtra(EXTRA_OPEN_ACTIVE_WORKOUT, false)
         if (scheme == "hearthfit" || openActiveExtra) {
-            openTodaySignal += 1
+            val host = intent.data?.host?.lowercase(Locale.ROOT)
+            val mode = intent.data?.getQueryParameter("mode")?.lowercase(Locale.ROOT)
+            when {
+                !openActiveExtra && host == "health" -> {
+                    launchTab = AppTab.Health
+                    launchSignal += 1
+                }
+                !openActiveExtra && host == "today" && mode == "morning" -> {
+                    launchTab = AppTab.Today
+                    launchSignal += 1
+                    openTodayMorningSignal += 1
+                }
+                else -> {
+                    launchTab = AppTab.Today
+                    launchSignal += 1
+                    openTodaySignal += 1
+                }
+            }
         }
 
         when (intent.action) {
@@ -357,6 +440,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun parseDebugTab(raw: String?): AppTab? =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "today" -> AppTab.Today
+            "week" -> AppTab.Week
+            "muscles" -> AppTab.Muscles
+            "journal" -> AppTab.Journal
+            "health" -> AppTab.Health
+            else -> null
+        }
+
     private fun applySecureWindowFlag(secure: Boolean) {
         if (secure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -367,6 +460,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN_ACTIVE_WORKOUT = "extra_open_active_workout"
+        const val EXTRA_FONT_SCALE = "extra_font_scale"
         private const val ACTION_SHOW_PERMISSIONS_RATIONALE =
             "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE"
         private const val ACTION_VIEW_PERMISSION_USAGE =
