@@ -153,7 +153,13 @@ class HealthV5FoundationTest {
         )
         assertEquals(
             "PM offline conflict. Indoor Cycling: iPhone chose Merge, Pixel chose Keep separate.",
-            HealthV5Copy.pmConflictStopA11yLabel("Indoor Cycling"),
+            HealthV5Copy.pmConflictStopA11yLabel(
+                title = "Indoor Cycling",
+                firstDevice = "iPhone",
+                firstChoice = "Merge",
+                secondDevice = "Pixel",
+                secondChoice = "Keep separate",
+            ),
         )
         assertEquals(
             "Travel notice: Time zone changed, plus 7 hours, London. Wake and bedtime are adjusting to local clock.",
