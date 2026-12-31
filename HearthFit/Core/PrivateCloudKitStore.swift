@@ -4,7 +4,7 @@ import Foundation
 /// Construct only after opt-in, with the CloudKit user record name pinned at
 /// pairing. A different signed-in account must be paired separately.
 actor PrivateCloudKitStore: ReplicaStore {
-    private let container = CKContainer(identifier: "iCloud.app.hearthfit.ios")
+    private lazy var container = CKContainer(identifier: "iCloud.app.hearthfit.ios")
     private let pairedUser: String
 
     init(pairedUser: String) {
@@ -17,7 +17,7 @@ actor PrivateCloudKitStore: ReplicaStore {
     }
 
     private func recordID(_ vaultID: UUID) -> CKRecord.ID {
-        CKRecord.ID(recordName: "training-v1-" + vaultID.uuidString)
+        CKRecord.ID(recordName: "native-training-v1-" + vaultID.uuidString)
     }
 
     private func fetch(_ id: CKRecord.ID) async throws -> CKRecord? {

@@ -29,8 +29,9 @@ struct PairedReplicaVault: ReplicaVault {
 
 extension PrivateReplica {
     /// Pairing owns the stable vault namespace and the account selected at opt-in.
-    static func paired(vaultID: UUID, credentials: SyncCredentials, cloudUserRecordName: String) -> Self {
+    static func paired(vaultID: UUID, credentials: SyncCredentials, cloudUserRecordName: String,
+                       enabled: Bool = false) -> Self {
         Self(vaultID: vaultID, vault: PairedReplicaVault(credentials: credentials),
-             store: PrivateCloudKitStore(pairedUser: cloudUserRecordName))
+             store: PrivateCloudKitStore(pairedUser: cloudUserRecordName), enabled: enabled)
     }
 }
