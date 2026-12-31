@@ -301,7 +301,9 @@ struct PairedReplicaVault: TrainingSyncVault {
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await send(request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ReplicaError.unavailable }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if statusCode == 401 || statusCode == 403 { throw SyncClientError.deviceRevoked }
+        guard statusCode == 200 else { throw ReplicaError.unavailable }
         return try E2EECrypto.openAuthenticated(
             recipientPrivateKey: credentials.devicePrivateKey,
             expectedSenderPubkeyHex: credentials.vaultPubkeyHex,
@@ -329,7 +331,9 @@ struct PairedReplicaVault: TrainingSyncVault {
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.httpBody = try JSONEncoder().encode(envelope)
         let (data, response) = try await send(request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw ReplicaError.unavailable }
+        let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if statusCode == 401 || statusCode == 403 { throw SyncClientError.deviceRevoked }
+        guard statusCode == 200 else { throw ReplicaError.unavailable }
         return try E2EECrypto.openAuthenticated(
             recipientPrivateKey: credentials.devicePrivateKey,
             expectedSenderPubkeyHex: credentials.vaultPubkeyHex,

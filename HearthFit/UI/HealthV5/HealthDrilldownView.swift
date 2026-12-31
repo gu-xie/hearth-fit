@@ -8,6 +8,7 @@ import SwiftUI
 /// body without outer `NavigationStack` or nested `ScrollView`.
 struct HealthDrilldownView: View {
     @Environment(HealthV5Store.self) private var healthV5
+    @Environment(AccountVaultController.self) private var accountVault
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -18,6 +19,7 @@ struct HealthDrilldownView: View {
 
     @State private var navigationPath: [HealthV5DetailRoute] = []
     @State private var effortWorkoutID: String?
+    @State private var accountSheetMode: AccountConnectionSheetMode?
 
     private var snapshot: HealthV5Snapshot { healthV5.snapshot }
 
@@ -108,6 +110,9 @@ struct HealthDrilldownView: View {
                 HealthV5EffortRatingSheet(workoutID: workoutID)
             }
         }
+        .sheet(item: $accountSheetMode) { mode in
+            AccountVaultSheet(initialMode: mode)
+        }
     }
 
     private func syncActiveDetailIfNeeded() {
@@ -170,6 +175,32 @@ struct HealthDrilldownView: View {
                     tone: .danger
                 )
                 .accessibilityIdentifier("healthv5.banner.syncError")
+            }
+
+            if accountVault.needsVaultSwitchConfirmation {
+                accountActionBanner(
+                    title: "Your account now uses a different vault.",
+                    detail: "Syncing to your old vault stopped. Confirm before enrolling with the new vault.",
+                    buttonTitle: "Review vault change",
+                    tone: .caution,
+                    identifier: "healthv5.banner.vaultChanged"
+                )
+            } else if accountVault.isRevoked {
+                accountActionBanner(
+                    title: "This phone was revoked",
+                    detail: "Your local workouts stay on this iPhone. Sign in and request approval to pair again.",
+                    buttonTitle: "Reconnect",
+                    tone: .danger,
+                    identifier: "healthv5.banner.revoked"
+                )
+            } else if !accountVault.pendingPeerApprovals.isEmpty {
+                accountActionBanner(
+                    title: "Approve new phone",
+                    detail: "\(accountVault.pendingPeerApprovals.count) phone pairing request(s) waiting for your verification.",
+                    buttonTitle: "Review",
+                    tone: .neutral,
+                    identifier: "healthv5.banner.peerApproval"
+                )
             }
 
             if snapshot.connection == .notLinked
@@ -236,16 +267,74 @@ struct HealthDrilldownView: View {
 
     private var emptyUnlinkedBanner: some View {
         HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("No health data yet")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(HealthV5Colors.text)
-                Text("Readiness, sleep, overnight heart readings, and daily activity load appear here once you link your local vault. Nothing is fabricated before data arrives.")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No health data yet")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(HealthV5Colors.text)
+                    Text("Readiness, sleep, overnight heart readings, and daily activity load appear here once you link your local vault. Nothing is fabricated before data arrives.")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                WrapLayout(spacing: 8, lineSpacing: 8) {
+                    Button {
+                        accountSheetMode = .automaticAutoSignIn
+                    } label: {
+                        Label("Sign in with Google", systemImage: "person.badge.key.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Brand.onAccent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 40)
+                            .background(Brand.accent, in: Plate(cut: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthv5.unpaired.signInWithGoogle")
+
+                    Button {
+                        accountSheetMode = .manual
+                    } label: {
+                        Label("Pair with code", systemImage: "qrcode")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(HealthV5Colors.accent)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 40)
+                            .background(HealthV5Colors.raised, in: Plate(cut: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("healthv5.unpaired.manualPair")
+                }
             }
         }
+    }
+
+    private func accountActionBanner(
+        title: String,
+        detail: String,
+        buttonTitle: String,
+        tone: HealthV5StatusTone,
+        identifier: String
+    ) -> some View {
+        HealthV5ChamferCard(borderColor: tone.border, background: tone.background, padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tone.foreground)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(buttonTitle) {
+                    accountSheetMode = .automatic
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(HealthV5Colors.accent)
+                .buttonStyle(.plain)
+                .frame(minHeight: 36)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
     }
 
     private func statusBanner(title: String, detail: String, tone: HealthV5StatusTone) -> some View {
