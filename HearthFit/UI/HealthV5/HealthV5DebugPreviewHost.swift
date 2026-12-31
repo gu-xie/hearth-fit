@@ -22,6 +22,7 @@ struct HealthV5DebugPreviewHost: View {
 
 private struct HealthV5ComponentSpecimenView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var alertsExpanded = false
 
     private struct TokenSwatch: Identifiable {
@@ -80,9 +81,12 @@ private struct HealthV5ComponentSpecimenView: View {
     }
 
     private var swatchesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let columns = dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: 10)]
+            : [GridItem(.adaptive(minimum: 150), spacing: 10)]
+        return VStack(alignment: .leading, spacing: 10) {
             sectionHeader(index: "01 · Color & surface tokens", title: "Blue Steel + Day Rail + First Week")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(swatches) { swatch in
                     VStack(alignment: .leading, spacing: 0) {
                         swatch.color

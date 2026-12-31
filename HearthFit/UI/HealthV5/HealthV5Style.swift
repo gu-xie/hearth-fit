@@ -267,6 +267,7 @@ struct HealthV5StatusTag: View {
         Text(text)
             .font(.caption.weight(.semibold))
             .foregroundStyle(tone.foreground)
+            .multilineTextAlignment(.leading)
             .lineLimit(allowTruncation ? 1 : nil)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -278,7 +279,7 @@ struct HealthV5StatusTag: View {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .stroke(tone.border, lineWidth: 1)
             )
-            .fixedSize(horizontal: !allowTruncation, vertical: true)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

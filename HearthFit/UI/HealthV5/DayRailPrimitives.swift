@@ -235,6 +235,8 @@ struct HealthV5ChamferCard<Content: View>: View {
 /// Polish #4 compact chamfered action button with generous horizontal padding
 /// so "Review" and inline CTAs never touch button borders or clip.
 struct HealthV5CompactActionButton: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     enum Emphasis {
         case primary
         case secondary
@@ -280,13 +282,14 @@ struct HealthV5CompactActionButton: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(foregroundColor)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(minHeight: resolvedMinHeight)
                 .background(backgroundColor, in: Plate(cut: 6))
                 .overlay(Plate(cut: 6).stroke(borderColor, lineWidth: 1))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: true)
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())
