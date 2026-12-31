@@ -222,6 +222,19 @@ internal class MorningNotificationScheduler(
         client.cancel()
     }
 
+    fun rescheduleIfEnabled(): Long? {
+        if (!prefs.enabled) return null
+        val today = LocalDate.now(clock)
+        val forceTomorrow = prefs.lastDeliveredDate == today.toString()
+        val triggerAt = computeNextTriggerMillis(prefs.backupTime, forceTomorrow = forceTomorrow)
+        client.scheduleAt(
+            triggerAtMillis = triggerAt,
+            payload = MorningReminderNotification.defaultPayload(),
+            repeatingBackup = true,
+        )
+        return triggerAt
+    }
+
     fun notifyIfDayReadyToday(today: LocalDate): Boolean {
         if (!prefs.enabled) return false
         if (prefs.lastDeliveredDate == today.toString()) return false
