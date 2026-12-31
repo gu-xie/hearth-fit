@@ -51,7 +51,7 @@ internal fun ReadinessDetail(
     val colors = rememberHealthColors()
     val day = state.core.day
     val resolvedReadiness = state.latestReadinessReading()
-    val dateLabel = resolvedReadiness?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
+    val dateLabel = resolvedReadiness?.let { HealthV5Copy.readinessDateLabel(it.date, state.scoreDate) }
     val score = resolvedReadiness?.value
     val band = if (resolvedReadiness != null) {
         HealthV5Copy.readinessBand(
@@ -66,7 +66,12 @@ internal fun ReadinessDetail(
     val deltaText = readinessDeltaOrReasonText(state, resolvedReadiness)
 
     val isFallback = resolvedReadiness?.isFallback == true
-    val fallbackDay = resolvedReadiness?.takeIf { it.isFallback }?.let { state.trendDayFor(it.date) }
+    val fallbackDay = if (resolvedReadiness != null && state.readinessScore == null) {
+        state.trendDayFor(resolvedReadiness.date)
+    } else {
+        null
+    }
+    val useFallbackDay = fallbackDay != null
 
     val readinessKey = day?.readinessKey
         ?: fallbackDay?.hrv?.keys?.firstOrNull { it.method == HrvMethod.SDNN }
@@ -74,7 +79,7 @@ internal fun ReadinessDetail(
         ?: state.effectiveHrvKey()
     val hrvVal = when {
         state.core.missingPermission -> null
-        isFallback -> readinessKey?.let { fallbackDay?.hrv?.get(it) }?.takeIf { it > 0 }
+        useFallbackDay -> readinessKey?.let { fallbackDay?.hrv?.get(it) }?.takeIf { it > 0 }
             ?: fallbackDay?.hrv?.values?.firstOrNull { it > 0 }
         readinessKey != null -> day?.hrvMs?.get(readinessKey)?.takeIf { it > 0 }
         else -> null
@@ -85,16 +90,16 @@ internal fun ReadinessDetail(
     } else {
         state.feedMeta?.hrvBaselines?.get(readinessKey)?.baselineMedianMs ?: day?.hrvMedian(readinessKey)
     }
-    val rhrVal = if (isFallback) {
+    val rhrVal = if (useFallbackDay) {
         fallbackDay?.restingBpm?.takeIf { it > 0 }
     } else {
         day?.restingBpm?.takeIf { it > 0 }
     }
-    val rhrSource = if (!isFallback) state.rhrSourceLabel() else null
+    val rhrSource = if (!useFallbackDay) state.rhrSourceLabel() else null
     val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm
     val sleepVal = when {
         state.core.missingPermission -> null
-        isFallback -> fallbackDay?.sleepMinutes?.takeIf { it > 0 }
+        useFallbackDay -> fallbackDay?.sleepMinutes?.takeIf { it > 0 }
         else -> day?.mainSleep?.asleepMinutes?.takeIf { it > 0 }
     }
 
@@ -332,7 +337,7 @@ internal fun SleepDetail(
     val day = state.core.day
     val resolvedSleep = state.latestSleepReading()
     val dateLabel = resolvedSleep?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
-    val isTodaySleep = resolvedSleep != null && !resolvedSleep.isFallback
+    val isTodaySleep = resolvedSleep != null && !resolvedSleep.isFallback && day?.mainSleep != null
     val timeline = if (isTodaySleep) day?.sleepTimeline.orEmpty() else emptyList()
     val mainEntry = if (isTodaySleep) state.mainSleepEntry else null
     val stages = if (isTodaySleep) state.feedMeta?.sleepStages else null
@@ -939,7 +944,7 @@ internal fun VitalsDetail(
 ) {
     val colors = rememberHealthColors()
     val day = state.core.day
-    val availableKeys = state.availableHrvKeys()
+    val availableKeys = if (state.core.missingPermission) emptyList() else state.availableHrvKeys()
     val activeKey = state.effectiveHrvKey()
 
     val resolvedHrv = state.latestHrvReading(activeKey)
@@ -992,12 +997,14 @@ internal fun VitalsDetail(
             )
         }
 
-        InfoBanner(
-            title = "SDNN and RMSSD stay separate",
-            message = "Heartbeat spacing methods use separate baselines and are never combined.",
-            tone = HealthTone.Info,
-            testTag = "health.vitals.nonMergeBanner",
-        )
+        if (availableKeys.isNotEmpty()) {
+            InfoBanner(
+                title = "SDNN and RMSSD stay separate",
+                message = "Heartbeat spacing methods use separate baselines and are never combined.",
+                tone = HealthTone.Info,
+                testTag = "health.vitals.nonMergeBanner",
+            )
+        }
 
         // Heartbeat spacing (HRV) card
         ChamferedPlate(
@@ -1046,8 +1053,7 @@ internal fun VitalsDetail(
                     }
                     Text(
                         text = when {
-                            state.core.missingPermission -> state.core.missingReason(Metric.Hrv)
-                            hrvValue == null -> state.core.missingReason(Metric.Hrv)
+                            state.core.missingPermission || hrvValue == null -> state.emptyHrvReason(activeKey)
                             hrvMedian != null -> {
                                 val delta = hrvValue - hrvMedian.roundToInt()
                                 val sign = if (delta >= 0) "+" else ""
@@ -1057,6 +1063,7 @@ internal fun VitalsDetail(
                         },
                         style = HealthType.captionTabular,
                         color = Brand.secondary,
+                        modifier = Modifier.testTag("health.vitals.hrvReason"),
                     )
                 }
             }
@@ -1140,7 +1147,7 @@ internal fun VitalsDetail(
                     }
                     Text(
                         text = when {
-                            rhrValue == null -> state.core.missingReason(Metric.RestingHr)
+                            rhrValue == null -> state.emptyRhrReason()
                             rhrMedian != null -> {
                                 val delta = rhrValue - rhrMedian.roundToInt()
                                 val sign = if (delta >= 0) "+" else ""
@@ -1150,6 +1157,7 @@ internal fun VitalsDetail(
                         },
                         style = HealthType.captionTabular,
                         color = Brand.secondary,
+                        modifier = Modifier.testTag("health.vitals.rhrReason"),
                     )
                 }
             }
