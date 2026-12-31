@@ -169,3 +169,20 @@ Owner-authenticated (`DASHBOARD_ACCESS_TOKEN` on the Cloudflare edge when remote
 - `GET /api/v1/devices`, `POST /api/v1/devices/{id}/revoke`, `POST /api/v1/vault/pause` — Device lifecycle & sync pause controls.
 - `GET /api/v1/diagnostics` — Sanitized operational audit log (zero secrets or raw coordinates) plus read-only cutover status (`outbound_health_writes`, `outbox_pending`, `blocked_legacy_outbox_ops`, `preserved_mirror_components`).
 - `GET /api/v1/events` — Server-Sent Events stream (`sync_completed`, `triage_updated`, `policy_updated`, `relay_status`).
+- `POST /api/v1/export/full` — User-initiated full vault export (owner-authenticated local/admin only, explicit and separate from training-only exports). Requires owner auth, returns `Cache-Control: no-store`, and writes a counts-only audit event with zero health values or GPS coordinates.
+
+### 4.1 Full Vault Export Scope & Credential Exclusion
+Both `POST /api/v1/export/full` and the local CLI `pulsebridge-vault export --out FILE [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` (atomic JSON created with `0600` permissions before writing plaintext; refuses to overwrite an existing export unless `--force` is passed) emit all vault data types:
+- Canonical workouts, reconciled passive intervals, and reconciled sleep sessions.
+- Raw workouts, workout streams, activity/HR samples, sleep sessions, HRV, and RHR (including Schema v6 `source_revision` fields).
+- Hearth Fit gyms, routines, workouts, sets, exercise preferences, reviews, and workout links.
+- Dedupe engine state, triage items/decisions/conflicts, sync conflicts, mirror maps, policy history, tombstones, `training_tombstones`, and `health_sample_tombstones`.
+
+Plaintext exports strictly omit `secrets`, `api_token_hash`, `e2ee_public_key_hex`, `pairing_sessions`, `owner_token`, and `master_key`.
+
+---
+
+## 5. Local Encrypted Backup & Clean-Vault Restore (CLI)
+
+- `pulsebridge-vault backup --out DIR [--data-dir PATH] [--json]` — Produces a verified encrypted SQLCipher backup (`pulsebridge.db`, `backup_manifest.json` with SHA-256 database and per-table digests, and optional `vault.json`), strictly excluding plaintext keys (`master.key`, `relay.token`).
+- `pulsebridge-vault restore --backup-dir DIR [--data-dir PATH] [--recovery-key-file PATH] [--force] [--json]` — Verifies manifest integrity, SQLCipher key, `PRAGMA integrity_check`, and per-table digests before restoring onto a clean vault directory (refuses to overwrite an existing database or stored master key unless `--force` is specified), reproducing identical canonical workouts, health records, training logs, reviews, conflicts, and policy history.

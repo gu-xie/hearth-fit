@@ -6,15 +6,33 @@ import UIKit
 struct HearthFitApp: App {
     @State private var store: WorkoutStore
     @State private var liveAccess = LiveAccess()
+    @State private var healthV5: HealthV5Store
 
     init() {
+        Self.configureOpaqueTabBar()
         let store = WorkoutStore(
             file: Self.logFile,
             healthClient: Self.healthClient,
             restActivityClient: Self.restActivityClient,
             restAlertClient: Self.restAlertClient
         )
+        #if DEBUG
+        if HealthV5DebugLaunch.shouldSkipSetup(), store.log.gym == nil {
+            store.save { log in
+                var setup = TrainingSetup(log: log)
+                setup.days = 3
+                setup.minutes = 45
+                setup.gym = Gym(name: "Home Gym", equipment: Set(Equipment.allCases), unit: .lb)
+                try setup.apply(to: &log)
+            }
+        }
+        #endif
+        let healthV5 = HealthV5Store()
+        #if DEBUG
+        healthV5.applyDebugLaunch()
+        #endif
         _store = State(initialValue: store)
+        _healthV5 = State(initialValue: healthV5)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -22,6 +40,16 @@ struct HearthFitApp: App {
             await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
         }
         RestNotificationDelegate.install()
+    }
+
+    private static func configureOpaqueTabBar() {
+        let appearance = UITabBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = UIColor(HealthV5Colors.tabBarBg)
+        appearance.shadowColor = UIColor(HealthV5Colors.separator)
+        UITabBar.appearance().standardAppearance = appearance
+        UITabBar.appearance().scrollEdgeAppearance = appearance
+        UITabBar.appearance().isTranslucent = false
     }
 
     private static var restAlertClient: (any RestAlertClient)? {
@@ -72,6 +100,9 @@ struct HearthFitApp: App {
            let key = UUID(uuidString: value) {
             return LocalLog(url: URL.applicationSupportDirectory.appending(path: "UITests/\(key).json"))
         }
+        if HealthV5DebugLaunch.shouldSkipSetup() {
+            return LocalLog(url: FileManager.default.temporaryDirectory.appending(path: "healthv5-debug-\(UUID().uuidString).json"))
+        }
         #endif
         return .application
     }
@@ -80,7 +111,8 @@ struct HearthFitApp: App {
     // Exercise both appearances without changing the simulator's system settings.
     private static var testAppearance: ColorScheme? {
         let environment = ProcessInfo.processInfo.environment
-        guard let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil else { return nil }
+        let hasTestStore = environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)) != nil
+        guard hasTestStore || HealthV5DebugLaunch.hasAnyHealthV5Arg() else { return nil }
         switch environment["HEARTH_TEST_APPEARANCE"] {
         case "light": return .light
         case "dark": return .dark
@@ -91,13 +123,24 @@ struct HearthFitApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .tint(Brand.accent)
-                .environment(store)
-                .environment(liveAccess)
+            Group {
                 #if DEBUG
-                .preferredColorScheme(Self.testAppearance)
+                if let previewMode = HealthV5DebugLaunch.previewMode() {
+                    HealthV5DebugPreviewHost(mode: previewMode)
+                } else {
+                    RootView()
+                }
+                #else
+                RootView()
                 #endif
+            }
+            .tint(Brand.accent)
+            .environment(store)
+            .environment(liveAccess)
+            .environment(healthV5)
+            #if DEBUG
+            .preferredColorScheme(Self.testAppearance)
+            #endif
         }
     }
 }
@@ -159,13 +202,20 @@ private struct PrivacyShieldView: View {
 }
 
 struct RootView: View {
-    private enum Tab { case today, week, muscles, journal }
+    private enum Tab { case today, week, muscles, journal, health }
     @State private var tab: Tab = .today
     @State private var privacyShield = PrivacyShield()
     @State private var restCompleted = 0
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
+    @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.scenePhase) private var scene
+
+    private var healthBadgeText: String? {
+        if healthV5.snapshot.hasConflictAlert { return "!" }
+        if healthV5.snapshot.openAlertCount > 0 { return "\(healthV5.snapshot.openAlertCount)" }
+        return nil
+    }
 
     private var shouldConcealDetails: Bool {
         scene != .active && (liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
@@ -192,13 +242,27 @@ struct RootView: View {
                             WorkoutView(gym: gym)
                         }
                     }
+                    .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                    .toolbarBackground(.visible, for: .tabBar)
                     .tabItem { Label("Today", systemImage: "dumbbell.fill") }.tag(Tab.today)
                     WeekView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Week", systemImage: "calendar") }.tag(Tab.week)
                     MusclesView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Muscles", systemImage: "figure.arms.open") }.tag(Tab.muscles)
                     JournalView { tab = .today }
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
                         .tabItem { Label("Journal", systemImage: "book.closed") }.tag(Tab.journal)
+                    HealthDrilldownView()
+                        .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
+                        .toolbarBackground(.visible, for: .tabBar)
+                        .tabItem { Label("Health", systemImage: "waveform.path.ecg") }
+                        .badge(healthBadgeText)
+                        .tag(Tab.health)
                 }
             } else {
                 WelcomeView(log: store.log)
@@ -229,10 +293,23 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
-            if url.scheme == "hearthfit" { tab = .today }
+            if MorningNotificationPayload.isMorningDeepLink(url) {
+                healthV5.openTodayMorning()
+                tab = .today
+            } else if url.scheme == "hearthfit" {
+                tab = .today
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: RestNotificationDelegate.openActiveWorkoutNotification)) { _ in
             tab = .today
+        }
+        .onChange(of: healthV5.requestedTab, initial: true) {
+            applyRequestedTabIfNeeded()
+        }
+        .onChange(of: healthV5.showingPostWorkoutSummary, initial: true) {
+            if healthV5.showingPostWorkoutSummary && healthV5.requestedTab == nil {
+                tab = .health
+            }
         }
         .onChange(of: shouldConcealDetails) {
             privacyShield.setVisible(shouldConcealDetails)
@@ -245,6 +322,18 @@ struct RootView: View {
         )) { Button("OK") { store.message = nil } } message: {
             Text(store.message ?? "")
         }
+    }
+
+    private func applyRequestedTabIfNeeded() {
+        guard let requested = healthV5.requestedTab else { return }
+        switch requested {
+        case .today: tab = .today
+        case .week: tab = .week
+        case .muscles: tab = .muscles
+        case .journal: tab = .journal
+        case .health: tab = .health
+        }
+        healthV5.requestedTab = nil
     }
 
     private func refreshHealth() {

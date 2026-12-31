@@ -17,10 +17,10 @@ use crate::health_summary::{
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{Duration, NaiveDate, Utc};
 use hearth_dedupe::{
-    CanonicalWorkout, CanonicalWorkoutId, DecisionId, DedupeEngine, Ecosystem as DedupeEcosystem,
-    EngineStateSnapshot, MemoryStore, OrphanedReview, PassiveMetricKind, RecordKey,
-    SleepStageKind as DedupeSleepStageKind, SleepStageSegment, TriageAction, TriageItem,
-    TriageStatus,
+    reconcile_sleep_sessions, CanonicalWorkout, CanonicalWorkoutId, DecisionId, DedupeEngine,
+    Ecosystem as DedupeEcosystem, EngineStateSnapshot, MemoryStore, OrphanedReview,
+    PassiveMetricKind, RecordKey, SleepSession, SleepStageKind as DedupeSleepStageKind,
+    SleepStageSegment, TriageAction, TriageItem, TriageStatus,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1152,6 +1152,12 @@ pub fn ingest_canonical_health_batch(
                     item.start_ms
                 );
             }
+            if !item.is_deleted && item.asleep_duration_ms < 0 {
+                bail!(
+                    "invalid_sleep_session: asleep_duration_ms ({}) must not be negative",
+                    item.asleep_duration_ms
+                );
+            }
             let incoming_rev = item.source_revision.unwrap_or(1).max(1);
             let tomb_rev = query_health_sample_tombstone_rev(&tx, ecosystem, "sleep", origin)?;
             let existing: Option<(i64, bool)> = tx
@@ -1566,7 +1572,18 @@ pub fn build_canonical_feed(
     let triage_items = engine.triage_items().to_vec();
     let orphaned_reviews: Vec<OrphanedReview> =
         engine.orphaned_reviews().into_iter().cloned().collect();
-    let reconciled_sleep = engine.reconcile_sleep();
+    // Reconcile only sessions with recorded asleep time (> 0) for health summaries so
+    // in-bed-only records (`asleep_duration_ms == 0`, `in_bed_duration_ms > 0`) never have
+    // `end_ms - start_ms` substituted as asleep time or outrank real asleep sessions.
+    let asleep_sessions: Vec<SleepSession> = engine
+        .state_snapshot()
+        .sleep_sessions
+        .values()
+        .filter(|s| s.asleep_duration_ms > 0)
+        .cloned()
+        .collect();
+    let reconciled_sleep =
+        reconcile_sleep_sessions(&asleep_sessions, &engine.state_snapshot().policy);
     let reconciled_passive = engine.reconcile_passive();
     let triage_conflicts = list_canonical_triage_conflicts(db, None)?;
 
@@ -1780,6 +1797,7 @@ pub fn build_canonical_feed(
         &HealthSummaryInput {
             config: HealthSummaryConfig { sleep_goal_hours },
             policy,
+            tz_offset_minutes,
             sleep_entries,
             hrv_samples,
             resting_hr_samples,
@@ -2526,5 +2544,175 @@ mod tests {
             .state_snapshot()
             .tombstones
             .contains_key(&RecordKey::new(DedupeEcosystem::HealthConnect, "sleep-dbi")));
+    }
+
+    #[test]
+    fn in_bed_only_sleep_is_never_substituted_as_asleep_duration() {
+        use crate::health_summary::{
+            ReadinessStatus, REASON_SLEEP_BASELINE_INSUFFICIENT, REASON_SLEEP_MISSING,
+        };
+
+        let key = MasterKey::from_bytes([0x37; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let target = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let start_ms = (target - Duration::days(1))
+            .and_hms_opt(22, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+
+        // Seed 7 prior valid sleep nights so sleep baseline is satisfied independently.
+        let prior_sleep: Vec<CanonicalSleepIngestItem> = (1..=7)
+            .map(|offset| {
+                let s = (target - Duration::days(offset + 1))
+                    .and_hms_opt(22, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp_millis();
+                CanonicalSleepIngestItem {
+                    origin_record_id: format!("sleep-prior-{offset}"),
+                    device_id: Some("watch-ios-1".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Watch".to_string()),
+                    start_ms: s,
+                    end_ms: s + 7 * 3_600_000,
+                    asleep_duration_ms: 7 * 3_600_000,
+                    in_bed_duration_ms: Some(8 * 3_600_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }
+            })
+            .collect();
+        ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch-ios-1",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("prior-7d-sleep".to_string()),
+                sleep_sessions: prior_sleep,
+                hrv_samples: vec![],
+                rhr_samples: vec![],
+            },
+        )
+        .unwrap();
+
+        // Negative asleep_duration_ms is rejected on ingest.
+        let neg_err = ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "phone-ios-1",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("neg-sleep".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-neg".to_string(),
+                    device_id: Some("phone-ios-1".to_string()),
+                    device_kind: Some("phone".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms,
+                    end_ms: start_ms + 8 * 3_600_000,
+                    asleep_duration_ms: -1,
+                    in_bed_duration_ms: Some(8 * 3_600_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![],
+                rhr_samples: vec![],
+            },
+        );
+        assert!(neg_err.is_err());
+
+        // In-bed-only session (`asleep_duration_ms == 0`, `in_bed_duration_ms == 9h`) is accepted
+        // losslessly into `raw_sleep_sessions` but MUST NOT fabricate 9h asleep in `health_summary`.
+        ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "phone-ios-1",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("in-bed-only".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-inbed-only".to_string(),
+                    device_id: Some("phone-ios-1".to_string()),
+                    device_kind: Some("phone".to_string()),
+                    originating_app: Some("Health".to_string()),
+                    start_ms,
+                    end_ms: start_ms + 9 * 3_600_000,
+                    asleep_duration_ms: 0,
+                    in_bed_duration_ms: Some(9 * 3_600_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![],
+                rhr_samples: vec![],
+            },
+        )
+        .unwrap();
+
+        let feed_in_bed = build_canonical_feed(&db, target, 0, 8.0).unwrap();
+        assert_eq!(feed_in_bed.health_summary.sleep.sleep_baseline_days, 7);
+        assert!(feed_in_bed.health_summary.sleep.last_night.is_none());
+        assert_eq!(
+            feed_in_bed.health_summary.readiness.status,
+            ReadinessStatus::NotEnoughData
+        );
+        assert_eq!(
+            feed_in_bed.health_summary.readiness.components.sleep_score,
+            None
+        );
+        assert!(feed_in_bed
+            .health_summary
+            .readiness
+            .missing_reasons
+            .contains(&REASON_SLEEP_MISSING.to_string()));
+        assert!(!feed_in_bed
+            .health_summary
+            .readiness
+            .missing_reasons
+            .contains(&REASON_SLEEP_BASELINE_INSUFFICIENT.to_string()));
+
+        // Adding a real overlapping watch session (6h asleep, 7h window) MUST win over the
+        // longer 9h in-bed-only session instead of being suppressed by it.
+        ingest_canonical_health_batch(
+            &mut db,
+            "ios",
+            "watch-ios-1",
+            &CanonicalHealthIngestRequest {
+                batch_id: Some("real-watch-sleep".to_string()),
+                sleep_sessions: vec![CanonicalSleepIngestItem {
+                    origin_record_id: "sleep-watch-real".to_string(),
+                    device_id: Some("watch-ios-1".to_string()),
+                    device_kind: Some("watch_or_wearable".to_string()),
+                    originating_app: Some("Watch".to_string()),
+                    start_ms: start_ms + 3_600_000,
+                    end_ms: start_ms + 8 * 3_600_000,
+                    asleep_duration_ms: 6 * 3_600_000,
+                    in_bed_duration_ms: Some(7 * 3_600_000),
+                    stages: vec![],
+                    source_revision: Some(1),
+                    is_deleted: false,
+                }],
+                hrv_samples: vec![],
+                rhr_samples: vec![],
+            },
+        )
+        .unwrap();
+
+        let feed_real = build_canonical_feed(&db, target, 0, 8.0).unwrap();
+        let night = feed_real.health_summary.sleep.last_night.unwrap();
+        assert_eq!(night.asleep_duration_ms, 6 * 3_600_000);
+        assert_eq!(night.in_bed_duration_ms, Some(7 * 3_600_000));
+        assert!(
+            (feed_real
+                .health_summary
+                .readiness
+                .components
+                .sleep_score
+                .unwrap()
+                - 75.0)
+                .abs()
+                < 1e-9
+        );
     }
 }
