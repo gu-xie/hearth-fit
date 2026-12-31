@@ -966,9 +966,17 @@ final class WorkoutStore {
                     }
                 }
             case "review":
-                if let workoutUUID = Self.resolveReviewWorkoutUUID(entityId: entityId, snapshot: marker.preDeleteSnapshot),
-                   let idx = historySessions.firstIndex(where: { $0.id == workoutUUID }),
-                   historySessions[idx].review != nil {
+                let normalizedReviewID = entityId.lowercased()
+                let resolvedIndex: Int? = {
+                    if let workoutUUID = Self.resolveReviewWorkoutUUID(entityId: entityId, snapshot: marker.preDeleteSnapshot),
+                       let idx = historySessions.firstIndex(where: { $0.id == workoutUUID }) {
+                        return idx
+                    }
+                    return historySessions.firstIndex {
+                        TrainingLogSyncMapper.deterministicReviewID(workoutID: $0.id) == normalizedReviewID
+                    }
+                }()
+                if let idx = resolvedIndex, historySessions[idx].review != nil {
                     historySessions[idx].review = nil
                     sessionsChanged = true
                 }
@@ -1010,7 +1018,7 @@ final class WorkoutStore {
                                 nextLog.goal = nil
                                 didMutate = true
                             }
-                        case "default_split":
+                        case "defaultSplit", "default_split":
                             if nextLog.defaultSplit != .full {
                                 nextLog.defaultSplit = .full
                                 didMutate = true
@@ -1023,7 +1031,8 @@ final class WorkoutStore {
                         default:
                             break
                         }
-                    } else if scope == "exercise", let exercise = Exercise(rawValue: prefKey) {
+                    } else if (scope == "exercise_pref" || scope == "exercise"),
+                              let exercise = Exercise(rawValue: prefKey) {
                         if nextLog.preferences.removeValue(forKey: exercise) != nil {
                             didMutate = true
                         }
@@ -1079,7 +1088,7 @@ final class WorkoutStore {
             if record.revision < (knownEntityRevisions[key] ?? 0) { continue }
             if record.scope == "setting" {
                 switch record.prefKey {
-                case "default_split":
+                case "defaultSplit", "default_split":
                     if let raw = record.value.stringValue, let parsed = Split(rawValue: raw),
                        nextLog.defaultSplit != parsed {
                         nextLog.defaultSplit = parsed
@@ -1103,7 +1112,7 @@ final class WorkoutStore {
                 default:
                     break
                 }
-            } else if record.scope == "exercise" {
+            } else if record.scope == "exercise_pref" || record.scope == "exercise" {
                 if let exercise = Exercise(rawValue: record.prefKey),
                    let rawPref = record.value.stringValue,
                    let parsed = Preference(rawValue: rawPref) {

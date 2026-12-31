@@ -1561,13 +1561,13 @@ struct TrainingSyncEndToEndTests {
 
         // Verify local deletions emitted tombstones for EVERY type in the pending queue!
         let queuedOps = try pathsA.queueStore.load().pendingMutations.map(\.op)
-        #expect(queuedOps.contains(.deleteReview(reviewId: "review-\(finishedSessionID.uuidString.lowercased())")))
+        #expect(queuedOps.contains(.deleteReview(reviewId: TrainingLogSyncMapper.deterministicReviewID(workoutID: finishedSessionID))))
         #expect(queuedOps.contains(.deleteSet(id: singleSetID.uuidString.lowercased())))
         #expect(queuedOps.contains(.deleteWorkout(id: deletedWorkoutID.uuidString.lowercased())))
         #expect(queuedOps.contains(.deleteRoutine(id: routine.id.uuidString.lowercased())))
         #expect(queuedOps.contains(.deleteGym(id: travelGym.id.uuidString.lowercased())))
         #expect(queuedOps.contains(.deletePreference(scope: "setting", prefKey: "goal")))
-        #expect(queuedOps.contains(.deletePreference(scope: "exercise", prefKey: Exercise.benchPress.rawValue)))
+        #expect(queuedOps.contains(.deletePreference(scope: "exercise_pref", prefKey: Exercise.benchPress.rawValue)))
         #expect(queuedOps.contains(.deleteDayPlanOverride(date: "2026-06-15")))
 
         // Push deletions from A -> pull on B -> EVERY deleted entity must be gone on Phone B!
@@ -1968,5 +1968,145 @@ struct TrainingSyncEndToEndTests {
         #expect(queuedAfterPairing.pendingMutations.contains { $0.entityKey == "day_plan_override:2026-06-15" })
 
         controller.stop()
+    }
+
+    @Test("Cross-platform wire parity: canonical UUIDv5 review_id vector and canonical/legacy preference scopes")
+    func crossPlatformReviewIDAndPreferenceScopeParity() throws {
+        // 1. Canonical Vault / Android UUIDv5 reference vector:
+        //    NAMESPACE_DNS (6ba7b810-9dad-11d1-80b4-00c04fd430c8), name "training_review|<workout_id>"
+        let refWorkoutID = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        #expect(
+            TrainingLogSyncMapper.deterministicReviewID(workoutID: refWorkoutID)
+                == "545acc9a-4c37-548d-a24d-ac1c2d7c9354"
+        )
+
+        // 2. Canonical preference emission uses ("setting", "defaultSplit") and ("exercise_pref", rawValue).
+        let today = Self.fixedDate()
+        let paths = makeIsolatedPaths()
+        let store = makeConfiguredStore(file: paths.logFile, clock: { today })
+        let before = store.log
+        let targetSplit: Split = (before.defaultSplit == .push) ? .pull : .push
+        #expect(store.save { log in
+            log.defaultSplit = targetSplit
+            try log.setPreference(.preferred, for: .benchPress, note: nil)
+        })
+        let diffOps = TrainingLogSyncMapper.diff(before: before, after: store.log)
+        #expect(diffOps.contains(.upsertPreference(PreferenceSyncPayload(
+            scope: "setting",
+            prefKey: "defaultSplit",
+            value: .string(targetSplit.rawValue)
+        ))))
+        #expect(diffOps.contains(.upsertPreference(PreferenceSyncPayload(
+            scope: "exercise_pref",
+            prefKey: Exercise.benchPress.rawValue,
+            value: .string(Preference.preferred.rawValue)
+        ))))
+
+        let seedOps = TrainingLogSyncMapper.initialSeedMutations(from: store.log)
+        #expect(seedOps.contains(.upsertPreference(PreferenceSyncPayload(
+            scope: "setting",
+            prefKey: "defaultSplit",
+            value: .string(targetSplit.rawValue)
+        ))))
+        #expect(seedOps.contains(.upsertPreference(PreferenceSyncPayload(
+            scope: "exercise_pref",
+            prefKey: Exercise.benchPress.rawValue,
+            value: .string(Preference.preferred.rawValue)
+        ))))
+
+        // 3. Review tombstone with ONLY canonical UUIDv5 review_id (empty pre_delete_snapshot) clears local review!
+        store.start()
+        let sessionID = try #require(store.log.active?.id)
+        let pos = try #require(store.log.active?.next)
+        #expect(store.save {
+            try $0.record(pos, load: max(pos.target.load, 45), reps: pos.target.reps, effort: 2, at: today.addingTimeInterval(60))
+        })
+        store.end()
+        var review = WorkoutReview()
+        review.notes = "Cross-platform review"
+        #expect(store.reviewSession(sessionID, review: review))
+        #expect(store.log.history.first(where: { $0.id == sessionID })?.review?.notes == "Cross-platform review")
+
+        let canonicalReviewID = TrainingLogSyncMapper.deterministicReviewID(workoutID: sessionID)
+        let canonicalTombstonePayload = TrainingSyncPullPayload(
+            currentRevision: 10,
+            sinceRevision: 0,
+            tombstones: [
+                SyncedTombstoneRecord(
+                    entityType: "review",
+                    entityId: canonicalReviewID,
+                    deletedRevision: 10,
+                    deletedByDeviceId: "android-pixel",
+                    preDeleteSnapshot: .object([:])
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "setting:defaultSplit",
+                    deletedRevision: 10,
+                    deletedByDeviceId: "android-pixel"
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "exercise_pref:\(Exercise.benchPress.rawValue)",
+                    deletedRevision: 10,
+                    deletedByDeviceId: "android-pixel"
+                )
+            ]
+        )
+        _ = try store.applySyncedTrainingPull(canonicalTombstonePayload)
+        #expect(store.log.history.first(where: { $0.id == sessionID })?.review == nil)
+        #expect(store.log.defaultSplit == .full)
+        #expect(store.log.preferences[.benchPress] == nil)
+
+        // 4. Legacy preference keys ("setting:default_split", "exercise:*") are also accepted on pull & tombstone!
+        let legacyUpsertPayload = TrainingSyncPullPayload(
+            currentRevision: 20,
+            sinceRevision: 10,
+            preferences: [
+                SyncedPreferenceRecord(
+                    scope: "setting",
+                    prefKey: "default_split",
+                    value: .string(Split.legs.rawValue),
+                    sourcePlatform: "ios",
+                    sourceDeviceId: "legacy-ios",
+                    revision: 15,
+                    updatedAt: nil
+                ),
+                SyncedPreferenceRecord(
+                    scope: "exercise",
+                    prefKey: Exercise.backSquat.rawValue,
+                    value: .string(Preference.less.rawValue),
+                    sourcePlatform: "ios",
+                    sourceDeviceId: "legacy-ios",
+                    revision: 16,
+                    updatedAt: nil
+                )
+            ]
+        )
+        _ = try store.applySyncedTrainingPull(legacyUpsertPayload)
+        #expect(store.log.defaultSplit == .legs)
+        #expect(store.log.preferences[.backSquat] == .less)
+
+        let legacyTombstonePayload = TrainingSyncPullPayload(
+            currentRevision: 30,
+            sinceRevision: 20,
+            tombstones: [
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "setting:default_split",
+                    deletedRevision: 25,
+                    deletedByDeviceId: "legacy-ios"
+                ),
+                SyncedTombstoneRecord(
+                    entityType: "preference",
+                    entityId: "exercise:\(Exercise.backSquat.rawValue)",
+                    deletedRevision: 26,
+                    deletedByDeviceId: "legacy-ios"
+                )
+            ]
+        )
+        _ = try store.applySyncedTrainingPull(legacyTombstonePayload)
+        #expect(store.log.defaultSplit == .full)
+        #expect(store.log.preferences[.backSquat] == nil)
     }
 }

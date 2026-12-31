@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PulseBridgeKit
 
@@ -1231,6 +1232,37 @@ enum TrainingLogSyncMapper {
         )
     }
 
+    private static let dnsNamespaceBytes: [UInt8] = [
+        0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1,
+        0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8
+    ]
+
+    /// RFC 4122 UUIDv5 matching Rust `Uuid::new_v5(&Uuid::NAMESPACE_DNS, name.as_bytes())`
+    /// and Android `TrainingLogSyncMapper.deterministicReviewId`.
+    static func uuidv5DNS(_ name: String) -> String {
+        var hasher = Insecure.SHA1()
+        hasher.update(data: Data(dnsNamespaceBytes))
+        hasher.update(data: Data(name.utf8))
+        var bytes = Array(hasher.finalize().prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        let uuid = UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+        return uuid.uuidString.lowercased()
+    }
+
+    static func deterministicReviewID(workoutID: UUID) -> String {
+        deterministicReviewID(workoutIDString: workoutID.uuidString)
+    }
+
+    static func deterministicReviewID(workoutIDString: String) -> String {
+        uuidv5DNS("training_review|\(workoutIDString.lowercased())")
+    }
+
     static func reviewPayload(from review: WorkoutReview, workoutID: UUID) -> ReviewSyncPayload {
         let wid = workoutID.uuidString.lowercased()
         let customMuscles = TrainingJSONValue.array(
@@ -1241,7 +1273,7 @@ enum TrainingLogSyncMapper {
             feelingsObj[muscle.rawValue] = .string(feeling.rawValue)
         }
         return ReviewSyncPayload(
-            reviewId: "review-\(wid)",
+            reviewId: deterministicReviewID(workoutID: workoutID),
             targetKind: "training_workout",
             trainingWorkoutId: wid,
             split: review.split?.rawValue,
@@ -1315,7 +1347,7 @@ enum TrainingLogSyncMapper {
         if log.selectedGymID != nil {
             ops.append(.upsertPreference(PreferenceSyncPayload(
                 scope: "setting",
-                prefKey: "default_split",
+                prefKey: "defaultSplit",
                 value: .string(log.defaultSplit.rawValue)
             )))
             ops.append(.upsertPreference(PreferenceSyncPayload(
@@ -1333,7 +1365,7 @@ enum TrainingLogSyncMapper {
         }
         for (exercise, pref) in log.preferences.sorted(by: { $0.key.rawValue < $1.key.rawValue }) where pref != .neutral {
             ops.append(.upsertPreference(PreferenceSyncPayload(
-                scope: "exercise",
+                scope: "exercise_pref",
                 prefKey: exercise.rawValue,
                 value: .string(pref.rawValue)
             )))
@@ -1444,7 +1476,7 @@ enum TrainingLogSyncMapper {
                 if let review = session.review, !review.isEmpty {
                     ops.append(.upsertReview(reviewPayload(from: review, workoutID: id)))
                 } else if previous?.review != nil {
-                    ops.append(.deleteReview(reviewId: "review-\(id.uuidString.lowercased())"))
+                    ops.append(.deleteReview(reviewId: deterministicReviewID(workoutID: id)))
                 }
             }
         }
@@ -1457,7 +1489,7 @@ enum TrainingLogSyncMapper {
         if before.defaultSplit != after.defaultSplit {
             ops.append(.upsertPreference(PreferenceSyncPayload(
                 scope: "setting",
-                prefKey: "default_split",
+                prefKey: "defaultSplit",
                 value: .string(after.defaultSplit.rawValue)
             )))
         }
@@ -1485,10 +1517,10 @@ enum TrainingLogSyncMapper {
             let afterPref = after.preferences[exercise] ?? .neutral
             if beforePref != afterPref {
                 if afterPref == .neutral {
-                    ops.append(.deletePreference(scope: "exercise", prefKey: exercise.rawValue))
+                    ops.append(.deletePreference(scope: "exercise_pref", prefKey: exercise.rawValue))
                 } else {
                     ops.append(.upsertPreference(PreferenceSyncPayload(
-                        scope: "exercise",
+                        scope: "exercise_pref",
                         prefKey: exercise.rawValue,
                         value: .string(afterPref.rawValue)
                     )))
