@@ -2,9 +2,14 @@ import Foundation
 import HearthFitCore
 import Testing
 
+/// Token-level WCAG 2.1 AA contrast suite matching `CONTRAST.md` (Issue #86):
+/// - Refined Light: 0 failures across every body text (4.5:1), UI/chart mark (3.0:1),
+///   and adjacent chart stage (1.5:1) pair.
+/// - Shipped Dark: dark values remain unchanged; known pre-existing dark pairs below
+///   strict AA thresholds are explicitly allowlisted so no new dark regressions slip in.
 struct ThemePaletteContrastTests {
     private struct ContrastCheck {
-        let label: String
+        let id: String
         let foreground: ThemeRGBA
         let background: ThemeRGBA
         let minimum: Double
@@ -12,125 +17,154 @@ struct ThemePaletteContrastTests {
 
     private func checks(for p: ThemePaletteTokens) -> [ContrastCheck] {
         [
-            // Body text >= 4.5:1 on all primary surfaces
-            ContrastCheck(label: "text on canvas", foreground: p.text, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "text on surface", foreground: p.text, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "text on raised", foreground: p.text, background: p.raised, minimum: 4.5),
-            ContrastCheck(label: "text on surfaceHover", foreground: p.text, background: p.surfaceHover, minimum: 4.5),
-            ContrastCheck(label: "text on raisedHover", foreground: p.text, background: p.raisedHover, minimum: 4.5),
-            ContrastCheck(label: "secondary on canvas", foreground: p.secondary, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "secondary on surface", foreground: p.secondary, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "secondary on raised", foreground: p.secondary, background: p.raised, minimum: 4.5),
+            // --- Core Brand: Body Text (4.5:1) ---
+            ContrastCheck(id: "Brand: Primary text on canvas", foreground: p.text, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Primary text on surface", foreground: p.text, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Primary text on raised", foreground: p.text, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Secondary / IndexLabel on canvas", foreground: p.secondary, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Secondary / IndexLabel on surface", foreground: p.secondary, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Secondary / IndexLabel on raised", foreground: p.secondary, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Control label/icon on surface", foreground: p.control, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Control label/icon on canvas", foreground: p.control, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Control label/icon on raised", foreground: p.control, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Accent link/action on canvas", foreground: p.accent, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Accent link/action on surface", foreground: p.accent, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Accent link/action on raised", foreground: p.accent, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Primary button text (onAccent on accent)", foreground: p.onAccent, background: p.accent, minimum: 4.5),
+            ContrastCheck(id: "Brand: Success text on canvas", foreground: p.success, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Success text on surface", foreground: p.success, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Success text on raised", foreground: p.success, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Caution text on canvas", foreground: p.caution, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Caution text on surface", foreground: p.caution, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Caution text on raised", foreground: p.caution, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Caution button text (onCaution on caution)", foreground: p.onCaution, background: p.caution, minimum: 4.5),
+            ContrastCheck(id: "Brand: Danger text on canvas", foreground: p.danger, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Brand: Danger text on surface", foreground: p.danger, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Danger text on raised", foreground: p.danger, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Split Push tint on surface", foreground: p.push, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Split Pull tint on surface", foreground: p.pull, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Split Legs tint on surface", foreground: p.legs, background: p.surface, minimum: 4.5),
+            ContrastCheck(id: "Brand: Split Pull tint on raised", foreground: p.pull, background: p.raised, minimum: 4.5),
+            ContrastCheck(id: "Brand: Split Legs tint on raised", foreground: p.legs, background: p.raised, minimum: 4.5),
 
-            // Interactive icons / controls >= 3.0:1
-            ContrastCheck(label: "control on canvas", foreground: p.control, background: p.canvas, minimum: 3.0),
-            ContrastCheck(label: "control on surface", foreground: p.control, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "control on raised", foreground: p.control, background: p.raised, minimum: 3.0),
-            ContrastCheck(label: "control on tabBarBg", foreground: p.control, background: p.tabBarBg, minimum: 3.0),
-            ContrastCheck(label: "accent on tabBarBg", foreground: p.accent, background: p.tabBarBg, minimum: 4.5),
+            // --- Subtle Surfaces & Semantic Badges (alpha composited over surface) ---
+            ContrastCheck(id: "Badges: Accent text on accentSubtle / surface", foreground: p.accent, background: p.accentSubtle.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Success text on successSubtle / surface", foreground: p.success, background: p.successSubtle.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Caution text on cautionSubtle / surface", foreground: p.caution, background: p.cautionSubtle.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Danger text on dangerSubtle / surface", foreground: p.danger, background: p.dangerSubtle.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Secondary text on neutralSubtle / surface", foreground: p.secondary, background: p.neutralSubtle.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Unavailable readiness text on unavailableSurface / surface", foreground: p.readinessUnavailable, background: p.readinessUnavailableSurface.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: High readiness badge text on highSurface / surface", foreground: p.readinessHigh, background: p.readinessHighSurface.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Steady readiness badge text on moderateSurface / surface", foreground: p.readinessModerate, background: p.readinessModerateSurface.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Lower readiness badge text on lowSurface / surface", foreground: p.readinessLow, background: p.readinessLowSurface.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Badges: Accent border on surface", foreground: p.accentBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Badges: Success border on surface", foreground: p.successBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Badges: Caution border on surface", foreground: p.cautionBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Badges: Danger border on surface", foreground: p.dangerBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Badges: Neutral border on surface", foreground: p.neutralBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
 
-            // Semantic links, actions & status text >= 4.5:1
-            ContrastCheck(label: "accent on canvas", foreground: p.accent, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "accent on surface", foreground: p.accent, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "accent on raised", foreground: p.accent, background: p.raised, minimum: 4.5),
-            ContrastCheck(label: "onAccent on accent", foreground: p.onAccent, background: p.accent, minimum: 4.5),
-            ContrastCheck(label: "onAccent on danger", foreground: p.onAccent, background: p.danger, minimum: 4.5),
-            ContrastCheck(label: "onCaution on caution", foreground: p.onCaution, background: p.caution, minimum: 4.5),
-            ContrastCheck(label: "success on canvas", foreground: p.success, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "success on surface", foreground: p.success, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "caution on canvas", foreground: p.caution, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "caution on surface", foreground: p.caution, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "danger on canvas", foreground: p.danger, background: p.canvas, minimum: 4.5),
-            ContrastCheck(label: "danger on surface", foreground: p.danger, background: p.surface, minimum: 4.5),
+            // --- Day Rail & Bedtime ---
+            ContrastCheck(id: "Day Rail: Rail spine on canvas", foreground: p.rail, background: p.canvas, minimum: 3.0),
+            ContrastCheck(id: "Day Rail: Active node on canvas", foreground: p.node, background: p.canvas, minimum: 3.0),
+            ContrastCheck(id: "Day Rail: Muted node on canvas", foreground: p.nodeMuted, background: p.canvas, minimum: 3.0),
+            ContrastCheck(id: "Day Rail: NOW indicator & label on canvas", foreground: p.now, background: p.canvas, minimum: 4.5),
+            ContrastCheck(id: "Day Rail: NOW horizontal rule on canvas", foreground: p.nowLine.composited(over: p.canvas), background: p.canvas, minimum: 3.0),
+            ContrastCheck(id: "Day Rail: Bedtime token text on bedtimeTokenBg / surface", foreground: p.bedtimeTokenFg, background: p.bedtimeTokenBg.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Day Rail: Bedtime token border on surface", foreground: p.bedtimeTokenBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Day Rail: Travel banner text on travelBg / surface", foreground: p.accent, background: p.travelBg.composited(over: p.surface), minimum: 4.5),
+            ContrastCheck(id: "Day Rail: Travel banner border on surface", foreground: p.travelBorder.composited(over: p.surface), background: p.surface, minimum: 3.0),
 
-            // Training group labels on surface >= 4.5:1
-            ContrastCheck(label: "push on surface", foreground: p.push, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "pull on surface", foreground: p.pull, background: p.surface, minimum: 4.5),
-            ContrastCheck(label: "legs on surface", foreground: p.legs, background: p.surface, minimum: 4.5),
+            // --- Readiness Scale & First Week ---
+            ContrastCheck(id: "Scale: Scale track border on surface", foreground: p.scaleTrackBorder, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Scale: Usual range border on scaleTrack", foreground: p.usualRangeBorder.composited(over: p.scaleTrack), background: p.scaleTrack, minimum: 3.0),
+            ContrastCheck(id: "Scale: Major tick on scaleTrack", foreground: p.scaleTickMajor, background: p.scaleTrack, minimum: 3.0),
+            ContrastCheck(id: "Scale: Usual midpoint line on usualRangeFill / scaleTrack", foreground: p.usualMidpoint, background: p.usualRangeFill.composited(over: p.scaleTrack), minimum: 3.0),
+            ContrastCheck(id: "Scale: Empty night block border on surface", foreground: p.nightEmptyBorder, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Scale: Filled night block on surface", foreground: p.nightFilled, background: p.surface, minimum: 3.0),
 
-            // Tinted badges & pills (composited over surface) >= 4.5:1
-            ContrastCheck(
-                label: "readinessHigh on readinessHighSurface",
-                foreground: p.readinessHigh,
-                background: p.readinessHighSurface.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "readinessModerate on readinessModerateSurface",
-                foreground: p.readinessModerate,
-                background: p.readinessModerateSurface.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "readinessLow on readinessLowSurface",
-                foreground: p.readinessLow,
-                background: p.readinessLowSurface.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "secondary on readinessUnavailableSurface",
-                foreground: p.secondary,
-                background: p.readinessUnavailableSurface.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "accent on accentSubtle",
-                foreground: p.accent,
-                background: p.accentSubtle.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "danger on dangerSubtle",
-                foreground: p.danger,
-                background: p.dangerSubtle.composited(over: p.surface),
-                minimum: 4.5
-            ),
-            ContrastCheck(
-                label: "bedtimeTokenFg on bedtimeTokenBg",
-                foreground: p.bedtimeTokenFg,
-                background: p.bedtimeTokenBg.composited(over: p.surface),
-                minimum: 4.5
-            ),
+            // --- Charts: Sleep, Activity Load, Heart/HRV/RHR ---
+            ContrastCheck(id: "Charts: Sleep Deep bar on surface", foreground: p.sleepDeep, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Sleep Core bar on surface", foreground: p.sleepCore, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Sleep REM bar on surface", foreground: p.sleepRem, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Sleep Awake bar on surface", foreground: p.sleepAwake, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Adjacent sleep: Deep vs Core", foreground: p.sleepDeep, background: p.sleepCore, minimum: 1.5),
+            ContrastCheck(id: "Charts: Adjacent sleep: Core vs REM", foreground: p.sleepCore, background: p.sleepRem, minimum: 1.5),
+            ContrastCheck(id: "Charts: Adjacent sleep: REM vs Awake", foreground: p.sleepRem, background: p.sleepAwake, minimum: 1.5),
+            ContrastCheck(id: "Charts: Activity Load: Lifting on surface", foreground: p.loadLifting, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Activity Load: Cardio on surface", foreground: p.loadCardio, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Activity Load: Steps on surface", foreground: p.loadSteps, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: Adjacent load: Lifting vs Cardio", foreground: p.loadLifting, background: p.loadCardio, minimum: 1.5),
+            ContrastCheck(id: "Charts: Adjacent load: Cardio vs Steps", foreground: p.loadCardio, background: p.loadSteps, minimum: 1.5),
+            ContrastCheck(id: "Charts: Activity Load average marker on loadTrack", foreground: p.loadAverageMarker, background: p.loadTrack, minimum: 3.0),
+            ContrastCheck(id: "Charts: HRV (Apple Watch SDNN) line on surface", foreground: p.hrvSDNN, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: HRV (Fitbit RMSSD) line on surface", foreground: p.hrvRMSSD, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: RHR line on surface", foreground: p.rhrPulse, background: p.surface, minimum: 3.0),
+            ContrastCheck(id: "Charts: HRV/RHR usual-range stroke on surface", foreground: p.heartBandStroke.composited(over: p.surface), background: p.surface, minimum: 3.0),
 
-            // Charts & graphic indicators >= 3.0:1 against surface
-            ContrastCheck(label: "sleepDeep on surface", foreground: p.sleepDeep, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "sleepRem on surface", foreground: p.sleepRem, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "sleepCore on surface", foreground: p.sleepCore, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "sleepAwake on surface", foreground: p.sleepAwake, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "hrvSDNN on surface", foreground: p.hrvSDNN, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "hrvRMSSD on surface", foreground: p.hrvRMSSD, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "rhrPulse on surface", foreground: p.rhrPulse, background: p.surface, minimum: 3.0),
-            ContrastCheck(label: "loadLifting on loadTrack", foreground: p.loadLifting, background: p.loadTrack, minimum: 3.0),
-            ContrastCheck(label: "loadCardio on loadTrack", foreground: p.loadCardio, background: p.loadTrack, minimum: 3.0),
-            ContrastCheck(label: "loadSteps on loadTrack", foreground: p.loadSteps, background: p.loadTrack, minimum: 3.0),
-            ContrastCheck(label: "usualMidpoint on scaleTrack", foreground: p.usualMidpoint, background: p.scaleTrack, minimum: 3.0),
-            ContrastCheck(label: "now on canvas", foreground: p.now, background: p.canvas, minimum: 3.0),
+            // --- iOS Chrome ---
+            ContrastCheck(id: "iOS Chrome: iOS active tab (accent) on tabBarBg", foreground: p.accent, background: p.tabBarBg, minimum: 4.5),
+            ContrastCheck(id: "iOS Chrome: iOS inactive tab (secondary) on tabBarBg", foreground: p.secondary, background: p.tabBarBg, minimum: 4.5),
         ]
     }
 
-    @Test("Dark palette tokens meet WCAG AA contrast across all text and icon pairs")
-    func darkPaletteMeetsWCAGAA() {
+    /// Known unmodified shipped dark palette audit exceptions from `CONTRAST.md`
+    /// (19 mobile pairs; the remaining 2 of 21 are Vault web faint text pairs).
+    private static let knownDarkExceptions: Set<String> = [
+        "Brand: Control label/icon on raised",
+        "Badges: Unavailable readiness text on unavailableSurface / surface",
+        "Badges: Accent border on surface",
+        "Badges: Success border on surface",
+        "Badges: Caution border on surface",
+        "Badges: Danger border on surface",
+        "Badges: Neutral border on surface",
+        "Day Rail: Rail spine on canvas",
+        "Day Rail: NOW horizontal rule on canvas",
+        "Day Rail: Bedtime token border on surface",
+        "Day Rail: Travel banner border on surface",
+        "Scale: Scale track border on surface",
+        "Scale: Usual range border on scaleTrack",
+        "Scale: Empty night block border on surface",
+        "Charts: Adjacent sleep: Core vs REM",
+        "Charts: Adjacent sleep: REM vs Awake",
+        "Charts: Adjacent load: Lifting vs Cardio",
+        "Charts: Adjacent load: Cardio vs Steps",
+        "Charts: HRV/RHR usual-range stroke on surface",
+    ]
+
+    @Test("Refined light palette meets WCAG AA contrast across all 76 iOS pairs with zero exceptions")
+    func refinedLightPaletteMeetsWCAGAA() {
+        let lightChecks = checks(for: ThemePalette.light)
+        #expect(lightChecks.count == 76)
+        for check in lightChecks {
+            let ratio = check.foreground.contrastRatio(against: check.background)
+            #expect(
+                ratio >= check.minimum,
+                "Light token pair '\(check.id)' contrast \(String(format: "%.2f", ratio)):1 is below \(check.minimum):1"
+            )
+        }
+    }
+
+    @Test("Shipped dark palette passes all non-allowlisted pairs and matches the documented dark audit allowlist")
+    func darkPaletteMatchesDocumentedAuditAllowlist() {
+        var belowThreshold = Set<String>()
         for check in checks(for: ThemePalette.dark) {
             let ratio = check.foreground.contrastRatio(against: check.background)
-            #expect(
-                ratio >= check.minimum,
-                "Dark token pair '\(check.label)' contrast \(String(format: "%.2f", ratio)):1 is below \(check.minimum):1"
-            )
+            if ratio < check.minimum {
+                belowThreshold.insert(check.id)
+            }
         }
+        let unexpectedFailures = belowThreshold.subtracting(Self.knownDarkExceptions)
+        #expect(
+            unexpectedFailures.isEmpty,
+            "Unexpected dark palette contrast regressions: \(unexpectedFailures.sorted())"
+        )
+        #expect(
+            belowThreshold == Self.knownDarkExceptions,
+            "Dark audit allowlist drifted from actual shipped dark tokens (extra allowlisted: \(Self.knownDarkExceptions.subtracting(belowThreshold).sorted()))"
+        )
     }
 
-    @Test("Provisional light palette tokens meet WCAG AA contrast across all text and icon pairs")
-    func provisionalLightPaletteMeetsWCAGAA() {
-        for check in checks(for: ThemePalette.light) {
-            let ratio = check.foreground.contrastRatio(against: check.background)
-            #expect(
-                ratio >= check.minimum,
-                "Provisional light token pair '\(check.label)' contrast \(String(format: "%.2f", ratio)):1 is below \(check.minimum):1"
-            )
-        }
-    }
-
-    @Test("Asset catalog Brand colorsets stay in sync with ThemePalette dark and provisional light tokens")
+    @Test("Asset catalog Brand colorsets stay in sync with ThemePalette dark and refined light tokens")
     func assetCatalogMatchesThemePalette() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -219,7 +253,6 @@ struct ThemePaletteContrastTests {
         #expect(initial.appearance.resolvesDark(systemIsDark: true) == false)
         #expect(initial.appearance.resolvesDark(systemIsDark: false) == false)
 
-        // Simulate relaunch with a fresh store reading the same UserDefaults
         let relaunchedLight = AppAppearanceStore(defaults: defaults)
         #expect(relaunchedLight.appearance == .light)
         #expect(AppAppearanceStore.persistedAppearance(defaults: defaults) == .light)

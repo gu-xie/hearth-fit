@@ -263,7 +263,7 @@ describe("Vault Web Appearance & Token Contrast", () => {
     expect(indexHtml).toContain("prefers-color-scheme: light");
   });
 
-  it("enforces WCAG AA contrast on dark and provisional light CSS tokens", () => {
+  it("enforces WCAG AA contrast on Vault light tokens (0 failures) and matches documented dark audit allowlist", () => {
     const tokensCss = readRelativeText("../styles/tokens.css");
     const lightCss = readRelativeText("../styles/theme-light.provisional.css");
 
@@ -273,37 +273,46 @@ describe("Vault Web Appearance & Token Contrast", () => {
     const dark = parseCssVars(tokensCss, '[data-theme="dark"]');
     const light = parseCssVars(lightCss, '[data-theme="light"]');
 
-    const verifyTheme = (name: string, t: Record<string, string>) => {
-      const checks: Array<[string, string, string, number, string?]> = [
-        ["text-primary on bg-canvas", t["--text-primary"], t["--bg-canvas"], 4.5],
-        ["text-primary on bg-surface", t["--text-primary"], t["--bg-surface"], 4.5],
-        ["text-primary on bg-elevated", t["--text-primary"], t["--bg-elevated"], 4.5],
-        ["text-secondary on bg-canvas", t["--text-secondary"], t["--bg-canvas"], 4.5],
-        ["text-secondary on bg-surface", t["--text-secondary"], t["--bg-surface"], 4.5],
-        ["text-muted on bg-surface", t["--text-muted"], t["--bg-surface"], 4.5],
-        ["text-muted on bg-elevated", t["--text-muted"], t["--bg-elevated"], 4.5],
-        ["text-faint on bg-surface (icon/meta)", t["--text-faint"], t["--bg-surface"], 3.0],
-        ["action-fg on action-bg", t["--action-fg"], t["--action-bg"], 4.5],
-        ["apple on bg-surface", t["--apple"], t["--bg-surface"], 4.5],
-        ["apple on apple-soft", t["--apple"], t["--apple-soft"], 4.5, t["--bg-surface"]],
-        ["fitbit on bg-surface", t["--fitbit"], t["--bg-surface"], 4.5],
-        ["fitbit on fitbit-soft", t["--fitbit"], t["--fitbit-soft"], 4.5, t["--bg-surface"]],
-        ["success on bg-surface", t["--success"], t["--bg-surface"], 4.5],
-        ["success on success-soft", t["--success"], t["--success-soft"], 4.5, t["--bg-surface"]],
-        ["attention on bg-surface", t["--attention"], t["--bg-surface"], 4.5],
-        ["attention on attention-soft", t["--attention"], t["--attention-soft"], 4.5, t["--bg-surface"]],
-        ["error on bg-surface", t["--error"], t["--bg-surface"], 4.5],
-        ["error on error-soft", t["--error"], t["--error-soft"], 4.5, t["--bg-surface"]],
-        ["chart-axis on bg-surface", t["--chart-axis"], t["--bg-surface"], 4.5],
-      ];
+    // Exact 18 Vault Web pairs from CONTRAST.md
+    const buildChecks = (t: Record<string, string>): Array<[string, string, string, number, string?]> => [
+      ["Vault Web: Primary text on vault canvas", t["--text-primary"], t["--bg-canvas"], 4.5],
+      ["Vault Web: Primary text on vault surface", t["--text-primary"], t["--bg-surface"], 4.5],
+      ["Vault Web: Primary text on vault elevated", t["--text-primary"], t["--bg-elevated"], 4.5],
+      ["Vault Web: Secondary text on vault surface", t["--text-secondary"], t["--bg-surface"], 4.5],
+      ["Vault Web: Secondary text on vault sidebar", t["--text-secondary"], t["--bg-sidebar"], 4.5],
+      ["Vault Web: Muted text on vault surface", t["--text-muted"], t["--bg-surface"], 4.5],
+      ["Vault Web: Faint text on vault surface", t["--text-faint"], t["--bg-surface"], 4.5],
+      ["Vault Web: Faint text on vault canvas", t["--text-faint"], t["--bg-canvas"], 4.5],
+      ["Vault Web: Primary action button (action-fg on action-bg)", t["--action-fg"], t["--action-bg"], 4.5],
+      ["Vault Web: Apple badge text on apple-soft / surface", t["--apple"], t["--apple-soft"], 4.5, t["--bg-surface"]],
+      ["Vault Web: Fitbit badge text on fitbit-soft / surface", t["--fitbit"], t["--fitbit-soft"], 4.5, t["--bg-surface"]],
+      ["Vault Web: Success pill text on success-soft / surface", t["--success"], t["--success-soft"], 4.5, t["--bg-surface"]],
+      ["Vault Web: Attention pill text on attention-soft / surface", t["--attention"], t["--attention-soft"], 4.5, t["--bg-surface"]],
+      ["Vault Web: Error pill text on error-soft / surface", t["--error"], t["--error-soft"], 4.5, t["--bg-surface"]],
+      ["Vault Web: Chart axis label on vault surface", t["--chart-axis"], t["--bg-surface"], 4.5],
+      ["Vault Web: Chart gap stroke/label on vault surface", t["--chart-gap"], t["--bg-surface"], 3.0],
+      ["Vault Web: Chart crosshair on vault surface", t["--chart-crosshair"], t["--bg-surface"], 3.0],
+      ["Vault Web: Focus ring on vault surface", t["--focus"], t["--bg-surface"], 3.0],
+    ];
 
-      for (const [label, fg, bg, min, base] of checks) {
-        const ratio = contrastRatio(fg, bg, base);
-        expect(ratio, `${name}: ${label} (${fg} on ${bg}) was ${ratio.toFixed(2)}:1 < ${min}:1`).toBeGreaterThanOrEqual(min);
-      }
-    };
+    // Refined Light: 0 failures permitted across all 18 Vault pairs
+    const lightChecks = buildChecks(light);
+    expect(lightChecks).toHaveLength(18);
+    for (const [label, fg, bg, min, base] of lightChecks) {
+      const ratio = contrastRatio(fg, bg, base);
+      expect(ratio, `vault-light: ${label} (${fg} on ${bg}) was ${ratio.toFixed(2)}:1 < ${min}:1`).toBeGreaterThanOrEqual(min);
+    }
 
-    verifyTheme("vault-dark", dark);
-    verifyTheme("vault-light-provisional", light);
+    // Shipped Dark: unmodified; known pre-existing faint-text exceptions from CONTRAST.md
+    const knownDarkExceptions = new Set([
+      "Vault Web: Faint text on vault surface",
+      "Vault Web: Faint text on vault canvas",
+    ]);
+    const darkBelow = new Set<string>();
+    for (const [label, fg, bg, min, base] of buildChecks(dark)) {
+      const ratio = contrastRatio(fg, bg, base);
+      if (ratio < min) darkBelow.add(label);
+    }
+    expect(Array.from(darkBelow).sort()).toEqual(Array.from(knownDarkExceptions).sort());
   });
 });

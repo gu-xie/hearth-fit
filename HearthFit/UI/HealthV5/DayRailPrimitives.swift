@@ -229,6 +229,7 @@ struct HealthV5ChamferCard<Content: View>: View {
                 Plate(cut: cut)
                     .stroke(borderColor, lineWidth: 1)
             )
+            .shadow(color: HealthV5Colors.plateShadow, radius: 6, x: 0, y: 2)
     }
 }
 

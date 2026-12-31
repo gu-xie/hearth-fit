@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -197,6 +198,14 @@ object Brand {
 
     val isDark: Boolean
         @Composable @ReadOnlyComposable get() = colors.isDark
+
+    val plateShadow: Color
+        @Composable @ReadOnlyComposable
+        get() = if (colors.isDark) {
+            Color(0xFF04080F).copy(alpha = 0.35f)
+        } else {
+            LightPaletteProvisional.health.plateShadow
+        }
 
     @Composable
     @ReadOnlyComposable
@@ -853,9 +862,12 @@ fun Panel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = remember(cut) { PlateShape(cut) }
+    val shadowColor = Brand.plateShadow
+    val elevation = if (Brand.isDark) 1.dp else 2.dp
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .shadow(elevation = elevation, shape = shape, ambientColor = shadowColor, spotColor = shadowColor)
             .clip(shape)
             .background(Brand.surface, shape)
             .padding(padding),
@@ -868,8 +880,11 @@ fun Modifier.hearthPanel(
     cut: Dp = 8.dp,
 ): Modifier = composed {
     val shape = remember(cut) { PlateShape(cut) }
+    val shadowColor = Brand.plateShadow
+    val elevation = if (Brand.isDark) 1.dp else 2.dp
     this
         .fillMaxWidth()
+        .shadow(elevation = elevation, shape = shape, ambientColor = shadowColor, spotColor = shadowColor)
         .clip(shape)
         .background(Brand.surface, shape)
         .padding(padding)

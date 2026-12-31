@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0e1014" />
     <title>PulseBridge — Personal Health Sync & Comparison</title>
     <script>
       (function () {
@@ -22,6 +23,8 @@
         root.setAttribute("data-appearance", stored);
         root.setAttribute("data-theme", resolved);
         root.style.colorScheme = resolved;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", resolved === "light" ? "#edf2f7" : "#0e1014");
       })();
     </script>
   </head>

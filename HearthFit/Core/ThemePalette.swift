@@ -84,9 +84,10 @@ public struct ThemePaletteTokens: Equatable, Sendable {
     public let pull: ThemeRGBA
     public let legs: ThemeRGBA
 
-    // Subtle Surfaces & Borders
+    // Subtle Surfaces, Borders & Elevation
     public let surfaceHover: ThemeRGBA
     public let raisedHover: ThemeRGBA
+    public let plateShadow: ThemeRGBA
     public let accentSubtle: ThemeRGBA
     public let accentBorder: ThemeRGBA
     public let successSubtle: ThemeRGBA
@@ -203,9 +204,10 @@ public enum ThemePalette {
         pull: ThemeRGBA(hex: 0xBCA6FF),
         legs: ThemeRGBA(hex: 0xFFB47E),
 
-        // MARK: - Subtle Surfaces & Borders
+        // MARK: - Subtle Surfaces, Borders & Elevation
         surfaceHover: ThemeRGBA(hex: 0x1B2738),
         raisedHover: ThemeRGBA(hex: 0x28374E),
+        plateShadow: ThemeRGBA(hex: 0x04080F, alpha: 0.35),
         accentSubtle: ThemeRGBA(hex: 0x69CEFF, alpha: 0.12),
         accentBorder: ThemeRGBA(hex: 0x69CEFF, alpha: 0.32),
         successSubtle: ThemeRGBA(hex: 0x72DDB6, alpha: 0.12),

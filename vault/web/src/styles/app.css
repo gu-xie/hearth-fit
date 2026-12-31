@@ -196,7 +196,7 @@ select {
   background: var(--bg-surface);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-card);
-  box-shadow: var(--specular-top);
+  box-shadow: var(--specular-top), var(--plate-shadow);
   padding: var(--space-5);
 }
 

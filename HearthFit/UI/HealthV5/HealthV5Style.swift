@@ -28,9 +28,10 @@ enum HealthV5Colors {
     static let pull = adaptive(\.pull)
     static let legs = adaptive(\.legs)
 
-    // MARK: - Subtle Surfaces & Borders
+    // MARK: - Subtle Surfaces, Borders & Elevation
     static let surfaceHover = adaptive(\.surfaceHover)
     static let raisedHover = adaptive(\.raisedHover)
+    static let plateShadow = adaptive(\.plateShadow)
     static let accentSubtle = adaptive(\.accentSubtle)
     static let accentBorder = adaptive(\.accentBorder)
     static let successSubtle = adaptive(\.successSubtle)

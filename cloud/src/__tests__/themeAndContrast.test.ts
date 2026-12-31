@@ -68,25 +68,26 @@ describe("Account Web App Theme Plumbing & WCAG AA Contrast", () => {
     expect(css).toContain("color-scheme: dark;");
   });
 
-  it("enforces WCAG AA contrast across dark and provisional light tokens", () => {
+  it("enforces WCAG AA contrast across Cloud Web dark and refined light tokens (matching CONTRAST.md)", () => {
     expect(LIGHT_THEME_TOKENS).toBe(PROVISIONAL_LIGHT_TOKENS);
 
     const verifyPalette = (label: string, p: AccountThemePalette) => {
+      // Exact 7 Cloud Web pairs from CONTRAST.md plus primary canvas/raised checks
       const checks: Array<[string, string, string, number]> = [
-        ["text on bg", p.text, p.bg, 4.5],
-        ["text on surface", p.text, p.surface, 4.5],
-        ["text on raised", p.text, p.raised, 4.5],
-        ["muted on bg", p.muted, p.bg, 4.5],
-        ["muted on surface", p.muted, p.surface, 4.5],
-        ["muted on raised", p.muted, p.raised, 4.5],
-        ["accent on bg", p.accent, p.bg, 4.5],
-        ["accent on surface", p.accent, p.surface, 4.5],
-        ["accent on raised", p.accent, p.raised, 4.5],
-        ["onAccent on accent", p.onAccent, p.accent, 4.5],
-        ["danger on surface", p.danger, p.surface, 4.5],
-        ["danger on raised", p.danger, p.raised, 4.5],
-        ["success on surface", p.success, p.surface, 4.5],
-        ["success on raised", p.success, p.raised, 4.5],
+        ["Cloud Web: Account body text on surface", p.text, p.surface, 4.5],
+        ["Cloud Web: Account body text on raised card", p.text, p.raised, 4.5],
+        ["Cloud Web: Account muted text on surface", p.muted, p.surface, 4.5],
+        ["Cloud Web: Account link (accent) on surface", p.accent, p.surface, 4.5],
+        ["Cloud Web: Account primary button (on-accent on accent)", p.onAccent, p.accent, 4.5],
+        ["Cloud Web: Account danger text on surface", p.danger, p.surface, 4.5],
+        ["Cloud Web: Account success text on surface", p.success, p.surface, 4.5],
+        ["Cloud Web: Account body text on bg", p.text, p.bg, 4.5],
+        ["Cloud Web: Account muted text on bg", p.muted, p.bg, 4.5],
+        ["Cloud Web: Account muted text on raised", p.muted, p.raised, 4.5],
+        ["Cloud Web: Account link (accent) on bg", p.accent, p.bg, 4.5],
+        ["Cloud Web: Account link (accent) on raised", p.accent, p.raised, 4.5],
+        ["Cloud Web: Account danger text on raised", p.danger, p.raised, 4.5],
+        ["Cloud Web: Account success text on raised", p.success, p.raised, 4.5],
       ];
 
       for (const [pair, fg, bg, min] of checks) {
@@ -99,6 +100,6 @@ describe("Account Web App Theme Plumbing & WCAG AA Contrast", () => {
     };
 
     verifyPalette("account-dark", DARK_THEME_TOKENS);
-    verifyPalette("account-light-provisional", PROVISIONAL_LIGHT_TOKENS);
+    verifyPalette("account-light-refined", PROVISIONAL_LIGHT_TOKENS);
   });
 });

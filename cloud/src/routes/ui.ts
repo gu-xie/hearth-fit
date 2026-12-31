@@ -24,6 +24,7 @@ main {
   width: min(100%, 560px);
   background: var(--surface);
   border: 1px solid var(--border);
+  box-shadow: var(--plate-shadow);
   padding: 28px;
 }
 h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.02em; }
@@ -108,6 +109,8 @@ const ACCOUNT_UI_JS = `
     docEl.setAttribute("data-appearance", mode);
     docEl.setAttribute("data-theme", resolved);
     docEl.style.colorScheme = resolved;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", resolved === "light" ? "#edf2f7" : "#0b111b");
     const btns = document.querySelectorAll("[data-appearance-option]");
     for (const btn of btns) {
       btn.setAttribute("aria-pressed", btn.getAttribute("data-appearance-option") === mode ? "true" : "false");
@@ -346,6 +349,7 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0b111b">
   <title>${title} — Hearth Fit</title>
   <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/account-ui.css">

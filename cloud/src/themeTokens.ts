@@ -15,8 +15,10 @@ export const DARK_THEME_TOKENS: AccountThemePalette = {
   muted: "#aab9cd",
   accent: "#69ceff",
   onAccent: "#071828",
+  onCaution: "#141008",
   danger: "#ff92a1",
   success: "#72ddb6",
+  plateShadow: "0 1px 2px rgba(4, 8, 15, 0.35)",
 };
 
 export const LIGHT_THEME_TOKENS: AccountThemePalette = PROVISIONAL_LIGHT_TOKENS;
@@ -32,8 +34,10 @@ function renderTokenDeclarations(p: AccountThemePalette, scheme: "dark" | "light
     `  --muted: ${p.muted};`,
     `  --accent: ${p.accent};`,
     `  --on-accent: ${p.onAccent};`,
+    `  --on-caution: ${p.onCaution};`,
     `  --danger: ${p.danger};`,
     `  --success: ${p.success};`,
+    `  --plate-shadow: ${p.plateShadow};`,
   ].join("\n");
 }
 
@@ -76,5 +80,7 @@ export const THEME_INIT_JS = `
   root.setAttribute("data-appearance", stored);
   root.setAttribute("data-theme", resolved);
   root.style.colorScheme = resolved;
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", resolved === "light" ? "${LIGHT_THEME_TOKENS.bg}" : "${DARK_THEME_TOKENS.bg}");
 })();
 `.trim();

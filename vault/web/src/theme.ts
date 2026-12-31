@@ -49,6 +49,10 @@ export function applyThemeToDocument(mode: AppearanceMode, resolved: ResolvedThe
   root.setAttribute("data-appearance", mode);
   root.setAttribute("data-theme", resolved);
   root.style.colorScheme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute("content", resolved === "light" ? "#edf2f7" : "#0e1014");
+  }
 }
 
 export function useAppearance(): {

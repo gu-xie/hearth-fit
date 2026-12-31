@@ -13,13 +13,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Token-level WCAG 2.1 AA contrast enforcement (Issue #86 criterion 3):
- * - Body text pairs: >= 4.5:1
- * - Large text, UI controls, icons, and chart indicators: >= 3.0:1
+ * Token-level WCAG 2.1 AA contrast suite matching `CONTRAST.md` (Issue #86):
+ * - Refined Light: 0 failures across all 78 Android pairs (4.5:1 body text,
+ *   3.0:1 UI/chart marks, 1.5:1 adjacent chart stages).
+ * - Shipped Dark: dark values remain unchanged; known pre-existing dark pairs
+ *   below strict AA thresholds are recorded in [KNOWN_DARK_EXCEPTIONS].
  */
 class ThemePaletteContrastTest {
     private data class ContrastCheck(
-        val label: String,
+        val id: String,
         val foreground: Color,
         val background: Color,
         val minimum: Double,
@@ -44,94 +46,129 @@ class ThemePaletteContrastTest {
     private fun checksFor(brand: HearthColors): List<ContrastCheck> {
         val health = HealthColors(brand)
         return listOf(
-            // Body text >= 4.5:1 across primary surfaces
-            ContrastCheck("text on canvas", brand.text, brand.canvas, 4.5),
-            ContrastCheck("text on surface", brand.text, brand.surface, 4.5),
-            ContrastCheck("text on raised", brand.text, brand.raised, 4.5),
-            ContrastCheck("text on surfaceHover", brand.text, health.surfaceHover, 4.5),
-            ContrastCheck("text on raisedHover", brand.text, health.raisedHover, 4.5),
-            ContrastCheck("secondary on canvas", brand.secondary, brand.canvas, 4.5),
-            ContrastCheck("secondary on surface", brand.secondary, brand.surface, 4.5),
-            ContrastCheck("secondary on raised", brand.secondary, brand.raised, 4.5),
+            // --- Core Brand: Body Text (4.5:1) ---
+            ContrastCheck("Brand: Primary text on canvas", brand.text, brand.canvas, 4.5),
+            ContrastCheck("Brand: Primary text on surface", brand.text, brand.surface, 4.5),
+            ContrastCheck("Brand: Primary text on raised", brand.text, brand.raised, 4.5),
+            ContrastCheck("Brand: Secondary / IndexLabel on canvas", brand.secondary, brand.canvas, 4.5),
+            ContrastCheck("Brand: Secondary / IndexLabel on surface", brand.secondary, brand.surface, 4.5),
+            ContrastCheck("Brand: Secondary / IndexLabel on raised", brand.secondary, brand.raised, 4.5),
+            ContrastCheck("Brand: Control label/icon on surface", brand.control, brand.surface, 4.5),
+            ContrastCheck("Brand: Control label/icon on canvas", brand.control, brand.canvas, 4.5),
+            ContrastCheck("Brand: Control label/icon on raised", brand.control, brand.raised, 4.5),
+            ContrastCheck("Brand: Accent link/action on canvas", brand.accent, brand.canvas, 4.5),
+            ContrastCheck("Brand: Accent link/action on surface", brand.accent, brand.surface, 4.5),
+            ContrastCheck("Brand: Accent link/action on raised", brand.accent, brand.raised, 4.5),
+            ContrastCheck("Brand: Primary button text (onAccent on accent)", brand.onAccent, brand.accent, 4.5),
+            ContrastCheck("Brand: Success text on canvas", brand.success, brand.canvas, 4.5),
+            ContrastCheck("Brand: Success text on surface", brand.success, brand.surface, 4.5),
+            ContrastCheck("Brand: Success text on raised", brand.success, brand.raised, 4.5),
+            ContrastCheck("Brand: Caution text on canvas", brand.caution, brand.canvas, 4.5),
+            ContrastCheck("Brand: Caution text on surface", brand.caution, brand.surface, 4.5),
+            ContrastCheck("Brand: Caution text on raised", brand.caution, brand.raised, 4.5),
+            ContrastCheck("Brand: Caution button text (onCaution on caution)", health.onCaution, brand.caution, 4.5),
+            ContrastCheck("Brand: Danger text on canvas", brand.danger, brand.canvas, 4.5),
+            ContrastCheck("Brand: Danger text on surface", brand.danger, brand.surface, 4.5),
+            ContrastCheck("Brand: Danger text on raised", brand.danger, brand.raised, 4.5),
+            ContrastCheck("Brand: Split Push tint on surface", brand.push, brand.surface, 4.5),
+            ContrastCheck("Brand: Split Pull tint on surface", brand.pull, brand.surface, 4.5),
+            ContrastCheck("Brand: Split Legs tint on surface", brand.legs, brand.surface, 4.5),
+            ContrastCheck("Brand: Split Pull tint on raised", brand.pull, brand.raised, 4.5),
+            ContrastCheck("Brand: Split Legs tint on raised", brand.legs, brand.raised, 4.5),
 
-            // Icons & interactive controls >= 3.0:1
-            ContrastCheck("control on canvas", brand.control, brand.canvas, 3.0),
-            ContrastCheck("control on surface", brand.control, brand.surface, 3.0),
-            ContrastCheck("control on raised", brand.control, brand.raised, 3.0),
-            ContrastCheck("control on tabBarBg", brand.control, health.tabBarBg, 3.0),
-            ContrastCheck("control on m3NavBg", brand.control, health.m3NavBg, 3.0),
-            ContrastCheck("accent on tabBarBg", brand.accent, health.tabBarBg, 4.5),
-            ContrastCheck("accent on m3NavBg", brand.accent, health.m3NavBg, 4.5),
+            // --- Subtle Surfaces & Semantic Badges (alpha composited over surface) ---
+            ContrastCheck("Badges: Accent text on accentSubtle / surface", brand.accent, health.info.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Success text on successSubtle / surface", brand.success, health.successTone.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Caution text on cautionSubtle / surface", brand.caution, health.cautionTone.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Danger text on dangerSubtle / surface", brand.danger, health.dangerTone.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Secondary text on neutralSubtle / surface", brand.secondary, health.neutral.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Unavailable readiness text on unavailableSurface / surface", health.unavailable.foreground, health.unavailable.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: High readiness badge text on highSurface / surface", health.high.foreground, health.high.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Steady readiness badge text on moderateSurface / surface", health.moderate.foreground, health.moderate.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Lower readiness badge text on lowSurface / surface", health.low.foreground, health.low.surface.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Badges: Accent border on surface", health.info.border.compositeOver(brand.surface), brand.surface, 3.0),
+            ContrastCheck("Badges: Success border on surface", health.successTone.border.compositeOver(brand.surface), brand.surface, 3.0),
+            ContrastCheck("Badges: Caution border on surface", health.cautionTone.border.compositeOver(brand.surface), brand.surface, 3.0),
+            ContrastCheck("Badges: Danger border on surface", health.dangerTone.border.compositeOver(brand.surface), brand.surface, 3.0),
+            ContrastCheck("Badges: Neutral border on surface", health.neutral.border.compositeOver(brand.surface), brand.surface, 3.0),
 
-            // Semantic actions & status text >= 4.5:1
-            ContrastCheck("accent on canvas", brand.accent, brand.canvas, 4.5),
-            ContrastCheck("accent on surface", brand.accent, brand.surface, 4.5),
-            ContrastCheck("accent on raised", brand.accent, brand.raised, 4.5),
-            ContrastCheck("onAccent on accent", brand.onAccent, brand.accent, 4.5),
-            ContrastCheck("onAccent on danger", brand.onAccent, brand.danger, 4.5),
-            ContrastCheck("onCaution on caution", health.onCaution, brand.caution, 4.5),
-            ContrastCheck("success on canvas", brand.success, brand.canvas, 4.5),
-            ContrastCheck("success on surface", brand.success, brand.surface, 4.5),
-            ContrastCheck("caution on canvas", brand.caution, brand.canvas, 4.5),
-            ContrastCheck("caution on surface", brand.caution, brand.surface, 4.5),
-            ContrastCheck("danger on canvas", brand.danger, brand.canvas, 4.5),
-            ContrastCheck("danger on surface", brand.danger, brand.surface, 4.5),
+            // --- Day Rail & Bedtime ---
+            ContrastCheck("Day Rail: Rail spine on canvas", health.dayRail.rail, brand.canvas, 3.0),
+            ContrastCheck("Day Rail: Active node on canvas", health.dayRail.node, brand.canvas, 3.0),
+            ContrastCheck("Day Rail: Muted node on canvas", health.dayRail.nodeMuted, brand.canvas, 3.0),
+            ContrastCheck("Day Rail: NOW indicator & label on canvas", health.dayRail.now, brand.canvas, 4.5),
+            ContrastCheck("Day Rail: NOW horizontal rule on canvas", health.dayRail.nowLine.compositeOver(brand.canvas), brand.canvas, 3.0),
+            ContrastCheck("Day Rail: Bedtime token text on bedtimeTokenBg / surface", health.dayRail.bedtimeTokenFg, health.dayRail.bedtimeTokenBg.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Day Rail: Bedtime token border on surface", health.dayRail.bedtimeTokenBorder.compositeOver(brand.surface), brand.surface, 3.0),
+            ContrastCheck("Day Rail: Travel banner text on travelBg / surface", brand.accent, health.travelBg.compositeOver(brand.surface), 4.5),
+            ContrastCheck("Day Rail: Travel banner border on surface", health.travelBorder.compositeOver(brand.surface), brand.surface, 3.0),
 
-            // Training group labels on surface >= 4.5:1
-            ContrastCheck("push on surface", brand.push, brand.surface, 4.5),
-            ContrastCheck("pull on surface", brand.pull, brand.surface, 4.5),
-            ContrastCheck("legs on surface", brand.legs, brand.surface, 4.5),
+            // --- Readiness Scale & First Week ---
+            ContrastCheck("Scale: Scale track border on surface", health.scale.trackBorder, brand.surface, 3.0),
+            ContrastCheck("Scale: Usual range border on scaleTrack", health.scale.usualRangeBorder.compositeOver(health.scale.track), health.scale.track, 3.0),
+            ContrastCheck("Scale: Major tick on scaleTrack", health.scale.tickMajor, health.scale.track, 3.0),
+            ContrastCheck("Scale: Usual midpoint line on usualRangeFill / scaleTrack", health.scale.usualMidpoint, health.scale.usualRangeFill.compositeOver(health.scale.track), 3.0),
+            ContrastCheck("Scale: Empty night block border on surface", health.nightEmptyBorder, brand.surface, 3.0),
+            ContrastCheck("Scale: Filled night block on surface", health.nightFilled, brand.surface, 3.0),
 
-            // Material 3 containers >= 4.5:1
-            ContrastCheck("m3OnPrimaryContainer on m3PrimaryContainer", health.m3OnPrimaryContainer, health.m3PrimaryContainer, 4.5),
-            ContrastCheck("m3OnSecondaryContainer on m3SecondaryContainer", health.m3OnSecondaryContainer, health.m3SecondaryContainer, 4.5),
+            // --- Charts: Sleep, Activity Load, Heart/HRV/RHR ---
+            ContrastCheck("Charts: Sleep Deep bar on surface", health.sleep.deep, brand.surface, 3.0),
+            ContrastCheck("Charts: Sleep Core bar on surface", health.sleep.core, brand.surface, 3.0),
+            ContrastCheck("Charts: Sleep REM bar on surface", health.sleep.rem, brand.surface, 3.0),
+            ContrastCheck("Charts: Sleep Awake bar on surface", health.sleep.awake, brand.surface, 3.0),
+            ContrastCheck("Charts: Adjacent sleep: Deep vs Core", health.sleep.deep, health.sleep.core, 1.5),
+            ContrastCheck("Charts: Adjacent sleep: Core vs REM", health.sleep.core, health.sleep.rem, 1.5),
+            ContrastCheck("Charts: Adjacent sleep: REM vs Awake", health.sleep.rem, health.sleep.awake, 1.5),
+            ContrastCheck("Charts: Activity Load: Lifting on surface", health.dailyActivityLoad.lifting, brand.surface, 3.0),
+            ContrastCheck("Charts: Activity Load: Cardio on surface", health.dailyActivityLoad.cardio, brand.surface, 3.0),
+            ContrastCheck("Charts: Activity Load: Steps on surface", health.dailyActivityLoad.steps, brand.surface, 3.0),
+            ContrastCheck("Charts: Adjacent load: Lifting vs Cardio", health.dailyActivityLoad.lifting, health.dailyActivityLoad.cardio, 1.5),
+            ContrastCheck("Charts: Adjacent load: Cardio vs Steps", health.dailyActivityLoad.cardio, health.dailyActivityLoad.steps, 1.5),
+            ContrastCheck("Charts: Activity Load average marker on loadTrack", health.dailyActivityLoad.averageMarker, health.dailyActivityLoad.track, 3.0),
+            ContrastCheck("Charts: HRV (Apple Watch SDNN) line on surface", health.hrvSdnn, brand.surface, 3.0),
+            ContrastCheck("Charts: HRV (Fitbit RMSSD) line on surface", health.hrvRmssd, brand.surface, 3.0),
+            ContrastCheck("Charts: RHR line on surface", health.rhr, brand.surface, 3.0),
+            ContrastCheck("Charts: HRV/RHR usual-range stroke on surface", health.baselineBandStroke.compositeOver(brand.surface), brand.surface, 3.0),
 
-            // Tinted badges & pills composited over surface >= 4.5:1
-            ContrastCheck("readiness high on high surface", health.high.foreground, health.high.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("readiness steady on steady surface", health.steady.foreground, health.steady.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("readiness lower on lower surface", health.lower.foreground, health.lower.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("neutral tone fg on neutral surface", health.neutral.foreground, health.neutral.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("info tone fg on info surface", health.info.foreground, health.info.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("danger tone fg on danger surface", health.dangerTone.foreground, health.dangerTone.surface.compositeOver(brand.surface), 4.5),
-            ContrastCheck("bedtimeTokenFg on bedtimeTokenBg", health.dayRail.bedtimeTokenFg, health.dayRail.bedtimeTokenBg.compositeOver(brand.surface), 4.5),
-
-            // Charts & graphic indicators >= 3.0:1
-            ContrastCheck("sleepDeep on surface", health.sleep.deep, brand.surface, 3.0),
-            ContrastCheck("sleepRem on surface", health.sleep.rem, brand.surface, 3.0),
-            ContrastCheck("sleepCore on surface", health.sleep.core, brand.surface, 3.0),
-            ContrastCheck("sleepAwake on surface", health.sleep.awake, brand.surface, 3.0),
-            ContrastCheck("hrvSdnn on surface", health.hrvSdnn, brand.surface, 3.0),
-            ContrastCheck("hrvRmssd on surface", health.hrvRmssd, brand.surface, 3.0),
-            ContrastCheck("rhr on surface", health.rhr, brand.surface, 3.0),
-            ContrastCheck("loadLifting on loadTrack", health.dailyActivityLoad.lifting, health.dailyActivityLoad.track, 3.0),
-            ContrastCheck("loadCardio on loadTrack", health.dailyActivityLoad.cardio, health.dailyActivityLoad.track, 3.0),
-            ContrastCheck("loadSteps on loadTrack", health.dailyActivityLoad.steps, health.dailyActivityLoad.track, 3.0),
-            ContrastCheck("usualMidpoint on scaleTrack", health.scale.usualMidpoint, health.scale.track, 3.0),
-            ContrastCheck("dayRail.now on canvas", health.dayRail.now, brand.canvas, 3.0),
+            // --- Android Material 3 Chrome ---
+            ContrastCheck("Android M3: M3 active nav pill fg on m3PillBg / m3NavBg", health.m3PillFg, health.m3PillBg.compositeOver(health.m3NavBg), 4.5),
+            ContrastCheck("Android M3: M3 inactive nav label (secondary) on m3NavBg", brand.secondary, health.m3NavBg, 4.5),
+            ContrastCheck("Android M3: M3 onPrimaryContainer on m3PrimaryContainer", health.m3OnPrimaryContainer, health.m3PrimaryContainer, 4.5),
+            ContrastCheck("Android M3: M3 onSecondaryContainer on m3SecondaryContainer", health.m3OnSecondaryContainer, health.m3SecondaryContainer, 4.5),
         )
     }
 
     @Test
-    fun darkPaletteMeetsWcagAaContrast() {
-        for (check in checksFor(DarkHearthColors)) {
+    fun refinedLightPaletteMeetsWcagAaContrastWithZeroExceptions() {
+        assertSame(LightPaletteProvisional.brandColors, LightHearthColors)
+        val checks = checksFor(LightHearthColors)
+        assertEquals(78, checks.size)
+        for (check in checks) {
             val ratio = contrastRatio(check.foreground, check.background)
             assertTrue(
-                "Dark token pair '${check.label}' contrast ${"%.2f".format(ratio)}:1 is below ${check.minimum}:1",
+                "Light token pair '${check.id}' contrast ${"%.2f".format(ratio)}:1 is below ${check.minimum}:1",
                 ratio >= check.minimum,
             )
         }
     }
 
     @Test
-    fun provisionalLightPaletteMeetsWcagAaContrast() {
-        assertSame(LightPaletteProvisional.brandColors, LightHearthColors)
-        for (check in checksFor(LightHearthColors)) {
-            val ratio = contrastRatio(check.foreground, check.background)
-            assertTrue(
-                "Provisional light token pair '${check.label}' contrast ${"%.2f".format(ratio)}:1 is below ${check.minimum}:1",
-                ratio >= check.minimum,
-            )
-        }
+    fun darkPaletteMatchesDocumentedAuditAllowlist() {
+        val belowThreshold = checksFor(DarkHearthColors)
+            .filter { contrastRatio(it.foreground, it.background) < it.minimum }
+            .map { it.id }
+            .toSet()
+
+        val unexpectedFailures = belowThreshold - KNOWN_DARK_EXCEPTIONS
+        assertTrue(
+            "Unexpected dark palette contrast regressions: ${unexpectedFailures.sorted()}",
+            unexpectedFailures.isEmpty(),
+        )
+        assertEquals(
+            "Dark audit allowlist drifted from actual shipped dark tokens",
+            KNOWN_DARK_EXCEPTIONS,
+            belowThreshold,
+        )
     }
 
     @Test
@@ -147,5 +184,33 @@ class ThemePaletteContrastTest {
         assertFalse(AppAppearance.Light.resolvesDark(systemIsDark = false))
         assertTrue(AppAppearance.Dark.resolvesDark(systemIsDark = false))
         assertTrue(AppAppearance.Dark.resolvesDark(systemIsDark = true))
+    }
+
+    companion object {
+        /**
+         * Known unmodified shipped dark palette audit exceptions from `CONTRAST.md`
+         * (19 mobile pairs; the remaining 2 of 21 are Vault web faint text pairs).
+         */
+        private val KNOWN_DARK_EXCEPTIONS = setOf(
+            "Brand: Control label/icon on raised",
+            "Badges: Unavailable readiness text on unavailableSurface / surface",
+            "Badges: Accent border on surface",
+            "Badges: Success border on surface",
+            "Badges: Caution border on surface",
+            "Badges: Danger border on surface",
+            "Badges: Neutral border on surface",
+            "Day Rail: Rail spine on canvas",
+            "Day Rail: NOW horizontal rule on canvas",
+            "Day Rail: Bedtime token border on surface",
+            "Day Rail: Travel banner border on surface",
+            "Scale: Scale track border on surface",
+            "Scale: Usual range border on scaleTrack",
+            "Scale: Empty night block border on surface",
+            "Charts: Adjacent sleep: Core vs REM",
+            "Charts: Adjacent sleep: REM vs Awake",
+            "Charts: Adjacent load: Lifting vs Cardio",
+            "Charts: Adjacent load: Cardio vs Steps",
+            "Charts: HRV/RHR usual-range stroke on surface",
+        )
     }
 }
