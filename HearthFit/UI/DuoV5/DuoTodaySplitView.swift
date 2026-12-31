@@ -34,22 +34,23 @@ struct DuoTodaySplitView: View {
         let id: String
     }
 
-    private var hasCompletedWorkout: Bool {
+    private func hasCompletedWorkout(at liveDate: Date) -> Bool {
         healthV5.snapshot.hasCompletedWorkoutForTodaySummary(
-            dayMode: healthV5.effectiveDayMode(),
+            dayMode: healthV5.effectiveDayMode(at: liveDate),
             showingPostWorkoutSummary: healthV5.showingPostWorkoutSummary,
             hasLocalCompletedWorkout: store.lastCompletedWorkout != nil
         )
     }
 
-    private var defaultInspector: TodayV5InspectorSelection {
-        if healthV5.showingPostWorkoutSummary && hasCompletedWorkout {
+    private func defaultInspector(at liveDate: Date) -> TodayV5InspectorSelection {
+        let completed = hasCompletedWorkout(at: liveDate)
+        if healthV5.showingPostWorkoutSummary && completed {
             return .postWorkoutSummary
         }
         if healthV5.showingBedtimeSheet {
             return .bedtime
         }
-        if healthV5.effectiveDayMode() == .evening && hasCompletedWorkout {
+        if healthV5.effectiveDayMode(at: liveDate) == .evening {
             return .tomorrowPreview
         }
         if healthV5.snapshot.hasConflictAlert || (!healthV5.snapshot.alerts.isEmpty && healthV5.snapshot.alerts.count < 3) {
@@ -58,9 +59,9 @@ struct DuoTodaySplitView: View {
         return .workoutControls
     }
 
-    private var activeInspector: TodayV5InspectorSelection {
-        let candidate = selectedInspector ?? defaultInspector
-        if candidate == .postWorkoutSummary && !hasCompletedWorkout {
+    private func activeInspector(at liveDate: Date) -> TodayV5InspectorSelection {
+        let candidate = selectedInspector ?? defaultInspector(at: liveDate)
+        if candidate == .postWorkoutSummary && !hasCompletedWorkout(at: liveDate) {
             return .workoutControls
         }
         return candidate
@@ -96,64 +97,91 @@ struct DuoTodaySplitView: View {
         let usable = max(0, contentWidth - HealthV5Layout.duoDividerWidth)
         let leadingWidth = max(0, (usable * HealthV5Layout.duoLeadingFraction).rounded(.down))
 
-        return ZStack(alignment: .bottom) {
-            HStack(alignment: .top, spacing: 0) {
-                ScrollView {
-                    TodayDayRailView(
-                        gym: gym,
-                        wide: true,
-                        selectedInspector: activeInspector,
-                        onSelectInspector: { next in
-                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                                selectedInspector = next
-                            }
-                        },
-                        onOpenWhy: { metric in
-                            openWhy(metric)
-                        },
-                        onOpenFullWorkout: {
-                            showingFullWorkout = true
-                        },
-                        onOpenTomorrow: {
-                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                                selectedInspector = .tomorrowPreview
-                            }
-                        },
-                        onOpenEffortRating: { item in
-                            ratingWorkoutID = item.id
-                        },
-                        onInlineToast: { message, undo in
-                            presentSwapToast(message: message, undo: undo)
-                        }
-                    )
-                }
-                .frame(width: leadingWidth)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .accessibilityIdentifier("duo.today.leading")
+        return TimelineView(.periodic(from: .now, by: 60)) { context in
+            let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
+            let effectiveDayMode = healthV5.effectiveDayMode(at: liveDate)
+            let completed = hasCompletedWorkout(at: liveDate)
+            let currentInspector = activeInspector(at: liveDate)
 
-                Rectangle()
-                    .fill(HealthV5Colors.separator)
-                    .frame(width: HealthV5Layout.duoDividerWidth)
-                    .frame(maxHeight: .infinity)
-                    .accessibilityHidden(true)
+            ZStack(alignment: .bottom) {
+                HStack(alignment: .top, spacing: 0) {
+                    ScrollView {
+                        TodayDayRailView(
+                            gym: gym,
+                            wide: true,
+                            selectedInspector: currentInspector,
+                            onSelectInspector: { next in
+                                withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                    selectedInspector = next
+                                }
+                            },
+                            onOpenWhy: { metric in
+                                openWhy(metric)
+                            },
+                            onOpenFullWorkout: {
+                                showingFullWorkout = true
+                            },
+                            onOpenTomorrow: {
+                                withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                    selectedInspector = .tomorrowPreview
+                                }
+                            },
+                            onOpenEffortRating: { item in
+                                ratingWorkoutID = item.id
+                            },
+                            onInlineToast: { message, undo in
+                                presentSwapToast(message: message, undo: undo)
+                            }
+                        )
+                    }
+                    .frame(width: leadingWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .accessibilityIdentifier("duo.today.leading")
 
-                ScrollView {
-                    trailingInspector
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Rectangle()
+                        .fill(HealthV5Colors.separator)
+                        .frame(width: HealthV5Layout.duoDividerWidth)
+                        .frame(maxHeight: .infinity)
+                        .accessibilityHidden(true)
+
+                    ScrollView {
+                        trailingInspector(for: currentInspector, hasCompletedWorkout: completed)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .accessibilityIdentifier("duo.today.trailing")
                 }
+                .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .accessibilityIdentifier("duo.today.trailing")
-            }
-            .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(HealthV5Colors.canvas)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("duo.today.split")
+                .background(HealthV5Colors.canvas)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("duo.today.split")
 
-            toastOverlay
+                toastOverlay
+            }
+            .onChange(of: effectiveDayMode) { _, newMode in
+                withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                    if newMode == .evening {
+                        if selectedInspector == nil
+                            && !(healthV5.showingPostWorkoutSummary && completed)
+                            && !healthV5.showingBedtimeSheet {
+                            // Keep selectedInspector nil so defaultInspector(at:) drives .tomorrowPreview
+                            // automatically while still allowing post-workout or bedtime state to take priority.
+                            selectedInspector = nil
+                        }
+                    } else if selectedInspector == .tomorrowPreview {
+                        selectedInspector = nil
+                    }
+                }
+            }
+            .onChange(of: healthV5.showingPostWorkoutSummary) { _, isShowing in
+                if isShowing && completed {
+                    selectedInspector = .postWorkoutSummary
+                }
+            }
         }
         .sheet(item: Binding<EffortSheetSelection?>(
             get: { ratingWorkoutID.map(EffortSheetSelection.init(id:)) },
@@ -170,13 +198,6 @@ struct DuoTodaySplitView: View {
                 handleDetailJump(detailRoute)
             }
         }
-        .onChange(of: healthV5.dayMode) { _, newMode in
-            if newMode == .evening && hasCompletedWorkout {
-                selectedInspector = .tomorrowPreview
-            } else if selectedInspector == .tomorrowPreview {
-                selectedInspector = .workoutControls
-            }
-        }
         .onChange(of: healthV5.showingBedtimeSheet) { _, isShowing in
             if isShowing {
                 selectedInspector = .bedtime
@@ -191,10 +212,13 @@ struct DuoTodaySplitView: View {
     // MARK: - 55% Trailing Inspector
 
     @ViewBuilder
-    private var trailingInspector: some View {
-        switch activeInspector {
+    private func trailingInspector(
+        for selection: TodayV5InspectorSelection,
+        hasCompletedWorkout: Bool
+    ) -> some View {
+        switch selection {
         case .workoutControls:
-            workoutControlsInspector
+            workoutControlsInspector(hasCompletedWorkout: hasCompletedWorkout)
         case .postWorkoutSummary:
             PostWorkoutSummaryView(
                 wide: true,
@@ -219,6 +243,8 @@ struct DuoTodaySplitView: View {
                 )
                 TodayTomorrowPreviewContent(wide: true)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("duo.today.tomorrowPreview")
         case .bedtime:
             VStack(alignment: .leading, spacing: 14) {
                 trailingHeader(
@@ -268,7 +294,7 @@ struct DuoTodaySplitView: View {
         }
     }
 
-    private var workoutControlsInspector: some View {
+    private func workoutControlsInspector(hasCompletedWorkout: Bool) -> some View {
         let dayOverride = store.activeDayPlanOverride
         let rail = healthV5.snapshot.railWorkout
         let isRest = healthV5.snapshot.isEffectiveRestDay(dayPlanOverride: dayOverride)
@@ -374,7 +400,7 @@ struct DuoTodaySplitView: View {
         case .triage:
             selectedInspector = .triage
         case .postWorkout:
-            if hasCompletedWorkout {
+            if hasCompletedWorkout(at: healthV5.currentDate) {
                 selectedInspector = .postWorkoutSummary
             }
         case .vitals, .activityLoad, .trends, .workout:

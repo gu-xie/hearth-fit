@@ -1467,9 +1467,10 @@ final class HealthV5Store {
     var dayMode: HealthV5DayMode
     var usesPinnedFixtureClock: Bool = false
     var pinnedDateText: String? = nil
-    /// Local UI toggle allowing the user to expand the folded Wake card during evening
-    /// without overriding clock-derived `dayMode` or re-enabling the morning reminder prompt.
-    var wakeCardExpandedInEvening: Bool = false
+    /// Local calendar-day key (`YYYY-MM-DD`) on which the user expanded the folded Wake card
+    /// during evening without overriding clock-derived `dayMode` or re-enabling the morning
+    /// reminder prompt. Resets automatically once a new calendar day starts.
+    private(set) var wakeCardExpandedDayKey: String? = nil
     var reminderPromptVisible: Bool
     var reminderBackupTime: HealthV5ReminderTime
     var reminderEnabled: Bool
@@ -1484,8 +1485,12 @@ final class HealthV5Store {
     var showingBedtimeSheet: Bool = false
     var toast: HealthV5Toast?
 
-    var calendar: Calendar {
+    var effectiveCalendar: Calendar {
         fixedCalendar ?? .autoupdatingCurrent
+    }
+
+    var calendar: Calendar {
+        effectiveCalendar
     }
 
     init(
@@ -1530,8 +1535,47 @@ final class HealthV5Store {
         return HealthV5DayMode.from(date: date ?? clock(), calendar: calendar)
     }
 
-    func expandWakeCardInEvening() {
-        wakeCardExpandedInEvening = true
+    private func localDayKey(for date: Date) -> String {
+        let components = effectiveCalendar.dateComponents([.year, .month, .day], from: date)
+        return String(
+            format: "%04d-%02d-%02d",
+            components.year ?? 0,
+            components.month ?? 0,
+            components.day ?? 0
+        )
+    }
+
+    func isWakeCardExpandedInEvening(at date: Date? = nil) -> Bool {
+        guard let wakeCardExpandedDayKey else { return false }
+        return wakeCardExpandedDayKey == localDayKey(for: date ?? clock())
+    }
+
+    func toggleEveningWakeCardExpanded(at date: Date? = nil) {
+        let targetDate = date ?? clock()
+        if isWakeCardExpandedInEvening(at: targetDate) {
+            wakeCardExpandedDayKey = nil
+        } else {
+            wakeCardExpandedDayKey = localDayKey(for: targetDate)
+        }
+    }
+
+    func expandWakeCardInEvening(at date: Date? = nil) {
+        wakeCardExpandedDayKey = localDayKey(for: date ?? clock())
+    }
+
+    func collapseWakeCardInEvening() {
+        wakeCardExpandedDayKey = nil
+    }
+
+    var wakeCardExpandedInEvening: Bool {
+        get { isWakeCardExpandedInEvening() }
+        set {
+            if newValue {
+                expandWakeCardInEvening()
+            } else {
+                collapseWakeCardInEvening()
+            }
+        }
     }
 
     func headerDateText(at date: Date? = nil) -> String {
