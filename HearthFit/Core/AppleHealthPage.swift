@@ -1,0 +1,49 @@
+import Foundation
+import HealthKit
+
+enum AppleImportError: Error { case invalidSample, interrupted, rejected }
+
+struct AppleHealthPage {
+    let samples: [HKSample]
+    let removed: [UUID]
+    let anchor: Data
+
+    static func read(store: HKHealthStore, type: HKSampleType, since: Date, after: Data?) async throws -> Self {
+        let anchor = try after.flatMap {
+            try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
+        }
+        let predicate = HKQuery.predicateForSamples(withStart: since, end: nil)
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: anchor, limit: 250) {
+                _, additions, deletions, next, error in
+                do {
+                    if let error { throw error }
+                    guard let next else { throw AppleImportError.interrupted }
+                    let bytes = try NSKeyedArchiver.archivedData(withRootObject: next, requiringSecureCoding: true)
+                    continuation.resume(returning: Self(samples: additions ?? [],
+                                                        removed: deletions?.map(\.uuid) ?? [], anchor: bytes))
+                } catch { continuation.resume(throwing: error) }
+            }
+            store.execute(query)
+        }
+    }
+}
+
+struct AppleCursor: Codable {
+    var since: Date
+    var anchor: Data?
+    var inventory = AppleInventory()
+    var recount = false
+    var sleep: AppleSleepIndex?
+    var routeParents: [String: String]?
+
+    static func start(now: Date = Date(), bound: Date?, previous: Self?) -> Self {
+        let initial = now.addingTimeInterval(-91 * 86400)
+        // Anchors are only valid for a stable predicate. Replay on expanded access.
+        let start = max(initial, bound ?? .distantPast)
+        if let previous, previous.bound == bound { return previous }
+        return Self(since: start, bound: bound)
+    }
+
+    private var bound: Date?
+}

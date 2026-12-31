@@ -17,6 +17,18 @@ Open **Options** on the setup card or **Apple Health** in **Journal** or **Train
 
 On iOS 27 or later, a recent-history grant shows the earliest shared workout date. Hearth Fit respects each type’s own window. An empty list may mean no matching workouts or no read permission. [HealthKit keeps those cases private](https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data). Check **Health → your profile → Apps and Services → Hearth Fit** to change access. Local training works with access off or unavailable.
 
+## Optional Mac vault sync on iPhone and Duo
+
+Journal import and vault sync are independent. Pair the Mac vault, open **Apple Health** and choose **Connect Apple Health to vault**. Existing Journal users must opt in separately. Dismiss the settings to skip. Sharing is read-only. Each type is optional.
+
+The [shared type table](../vault/contracts/health-read-set.json) lists the 33 supported Apple Health types. The general sheet covers up to 32, including both blood pressure readings. Workout effort requires iOS 18 and RMSSD requires iOS 27 and a build with that SDK. Choose **Read and send GPS routes once** separately to send routes linked to workouts. Leaving the foreground cancels the route import. Routes never participate in background updates.
+
+The first read covers up to 91 days, subject to Health access. Hearth Fit asks for hourly background delivery and catches up when opened. Delivery timing depends on iOS. **Refresh vault data** retries interrupted uploads. The paired Mac receives end-to-end encrypted records and deletions. Sleep, heartbeat spacing and resting pulse use the vault’s dated trends. SDNN and RMSSD stay separate by method and device.
+
+**Data by type** lists the stream count, first and last dates and source apps. These are HealthKit records, so multiple sleep intervals may describe a single night. Switch off individual streams here or change access in Health. **Permission off** means a switch is off or an explicit denial was returned. HealthKit can also return an empty result without revealing denial. **No data** does not establish that access was granted. **Sync pending** means a stream needs a retry.
+
+Hearth Fit stores query anchors, counts, source identifiers, date bounds, a sleep interval index and route-to-workout identifiers in protected, backup-excluded storage scoped to the paired vault and device. Route coordinates are processed in memory. **Stop Apple Health sync** stops future imports without removing records already stored on the Mac. Vault exports are separate from the app’s local training exports.
+
 ## Review a session
 
 In **Journal**, open a workout and tap **Classify & rate**. Choose **Push**, **Pull**, **Legs**, **Upper body**, **Lower body**, **Full body** or **Choose specific muscles**. Optionally rate effort from 1 to 10, select **Auto**, **Fine** or **Sore** for individual muscles and add up to 500 characters of notes. **Show all muscles** lets you mark soreness outside the workout’s focus. Tap **Save**. To revise it, use **Edit workout review**. **Clear review → Save** removes just the review.
@@ -61,7 +73,7 @@ A review saved on a local session can also [hold a suggested load increase](TRAI
 
 ## Privacy and testing
 
-Health records and their metrics stay in memory. The app hides them in the app switcher. Private reviews of imported workouts live in a protected directory excluded from device backups. It contains user input and opaque lookup keys. Neither Health records nor these reviews enter JSON or CSV exports. Reviews on local sessions are part of the local JSON log.
+Journal-only workout readings stay in memory. The app shields sensitive content in the app switcher and allows screenshots in the foreground. Private reviews of imported workouts live in a protected directory excluded from device backups. It contains user input and opaque lookup keys. Neither Health records nor these reviews enter local training JSON or CSV exports. Reviews on local sessions are part of the local JSON log.
 
 Turning import off hides the workouts and their reviews. Turning it back on can restore reviews for workouts still shared by Health. **Replay setup** keeps them. **Reset app & clear local data** and replacing the log with a JSON backup remove private imported reviews and switch import off. Edit the source workout in Health or the recording app.
 

@@ -1,0 +1,66 @@
+name: Account Control Plane & Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cloud/**"
+      - "site/**"
+      - "docs/ACCOUNT_API.md"
+      - "docs/ACCOUNT_CLOUDFLARE_DEPLOY.md"
+      - ".github/workflows/account-cloud.yml"
+  pull_request:
+    paths:
+      - "cloud/**"
+      - "site/**"
+      - "docs/ACCOUNT_API.md"
+      - "docs/ACCOUNT_CLOUDFLARE_DEPLOY.md"
+      - ".github/workflows/account-cloud.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: account-cloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  account-cloud-and-site:
+    name: Account Worker (Typecheck, Vitest/Miniflare, Wrangler Dry-Run) & Site Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            cloud/package-lock.json
+            site/package-lock.json
+
+      - name: Run site tests (including /privacy and /terms checks)
+        working-directory: site
+        run: npm test
+
+      - name: Install Account Control Plane dependencies
+        working-directory: cloud
+        run: npm ci
+
+      - name: Typecheck Account Control Plane
+        working-directory: cloud
+        run: npm run typecheck
+
+      - name: Run Account Control Plane Vitest + Miniflare D1 test suite
+        working-directory: cloud
+        run: npm test
+
+      - name: Dry-run Wrangler bundle (default and production)
+        working-directory: cloud
+        run: npm run check:wrangler

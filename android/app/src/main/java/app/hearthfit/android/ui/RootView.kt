@@ -472,6 +472,7 @@ internal fun RootView(
     val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val isForeground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
+    // Also cover older Android versions without the Recents-only API.
     val shouldConcealDetails = !isForeground
 
     fun refreshHealthIfEnabled() {
@@ -603,7 +604,6 @@ internal fun RootView(
             syncHealthConnectPhaseAAndB(referenceDate = healthUi.scoreDate)
         }
     }
-
     // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
     // On midnight rollover in foreground, also expire previous-day workout plans and refresh Health data;
     // the scoreDate-keyed effects below reload HealthSession, stored day data, and 90-day Vault trends.

@@ -99,6 +99,32 @@ final class HealthV5DrilldownUITests: XCTestCase {
         }
     }
 
+    func testForegroundScreenshotIncludesReadinessAfterResume() throws {
+        let app = launchApp(extraArgs: ["-healthv5-skip-setup", "-healthv5-tab", "health", "-healthv5-state", "normal"])
+        let score = app.staticTexts["healthv5.readiness.score"].firstMatch
+        for resume in [false, true] {
+            if resume {
+                XCUIDevice.shared.press(.home)
+                app.activate()
+            }
+            XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+            XCTAssertTrue(score.waitForExistence(timeout: 6))
+            XCTAssertEqual(score.label, "82")
+            XCTAssertFalse(app.descendants(matching: .any)["privacyShield"].exists)
+            // A secure or blanked layer could still expose the accessibility label.
+            // Verify the captured score itself has both text and background pixels.
+            let image = try XCTUnwrap(score.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: 32 * 32)
+            try pixels.withUnsafeMutableBytes { bytes in
+                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 32, height: 32,
+                    bitsPerComponent: 8, bytesPerRow: 32, space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 32))
+            }
+            XCTAssertGreaterThan(Int(pixels.max()!) - Int(pixels.min()!), 60)
+        }
+    }
+
     // 2. Normal Health Drill-Down: exact §5.1 VoiceOver label, zero duplicated workout card, Why? sheet, >=16pt clearance
     func testNormalHealthDrilldownGaugeVoiceOverWhyAndBottomClearance() {
         continueAfterFailure = false

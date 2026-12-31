@@ -52,7 +52,7 @@ pub fn default_device_name() -> String {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Mac mini · PulseBridge Vault".to_string())
+        .unwrap_or_else(|| "Hearth Fit Vault".to_string())
 }
 
 pub fn default_data_dir() -> PathBuf {
@@ -620,10 +620,28 @@ mod tests {
         assert!(paths.load_or_create_master_key().is_err());
 
         let plist = render_launch_agent_plist(Path::new(
-            "/Applications/PulseBridge Vault.app/Contents/MacOS/pulsebridge-vault",
+            "/Applications/Hearth Fit Vault.app/Contents/MacOS/pulsebridge-vault",
         ));
         assert!(plist.contains("app.pulsebridge.vault"));
         assert!(plist.contains("--gui"));
+    }
+
+    #[test]
+    fn preserves_legacy_identifiers_and_data_dir_after_display_rename() {
+        assert_eq!(LAUNCH_AGENT_LABEL, "app.pulsebridge.vault");
+        #[cfg(feature = "keychain")]
+        {
+            assert_eq!(KEYCHAIN_SERVICE, "app.pulsebridge.vault");
+            assert_eq!(KEYCHAIN_MASTER_KEY_USER, "master_key");
+            assert_eq!(KEYCHAIN_RELAY_TOKEN_USER, "relay_token");
+        }
+        let dir = default_data_dir();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                dir.file_name().and_then(|s| s.to_str()),
+                Some("PulseBridgeVault")
+            );
+        }
     }
 
     #[test]

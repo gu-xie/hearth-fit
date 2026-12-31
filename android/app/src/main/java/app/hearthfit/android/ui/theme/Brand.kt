@@ -309,9 +309,6 @@ fun HearthFitTheme(
 
 val LocalPrivacyConcealed = compositionLocalOf { false }
 
-@Deprecated("App-wide FLAG_SECURE removed; use SecureScreenEffect() or DialogPrivacyHost(secure = true) on pairing and recovery-key screens only.")
-val LocalPrivacySecureFlag = compositionLocalOf { false }
-
 /**
  * Ref-counted controller for Activity-window `FLAG_SECURE` leases.
  * Used exclusively by pairing and recovery-key screens via [SecureScreenEffect]

@@ -3,6 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    @Environment(AppleHealthImport.self) private var healthImport
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(\.dismiss) private var dismiss
@@ -241,7 +242,10 @@ struct SettingsView: View {
                         store.message = "Couldn’t remove your Live key. Unlock this iPhone and try again."
                         return
                     }
-                    if store.resetAllLocalData() { dismiss() }
+                    if store.resetAllLocalData() {
+                        healthImport.resetLocalData()
+                        dismiss()
+                    }
                 }
                 .accessibilityIdentifier("confirmResetAllData")
                 Button("Cancel", role: .cancel) {}
