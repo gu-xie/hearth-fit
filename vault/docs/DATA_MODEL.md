@@ -97,9 +97,10 @@ Schemas v5 and v6 are strictly additive on top of v2 → v3 → v4 and preserve 
 | `canonical_triage_decisions` | Revisioned, non-destructive canonical triage decisions for ambiguous multi-source workout overlaps. Original raw workouts are never deleted. |
 | `canonical_triage_conflicts` | Records concurrent conflicting offline triage decisions submitted against the same `base_revision`. When a conflict occurs, the Vault reverts tentative state back to unresolved triage so **neither offline decision wins automatically**, exposing both competing proposals to both phones until explicitly resolved. |
 | `canonical_triage_mutations` | Idempotent mutation ledger keyed by `mutation_id` so retried phone triage and conflict-resolution requests over flaky connections never duplicate state transitions. |
+| `training_day_plan_overrides` | Schema v7 (`0007_day_plan_override.sql`) per-date (`YYYY-MM-DD`) Hearth Fit non-strength day plan overrides (`cardio` \| `rest`) with monotonic Vault revision tracking, source provenance, and soft-delete / `training_tombstones` clearing for cross-device sync. |
 
-### Backward-Compatible v2 → v6 Migration & Encrypted Rollback
-- Opening an existing v2, v3, v4, or v5 SQLCipher vault applies only additive migrations in sequence up to Schema v6 without losing existing workouts, intervals, training logs, or reviews.
+### Backward-Compatible v2 → v7 Migration & Encrypted Rollback
+- Opening an existing v2, v3, v4, v5, or v6 SQLCipher vault applies only additive migrations in sequence up to Schema v7 without losing existing workouts, intervals, training logs, or reviews.
 - Pre-migration snapshots are created as encrypted SQLCipher artifacts (never plaintext SQL dumps), enabling deterministic rollback and read-only verification before re-opening on an earlier schema version.
 
 ---

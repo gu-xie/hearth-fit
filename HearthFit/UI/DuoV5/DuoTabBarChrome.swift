@@ -30,6 +30,10 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
     let symbol: (Destination) -> String
     @ViewBuilder let content: (Destination) -> Content
 
+    @ScaledMetric(relativeTo: .caption2) private var scaledLabelSize: CGFloat = 12
+    @ScaledMetric(relativeTo: .body) private var scaledIconSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var scaledBadgeSize: CGFloat = 10
+
     var body: some View {
         GeometryReader { bounds in
             let wide = bounds.size.width >= HealthV5Layout.duoBreakpoint
@@ -58,7 +62,12 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
     }
 
     private var opaqueBottomBar: some View {
-        HStack(spacing: 0) {
+        let labelSize = min(scaledLabelSize, 24)
+        let iconSize = min(scaledIconSize, 26)
+        let badgeSize = min(scaledBadgeSize, 14)
+        let badgeMinDiameter = max(16, badgeSize + 6)
+
+        return HStack(spacing: 0) {
             ForEach(destinations, id: \.self) { destination in
                 let selected = destination == selection
                 let tabBadge = badge(destination)
@@ -67,29 +76,33 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: symbol(destination))
-                            .font(.system(size: 18, weight: selected ? .semibold : .medium))
-                            .frame(height: 20)
+                            .font(.system(size: iconSize, weight: selected ? .semibold : .medium))
+                            .frame(minHeight: max(20, iconSize + 2))
                             .overlay(alignment: .topTrailing) {
                                 if let badgeText = tabBadge.text {
                                     Text(badgeText)
-                                        .font(.system(size: 10, weight: .bold))
+                                        .font(.system(size: badgeSize, weight: .bold))
                                         .monospacedDigit()
                                         .foregroundStyle(HealthV5Colors.onAccent)
                                         .padding(.horizontal, 5)
-                                        .frame(minWidth: 16, minHeight: 16)
+                                        .frame(minWidth: badgeMinDiameter, minHeight: badgeMinDiameter)
                                         .background(
                                             tabBadge.isConflict ? HealthV5Colors.danger : HealthV5Colors.accent,
                                             in: Capsule()
                                         )
-                                        .offset(x: 11, y: -6)
+                                        .offset(x: iconSize * 0.6, y: -(iconSize * 0.25))
                                         .accessibilityHidden(true)
                                 }
                             }
                         Text(title(destination))
-                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            .font(.system(size: labelSize, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .allowsTightening(true)
                     }
                     .foregroundStyle(selected ? HealthV5Colors.accent : HealthV5Colors.control)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, minHeight: 54)
                     .contentShape(Rectangle())
                 }

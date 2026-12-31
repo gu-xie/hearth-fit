@@ -763,6 +763,60 @@ struct HealthV5Tests {
         #expect(!storeB.shouldShowMorningReminderPrompt())
     }
 
+    @Test("Evening Wake card expansion stays expanded on Day 1 and resets to collapsed on Day 2 using Calendar.autoupdatingCurrent")
+    @MainActor
+    func eveningWakeCardExpansionResetsEachCalendarDay() {
+        final class MutableClock: @unchecked Sendable {
+            var current: Date
+            init(_ initial: Date) { self.current = initial }
+        }
+
+        let calendar = Calendar.autoupdatingCurrent
+        let suiteName = "healthv5-wake-reset-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let day1EveningStart = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 19, minute: 30))!
+        let day1EveningLater = calendar.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 22, minute: 15))!
+        let day2Morning = calendar.date(from: DateComponents(year: 2026, month: 6, day: 16, hour: 8, minute: 0))!
+        let day2Evening = calendar.date(from: DateComponents(year: 2026, month: 6, day: 16, hour: 19, minute: 30))!
+
+        let clock = MutableClock(day1EveningStart)
+        let store = HealthV5Store(defaults: defaults, clock: { clock.current })
+
+        // Evening Day 1: starts collapsed, expands on toggle, stays expanded later on Day 1.
+        #expect(store.effectiveCalendar == calendar)
+        #expect(store.effectiveDayMode(at: day1EveningStart) == .evening)
+        #expect(!store.isWakeCardExpandedInEvening(at: day1EveningStart))
+        #expect(!store.wakeCardExpandedInEvening)
+
+        store.toggleEveningWakeCardExpanded(at: day1EveningStart)
+        #expect(store.isWakeCardExpandedInEvening(at: day1EveningStart))
+        #expect(store.wakeCardExpandedInEvening)
+        #expect(store.effectiveDayMode(at: day1EveningStart) == .evening)
+
+        clock.current = day1EveningLater
+        #expect(store.isWakeCardExpandedInEvening(at: day1EveningLater))
+        #expect(store.wakeCardExpandedInEvening)
+
+        // Next calendar day (Day 2): morning and evening both reset to collapsed automatically.
+        clock.current = day2Morning
+        #expect(store.effectiveDayMode(at: day2Morning) == .morning)
+        #expect(!store.isWakeCardExpandedInEvening(at: day2Morning))
+        #expect(!store.wakeCardExpandedInEvening)
+
+        clock.current = day2Evening
+        #expect(store.effectiveDayMode(at: day2Evening) == .evening)
+        #expect(!store.isWakeCardExpandedInEvening(at: day2Evening))
+        #expect(!store.wakeCardExpandedInEvening)
+
+        // Expanding again on Day 2 works and toggling collapses it back.
+        store.toggleEveningWakeCardExpanded(at: day2Evening)
+        #expect(store.isWakeCardExpandedInEvening(at: day2Evening))
+        store.toggleEveningWakeCardExpanded(at: day2Evening)
+        #expect(!store.isWakeCardExpandedInEvening(at: day2Evening))
+    }
+
     // MARK: - 9. Privacy-Safe Local Morning Notification Scheduler
 
     @Test("Morning notification payload contains exact body, zero digits, and morning deep link")

@@ -55,13 +55,28 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertTrue(trailing.waitForExistence(timeout: 5))
         XCTAssertLessThanOrEqual(leading.frame.maxX, trailing.frame.minX + 2.0)
         XCTAssertTrue(app.staticTexts["today.title"].exists)
-        XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 4))
 
         // Clock-driven header date, evening dayMode, and suppressed morning reminder at night
         let dateSubtitle = app.staticTexts["today.dateSubtitle"]
         XCTAssertTrue(dateSubtitle.waitForExistence(timeout: 4))
         XCTAssertEqual(dateSubtitle.label, "Monday, Jun 15 · Evening")
         XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
+
+        // Live evening clock automatically defaults right pane to Tomorrow preview WITHOUT requiring a completed workout
+        let tomorrowPreview = app.otherElements["duo.today.tomorrowPreview"]
+        XCTAssertTrue(tomorrowPreview.waitForExistence(timeout: 4))
+        let trailingHeader = app.descendants(matching: .any)["duo.today.trailingHeader"].firstMatch
+        XCTAssertTrue(trailingHeader.waitForExistence(timeout: 4))
+        XCTAssertTrue(
+            trailingHeader.label.contains("Tomorrow"),
+            "Expected evening trailing header to show Tomorrow preview, got: \(trailingHeader.label)"
+        )
+
+        // Switching to Workout Controls via leading Day Rail still works and keeps post-workout CTA hidden
+        let workoutTitleButton = app.buttons["today.workout.titleButton"]
+        XCTAssertTrue(workoutTitleButton.waitForExistence(timeout: 4))
+        workoutTitleButton.tap()
+        XCTAssertTrue(app.buttons["today.controls.split.Push"].waitForExistence(timeout: 4))
 
         // 2. No completed workout -> post-workout CTA and Finished / Workout saved copy MUST NOT appear
         let forbiddenFinished = NSPredicate(format: "label CONTAINS[c] 'Finished'")
@@ -278,6 +293,22 @@ final class DuoHealthV5UITests: XCTestCase {
     }
 
     func testDuoWideAX3SingleColumnReflowZeroOverflow() throws {
+        // Measure default-type Duo tab bar button height first so we can verify Dynamic Type scaling at AX3.
+        let defaultApp = launchApp(
+            extraArgs: [
+                "-healthv5-skip-setup",
+                "-healthv5-tab", "today",
+                "-healthv5-state", "normal"
+            ],
+            ax3: false
+        )
+        let defaultWindowWidth = defaultApp.windows.firstMatch.frame.width
+        try XCTSkipUnless(defaultWindowWidth >= 720, "Duo wide test requires a >=720pt screen (got \(defaultWindowWidth)pt)")
+        let defaultTabs = defaultApp.otherElements["wideTabs"]
+        XCTAssertTrue(defaultTabs.waitForExistence(timeout: 6))
+        let defaultTabHeight = defaultTabs.buttons["Today"].frame.height
+        defaultApp.terminate()
+
         let app = launchApp(
             extraArgs: [
                 "-healthv5-skip-setup",
@@ -290,9 +321,40 @@ final class DuoHealthV5UITests: XCTestCase {
         let windowWidth = app.windows.firstMatch.frame.width
         try XCTSkipUnless(windowWidth >= 720, "Duo wide test requires a >=720pt screen (got \(windowWidth)pt)")
 
-        // Opaque 5-tab bar remains visible & hittable at AX3
+        // Opaque 5-tab bar remains visible, hittable, scaled with Dynamic Type (> default height),
+        // and free of horizontal overlap or vertical clipping at AX3.
         let wideTabs = app.otherElements["wideTabs"]
         XCTAssertTrue(wideTabs.waitForExistence(timeout: 6))
+        let tabTitles = ["Today", "Week", "Muscles", "Journal", "Health"]
+        var previousMaxX: CGFloat = -1
+        for title in tabTitles {
+            let tab = wideTabs.buttons[title]
+            XCTAssertTrue(tab.exists && tab.isHittable, "Expected AX3 Duo bottom tab \(title) to be hittable")
+            assertNoHorizontalOverflow(tab, in: windowWidth, name: "wideTabs.\(title)")
+            XCTAssertGreaterThan(
+                tab.frame.height,
+                defaultTabHeight + 6.0,
+                "Expected AX3 Duo tab '\(title)' to scale taller than default (\(tab.frame.height) vs \(defaultTabHeight))"
+            )
+            XCTAssertGreaterThanOrEqual(
+                tab.frame.minY,
+                wideTabs.frame.minY - 1.0,
+                "AX3 Duo tab '\(title)' clipped at top of wideTabs"
+            )
+            XCTAssertLessThanOrEqual(
+                tab.frame.maxY,
+                wideTabs.frame.maxY + 1.0,
+                "AX3 Duo tab '\(title)' clipped at bottom of wideTabs"
+            )
+            if previousMaxX >= 0 {
+                XCTAssertLessThanOrEqual(
+                    previousMaxX,
+                    tab.frame.minX + 1.0,
+                    "AX3 Duo tab '\(title)' overlaps previous tab (\(previousMaxX) > \(tab.frame.minX))"
+                )
+            }
+            previousMaxX = tab.frame.maxX
+        }
 
         // At AX3 (> .xxLarge), Today reflows cleanly to single column with 0px horizontal overflow
         XCTAssertFalse(app.scrollViews["duo.today.leading"].exists)

@@ -7,10 +7,10 @@ use pulsebridge_core::e2ee::{
 };
 use pulsebridge_core::sync_conflicts::{
     ConflictKind, ConflictListResponse, ConflictResolutionChoice, ConflictStatus,
-    MutationOutcomeStatus, ResolveConflictRequest, ResolveConflictResponse, ReviewUpsertPayload,
-    SetUpsertPayload, TrainingMutationOp, TrainingSyncMutation, TrainingSyncPullResponse,
-    TrainingSyncPushRequest, TrainingSyncPushResponse, TriageDecisionPayload,
-    WorkoutUpsertPayload,
+    DayPlanOverrideUpsertPayload, MutationOutcomeStatus, ResolveConflictRequest,
+    ResolveConflictResponse, ReviewUpsertPayload, SetUpsertPayload, TrainingMutationOp,
+    TrainingSyncMutation, TrainingSyncPullResponse, TrainingSyncPushRequest,
+    TrainingSyncPushResponse, TriageDecisionPayload, WorkoutUpsertPayload,
 };
 use pulsebridge_server::{build_router, seed_canonical_scenario, AppState};
 use serde_json::{json, Value};
@@ -946,4 +946,263 @@ async fn dual_phone_e2ee_tombstone_protection_and_owner_triage_endpoint_conflict
     let legacy_json = read_json(legacy_triage).await;
     assert_eq!(legacy_json["ok"], true);
     assert_eq!(legacy_json["decision"], "undo");
+}
+
+#[tokio::test]
+async fn dual_phone_e2ee_day_plan_override_roundtrip_and_conflict_safety() {
+    let key = MasterKey::from_bytes([0x63; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner_token = state.owner_token.clone();
+    let app = build_router(state);
+
+    let ios_phone = pair_phone(&app, &owner_token, "ios-phone-a", "ios", "Synthetic iPhone").await;
+    let and_phone = pair_phone(
+        &app,
+        &owner_token,
+        "android-phone-b",
+        "android",
+        "Synthetic Android",
+    )
+    .await;
+
+    // 1. Device A (iOS) pushes Cardio override for 2026-06-15 over E2EE -> rev 1.
+    let push_a1: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-a1".to_string(),
+            client_sent_at: Some("2026-06-15T08:00:00Z".to_string()),
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-15".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_a1.vault_revision, 1);
+    assert_eq!(push_a1.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(push_a1.conflicts.is_empty());
+
+    // Device B (Android) pulls since_revision = 0 and receives Cardio for 2026-06-15.
+    let pull_b1: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(pull_b1.current_revision, 1);
+    assert_eq!(pull_b1.day_plan_overrides.len(), 1);
+    assert_eq!(pull_b1.day_plan_overrides[0].date, "2026-06-15");
+    assert_eq!(pull_b1.day_plan_overrides[0].kind, "cardio");
+    assert_eq!(pull_b1.day_plan_overrides[0].source_platform, "ios");
+    assert_eq!(pull_b1.day_plan_overrides[0].source_device_id, "ios-phone-a");
+
+    // 2. Device B (Android) switches 2026-06-15 to Rest -> rev 2.
+    let push_b2: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-b2".to_string(),
+            client_sent_at: Some("2026-06-15T09:00:00Z".to_string()),
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m2".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-15".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_b2.vault_revision, 2);
+    assert_eq!(push_b2.outcomes[0].status, MutationOutcomeStatus::Applied);
+
+    // Device A (iOS) pulls delta since_revision = 1 and receives Rest.
+    let pull_a2: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=1",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(pull_a2.current_revision, 2);
+    assert_eq!(pull_a2.day_plan_overrides.len(), 1);
+    assert_eq!(pull_a2.day_plan_overrides[0].kind, "rest");
+    assert_eq!(pull_a2.day_plan_overrides[0].source_platform, "android");
+
+    // 3. Device B clears/tombstones 2026-06-15 -> rev 3.
+    let push_b3: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-b3".to_string(),
+            client_sent_at: Some("2026-06-15T10:00:00Z".to_string()),
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m3".to_string(),
+                base_revision: 2,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::DeleteDayPlanOverride {
+                    date: "2026-06-15".to_string(),
+                },
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_b3.vault_revision, 3);
+    assert_eq!(push_b3.outcomes[0].status, MutationOutcomeStatus::Deleted);
+
+    // Device A pulls delta since_revision = 2 and receives the tombstone.
+    let pull_a3: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=2",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(pull_a3.current_revision, 3);
+    assert!(pull_a3.day_plan_overrides.is_empty());
+    assert_eq!(pull_a3.tombstones.len(), 1);
+    assert_eq!(pull_a3.tombstones[0].entity_type, "day_plan_override");
+    assert_eq!(pull_a3.tombstones[0].entity_id, "2026-06-15");
+    assert_eq!(pull_a3.tombstones[0].deleted_revision, 3);
+
+    // 4. Cross-day + concurrent conflict safety on 2026-06-16:
+    // Both phones offline from base_revision = 3 set competing kinds on 2026-06-16.
+    let push_a4: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-a4".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m4".to_string(),
+                base_revision: 3,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-16".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_a4.vault_revision, 4);
+
+    let push_b4: TrainingSyncPushResponse = e2ee_post(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/push",
+        &TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-b4".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m5".to_string(),
+                base_revision: 3,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-16".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .await;
+    assert_eq!(push_b4.outcomes[0].status, MutationOutcomeStatus::Conflicted);
+    assert_eq!(push_b4.conflicts.len(), 1);
+    let cid = push_b4.conflicts[0].conflict_id.clone();
+
+    // Device A resolves conflict in favor of incoming ("rest"), both phones converge.
+    let resolve_resp: ResolveConflictResponse = e2ee_post(
+        &app,
+        &ios_phone,
+        &format!("/api/v1/sync/conflicts/{cid}/resolve"),
+        &ResolveConflictRequest {
+            choice: ConflictResolutionChoice::ApplyIncoming,
+            custom_value: None,
+        },
+    )
+    .await;
+    assert!(resolve_resp.ok);
+    assert_eq!(
+        resolve_resp.conflict.status,
+        ConflictStatus::ResolvedApplyIncoming
+    );
+
+    let final_a: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &ios_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    let final_b: TrainingSyncPullResponse = e2ee_get(
+        &app,
+        &and_phone,
+        "/api/v1/sync/training/pull?since_revision=0",
+        "/api/v1/sync/training/pull",
+    )
+    .await;
+    assert_eq!(final_a.day_plan_overrides, final_b.day_plan_overrides);
+    assert_eq!(final_a.day_plan_overrides.len(), 1);
+    assert_eq!(final_a.day_plan_overrides[0].date, "2026-06-16");
+    assert_eq!(final_a.day_plan_overrides[0].kind, "rest");
+    assert!(final_a.open_conflicts.is_empty());
+
+    // 5. Invalid date payload returns HTTP 400 Bad Request over E2EE.
+    let bad_env = seal_authenticated_envelope(
+        &ios_phone.keypair,
+        &ios_phone.vault_pub,
+        &ios_phone.device_id,
+        "POST",
+        "/api/v1/sync/training/push",
+        &serde_json::to_vec(&TrainingSyncPushRequest {
+            batch_id: "e2e-dpo-bad".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "e2e-dpo-m-bad".to_string(),
+                base_revision: final_a.current_revision,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-02-30".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let bad_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sync/training/push")
+                .header("authorization", format!("Bearer {}", ios_phone.token))
+                .header("content-type", "application/vnd.pulsebridge.e2ee+json")
+                .header("x-pulsebridge-relayed", "1")
+                .body(Body::from(serde_json::to_string(&bad_env).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
 }

@@ -2,10 +2,10 @@ use pulsebridge_core::db::{Database, MasterKey, LATEST_SCHEMA_VERSION};
 use pulsebridge_core::sync_conflicts::{
     apply_triage_decision_with_revision, current_vault_revision, list_conflicts,
     pull_training_delta, push_training_batch, resolve_conflict, ConflictKind, ConflictListFilter,
-    ConflictResolutionChoice, ConflictStatus, GymUpsertPayload, MutationOutcomeStatus,
-    PreferenceUpsertPayload, ResolveConflictRequest, ReviewUpsertPayload, RoutineUpsertPayload,
-    SetUpsertPayload, TrainingMutationOp, TrainingSyncMutation, TrainingSyncPushRequest,
-    TriageDecisionPayload, WorkoutUpsertPayload,
+    ConflictResolutionChoice, ConflictStatus, DayPlanOverrideUpsertPayload, GymUpsertPayload,
+    MutationOutcomeStatus, PreferenceUpsertPayload, ResolveConflictRequest, ReviewUpsertPayload,
+    RoutineUpsertPayload, SetUpsertPayload, TrainingMutationOp, TrainingSyncMutation,
+    TrainingSyncPushRequest, TriageDecisionPayload, WorkoutUpsertPayload,
 };
 use serde_json::json;
 
@@ -1022,4 +1022,432 @@ fn batch_idempotency_conflict_resolution_and_triage_revisioning_work_end_to_end(
     let tc = t2.conflict.unwrap();
     assert_eq!(tc.accepted_value, json!("pair"));
     assert_eq!(tc.incoming_value, json!("keep_separate"));
+}
+
+#[test]
+fn day_plan_override_two_device_lifecycle_cross_day_and_validation() {
+    let mut db = open_test_db();
+
+    // 1. Device A (iOS) sets Cardio override for 2026-06-15 -> rev 1.
+    let push_a1 = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-batch-a1".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-m-a1".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-15".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(push_a1.vault_revision, 1);
+    assert_eq!(push_a1.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(push_a1.conflicts.is_empty());
+
+    // Device B (Android) pulls since_revision = 0 and receives Cardio for 2026-06-15.
+    let pull_b1 = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(pull_b1.current_revision, 1);
+    assert_eq!(pull_b1.day_plan_overrides.len(), 1);
+    assert_eq!(pull_b1.day_plan_overrides[0].date, "2026-06-15");
+    assert_eq!(pull_b1.day_plan_overrides[0].kind, "cardio");
+    assert_eq!(pull_b1.day_plan_overrides[0].source_device_id, "ios-phone-1");
+    assert_eq!(pull_b1.day_plan_overrides[0].revision, 1);
+    assert!(pull_b1.tombstones.is_empty());
+
+    // 2. Device B switches 2026-06-15 to Rest at base_revision = 1 -> rev 2.
+    let push_b2 = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-batch-b2".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-m-b2".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-15".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(push_b2.vault_revision, 2);
+    assert_eq!(push_b2.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(push_b2.conflicts.is_empty());
+
+    // Device A pulls delta since_revision = 1 and receives Rest.
+    let pull_a2 = pull_training_delta(&db, 1).unwrap();
+    assert_eq!(pull_a2.current_revision, 2);
+    assert_eq!(pull_a2.day_plan_overrides.len(), 1);
+    assert_eq!(pull_a2.day_plan_overrides[0].kind, "rest");
+    assert_eq!(
+        pull_a2.day_plan_overrides[0].source_device_id,
+        "android-phone-1"
+    );
+
+    // 3. Device A clears (switches back to strength) via DeleteDayPlanOverride -> rev 3 tombstone.
+    let push_a3 = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-batch-a3".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-m-a3".to_string(),
+                base_revision: 2,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::DeleteDayPlanOverride {
+                    date: "2026-06-15".to_string(),
+                },
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(push_a3.vault_revision, 3);
+    assert_eq!(push_a3.outcomes[0].status, MutationOutcomeStatus::Deleted);
+
+    // Device B pulls since_revision = 2: active day_plan_overrides is empty and tombstone is emitted.
+    let pull_b3 = pull_training_delta(&db, 2).unwrap();
+    assert_eq!(pull_b3.current_revision, 3);
+    assert!(pull_b3.day_plan_overrides.is_empty());
+    assert_eq!(pull_b3.tombstones.len(), 1);
+    assert_eq!(pull_b3.tombstones[0].entity_type, "day_plan_override");
+    assert_eq!(pull_b3.tombstones[0].entity_id, "2026-06-15");
+    assert_eq!(pull_b3.tombstones[0].deleted_revision, 3);
+    assert_eq!(
+        pull_b3.tombstones[0].pre_delete_snapshot,
+        json!({ "date": "2026-06-15", "kind": "rest" })
+    );
+
+    // Full pull since_revision = 0 also omits deleted row and exposes tombstone.
+    let full_pull_at_3 = pull_training_delta(&db, 0).unwrap();
+    assert!(full_pull_at_3.day_plan_overrides.is_empty());
+    assert_eq!(full_pull_at_3.tombstones.len(), 1);
+
+    // 4. Device B observes clear (base_revision = 3) and re-sets Cardio on 2026-06-15 -> rev 4.
+    let push_b4 = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-batch-b4".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-m-b4".to_string(),
+                base_revision: 3,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-15".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(push_b4.vault_revision, 4);
+    assert_eq!(push_b4.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(push_b4.conflicts.is_empty());
+
+    // 5. Cross-day independence: Device A sets Rest for next day 2026-06-16 even from stale base_revision = 3.
+    let push_a5 = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-batch-a5".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-m-a5".to_string(),
+                base_revision: 3,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-16".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(push_a5.vault_revision, 5);
+    assert_eq!(push_a5.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(push_a5.conflicts.is_empty());
+
+    let full_pull_at_5 = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(full_pull_at_5.day_plan_overrides.len(), 2);
+    assert_eq!(full_pull_at_5.day_plan_overrides[0].date, "2026-06-15");
+    assert_eq!(full_pull_at_5.day_plan_overrides[0].kind, "cardio");
+    assert_eq!(full_pull_at_5.day_plan_overrides[1].date, "2026-06-16");
+    assert_eq!(full_pull_at_5.day_plan_overrides[1].kind, "rest");
+    assert!(full_pull_at_5.tombstones.is_empty());
+
+    // 6. Strict validation rejects invalid Gregorian dates and unsupported kinds.
+    for bad_date in ["2026-02-29", "2026-6-15", "1969-12-31", "not-a-date", "2026-04-31"] {
+        assert!(
+            push_training_batch(
+                &mut db,
+                "ios-phone-1",
+                "ios",
+                &TrainingSyncPushRequest {
+                    batch_id: format!("bad-date-{bad_date}"),
+                    client_sent_at: None,
+                    mutations: vec![TrainingSyncMutation {
+                        mutation_id: format!("m-bad-date-{bad_date}"),
+                        base_revision: 5,
+                        has_user_edit: true,
+                        changed_fields: None,
+                        op: TrainingMutationOp::UpsertDayPlanOverride(
+                            DayPlanOverrideUpsertPayload {
+                                date: bad_date.to_string(),
+                                day_plan_kind: "cardio".to_string(),
+                            },
+                        ),
+                    }],
+                },
+            )
+            .is_err(),
+            "date '{bad_date}' must be rejected"
+        );
+    }
+    for bad_kind in ["strength", "Cardio", ""] {
+        assert!(
+            push_training_batch(
+                &mut db,
+                "ios-phone-1",
+                "ios",
+                &TrainingSyncPushRequest {
+                    batch_id: format!("bad-kind-{bad_kind}"),
+                    client_sent_at: None,
+                    mutations: vec![TrainingSyncMutation {
+                        mutation_id: format!("m-bad-kind-{bad_kind}"),
+                        base_revision: 5,
+                        has_user_edit: true,
+                        changed_fields: None,
+                        op: TrainingMutationOp::UpsertDayPlanOverride(
+                            DayPlanOverrideUpsertPayload {
+                                date: "2026-06-17".to_string(),
+                                day_plan_kind: bad_kind.to_string(),
+                            },
+                        ),
+                    }],
+                },
+            )
+            .is_err(),
+            "kind '{bad_kind}' must be rejected"
+        );
+    }
+}
+
+#[test]
+fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
+    let mut db = open_test_db();
+
+    // Seed 2026-06-20 = cardio at rev 1.
+    let seed = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-conf-seed".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m0".to_string(),
+                base_revision: 0,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-20".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(seed.vault_revision, 1);
+
+    // Concurrent offline edit: iOS sets 2026-06-20 = rest at rev 2, then Android (stale base_revision = 0)
+    // tries to set 2026-06-20 = cardio -> ConcurrentFieldEdit conflict on field "kind".
+    let ios_edit = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-conf-ios".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m1".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-20".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(ios_edit.vault_revision, 2);
+
+    let and_edit = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-conf-and".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m2".to_string(),
+                base_revision: 1,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-20".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(and_edit.outcomes[0].status, MutationOutcomeStatus::Conflicted);
+    assert_eq!(and_edit.conflicts.len(), 1);
+    let conf = &and_edit.conflicts[0];
+    assert_eq!(conf.entity_type, "day_plan_override");
+    assert_eq!(conf.entity_id, "2026-06-20");
+    assert_eq!(conf.field_name, "kind");
+    assert_eq!(conf.conflict_kind, ConflictKind::ConcurrentFieldEdit);
+    assert_eq!(conf.accepted_value, json!("rest"));
+    assert_eq!(conf.incoming_value, json!("cardio"));
+
+    // Resolve with ApplyIncoming -> updates 2026-06-20 to cardio cleanly.
+    let res = resolve_conflict(
+        &mut db,
+        &conf.conflict_id,
+        "android-phone-1",
+        "android",
+        &ResolveConflictRequest {
+            choice: ConflictResolutionChoice::ApplyIncoming,
+            custom_value: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(res.conflict.status, ConflictStatus::ResolvedApplyIncoming);
+    let after_res = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(after_res.day_plan_overrides[0].kind, "cardio");
+    assert!(after_res.open_conflicts.is_empty());
+
+    // Now iOS deletes (clears) 2026-06-20 -> tombstone at rev_del.
+    let rev_before_del = after_res.current_revision;
+    let del_resp = push_training_batch(
+        &mut db,
+        "ios-phone-1",
+        "ios",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-conf-del".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m3".to_string(),
+                base_revision: rev_before_del,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::DeleteDayPlanOverride {
+                    date: "2026-06-20".to_string(),
+                },
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(del_resp.outcomes[0].status, MutationOutcomeStatus::Deleted);
+
+    // Stale offline Android sync carrying unchanged value ("cardio") is RejectedTombstoneNoOp (never resurrects!).
+    let stale_noop = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-stale-noop".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m4".to_string(),
+                base_revision: rev_before_del,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-20".to_string(),
+                    day_plan_kind: "cardio".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stale_noop.outcomes[0].status,
+        MutationOutcomeStatus::RejectedTombstoneNoOp
+    );
+    assert!(stale_noop.conflicts.is_empty());
+
+    // Stale offline Android user edit changing to "rest" records StaleUpdateOnDeletedEntity conflict (never silently resurrects!).
+    let stale_edit = push_training_batch(
+        &mut db,
+        "android-phone-1",
+        "android",
+        &TrainingSyncPushRequest {
+            batch_id: "dpo-stale-edit".to_string(),
+            client_sent_at: None,
+            mutations: vec![TrainingSyncMutation {
+                mutation_id: "dpo-conf-m5".to_string(),
+                base_revision: rev_before_del,
+                has_user_edit: true,
+                changed_fields: None,
+                op: TrainingMutationOp::UpsertDayPlanOverride(DayPlanOverrideUpsertPayload {
+                    date: "2026-06-20".to_string(),
+                    day_plan_kind: "rest".to_string(),
+                }),
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        stale_edit.outcomes[0].status,
+        MutationOutcomeStatus::Conflicted
+    );
+    assert_eq!(stale_edit.conflicts.len(), 1);
+    let tomb_conf = &stale_edit.conflicts[0];
+    assert_eq!(tomb_conf.conflict_kind, ConflictKind::StaleUpdateOnDeletedEntity);
+    assert!(pull_training_delta(&db, 0).unwrap().day_plan_overrides.is_empty());
+
+    // Explicit resolution ApplyIncoming resurrects 2026-06-20 with "rest" and clears tombstone.
+    let res2 = resolve_conflict(
+        &mut db,
+        &tomb_conf.conflict_id,
+        "vault_owner",
+        "vault",
+        &ResolveConflictRequest {
+            choice: ConflictResolutionChoice::ApplyIncoming,
+            custom_value: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(res2.conflict.status, ConflictStatus::ResolvedApplyIncoming);
+    let final_pull = pull_training_delta(&db, 0).unwrap();
+    assert_eq!(final_pull.day_plan_overrides.len(), 1);
+    assert_eq!(final_pull.day_plan_overrides[0].date, "2026-06-20");
+    assert_eq!(final_pull.day_plan_overrides[0].kind, "rest");
+    assert!(final_pull.tombstones.is_empty());
 }

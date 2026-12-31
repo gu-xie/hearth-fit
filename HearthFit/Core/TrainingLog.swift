@@ -5,6 +5,18 @@ enum DayPlanKind: String, Codable, Equatable, Sendable {
     case rest
 }
 
+enum DayPlanOverrideChange: Equatable, Sendable {
+    case upsert(DayPlanOverride)
+    case clear(date: String)
+
+    var date: String {
+        switch self {
+        case .upsert(let override): override.date
+        case .clear(let date): date
+        }
+    }
+}
+
 struct DayPlanOverride: Codable, Equatable, Sendable {
     let date: String
     let kind: DayPlanKind

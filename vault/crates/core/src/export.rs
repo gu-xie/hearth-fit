@@ -330,6 +330,17 @@ pub struct ExportHealthKitWorkoutLink {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportTrainingDayPlanOverride {
+    pub date: String,
+    pub kind: String,
+    pub source_platform: String,
+    pub source_device_id: String,
+    pub revision: i64,
+    pub is_deleted: bool,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportWorkoutPair {
     pub id: String,
@@ -515,6 +526,8 @@ pub struct FullVaultExport {
     pub training_preferences: Vec<ExportTrainingPreference>,
     pub training_reviews: Vec<ExportTrainingReview>,
     pub healthkit_workout_links: Vec<ExportHealthKitWorkoutLink>,
+    #[serde(default)]
+    pub training_day_plan_overrides: Vec<ExportTrainingDayPlanOverride>,
 
     // Reconciliation, triage, conflict, mirror & tombstone state
     #[serde(with = "engine_state_json")]
@@ -601,6 +614,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     let training_preferences = query_training_preferences(conn)?;
     let training_reviews = query_training_reviews(conn)?;
     let healthkit_workout_links = query_healthkit_workout_links(conn)?;
+    let training_day_plan_overrides = query_training_day_plan_overrides(conn)?;
 
     let workout_pairs = query_workout_pairs(conn)?;
     let manual_unpair_rules = query_manual_unpair_rules(conn)?;
@@ -654,6 +668,10 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
         "healthkit_workout_links".to_string(),
         healthkit_workout_links.len(),
     );
+    counts.insert(
+        "training_day_plan_overrides".to_string(),
+        training_day_plan_overrides.len(),
+    );
     counts.insert("workout_pairs".to_string(), workout_pairs.len());
     counts.insert("manual_unpair_rules".to_string(), manual_unpair_rules.len());
     counts.insert("comparison_reports".to_string(), comparison_reports.len());
@@ -703,6 +721,7 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
         training_preferences,
         training_reviews,
         healthkit_workout_links,
+        training_day_plan_overrides,
         dedupe_engine_state,
         workout_pairs,
         manual_unpair_rules,
@@ -1364,6 +1383,30 @@ fn query_healthkit_workout_links(conn: &Connection) -> Result<Vec<ExportHealthKi
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("querying healthkit_workout_links for full export")
+}
+
+fn query_training_day_plan_overrides(conn: &Connection) -> Result<Vec<ExportTrainingDayPlanOverride>> {
+    if !table_exists(conn, "training_day_plan_overrides")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT date, kind, source_platform, source_device_id, revision, is_deleted, updated_at
+         FROM training_day_plan_overrides
+         ORDER BY date ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(ExportTrainingDayPlanOverride {
+            date: r.get(0)?,
+            kind: r.get(1)?,
+            source_platform: r.get(2)?,
+            source_device_id: r.get(3)?,
+            revision: r.get(4)?,
+            is_deleted: r.get::<_, i64>(5)? != 0,
+            updated_at: r.get(6)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("querying training_day_plan_overrides for full export")
 }
 
 fn query_workout_pairs(conn: &Connection) -> Result<Vec<ExportWorkoutPair>> {

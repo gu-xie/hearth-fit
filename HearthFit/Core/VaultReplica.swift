@@ -10,10 +10,12 @@ protocol ReplicaVault: Sendable {
 struct ReplicaSnapshot: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable, CaseIterable {
         case workout, set, gym, routine, preference, review
+        case dayPlanOverride = "day_plan_override"
 
         var collection: String {
             switch self {
             case .preference: "preferences"
+            case .dayPlanOverride: "day_plan_overrides"
             default: rawValue + "s"
             }
         }
@@ -26,6 +28,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             case .routine: "Saved routine"
             case .preference: "Training setting"
             case .review: "Workout review"
+            case .dayPlanOverride: "Day plan override"
             }
         }
     }
@@ -116,7 +119,13 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         }
 
         for kind in Kind.allCases {
-            guard let records = pull[kind.collection] as? [Object] else { throw ReplicaError.invalid }
+            let records: [Object]
+            if kind == .dayPlanOverride, pull[kind.collection] == nil {
+                records = []
+            } else {
+                guard let parsed = pull[kind.collection] as? [Object] else { throw ReplicaError.invalid }
+                records = parsed
+            }
             for record in records {
                 let id: String?
                 switch kind {
@@ -131,6 +140,10 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
                         try excludeReview(id, record["revision"])
                         continue
                     }
+                case .dayPlanOverride:
+                    guard let date = record["date"] as? String, DayPlanOverride.isValidDateKey(date)
+                    else { throw ReplicaError.invalid }
+                    id = date
                 default: id = record["id"] as? String
                 }
                 let version = record["revision"]
@@ -290,7 +303,7 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
         "completed_index", "exercise", "load", "reps", "is_warmup", "reps_in_reserve", "logged_at",
         "scope", "pref_key", "value", "review_id", "target_kind", "training_workout_id",
         "custom_muscles", "effort", "feelings", "notes",
-        "day_plan_override", "dayPlanOverride", "date", "kind",
+        "day_plan_override", "dayPlanOverride", "day_plan_kind", "date", "kind",
         "gym", "sets", "isReplay", "isCustom", "pinned", "supersetID", "weightUnconfirmed", "isWarmup",
         "bar", "dumbbell", "singleDumbbell", "barPlates", "barPlatePairs", "usePlateIncrements",
         "customRanges", "minimum", "maximum", "increment", "available", "repsInReserve"

@@ -1191,3 +1191,127 @@ fn v2_to_v5_migration_populates_hearth_dedupe_canonical_workouts_is_idempotent_a
     assert_eq!(restored_snap, pre_v2_state);
     assert!(!restored_snap.tables.contains_key("dedupe_engine_state"));
 }
+
+#[test]
+fn v6_to_v7_day_plan_override_migration_and_rollback_preserves_exact_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let live_dir = tmp.path().join("live_v6");
+    let backup_dir = tmp.path().join("backup_v6");
+    fs::create_dir_all(&live_dir).unwrap();
+
+    let db_path = live_dir.join("pulsebridge.db");
+    let key = MasterKey::from_bytes([0x67; 32]);
+
+    // 1. Create a genuine schema v6 database populated with pre-existing training data.
+    {
+        let db = Database::open_file_up_to_version(&db_path, &key, 6).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 6);
+        let now = "2026-06-15T10:00:00Z";
+        db.conn()
+            .execute(
+                "INSERT INTO training_preferences (
+                    scope, pref_key, value_json, source_platform, source_device_id, revision, updated_at
+                 ) VALUES ('setting', 'defaultSplit', '\"Push\"', 'ios', 'ios-v6-phone', 1, ?1)",
+                [now],
+            )
+            .unwrap();
+    }
+
+    let pre_v6_state = {
+        let db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 6);
+        capture_vault_state_snapshot(&db).unwrap()
+    };
+    assert!(
+        !pre_v6_state
+            .tables
+            .contains_key("training_day_plan_overrides"),
+        "schema v6 database must not contain training_day_plan_overrides"
+    );
+
+    // 2. Create encrypted pre-migration backup of schema v6 state.
+    let manifest = create_encrypted_migration_backup(&db_path, &key, &backup_dir, &[]).unwrap();
+    assert_eq!(manifest.pre_migration_state, pre_v6_state);
+
+    // 3. Upgrade v6 -> v7 and migrate a Hearth Fit v1 snapshot containing dayPlanOverride.
+    let mut ios_val: serde_json::Value = serde_json::from_str(&build_ios_training_json()).unwrap();
+    ios_val["dayPlanOverride"] = json!({
+        "date": "2026-06-15",
+        "kind": "cardio"
+    });
+    let input = MigrationInput {
+        exports: vec![PhoneTrainingExport {
+            platform: "ios".to_string(),
+            device_id: "ios-test-phone-1".to_string(),
+            training_log_json: serde_json::to_string(&ios_val).unwrap(),
+            imported_reviews_json: None,
+            review_namespace: None,
+        }],
+        explicit_links: Vec::new(),
+    };
+
+    let mut db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    let report1 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report1.from_schema_version, 6);
+    assert_eq!(report1.to_schema_version, LATEST_SCHEMA_VERSION);
+    assert_eq!(db.schema_version().unwrap(), 7);
+    assert_eq!(report1.day_plan_overrides.inserted, 1);
+
+    let (kind, platform, device_id, rev, is_deleted): (String, String, String, i64, i64) = db
+        .conn()
+        .query_row(
+            "SELECT kind, source_platform, source_device_id, revision, is_deleted
+             FROM training_day_plan_overrides WHERE date = '2026-06-15'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(kind, "cardio");
+    assert_eq!(platform, "ios");
+    assert_eq!(device_id, "ios-test-phone-1");
+    assert_eq!(rev, 1);
+    assert_eq!(is_deleted, 0);
+
+    // SQLite CHECK constraints reject invalid kind or malformed date format.
+    assert!(db
+        .conn()
+        .execute(
+            "INSERT INTO training_day_plan_overrides
+             (date, kind, source_platform, source_device_id, revision, is_deleted, updated_at)
+             VALUES ('2026-06-16', 'strength', 'ios', 'ios-1', 1, 0, '2026-06-16T00:00:00Z')",
+            [],
+        )
+        .is_err());
+    assert!(db
+        .conn()
+        .execute(
+            "INSERT INTO training_day_plan_overrides
+             (date, kind, source_platform, source_device_id, revision, is_deleted, updated_at)
+             VALUES ('2026/06/16', 'rest', 'ios', 'ios-1', 1, 0, '2026-06-16T00:00:00Z')",
+            [],
+        )
+        .is_err());
+
+    // Idempotent 2nd run inserts/updates 0 day_plan_overrides.
+    let report2 = migrate_vault_and_hearthfit_snapshots(&mut db, &input).unwrap();
+    assert_eq!(report2.day_plan_overrides.inserted, 0);
+    assert_eq!(report2.day_plan_overrides.updated, 0);
+    assert_eq!(report2.day_plan_overrides.unchanged, 1);
+    drop(db);
+
+    // 4. Verified rollback restores exact pre-migration schema v6 database.
+    let rollback = restore_encrypted_migration_backup(&backup_dir, &db_path, &key, None).unwrap();
+    assert_eq!(rollback.restored_schema_version, 6);
+    assert_eq!(rollback.restored_state, pre_v6_state);
+
+    let restored_db = Database::open_file_up_to_version(&db_path, &key, 0).unwrap();
+    assert_eq!(restored_db.schema_version().unwrap(), 6);
+    let restored_snap = capture_vault_state_snapshot(&restored_db).unwrap();
+    assert_eq!(restored_snap, pre_v6_state);
+    assert!(
+        !restored_snap
+            .tables
+            .contains_key("training_day_plan_overrides"),
+        "rolled-back schema v6 database must not contain training_day_plan_overrides"
+    );
+}

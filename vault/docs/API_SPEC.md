@@ -48,8 +48,8 @@ Stage-2 Android foreground GPS route attachment (Vault-only under read-only cuto
 - Stores the route stream in the Vault, increments `route_revision`, invalidates cached `comparison_reports`, and emits zero outbound iOS/HealthKit write operations (`emitted_route_outbox_seq: null`).
 
 ### 2.3 Training Log & Sync Conflict Endpoints (`/api/v1/sync/training/*` & `/api/v1/sync/conflicts*`)
-- `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews) with per-field conflict detection.
-- `GET /api/v1/sync/training/pull` — Delta pull of training entities and tombstones since a Vault revision.
+- `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews, day plan overrides) with per-field conflict detection. Supports `upsert_day_plan_override` (`{ date: "YYYY-MM-DD", day_plan_kind: "cardio" | "rest" }`) and `delete_day_plan_override` (`{ date: "YYYY-MM-DD" }`).
+- `GET /api/v1/sync/training/pull` — Delta pull of training entities (including `day_plan_overrides`) and tombstones since a Vault revision.
 - `GET /api/v1/sync/conflicts` & `POST /api/v1/sync/conflicts/{conflict_id}/resolve` — Inspect and explicitly resolve field-level or delete/update training sync conflicts.
 
 ### 2.4 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152` (Disabled by Read-Only Cutover)
