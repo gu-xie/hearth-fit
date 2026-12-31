@@ -248,7 +248,7 @@ class HealthC35C36ComposeTest {
         }
 
         // 1. Readiness Detail
-        composeRule.onNodeWithTag("health.readiness.dateLabel").assertIsDisplayed().assertTextEquals("Last night")
+        composeRule.onNodeWithTag("health.readiness.dateLabel").assertIsDisplayed().assertTextEquals("Today")
         composeRule.onNodeWithTag("health.readinessValue").assertIsDisplayed().assertTextEquals("82")
 
         // 2. Sleep Detail
@@ -308,7 +308,14 @@ class HealthC35C36ComposeTest {
         composeRule.onAllNodesWithTag("health.vitals.hrvDateLabel").assertCountEquals(0)
         composeRule.onAllNodesWithTag("health.vitals.rhrDateLabel").assertCountEquals(0)
         composeRule.onAllNodesWithText("—").onFirst().assertIsDisplayed()
-        composeRule.onAllNodesWithText("No data recorded", substring = true).onFirst().assertIsDisplayed()
+        composeRule.onNodeWithTag("health.vitals.hrvReason")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Not linked to local Vault")
+        composeRule.onNodeWithTag("health.vitals.rhrReason")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("Not linked to local Vault")
     }
 
     // ---- Criterion (36): No modal/dialog/bottom-sheet at launch; inline prompts below verdict ----
