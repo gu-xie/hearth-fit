@@ -46,7 +46,8 @@ final class TodayDayRailUITests: XCTestCase {
         let id = UUID().uuidString
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = id
         app.launch()
-        assertUnobstructed(app, anchor: app.textFields["profile.name"])
+        assertUnobstructed(app, anchor: app.buttons["onboarding.choice.google"])
+        XCTAssertTrue(app.buttons["onboarding.choice.offline"].exists)
         app.terminate()
 
         for state in ["permission", "day1", "conflict", "empty"] {

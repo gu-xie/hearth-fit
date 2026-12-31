@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.hearthfit.android.BuildConfig
 import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.ui.LocalAppActions
+import app.hearthfit.android.ui.LocalOnboardingV2Store
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.journal.SetupStrengthReview
 import app.hearthfit.android.ui.rememberStoreRevision
@@ -216,8 +217,14 @@ fun HealthSettingsSheet(
                                 modifier = Modifier.testTag("healthRationaleTitle"),
                             )
                         }
+                        val onboardingState = LocalOnboardingV2Store.current?.state?.collectAsState()?.value
+                        val isOfflineOnly = onboardingState?.shouldSuppressConnectionPrompts == true
                         Text(
-                            text = "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. It keeps them in your own Mac vault so your history and trends build up over time. Hearth Fit never writes to Health Connect. Nothing is sent to outside AI services.",
+                            text = if (isOfflineOnly) {
+                                "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone. Nothing is sent to a vault. Hearth Fit never writes to Health Connect."
+                            } else {
+                                "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone and syncs end-to-end to your Mac vault once paired and approved. Hearth Fit never writes to Health Connect."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = Brand.secondary,
                             modifier = Modifier.testTag("healthRationaleBody"),

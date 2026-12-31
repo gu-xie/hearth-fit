@@ -39,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.hearthfit.android.ui.LocalOnboardingV2Store
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
@@ -874,6 +876,8 @@ private fun EmptyFirstRunCard(
     onOpenVaultAccount: () -> Unit,
 ) {
     val colors = rememberHealthColors()
+    val onboardingState = LocalOnboardingV2Store.current?.state?.collectAsState()?.value
+    val suppressVaultPrompts = onboardingState?.shouldSuppressConnectionPrompts == true
 
     ChamferedPlate(
         cut = HealthLayout.chamferMd,
@@ -884,7 +888,7 @@ private fun EmptyFirstRunCard(
         testTag = "health.emptyCard",
     ) {
         HealthIndexLabel(
-            text = "First run · Local Vault",
+            text = if (suppressVaultPrompts) "On this phone" else "First run · Local Vault",
             color = Brand.accent,
         )
         Text(
@@ -893,7 +897,11 @@ private fun EmptyFirstRunCard(
             color = Brand.text,
         )
         Text(
-            text = "Sign in with Google to find your Mac vault automatically, pair manually with a code, or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
+            text = if (suppressVaultPrompts) {
+                "Allow read-only Health Connect signals to see sleep, heart data, and readiness locally on this phone. Hearth Fit reads only and never writes back."
+            } else {
+                "Sign in with Google to find your Mac vault automatically, pair manually with a code, or allow read-only Health Connect signals. Hearth Fit reads only and never writes back."
+            },
             style = HealthType.caption,
             color = Brand.secondary,
         )
@@ -902,7 +910,7 @@ private fun EmptyFirstRunCard(
             lineSpacing = HealthLayout.space2,
             modifier = Modifier.padding(top = HealthLayout.space1),
         ) {
-            if (!vaultConnected) {
+            if (!vaultConnected && !suppressVaultPrompts) {
                 ActionChip(
                     text = "Sign in with Google",
                     onClick = onSignInWithGoogle,

@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,9 +86,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.account.AccountConnectionUiState
+import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningReminderNotification
 import app.hearthfit.android.ui.LiveCoachRequest
+import app.hearthfit.android.ui.LocalOnboardingV2Store
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.health.ActionChip
 import app.hearthfit.android.ui.health.ActionChipStyle
@@ -1164,6 +1169,93 @@ internal fun TodayDayRail(
 
                                 // Collapsed quick actions + opening lift preview (preserving existing testTags!)
                                 if (!healthUi.workoutExpanded) {
+                                    // Onboarding v2: 2-tap Bodyweight Quick Set on fresh installs (never invents starter weights).
+                                    val bwCandidate = store.quickLogCandidate?.takeIf { it.isBodyweight }
+                                    if (store.needsWeights && !isCardioDay && !effectiveIsRestDay && store.log.active == null && bwCandidate != null) {
+                                        var quickLogOpen by remember(bwCandidate.exercise) { mutableStateOf(false) }
+                                        var quickLogReps by remember(bwCandidate.exercise) { mutableStateOf(bwCandidate.reps) }
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                                            modifier = Modifier.fillMaxWidth().testTag("today.quickLog.card"),
+                                        ) {
+                                            Text(
+                                                text = "${bwCandidate.exercise.title} · Quick start",
+                                                style = HealthType.sectionHeading,
+                                                color = Brand.text,
+                                            )
+                                            Text(
+                                                text = "Bodyweight first set — Hearth Fit never invents starter weights.",
+                                                style = HealthType.caption,
+                                                color = Brand.secondary,
+                                            )
+                                            if (quickLogOpen) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(PlateShape(HealthLayout.chamferSm))
+                                                        .background(Brand.canvas)
+                                                        .border(1.dp, Brand.separator, PlateShape(HealthLayout.chamferSm))
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = "${bwCandidate.exercise.title} · Bodyweight",
+                                                        style = HealthType.sub,
+                                                        color = Brand.text,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        ActionChip(
+                                                            text = "−",
+                                                            onClick = { quickLogReps = (quickLogReps - 1).coerceAtLeast(1) },
+                                                            style = ActionChipStyle.Secondary,
+                                                            testTag = "today.quickLog.minus",
+                                                        )
+                                                        Text(
+                                                            text = "× $quickLogReps",
+                                                            style = HealthType.sub.copy(fontFeatureSettings = "tnum"),
+                                                            color = Brand.text,
+                                                        )
+                                                        ActionChip(
+                                                            text = "+",
+                                                            onClick = { quickLogReps = (quickLogReps + 1).coerceAtMost(100) },
+                                                            style = ActionChipStyle.Secondary,
+                                                            testTag = "today.quickLog.plus",
+                                                        )
+                                                    }
+                                                }
+                                                MainActionButton(
+                                                    onClick = {
+                                                        val loggedReps = quickLogReps
+                                                        if (store.quickLogSet(reps = loggedReps)) {
+                                                            quickLogOpen = false
+                                                            onUiChange(
+                                                                healthUi.withToast("Saved ${bwCandidate.exercise.title}, bodyweight × $loggedReps"),
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth().testTag("today.quickLog.saveSet"),
+                                                ) {
+                                                    Text("Save set")
+                                                }
+                                            } else {
+                                                MainActionButton(
+                                                    onClick = {
+                                                        quickLogReps = bwCandidate.reps
+                                                        quickLogOpen = true
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth().testTag("today.quickLog.open"),
+                                                ) {
+                                                    Text("+ Log a set")
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     WrapRow(
                                         spacing = HealthLayout.space2,
                                         lineSpacing = HealthLayout.space2,
@@ -1507,8 +1599,137 @@ internal fun TodayDayRail(
                     }
                 }
 
-                // 5a. Not-linked / empty first-run Day Rail stop (strictly below verdict & Workout; never modal)
-                val isUnlinkedEmpty = healthUi.core.day == null &&
+                // Onboarding v2: Pending approval & one-time upgrade cards strictly AFTER Wake & Workout.
+                val onboardingStore = LocalOnboardingV2Store.current
+                val onboardingState = onboardingStore?.state?.collectAsState()?.value
+                val contextForAccount = LocalContext.current
+                val accountState = (contextForAccount.applicationContext as? HearthFitApplication)
+                    ?.accountConnectionManager
+                    ?.state
+                    ?.collectAsState()
+                    ?.value ?: AccountConnectionUiState()
+                val pendingApproval = accountState.phase as? AccountPairingPhase.AwaitingApproval
+                if (pendingApproval != null && onboardingState?.pendingApprovalCardDismissed != true) {
+                    val digits = pendingApproval.matchCode.filter(Char::isDigit)
+                    val formattedCode = if (digits.length == 6) "${digits.take(3)}  ${digits.drop(3)}" else pendingApproval.matchCode
+                    DayRailStop(
+                        timeLabel = "Sync",
+                        isMuted = true,
+                        nodeColor = Brand.caution,
+                        accessibilityLabel = "Sync status, approval pending on ${pendingApproval.vault.deviceName}",
+                    ) {
+                        ChamferedPlate(
+                            cut = HealthLayout.chamferMd,
+                            containerColor = Brand.surface,
+                            borderColor = Brand.caution.copy(alpha = 0.45f),
+                            contentPadding = PaddingValues(HealthLayout.space4),
+                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            testTag = "today.stop.pendingApproval",
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Approve this phone on ${pendingApproval.vault.deviceName}",
+                                    style = HealthType.sectionHeading,
+                                    color = Brand.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onboardingStore?.dismissPendingApprovalCard() },
+                                    modifier = Modifier.testTag("today.pendingApproval.dismiss"),
+                                ) {
+                                    Text("Hide", color = Brand.secondary)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Matching code", style = HealthType.caption, color = Brand.secondary)
+                                Text(
+                                    text = formattedCode,
+                                    style = HealthType.sectionHeading.copy(
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = Brand.text,
+                                    modifier = Modifier.testTag("today.pendingApproval.code"),
+                                )
+                            }
+                            Text(
+                                text = "Retrying silently in the background. You can keep logging workouts locally until approved.",
+                                style = HealthType.caption,
+                                color = Brand.secondary,
+                            )
+                            ActionChip(
+                                text = "Pair with QR or code",
+                                onClick = { actions.openVaultAccount() },
+                                style = ActionChipStyle.Secondary,
+                                testTag = "today.pendingApproval.manualPair",
+                            )
+                        }
+                    }
+                }
+
+                if (onboardingState?.shouldShowUpgradeLinkGoogleCard == true) {
+                    DayRailStop(
+                        timeLabel = "Sync",
+                        isMuted = true,
+                        nodeColor = Brand.secondary,
+                        accessibilityLabel = "Optional sync upgrade. Link Google to find your vault from other devices.",
+                    ) {
+                        ChamferedPlate(
+                            cut = HealthLayout.chamferMd,
+                            containerColor = Brand.surface,
+                            borderColor = Brand.separator,
+                            contentPadding = PaddingValues(HealthLayout.space4),
+                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            testTag = "today.stop.upgradeLinkGoogle",
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Link Google to find your vault from other devices.",
+                                    style = HealthType.sectionHeading,
+                                    color = Brand.text,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onboardingStore.dismissUpgradeLinkGoogleCard() },
+                                    modifier = Modifier.testTag("today.upgradeLinkGoogle.dismiss"),
+                                ) {
+                                    Text("Dismiss", color = Brand.secondary)
+                                }
+                            }
+                            Text(
+                                text = "Your existing manual pairing still works. Link Google anytime to discover your Mac vault across devices.",
+                                style = HealthType.caption,
+                                color = Brand.secondary,
+                            )
+                            ActionChip(
+                                text = "Link Google",
+                                onClick = {
+                                    onboardingStore.dismissUpgradeLinkGoogleCard()
+                                    actions.startGoogleSignIn()
+                                },
+                                style = ActionChipStyle.Secondary,
+                                testTag = "today.upgradeLinkGoogle.action",
+                            )
+                        }
+                    }
+                }
+
+                // 5a. Not-linked / empty first-run Day Rail stop (strictly below verdict & Workout; hidden in offline mode)
+                val suppressConnectionPrompts = onboardingState?.shouldSuppressConnectionPrompts == true
+                val isUnlinkedEmpty = !suppressConnectionPrompts &&
+                    healthUi.core.day == null &&
                     !healthUi.core.missingPermission &&
                     !healthUi.core.offline &&
                     healthUi.firstWeek == null &&

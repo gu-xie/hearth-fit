@@ -147,6 +147,25 @@ internal class LocalHealthConnectStore(
             updated
         }
 
+    fun grantLocalReadOnlyOfflineConsent(): LocalHealthUploadConsent = updateConsent {
+        it.copy(
+            localReadEnabled = true,
+            offlineOnlyNoUpload = true,
+            pendingAccountVaultUpload = false,
+            expectedAccountVaultPubkeyHex = null,
+        )
+    }
+
+    fun grantPendingAccountVaultUploadConsent(expectedVaultPubkeyHex: String?): LocalHealthUploadConsent =
+        updateConsent {
+            it.copy(
+                localReadEnabled = true,
+                offlineOnlyNoUpload = false,
+                pendingAccountVaultUpload = true,
+                expectedAccountVaultPubkeyHex = expectedVaultPubkeyHex?.trim()?.lowercase()?.ifEmpty { null },
+            )
+        }
+
     fun resolvePendingConsentForPairing(vaultPubkeyHex: String): Boolean = synchronized(lock) {
         val current = readLocked()
         val resolved = current.consent.resolvingForApprovedPairing(vaultPubkeyHex)

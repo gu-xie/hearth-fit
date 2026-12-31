@@ -9,6 +9,7 @@ import SwiftUI
 struct HealthDrilldownView: View {
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(AccountVaultController.self) private var accountVault
+    @Environment(OnboardingV2Store.self) private var onboarding
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -272,37 +273,43 @@ struct HealthDrilldownView: View {
                     Text("No health data yet")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(HealthV5Colors.text)
-                    Text("Readiness, sleep, overnight heart readings, and daily activity load appear here once you link your local vault. Nothing is fabricated before data arrives.")
-                        .font(.caption)
-                        .foregroundStyle(HealthV5Colors.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        onboarding.shouldSuppressConnectionPrompts
+                            ? "Readiness, sleep, overnight heart readings, and daily activity load appear here locally from Apple Health. Nothing is fabricated before data arrives."
+                            : "Readiness, sleep, overnight heart readings, and daily activity load appear here once you link your local vault. Nothing is fabricated before data arrives."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(HealthV5Colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                WrapLayout(spacing: 8, lineSpacing: 8) {
-                    Button {
-                        accountSheetMode = .automaticAutoSignIn
-                    } label: {
-                        Label("Sign in with Google", systemImage: "person.badge.key.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Brand.onAccent)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 40)
-                            .background(Brand.accent, in: Plate(cut: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("healthv5.unpaired.signInWithGoogle")
+                if !onboarding.shouldSuppressConnectionPrompts {
+                    WrapLayout(spacing: 8, lineSpacing: 8) {
+                        Button {
+                            accountSheetMode = .automaticAutoSignIn
+                        } label: {
+                            Label("Sign in with Google", systemImage: "person.badge.key.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Brand.onAccent)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(Brand.accent, in: Plate(cut: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("healthv5.unpaired.signInWithGoogle")
 
-                    Button {
-                        accountSheetMode = .manual
-                    } label: {
-                        Label("Pair with code", systemImage: "qrcode")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.accent)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 40)
-                            .background(HealthV5Colors.raised, in: Plate(cut: 6))
+                        Button {
+                            accountSheetMode = .manual
+                        } label: {
+                            Label("Pair with code", systemImage: "qrcode")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(HealthV5Colors.raised, in: Plate(cut: 6))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("healthv5.unpaired.manualPair")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("healthv5.unpaired.manualPair")
                 }
             }
         }

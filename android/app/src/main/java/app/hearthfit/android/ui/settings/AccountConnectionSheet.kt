@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.account.AccountConnectionManager
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountDeviceView
@@ -67,6 +69,8 @@ import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.account.ChromeCustomTabsAuthLauncher
 import app.hearthfit.android.account.VaultPendingEnrollmentView
 import app.hearthfit.android.ui.LocalLiveAccess
+import app.hearthfit.android.ui.LocalOnboardingV2Store
+import app.hearthfit.android.ui.onboarding.OnboardingV2Path
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.IndexLabel
 import app.hearthfit.android.ui.theme.MainActionButton
@@ -99,8 +103,16 @@ internal fun AccountConnectionSheet(
     val aiKeyLinkNotice by liveAccess.linkNoticeFlow.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val onboardingStore = LocalOnboardingV2Store.current
+    val onboardingState = onboardingStore?.state?.collectAsState()?.value
+    val localHealthStore = (context.applicationContext as? HearthFitApplication)?.localHealthStore
+    val isOfflineLinkingLater = onboardingState?.chosenPath == OnboardingV2Path.Offline && !state.isSignedIn
+    val offlineHealthGranted = remember(localHealthStore, isOfflineLinkingLater) {
+        localHealthStore?.snapshotData()?.consent?.localReadEnabled == true
+    }
 
     var showManualPairing by remember { mutableStateOf(false) }
+    var alsoSyncOfflineHealth by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmSignOutEverywhere by remember { mutableStateOf(false) }
     var confirmUnlinkVault by remember { mutableStateOf(false) }
@@ -114,10 +126,17 @@ internal fun AccountConnectionSheet(
         state = state,
         aiKeyLinkNotice = aiKeyLinkNotice,
         showManualPairing = showManualPairing,
+        isOfflineLinkingLater = isOfflineLinkingLater,
+        offlineHealthGranted = offlineHealthGranted,
+        alsoSyncOfflineHealth = alsoSyncOfflineHealth,
+        onToggleAlsoSyncOfflineHealth = { alsoSyncOfflineHealth = it },
         onToggleManualPairing = { showManualPairing = !showManualPairing },
         onDismiss = onDismiss,
         onRefresh = { scope.launch { manager.refreshAccountStatus() } },
         onSignInWithGoogle = {
+            if (isOfflineLinkingLater && offlineHealthGranted && alsoSyncOfflineHealth) {
+                localHealthStore?.grantPendingAccountVaultUploadConsent(expectedVaultPubkeyHex = null)
+            }
             manager.startGoogleSignIn(ChromeCustomTabsAuthLauncher(context))
         },
         onRequestSignOut = { confirmSignOut = true },
@@ -171,7 +190,10 @@ internal fun AccountConnectionSheet(
                 TextButton(
                     onClick = {
                         confirmSignOut = false
-                        scope.launch { manager.signOut() }
+                        scope.launch {
+                            manager.signOut()
+                            onboardingStore?.enterOfflineModeAfterSignOut()
+                        }
                     },
                     modifier = Modifier.testTag("account.confirmSignOut"),
                 ) {
@@ -284,6 +306,10 @@ internal fun AccountConnectionSheetContent(
     state: AccountConnectionUiState,
     aiKeyLinkNotice: String? = null,
     showManualPairing: Boolean,
+    isOfflineLinkingLater: Boolean = false,
+    offlineHealthGranted: Boolean = false,
+    alsoSyncOfflineHealth: Boolean = false,
+    onToggleAlsoSyncOfflineHealth: (Boolean) -> Unit = {},
     onToggleManualPairing: () -> Unit,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
@@ -413,10 +439,37 @@ internal fun AccountConnectionSheetContent(
                                 color = Brand.text,
                             )
                             Text(
-                                text = "Sign in with Google using Chrome Custom Tabs to find your linked Mac vault automatically and enroll with end-to-end encryption. Offline workouts and manual pairing work without signing in.",
+                                text = if (isOfflineLinkingLater) {
+                                    "Your workouts and settings on this phone will sync, end-to-end encrypted, to your Mac vault."
+                                } else {
+                                    "Sign in with Google using Chrome Custom Tabs to find your linked Mac vault automatically and enroll with end-to-end encryption. Offline workouts and manual pairing work without signing in."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Brand.secondary,
+                                modifier = Modifier.testTag(
+                                    if (isOfflineLinkingLater) "account.offlineLinkNotice" else "account.signInHint",
+                                ),
                             )
+                            if (isOfflineLinkingLater && offlineHealthGranted) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleAlsoSyncOfflineHealth(!alsoSyncOfflineHealth) }
+                                        .testTag("account.alsoSyncOfflineHealth"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = alsoSyncOfflineHealth,
+                                        onCheckedChange = onToggleAlsoSyncOfflineHealth,
+                                    )
+                                    Text(
+                                        text = "Also sync the health data you’ve allowed.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Brand.text,
+                                    )
+                                }
+                            }
                             MainActionButton(
                                 text = "Sign in with Google",
                                 onClick = onSignInWithGoogle,
