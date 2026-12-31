@@ -123,7 +123,9 @@ enum HealthV5ReadinessBand: String, CaseIterable, Equatable, Sendable {
             switch connection {
             case .notLinked, .permissionMissing:
                 return .noScore
-            case .linked, .offline:
+            case .offline:
+                return recordedNights > 0 && recordedNights < 7 ? .building : .noScore
+            case .linked:
                 return recordedNights < 7 ? .building : .noScore
             }
         }
@@ -1522,6 +1524,8 @@ final class HealthV5Store {
     private let fixedCalendar: Calendar?
     var snapshot: HealthV5Snapshot
     var trendsRepository: any HealthV5TrendsRepository
+    var trendsLoadState: HealthV5TrendsLoadState
+    private(set) var lastTrendsRefreshDayKey: String? = nil
     var usesDayRailOnToday: Bool
     /// Optional private CloudKit training replica. Stays `nil` (off by default) unless
     /// explicitly opted in and paired.
@@ -1532,10 +1536,17 @@ final class HealthV5Store {
     var onResolveVaultSyncConflict: ((VaultConflict, VaultChoice) async -> Bool)?
     /// Handler wired by `TrainingSyncController` to persist & enqueue duplicate-workout triage decisions.
     var onTriageDecision: ((_ iosWorkoutId: String, _ androidWorkoutId: String, _ decision: TriageDecisionKind) -> Void)?
+    /// Handler wired by `TrainingSyncController` to refresh 90-day trends from the paired Vault.
+    var onRefreshTrends: (() async -> Void)?
+    /// Handler wired by `TrainingSyncController` to re-fetch Vault trends when global sleep goal changes.
+    var onSleepGoalChanged: ((HealthV5SleepGoal) -> Void)?
     var vaultConflictActionBusy: Bool = false
     var dayMode: HealthV5DayMode
     var usesPinnedFixtureClock: Bool = false
     var pinnedDateText: String? = nil
+    #if DEBUG
+    var usesDebugFixture: Bool = false
+    #endif
     /// Local calendar-day key (`YYYY-MM-DD`) on which the user expanded the folded Wake card
     /// during evening without overriding clock-derived `dayMode` or re-enabling the morning
     /// reminder prompt. Resets automatically once a new calendar day starts.
@@ -1565,6 +1576,7 @@ final class HealthV5Store {
     init(
         snapshot: HealthV5Snapshot = .empty,
         trendsRepository: any HealthV5TrendsRepository = EmptyHealthV5TrendsRepository(),
+        trendsLoadState: HealthV5TrendsLoadState? = nil,
         usesDayRailOnToday: Bool = true,
         defaults: UserDefaults = .standard,
         clock: (@Sendable () -> Date)? = nil,
@@ -1577,6 +1589,16 @@ final class HealthV5Store {
         self.fixedCalendar = calendar
         self.snapshot = snapshot
         self.trendsRepository = trendsRepository
+        if let trendsLoadState {
+            self.trendsLoadState = trendsLoadState
+        } else if let vaultRepo = trendsRepository as? VaultBackedHealthV5TrendsRepository {
+            self.trendsLoadState = .loaded(
+                vaultRevision: vaultRepo.vaultRevision,
+                throughDate: vaultRepo.throughDateString
+            )
+        } else {
+            self.trendsLoadState = snapshot.connection == .notLinked ? .unpaired : .idle
+        }
         self.usesDayRailOnToday = usesDayRailOnToday
         self.privateReplica = privateReplica
         self.dayMode = HealthV5DayMode.from(date: self.clock(), calendar: calendar ?? .autoupdatingCurrent)
@@ -1691,8 +1713,57 @@ final class HealthV5Store {
         nowTimeText()
     }
 
+    var shouldUseVaultTrends: Bool {
+        #if DEBUG
+        return !usesDebugFixture
+        #else
+        return true
+        #endif
+    }
+
+    var trendsEmptyState: HealthV5TrendsEmptyState {
+        HealthV5TrendsEmptyState.resolve(connection: snapshot.connection, loadState: trendsLoadState)
+    }
+
+    func currentDayKey(at date: Date? = nil) -> String {
+        localDayKey(for: date ?? clock())
+    }
+
     func trendsWindow(for range: HealthV5TrendRange) -> HealthV5TrendsWindow {
         trendsRepository.window(for: range)
+    }
+
+    func applyVaultTrends(_ repository: VaultBackedHealthV5TrendsRepository, at date: Date? = nil) {
+        trendsRepository = repository
+        trendsLoadState = .loaded(
+            vaultRevision: repository.vaultRevision,
+            throughDate: repository.throughDateString
+        )
+        lastTrendsRefreshDayKey = localDayKey(for: date ?? clock())
+        if snapshot.connection == .notLinked || snapshot.connection == .offline {
+            snapshot.connection = .linked
+            snapshot.statusLabel = "Synced"
+        }
+    }
+
+    func markVaultTrendsFailed(_ message: String) {
+        trendsLoadState = .failed(message)
+        if snapshot.connection == .linked || snapshot.connection == .notLinked {
+            snapshot.connection = .offline
+            snapshot.statusLabel = "Offline"
+        }
+    }
+
+    func clearVaultTrendsForUnpair() {
+        trendsRepository = EmptyHealthV5TrendsRepository()
+        trendsLoadState = .unpaired
+        lastTrendsRefreshDayKey = nil
+        snapshot.connection = .notLinked
+        snapshot.statusLabel = HealthV5Copy.notLinkedStatus
+    }
+
+    func resetTrendsRefreshTracking() {
+        lastTrendsRefreshDayKey = nil
     }
 
     func openTodayMorning() {
@@ -1720,7 +1791,10 @@ final class HealthV5Store {
     }
 
     func setSleepGoal(minutes: Int) {
-        snapshot.bedtime.sleepGoal = HealthV5SleepGoal(minutes: minutes)
+        let updated = HealthV5SleepGoal(minutes: minutes)
+        guard updated != snapshot.bedtime.sleepGoal else { return }
+        snapshot.bedtime.sleepGoal = updated
+        onSleepGoalChanged?(updated)
     }
 
     func setEffortRating(_ rating: Int, for workoutID: String) {
@@ -2916,6 +2990,8 @@ extension HealthV5Store {
         if let state = HealthV5DebugLaunch.debugState(in: arguments) {
             snapshot = HealthV5DebugFixtures.snapshot(for: state)
             trendsRepository = HealthV5DebugFixtures.trendsRepository(for: state)
+            trendsLoadState = snapshot.connection == .notLinked ? .unpaired : .idle
+            usesDebugFixture = true
             usesDayRailOnToday = true
             usesPinnedFixtureClock = true
             pinnedDateText = "Wednesday, Dec 30"

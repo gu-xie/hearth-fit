@@ -69,7 +69,12 @@ struct HealthDetailReading: Equatable {
 
 enum HealthDetailEmptyReason {
     static let notLinked = "Link your local vault to see overnight heart readings."
+    static let notLinkedSleep = "Link your local vault to see overnight sleep."
+    static let notLinkedReadiness = "Link your local vault to see readiness."
     static let permissionMissing = "Turn on Apple Health read access to see overnight heart readings."
+    static let permissionMissingSleep = "Turn on Apple Health read access to see overnight sleep."
+    static let permissionMissingReadiness = "Turn on Apple Health read access to see readiness."
+    static let offline = "Can't reach your Mac vault"
     static let noReadingsYet = "No readings yet."
 
     static func resolve(storedReason: String?, connection: HealthV5ConnectionState) -> String {
@@ -78,8 +83,48 @@ enum HealthDetailEmptyReason {
             return notLinked
         case .permissionMissing:
             return cleaned(storedReason) ?? permissionMissing
-        case .linked, .offline:
+        case .offline:
+            return offline
+        case .linked:
             return cleaned(storedReason) ?? noReadingsYet
+        }
+    }
+
+    static func resolveSleep(storedReason: String?, connection: HealthV5ConnectionState) -> String {
+        switch connection {
+        case .notLinked:
+            return notLinkedSleep
+        case .permissionMissing:
+            return cleaned(storedReason) ?? permissionMissingSleep
+        case .offline:
+            return offline
+        case .linked:
+            return cleaned(storedReason) ?? HealthV5Copy.noSleepRecordedLastNight
+        }
+    }
+
+    static func resolveReadiness(
+        readiness: HealthV5ReadinessInput,
+        connection: HealthV5ConnectionState
+    ) -> String {
+        switch connection {
+        case .notLinked:
+            return notLinkedReadiness
+        case .permissionMissing:
+            return cleaned(readiness.missingReasonsText)
+                ?? cleaned(readiness.reasonSummary)
+                ?? permissionMissingReadiness
+        case .offline:
+            if readiness.recordedNights > 0 && readiness.recordedNights < 7,
+               let building = readiness.firstWeekSubtitle {
+                return building
+            }
+            return offline
+        case .linked:
+            return cleaned(readiness.missingReasonsText)
+                ?? readiness.firstWeekSubtitle
+                ?? cleaned(readiness.reasonSummary)
+                ?? "No score"
         }
     }
 
@@ -122,6 +167,14 @@ extension HealthV5Snapshot {
 
     var emptyRHRReason: String {
         HealthDetailEmptyReason.resolve(storedReason: rhr.unavailableReason, connection: connection)
+    }
+
+    var emptySleepReason: String {
+        HealthDetailEmptyReason.resolveSleep(storedReason: sleepUnavailableReason, connection: connection)
+    }
+
+    var emptyReadinessReason: String {
+        HealthDetailEmptyReason.resolveReadiness(readiness: readiness, connection: connection)
     }
 }
 

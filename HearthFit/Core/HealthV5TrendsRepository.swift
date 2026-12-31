@@ -37,21 +37,28 @@ struct HealthV5TrendSeries: Equatable, Sendable {
     let usualRange: ClosedRange<Double>?
     let usualMedian: Double?
     let summaryNote: String?
+    let baselineNote: String?
 
     init(
         points: [HealthV5TrendPoint] = [],
         usualRange: ClosedRange<Double>? = nil,
         usualMedian: Double? = nil,
-        summaryNote: String? = nil
+        summaryNote: String? = nil,
+        baselineNote: String? = nil
     ) {
         self.points = points
         self.usualRange = usualRange
         self.usualMedian = usualMedian.flatMap { $0.isFinite ? $0 : nil }
         self.summaryNote = summaryNote
+        self.baselineNote = baselineNote
     }
 
     var hasData: Bool {
         points.contains { $0.value != nil }
+    }
+
+    var hasBaseline: Bool {
+        usualMedian != nil || usualRange != nil
     }
 
     static let empty = HealthV5TrendSeries()
@@ -73,6 +80,24 @@ struct HealthV5TrendsWindow: Equatable, Sendable {
             || hrvSDNN.hasData
             || hrvRMSSD.hasData
             || rhrBpm.hasData
+    }
+
+    var hasAnyBaseline: Bool {
+        readiness.hasBaseline
+            || sleepHours.hasBaseline
+            || activityLoad.hasBaseline
+            || hrvSDNN.hasBaseline
+            || hrvRMSSD.hasBaseline
+            || rhrBpm.hasBaseline
+    }
+
+    var hasAnyUsualRange: Bool {
+        readiness.usualRange != nil
+            || sleepHours.usualRange != nil
+            || activityLoad.usualRange != nil
+            || hrvSDNN.usualRange != nil
+            || hrvRMSSD.usualRange != nil
+            || rhrBpm.usualRange != nil
     }
 
     static func empty(range: HealthV5TrendRange) -> HealthV5TrendsWindow {

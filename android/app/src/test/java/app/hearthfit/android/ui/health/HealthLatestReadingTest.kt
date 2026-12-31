@@ -578,15 +578,38 @@ class HealthLatestReadingTest {
         assertEquals("Not linked to local Vault", notLinked.emptyHrvReason())
         assertEquals("Not linked to local Vault", notLinked.emptyRhrReason())
 
-        // 5. Offline with no cached readings
+        // 5. Offline / unreachable vault with no cached readings -> Criterion 35 copy
         val offlineEmpty = HealthV5UiState(
             core = HealthViewState(day = null, offline = true),
             scoreDate = refDate,
             vaultConnected = false,
             trendPoints = emptyList(),
         )
-        assertEquals("No cached data", offlineEmpty.emptyHrvReason())
-        assertEquals("No cached data", offlineEmpty.emptyRhrReason())
+        assertEquals("Can't reach your Mac vault", offlineEmpty.emptyHrvReason())
+        assertEquals("Can't reach your Mac vault", offlineEmpty.emptyRhrReason())
+
+        // 5b. Linked vault unreachable via trends fetch error or sync error
+        val trendsFetchFailed = HealthV5UiState(
+            core = HealthViewState(day = null, offline = false),
+            scoreDate = refDate,
+            vaultConnected = true,
+            trendPoints = emptyList(),
+            trendError = "Local Vault is temporarily paused or unavailable (503).",
+        )
+        assertEquals("Can't reach your Mac vault", trendsFetchFailed.emptyHrvReason())
+        assertEquals("Can't reach your Mac vault", trendsFetchFailed.emptyRhrReason())
+        assertEquals("Can't reach your Mac vault", trendsFetchFailed.emptyReadinessReason())
+        assertEquals("Can't reach your Mac vault", trendsFetchFailed.emptySleepReason())
+
+        val syncFailed = HealthV5UiState(
+            core = HealthViewState(day = null, offline = false),
+            scoreDate = refDate,
+            vaultConnected = true,
+            trendPoints = emptyList(),
+            syncError = "Connection refused",
+        )
+        assertEquals("Can't reach your Mac vault", syncFailed.emptyHrvReason())
+        assertEquals("Can't reach your Mac vault", syncFailed.emptyRhrReason())
 
         // 6. Linked with permission granted, no readings yet
         val linkedNoReadings = HealthV5UiState(
@@ -597,6 +620,93 @@ class HealthLatestReadingTest {
         )
         assertEquals("No readings yet", linkedNoReadings.emptyHrvReason())
         assertEquals("No readings yet", linkedNoReadings.emptyRhrReason())
+    }
+
+    @Test
+    fun readinessAndSleepEmptyReasonsNameActualCauseNeverGenericNoDataRecorded() {
+        // 1. Not linked
+        val notLinked = HealthV5UiState(
+            core = HealthViewState(day = null),
+            scoreDate = refDate,
+            vaultConnected = false,
+            trendPoints = emptyList(),
+        )
+        assertEquals("Not linked to local Vault", notLinked.emptyReadinessReason())
+        assertEquals("Not linked to local Vault", notLinked.emptySleepReason())
+        assertEquals("Not linked to local Vault", readinessDeltaOrReasonText(notLinked))
+
+        // 2. Unreachable vault (offline)
+        val unreachable = HealthV5UiState(
+            core = HealthViewState(day = null, offline = true),
+            scoreDate = refDate,
+            vaultConnected = true,
+            trendPoints = emptyList(),
+        )
+        assertEquals("Can't reach your Mac vault", unreachable.emptyReadinessReason())
+        assertEquals("Can't reach your Mac vault", unreachable.emptySleepReason())
+        assertEquals("Can't reach your Mac vault", readinessDeltaOrReasonText(unreachable))
+
+        // 3. Baseline nights remaining (first week day 4 -> 3 recorded, 4 remaining)
+        val baselineBuilding = HealthV5UiState(
+            core = HealthViewState(day = HealthDay()),
+            scoreDate = refDate,
+            vaultConnected = true,
+            firstWeek = FirstWeekState(dayNumber = 4, recordedNights = 3),
+        )
+        assertEquals("Baseline in 4 nights", baselineBuilding.emptyReadinessReason())
+        assertEquals("No sleep recorded last night", baselineBuilding.emptySleepReason())
+        assertEquals("Baseline in 4 nights", readinessDeltaOrReasonText(baselineBuilding))
+
+        // 3b. First week day 1 (0 nights recorded) -> Sleep says waiting for first night
+        val firstNight = HealthV5UiState(
+            core = HealthViewState(day = HealthDay()),
+            scoreDate = refDate,
+            vaultConnected = true,
+            firstWeek = FirstWeekState(dayNumber = 1, recordedNights = 0),
+        )
+        assertEquals("Baseline in 7 nights", firstNight.emptyReadinessReason())
+        assertEquals("Waiting for first night", firstNight.emptySleepReason())
+
+        // 3c. Singular baseline night remaining (6 of 7 nights)
+        val oneNightLeft = HealthV5UiState(
+            core = HealthViewState(day = HealthDay()),
+            scoreDate = refDate,
+            vaultConnected = true,
+            firstWeek = FirstWeekState(dayNumber = 7, recordedNights = 6),
+        )
+        assertEquals("Baseline in 1 night", oneNightLeft.emptyReadinessReason())
+
+        // 4. Baseline already built (>=7 nights), no sleep last night
+        val missedSleep = HealthV5UiState(
+            core = HealthViewState(
+                day = HealthDay(
+                    sleep = emptyList(),
+                    hrvMs = mapOf(sdnnKey to 62),
+                    restingBpm = 53,
+                    readinessKey = sdnnKey,
+                    history = completedBaselineHistory(nights = 10),
+                ),
+            ),
+            scoreDate = refDate,
+            vaultConnected = true,
+        )
+        assertEquals("Missing sleep", missedSleep.emptyReadinessReason())
+        assertEquals("No sleep recorded last night", missedSleep.emptySleepReason())
+
+        // 5. Permission missing
+        val noPerm = HealthV5UiState(
+            core = HealthViewState(day = HealthDay(), missingPermission = true),
+            scoreDate = refDate,
+            vaultConnected = true,
+        )
+        assertEquals("Health Connect permission required", noPerm.emptyReadinessReason())
+        assertEquals("Health Connect permission required", noPerm.emptySleepReason())
+
+        // None of the empty causes ever fall back to generic "No data recorded"
+        for (state in listOf(notLinked, unreachable, baselineBuilding, firstNight, oneNightLeft, missedSleep, noPerm)) {
+            assertFalse(state.emptyReadinessReason().contains("No data recorded", ignoreCase = true))
+            assertFalse(state.emptySleepReason().contains("No data recorded", ignoreCase = true))
+        }
     }
 
     @Test

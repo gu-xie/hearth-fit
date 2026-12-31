@@ -93,7 +93,9 @@ class HealthViewStateTest {
             history = List(4) { Night(420, mapOf(HrvKey("watch", HrvMethod.SDNN) to 60), 52) },
         ))
         assertEquals("Not enough data · 4/7 nights", state.missingReason(Metric.Readiness))
-        assertEquals("No cached data", state.copy(offline = true).missingReason(Metric.Sleep))
+        assertEquals("Can't reach your Mac vault", state.copy(offline = true).missingReason(Metric.Sleep))
         assertEquals("Health Connect permission required", state.copy(missingPermission = true).missingReason(Metric.Hrv))
+        assertEquals("Baseline in 7 nights", HealthViewState().missingReason(Metric.Readiness))
+        assertEquals("No sleep recorded last night", HealthViewState().missingReason(Metric.Sleep))
     }
 }

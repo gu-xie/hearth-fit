@@ -5,6 +5,8 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.round
+import kotlin.math.roundToInt
 
 /**
  * Health v5 user-facing copy catalog and VoiceOver / TalkBack accessibility label builders.
@@ -38,12 +40,19 @@ internal object HealthV5Copy {
     const val TRAINING_DISCLAIMER = "Training estimate · Not medical advice"
     const val TREND_DISCLAIMER = "Local trend summary · Training estimate · Not medical advice"
 
-    // ---- Empty HRV / RHR Detail Reasons ----
+    // ---- Empty Detail Reasons & Unreachable Vault Copy ----
+    const val VAULT_UNREACHABLE = "Can't reach your Mac vault"
     const val VITALS_NOT_LINKED = "Not linked to local Vault"
     const val VITALS_PERMISSION_REQUIRED = "Health Connect permission required"
     const val VITALS_NO_READINGS_YET = "No readings yet"
-    const val VITALS_NO_CACHED_DATA = "No cached data"
     const val VITALS_COLLECTING_BASELINE = "Collecting overnight baseline"
+
+    // ---- Trends Subtitle Copy (Aligned Across iOS & Android) ----
+    const val TRENDS_SUBTITLE_UNPAIRED = "Link your local vault to see 7D, 30D, and 90D trends"
+    const val TRENDS_SUBTITLE_OFFLINE = VAULT_UNREACHABLE
+    const val TRENDS_SUBTITLE_OFFLINE_SAVED = "Can't reach your Mac vault · showing saved history"
+    const val TRENDS_SUBTITLE_BASELINES_READY = "28-day baselines from local history on Mac"
+    const val TRENDS_SUBTITLE_BUILDING = "7D, 30D, and 90D history from your Mac vault"
 
     private val DAY_MONTH_WEEKDAY_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
@@ -131,6 +140,32 @@ internal object HealthV5Copy {
 
     fun nightsProgressLabel(recordedNights: Int): String =
         "${recordedNights.coerceIn(0, 7)} of 7 nights"
+
+    fun baselineDaysNeeded(daysNeeded: Int): String {
+        val remaining = daysNeeded.coerceAtLeast(1)
+        return "$remaining more ${if (remaining == 1) "day" else "days"} needed for usual baseline"
+    }
+
+    fun usualBaselineLabel(metric: TrendMetricKey, median: Double): String {
+        val formatted = when (metric) {
+            TrendMetricKey.Readiness -> formatWholeOrOneDecimal(median)
+            TrendMetricKey.Sleep -> "${String.format(Locale.US, "%.1f", median)}h"
+            TrendMetricKey.Strain -> String.format(Locale.US, "%.1f", median)
+            TrendMetricKey.HrvSdnn, TrendMetricKey.HrvRmssd -> "${formatWholeOrOneDecimal(median)} ms"
+            TrendMetricKey.RestingHr -> "${formatWholeOrOneDecimal(median)} bpm"
+        }
+        return "Usual $formatted (28-day median)"
+    }
+
+    private fun formatWholeOrOneDecimal(value: Double): String {
+        val roundedOne = round(value * 10.0) / 10.0
+        val nearestInt = roundedOne.roundToInt()
+        return if (abs(roundedOne - nearestInt.toDouble()) < 0.05) {
+            nearestInt.toString()
+        } else {
+            String.format(Locale.US, "%.1f", roundedOne)
+        }
+    }
 
     /**
      * Plain-language sleep primary session note derived strictly from real canonical [SleepEntry] data.

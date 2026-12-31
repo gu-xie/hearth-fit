@@ -145,7 +145,8 @@ class HealthV5ReviewFixes42Test {
         val emptyReason = emptyTravel.travelWakeReason()
         assertTrue(emptyReason.contains("+7h"))
         assertTrue(emptyReason.contains("London"))
-        assertTrue(emptyReason.contains("No data recorded"))
+        assertTrue(emptyReason.contains("Not linked to local Vault"))
+        assertFalse(emptyReason.contains("No data recorded"))
 
         // travelWakeReason uses real overnight measurements when present
         val populatedTravel = HealthV5DebugFixtures.previewUiState(HealthV5DebugScenario.EdgeTravel)

@@ -77,12 +77,15 @@ import app.hearthfit.android.ui.health.BedtimeGoalSheet
 import app.hearthfit.android.ui.health.DayPhase
 import app.hearthfit.android.ui.health.Decision
 import app.hearthfit.android.ui.health.EffortReviewBottomSheet
+import app.hearthfit.android.ui.health.FirstWeekState
 import app.hearthfit.android.ui.health.HealthColors
+import app.hearthfit.android.ui.health.HealthDay
 import app.hearthfit.android.ui.health.HealthLayout
 import app.hearthfit.android.ui.health.HealthPage
 import app.hearthfit.android.ui.health.HealthSession
 import app.hearthfit.android.ui.health.HealthType
 import app.hearthfit.android.ui.health.HealthV5Copy
+import app.hearthfit.android.ui.health.HealthV5FeedMeta
 import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
@@ -96,7 +99,7 @@ import app.hearthfit.android.ui.health.WhyBottomSheet
 import app.hearthfit.android.ui.health.formatVaultConflictChoice
 import app.hearthfit.android.ui.health.resolveTriagePairIds
 import app.hearthfit.android.ui.health.reviewWorkout
-import app.hearthfit.android.ui.health.trends90
+import app.hearthfit.android.ui.health.trends90WithBaselines
 import app.hearthfit.android.ui.journal.JournalView
 import app.hearthfit.android.ui.motion.MovementLibrary
 import app.hearthfit.android.ui.motion.RoutinePreviewSheet
@@ -145,24 +148,56 @@ internal fun millisUntilNextDayPhaseBoundary(clock: Clock = Clock.systemDefaultZ
     return Duration.between(now.toInstant(), nextBoundary.toInstant()).toMillis().coerceAtLeast(1L)
 }
 
+internal data class StoredHealthDaySnapshot(
+    val date: LocalDate,
+    val day: HealthDay?,
+    val feedMeta: HealthV5FeedMeta? = null,
+    val wakeTimeLabel: String? = null,
+    val wakeMinuteOfDay: Int? = null,
+    val bedtimeTimeLabel: String? = null,
+    val firstWeek: FirstWeekState? = null,
+)
+
 internal fun syncLiveClockState(
     current: HealthV5UiState,
     clock: Clock = Clock.systemDefaultZone(),
 ): HealthV5UiState {
     val liveDate = LocalDate.now(clock)
-    val livePhase = if (current.showPostWorkoutSummary) {
+    val dayChanged = current.scoreDate != liveDate
+    val livePhase = if (!dayChanged && current.showPostWorkoutSummary) {
         DayPhase.PostWorkout
     } else {
         defaultDayPhase(clock)
     }
-    return if (current.dayPhase == livePhase && current.scoreDate == liveDate) {
-        current
-    } else {
-        current.copy(
-            dayPhase = livePhase,
-            scoreDate = liveDate,
-        )
+    if (!dayChanged) {
+        return if (current.dayPhase == livePhase) {
+            current
+        } else {
+            current.copy(dayPhase = livePhase)
+        }
     }
+    // Midnight / calendar-day rollover: immediately clear stale prior-day observations so
+    // yesterday's snapshot can never be displayed or labeled as current before reload completes.
+    return current.copy(
+        core = current.core.copy(
+            day = null,
+            suggestionDismissed = false,
+            lighterPreview = false,
+        ),
+        scoreDate = liveDate,
+        dayPhase = livePhase,
+        firstWeek = null,
+        wakeTimeLabel = null,
+        wakeMinuteOfDay = null,
+        bedtimeTimeLabel = null,
+        workoutExpanded = false,
+        secondWorkout = null,
+        missedWorkoutMovedToTomorrow = false,
+        tomorrowPreview = null,
+        showPostWorkoutSummary = false,
+        postWorkoutUndoMergeDone = false,
+        feedMeta = current.feedMeta?.takeIf { it.date == liveDate },
+    )
 }
 
 internal fun applyOpenTodayMorning(
@@ -181,12 +216,122 @@ internal fun applyOpenTodayMorning(
     )
 }
 
+internal suspend fun reloadStoredHealthDay(
+    scoreDate: LocalDate,
+    healthSession: HealthSession?,
+    loadStoredDay: (suspend (LocalDate) -> StoredHealthDaySnapshot?)? = null,
+    reloadSessionFromDisk: Boolean = false,
+    updateState: ((HealthV5UiState) -> HealthV5UiState) -> Unit,
+): Boolean {
+    val loadedCore: HealthViewState? = if (healthSession != null) {
+        runCatching {
+            if (reloadSessionFromDisk) healthSession.reload() else healthSession.state()
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            updateState { current ->
+                if (current.scoreDate != scoreDate) {
+                    current
+                } else {
+                    current.copy(
+                        sessionLoadError = error.message ?: "Couldn't load saved Health decisions.",
+                    )
+                }
+            }
+            return false
+        }
+    } else {
+        null
+    }
+
+    val snapshot: StoredHealthDaySnapshot? = if (loadStoredDay != null) {
+        runCatching { loadStoredDay(scoreDate) }
+            .getOrElse { error ->
+                if (error is CancellationException) throw error
+                updateState { current ->
+                    if (current.scoreDate != scoreDate) {
+                        current
+                    } else {
+                        val nextCore = (loadedCore ?: current.core).copy(
+                            day = null,
+                            missingPermission = current.core.missingPermission,
+                            offline = current.core.offline,
+                        )
+                        current.copy(
+                            core = nextCore,
+                            feedMeta = current.feedMeta?.takeIf { it.date == scoreDate },
+                            wakeTimeLabel = null,
+                            wakeMinuteOfDay = null,
+                            bedtimeTimeLabel = null,
+                            firstWeek = null,
+                            sessionLoadError = null,
+                        )
+                    }
+                }
+                return false
+            }
+            ?.takeIf { it.date == scoreDate }
+    } else {
+        null
+    }
+
+    if (healthSession != null && loadStoredDay != null) {
+        runCatching {
+            healthSession.update { it.copy(day = snapshot?.day) }
+        }.onFailure { error ->
+            if (error is CancellationException) throw error
+        }
+    }
+
+    updateState { current ->
+        if (current.scoreDate != scoreDate) {
+            current
+        } else {
+            val baseCore = loadedCore ?: current.core
+            val nextDay = if (loadStoredDay != null) snapshot?.day else baseCore.day
+            val nextCore = baseCore.copy(
+                day = nextDay,
+                missingPermission = current.core.missingPermission,
+                offline = current.core.offline,
+            )
+            if (loadStoredDay != null) {
+                current.copy(
+                    core = nextCore,
+                    feedMeta = snapshot?.feedMeta?.takeIf { it.date == scoreDate },
+                    wakeTimeLabel = snapshot?.wakeTimeLabel,
+                    wakeMinuteOfDay = snapshot?.wakeMinuteOfDay,
+                    bedtimeTimeLabel = snapshot?.bedtimeTimeLabel,
+                    firstWeek = snapshot?.firstWeek,
+                    sessionLoadError = null,
+                )
+            } else {
+                current.copy(
+                    core = nextCore,
+                    feedMeta = current.feedMeta?.takeIf { it.date == scoreDate },
+                    sessionLoadError = null,
+                )
+            }
+        }
+    }
+    return true
+}
+
 internal suspend fun runLiveClockSyncLoop(
     clock: Clock,
+    onDateChanged: (suspend (LocalDate) -> Unit)? = null,
     updateState: ((HealthV5UiState) -> HealthV5UiState) -> Unit,
 ) {
     while (true) {
-        updateState { syncLiveClockState(it, clock) }
+        var changedToDate: LocalDate? = null
+        updateState { current ->
+            val next = syncLiveClockState(current, clock)
+            if (next.scoreDate != current.scoreDate) {
+                changedToDate = next.scoreDate
+            }
+            next
+        }
+        changedToDate?.let { newDate ->
+            onDateChanged?.invoke(newDate)
+        }
         delay(millisUntilNextDayPhaseBoundary(clock))
     }
 }
@@ -194,19 +339,38 @@ internal suspend fun runLiveClockSyncLoop(
 internal suspend fun reloadTrends(
     repository: VaultHealthRepository?,
     scoreDate: LocalDate,
+    clearWhenUnbound: Boolean = false,
     updateState: ((HealthV5UiState) -> HealthV5UiState) -> Unit,
 ): Boolean {
-    val repo = repository ?: return false
+    val repo = repository
+    if (repo == null) {
+        if (clearWhenUnbound) {
+            updateState { current ->
+                if (current.trendPoints.isEmpty() && current.trendBaselines == null && !current.trendLoading && current.trendError == null) {
+                    current
+                } else {
+                    current.copy(
+                        trendPoints = emptyList(),
+                        trendBaselines = null,
+                        trendLoading = false,
+                        trendError = null,
+                    )
+                }
+            }
+        }
+        return false
+    }
     updateState { it.copy(trendLoading = true, trendError = null) }
-    return runCatching { repo.trends90(scoreDate) }
+    return runCatching { repo.trends90WithBaselines(scoreDate) }
         .fold(
-            onSuccess = { points ->
+            onSuccess = { result ->
                 updateState { current ->
                     if (current.scoreDate != scoreDate) {
                         current
                     } else {
                         current.copy(
-                            trendPoints = points,
+                            trendPoints = result.points,
+                            trendBaselines = result.baselines,
                             trendLoading = false,
                             trendError = null,
                         )
@@ -248,6 +412,7 @@ internal fun RootView(
     openHealthSettingsSignal: Int = 0,
     healthSession: HealthSession? = null,
     useApplicationHealthSession: Boolean = true,
+    loadStoredHealthDay: (suspend (LocalDate) -> StoredHealthDaySnapshot?)? = null,
     trendRepository: VaultHealthRepository? = null,
     conflictInbox: VaultConflictInbox? = null,
     trainingSyncController: AndroidTrainingSyncController? = null,
@@ -287,6 +452,8 @@ internal fun RootView(
         )
     }
     var trendRefreshSignal by remember { mutableIntStateOf(0) }
+    var hasLoadedHealthDay by remember { mutableStateOf(false) }
+    var lastVaultIdentity by remember { mutableStateOf<String?>(null) }
     var pausedSinceLastResume by remember { mutableStateOf(false) }
     var previousSelectedTab by remember { mutableStateOf(selectedTab) }
     var guideRequest by remember { mutableStateOf<GuideRequest?>(null) }
@@ -346,9 +513,18 @@ internal fun RootView(
     }
 
     // Keep dayPhase and scoreDate tracking the live clock across 18:00 and midnight boundaries.
+    // On midnight rollover in foreground, also expire previous-day workout plans and refresh Health data;
+    // the scoreDate-keyed effects below reload HealthSession, stored day data, and 90-day Vault trends.
     LaunchedEffect(clock, initialHealthUi, isForeground) {
         if (initialHealthUi != null || !isForeground) return@LaunchedEffect
-        runLiveClockSyncLoop(clock) { transform ->
+        runLiveClockSyncLoop(
+            clock = clock,
+            onDateChanged = {
+                store.expireLighterPlan()
+                store.replanForHealth()
+                refreshHealthIfEnabled()
+            },
+        ) { transform ->
             healthUi = transform(healthUi)
         }
     }
@@ -392,18 +568,21 @@ internal fun RootView(
         }
     }
 
-    // Load persisted #26 Health decisions when bound to HealthSession.
-    LaunchedEffect(effectiveHealthSession, initialHealthUi) {
-        if (initialHealthUi != null || effectiveHealthSession == null) return@LaunchedEffect
-        runCatching { effectiveHealthSession.state() }
-            .onSuccess { loaded ->
-                healthUi = healthUi.copy(core = loaded, sessionLoadError = null)
-            }
-            .onFailure { error ->
-                healthUi = healthUi.copy(
-                    sessionLoadError = error.message ?: "Couldn't load saved Health decisions.",
-                )
-            }
+    // Load persisted #26 Health decisions and stored current-day health data on bind and whenever
+    // scoreDate advances across midnight (whether in foreground or after resuming past midnight).
+    LaunchedEffect(effectiveHealthSession, loadStoredHealthDay, initialHealthUi, healthUi.scoreDate) {
+        if (initialHealthUi != null) return@LaunchedEffect
+        if (effectiveHealthSession == null && loadStoredHealthDay == null) return@LaunchedEffect
+        val reloadFromDisk = hasLoadedHealthDay
+        reloadStoredHealthDay(
+            scoreDate = healthUi.scoreDate,
+            healthSession = effectiveHealthSession,
+            loadStoredDay = loadStoredHealthDay,
+            reloadSessionFromDisk = reloadFromDisk,
+        ) { transform ->
+            healthUi = transform(healthUi)
+        }
+        hasLoadedHealthDay = true
     }
 
     // Deliver the local-only "Your day is ready" morning reminder once overnight readiness arrives.
@@ -414,10 +593,17 @@ internal fun RootView(
     }
 
     // Load 90-day trends strictly from a bound VaultHealthRepository (never fabricated in release).
-    LaunchedEffect(trendRepository, healthUi.scoreDate, healthLaunchSignal, trendRefreshSignal) {
+    LaunchedEffect(
+        trendRepository,
+        healthUi.scoreDate,
+        healthUi.core.goalMinutes,
+        healthLaunchSignal,
+        trendRefreshSignal,
+    ) {
         reloadTrends(
             repository = trendRepository,
             scoreDate = healthUi.scoreDate,
+            clearWhenUnbound = initialHealthUi == null,
         ) { transform ->
             healthUi = transform(healthUi)
         }
@@ -438,6 +624,19 @@ internal fun RootView(
                     )
                 }
         } else if (trainingSyncController != null) {
+            val currentIdentity = trainingSyncController.vaultIdentity
+            val switchedVault = initialHealthUi == null &&
+                lastVaultIdentity != null &&
+                lastVaultIdentity != currentIdentity
+            lastVaultIdentity = currentIdentity
+            healthUi = healthUi.copy(
+                vaultConnected = trainingSyncController.isConfigured,
+                lastSyncedLabel = if (trainingSyncController.isConfigured && !switchedVault) healthUi.lastSyncedLabel else null,
+                trendPoints = if (switchedVault) emptyList() else healthUi.trendPoints,
+                trendBaselines = if (switchedVault) null else healthUi.trendBaselines,
+                trendError = if (switchedVault) null else healthUi.trendError,
+            )
+            var previousSyncAt = trainingSyncController.lastSyncedAt.value
             launch {
                 trainingSyncController.openVaultConflicts.collect { openConflicts ->
                     healthUi = healthUi.copy(
@@ -460,8 +659,13 @@ internal fun RootView(
                 trainingSyncController.lastSyncedAt.collect { syncedAt ->
                     healthUi = healthUi.copy(
                         vaultConnected = trainingSyncController.isConfigured,
-                        lastSyncedLabel = syncedAt?.let { "Synced" } ?: healthUi.lastSyncedLabel,
+                        lastSyncedLabel = syncedAt?.let { "Synced" }
+                            ?: if (trainingSyncController.isConfigured) healthUi.lastSyncedLabel else null,
                     )
+                    if (syncedAt != null && syncedAt != previousSyncAt && initialHealthUi == null && trendRepository != null) {
+                        trendRefreshSignal += 1
+                    }
+                    previousSyncAt = syncedAt
                 }
             }
         }
@@ -498,6 +702,7 @@ internal fun RootView(
             conflictError = healthUi.conflictError,
             syncError = healthUi.syncError,
             trendPoints = healthUi.trendPoints,
+            trendBaselines = healthUi.trendBaselines,
             trendLoading = healthUi.trendLoading,
             trendError = healthUi.trendError,
         )

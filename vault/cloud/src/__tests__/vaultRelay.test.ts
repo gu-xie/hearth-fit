@@ -125,6 +125,7 @@ describe("PulseBridge Cloudflare Relay", () => {
   it("classifies canonical feed endpoints strictly under the phone E2EE sync path", () => {
     const canonicalPaths = [
       "/api/v1/sync/canonical/feed",
+      "/api/v1/sync/canonical/trends",
       "/api/v1/sync/canonical/triage",
       "/api/v1/sync/canonical/triage/conflicts/conflict-42/resolve",
       "/api/v1/sync/canonical/health",
@@ -137,9 +138,11 @@ describe("PulseBridge Cloudflare Relay", () => {
 
     const forbiddenDashboardPaths = [
       "/api/v1/canonical/feed",
+      "/api/v1/canonical/trends",
       "/api/v1/canonical/triage",
       "/api/v1/canonical/health",
       "/api/v1/dashboard/canonical/feed",
+      "/api/v1/dashboard/canonical/trends",
       "/api/v1/dashboard/canonical/triage",
     ];
     for (const path of forbiddenDashboardPaths) {
@@ -168,6 +171,18 @@ describe("PulseBridge Cloudflare Relay", () => {
       env,
     );
     expect(feedResp.status).toBe(200);
+
+    const trendsResp = await worker.fetch(
+      new Request(
+        "https://pulsebridge.example/api/v1/sync/canonical/trends?from=2026-10-02&through=2026-12-30",
+        {
+          method: "GET",
+          headers: { authorization: deviceAuth },
+        },
+      ),
+      env,
+    );
+    expect(trendsResp.status).toBe(200);
 
     const triageResp = await worker.fetch(
       new Request("https://pulsebridge.example/api/v1/sync/canonical/triage", {
@@ -210,6 +225,7 @@ describe("PulseBridge Cloudflare Relay", () => {
 
     expect(stubFetchCalls).toEqual([
       { method: "GET", pathname: "/api/v1/sync/canonical/feed" },
+      { method: "GET", pathname: "/api/v1/sync/canonical/trends" },
       { method: "POST", pathname: "/api/v1/sync/canonical/triage" },
       { method: "POST", pathname: "/api/v1/sync/canonical/triage/conflicts/c-1/resolve" },
       { method: "POST", pathname: "/api/v1/sync/canonical/health" },

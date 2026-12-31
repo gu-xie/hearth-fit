@@ -8,6 +8,7 @@ import app.hearthfit.core.TrainingSyncTransport
 import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +54,12 @@ internal class AndroidTrainingSyncController(
     val queueFile: File,
     private val transport: TrainingSyncTransport?,
     private val conflictInbox: UnifiedConflictInbox?,
+    val trendRepository: VaultHealthRepository? = null,
     private val scope: CoroutineScope,
     private val now: () -> Instant = { Instant.now() },
     private val localChangeDebounceMs: Long = 250L,
     private val applyOnStoreThread: suspend (() -> Unit) -> Unit = { block -> block() },
-    private val vaultIdentity: String? = null,
+    val vaultIdentity: String? = null,
     private val initialError: String? = null,
     private val queueStoreOverride: TrainingSyncQueueStore? = null,
 ) {
@@ -386,6 +388,8 @@ internal class AndroidTrainingSyncController(
             localChangeDebounceMs: Long = 250L,
             applyOnStoreThread: suspend (() -> Unit) -> Unit = { block -> block() },
             queueStoreOverride: TrainingSyncQueueStore? = null,
+            sleepGoalMinutesProvider: () -> Int = { DEFAULT_SLEEP_GOAL },
+            zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
         ): AndroidTrainingSyncController {
             if (credentials == null || !credentials.isValid) {
                 return AndroidTrainingSyncController(
@@ -393,6 +397,7 @@ internal class AndroidTrainingSyncController(
                     queueFile = queueFile,
                     transport = null,
                     conflictInbox = null,
+                    trendRepository = null,
                     scope = scope,
                     now = now,
                     localChangeDebounceMs = localChangeDebounceMs,
@@ -445,12 +450,22 @@ internal class AndroidTrainingSyncController(
                     syncInbox = triageInbox,
                     trainingTransport = trainingFieldTransport,
                 )
+                val trendsClient = VaultTrendsClient(
+                    base = baseUrl,
+                    deviceToken = tokenProvider,
+                    e2eeCodec = codec,
+                    client = httpClient,
+                    allowDebugLoopbackHttp = allowLoopback,
+                    sleepGoalMinutesProvider = sleepGoalMinutesProvider,
+                    zoneIdProvider = zoneIdProvider,
+                )
 
                 AndroidTrainingSyncController(
                     store = store,
                     queueFile = queueFile,
                     transport = trainingClient,
                     conflictInbox = unifiedInbox,
+                    trendRepository = trendsClient,
                     scope = scope,
                     now = now,
                     localChangeDebounceMs = localChangeDebounceMs,
@@ -464,6 +479,7 @@ internal class AndroidTrainingSyncController(
                     queueFile = queueFile,
                     transport = null,
                     conflictInbox = null,
+                    trendRepository = null,
                     scope = scope,
                     now = now,
                     localChangeDebounceMs = localChangeDebounceMs,

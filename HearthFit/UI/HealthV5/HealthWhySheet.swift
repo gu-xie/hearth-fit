@@ -244,7 +244,8 @@ struct HealthV5ActivityLoadBar: View {
     }
 }
 
-/// Pure SwiftUI Clarity Trend chart with optional vault-supplied usual range band and goal line.
+/// Pure SwiftUI Clarity Trend chart with optional vault-supplied usual range band,
+/// 28-day median baseline line, and goal line. Never invents baselines when nil.
 struct HealthV5TrendChart: View {
     let series: HealthV5TrendSeries
     let tint: Color
@@ -261,7 +262,7 @@ struct HealthV5TrendChart: View {
                 .padding(.vertical, 12)
         } else {
             let allCandidates: [Double] = numericValues
-                + [series.usualRange?.lowerBound, series.usualRange?.upperBound, goalLineValue].compactMap { $0 }
+                + [series.usualRange?.lowerBound, series.usualRange?.upperBound, series.usualMedian, goalLineValue].compactMap { $0 }
             let minVal = (allCandidates.min() ?? 0)
             let maxVal = (allCandidates.max() ?? 100)
             let pad = max((maxVal - minVal) * 0.16, 1.0)
@@ -320,6 +321,18 @@ struct HealthV5TrendChart: View {
                     )
                     .frame(width: w, height: max(4, bottomY - topY))
                     .offset(y: topY)
+            }
+
+            if let median = series.usualMedian {
+                let my = yPos(value: median, height: h, lowBound: lowBound, span: span)
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: my))
+                    path.addLine(to: CGPoint(x: w, y: my))
+                }
+                .stroke(
+                    HealthV5Colors.usualMidpoint.opacity(0.75),
+                    style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])
+                )
             }
 
             if let goalVal = goalLineValue {

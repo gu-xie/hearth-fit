@@ -88,7 +88,9 @@ internal fun ReadinessDetail(
     val hrvMedian = if (state.core.missingPermission || readinessKey == null) {
         null
     } else {
-        state.feedMeta?.hrvBaselines?.get(readinessKey)?.baselineMedianMs ?: day?.hrvMedian(readinessKey)
+        state.feedMeta?.hrvBaselines?.get(readinessKey)?.baselineMedianMs
+            ?: day?.hrvMedian(readinessKey)
+            ?: state.trendBaselineMedianForHrv(readinessKey)
     }
     val rhrVal = if (useFallbackDay) {
         fallbackDay?.restingBpm?.takeIf { it > 0 }
@@ -96,7 +98,7 @@ internal fun ReadinessDetail(
         day?.restingBpm?.takeIf { it > 0 }
     }
     val rhrSource = if (!useFallbackDay) state.rhrSourceLabel() else null
-    val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm
+    val rhrMedian = state.feedMeta?.rhrMeta?.baselineMedianBpm ?: state.trendBaselineMedianForRhr()
     val sleepVal = when {
         state.core.missingPermission -> null
         useFallbackDay -> fallbackDay?.sleepMinutes?.takeIf { it > 0 }
@@ -188,8 +190,8 @@ internal fun ReadinessDetail(
                 label = readinessKey?.let { "Heartbeat spacing (${it.method.name})" } ?: "Heartbeat spacing (HRV)",
                 value = hrvVal?.let { "$it ms" } ?: "—",
                 detail = when {
-                    state.core.missingPermission -> "40% · Health Connect permission required"
-                    hrvVal == null -> "40% · ${state.core.missingReason(Metric.Hrv)}"
+                    state.core.missingPermission -> "40% · ${HealthV5Copy.VITALS_PERMISSION_REQUIRED}"
+                    hrvVal == null -> "40% · ${state.emptyHrvReason(readinessKey)}"
                     else -> buildList {
                         add("40%")
                         hrvMedian?.let { add("Usual ${it.roundToInt()} ms") }
@@ -204,7 +206,7 @@ internal fun ReadinessDetail(
                 label = "Resting heart rate",
                 value = rhrVal?.let { "$it bpm" } ?: "—",
                 detail = when {
-                    rhrVal == null -> "30% · ${state.core.missingReason(Metric.RestingHr)}"
+                    rhrVal == null -> "30% · ${state.emptyRhrReason()}"
                     else -> buildList {
                         add("30%")
                         rhrMedian?.let { add("Usual ${it.roundToInt()} bpm") }
@@ -219,8 +221,8 @@ internal fun ReadinessDetail(
                 label = "Main sleep",
                 value = sleepVal?.let(::formatDetailDuration) ?: "—",
                 detail = when {
-                    state.core.missingPermission -> "30% · Health Connect permission required"
-                    sleepVal == null -> "30% · ${state.core.missingReason(Metric.Sleep)}"
+                    state.core.missingPermission -> "30% · ${HealthV5Copy.VITALS_PERMISSION_REQUIRED}"
+                    sleepVal == null -> "30% · ${state.emptySleepReason()}"
                     else -> buildList {
                         add("30%")
                         add("Goal ${state.sleepGoalHoursLabel}")
@@ -422,9 +424,10 @@ internal fun SleepDetail(
                 )
             } else if (resolvedSleep == null) {
                 Text(
-                    text = state.core.missingReason(Metric.Sleep),
+                    text = state.emptySleepReason(),
                     style = HealthType.sub,
                     color = Brand.secondary,
+                    modifier = Modifier.testTag("health.sleep.emptyReason"),
                 )
                 Text(
                     text = "No overnight stages available.",
@@ -531,7 +534,7 @@ internal fun SleepDetail(
                             text = if (state.core.missingPermission) {
                                 "Health Connect permission required to read sleep sessions."
                             } else {
-                                "No sleep sessions recorded yet."
+                                state.emptySleepReason()
                             },
                             style = HealthType.sub,
                             color = Brand.secondary,
@@ -955,17 +958,19 @@ internal fun VitalsDetail(
     val hrvMedian = if (state.core.missingPermission || activeKey == null) {
         null
     } else {
-        hrvMeta?.baselineMedianMs ?: day?.hrvMedian(activeKey)
+        hrvMeta?.baselineMedianMs
+            ?: day?.hrvMedian(activeKey)
+            ?: state.trendBaselineMedianForHrv(activeKey)
     }
     val hrvTrendMetric = if (activeKey?.method == HrvMethod.RMSSD) {
         TrendMetricKey.HrvRmssd
     } else {
         TrendMetricKey.HrvSdnn
     }
-    val hrvSeries = remember(state.trendPoints, activeKey) {
+    val hrvSeries = remember(state.trendPoints, state.trendBaselines, activeKey) {
         state.trendChartSeries(hrvTrendMetric, TrendWindow.Days7, hrvKeyOverride = activeKey)
     }
-    val rhrSeries = remember(state.trendPoints) {
+    val rhrSeries = remember(state.trendPoints, state.trendBaselines) {
         state.trendChartSeries(TrendMetricKey.RestingHr, TrendWindow.Days7)
     }
     val hrvLineColor = if (activeKey?.method == HrvMethod.RMSSD) {
@@ -979,7 +984,7 @@ internal fun VitalsDetail(
     val rhrValue = resolvedRhr?.value
     val rhrMeta = state.feedMeta?.rhrMeta
     val rhrSource = if (resolvedRhr != null && !resolvedRhr.isFallback) state.rhrSourceLabel() else null
-    val rhrMedian = rhrMeta?.baselineMedianBpm
+    val rhrMedian = rhrMeta?.baselineMedianBpm ?: state.trendBaselineMedianForRhr()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1208,32 +1213,35 @@ internal fun TrendsDetail(
     val colors = rememberHealthColors()
     val window = state.trendWindow
 
-    val readinessSeries = remember(state.trendPoints, window) {
+    val readinessSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.Readiness, window)
     }
-    val sleepSeries = remember(state.trendPoints, window) {
+    val sleepSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.Sleep, window)
     }
-    val strainSeries = remember(state.trendPoints, window) {
+    val strainSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.Strain, window)
     }
-    val sdnnSeries = remember(state.trendPoints, window) {
+    val sdnnSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.HrvSdnn, window)
     }
-    val rmssdSeries = remember(state.trendPoints, window) {
+    val rmssdSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.HrvRmssd, window)
     }
-    val rhrSeries = remember(state.trendPoints, window) {
+    val rhrSeries = remember(state.trendPoints, state.trendBaselines, window) {
         state.trendChartSeries(TrendMetricKey.RestingHr, window)
     }
-    val anySeriesHasData = listOf(
+    val allSeries = listOf(
         readinessSeries,
         sleepSeries,
         strainSeries,
         sdnnSeries,
         rmssdSeries,
         rhrSeries,
-    ).any { it.hasData }
+    )
+    val anySeriesHasData = allSeries.any { it.hasData }
+    val anySeriesHasIqr = allSeries.any { it.iqrLow != null && it.iqrHigh != null }
+    val anySeriesHasBaseline = allSeries.any { it.median != null }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1247,9 +1255,16 @@ internal fun TrendsDetail(
                 labelFor = { it.label },
                 testTagPrefix = "health.trends.window",
             )
-            if (anySeriesHasData) {
+            if (anySeriesHasIqr) {
                 Text(
                     text = "Shaded = usual range",
+                    style = HealthType.caption,
+                    color = Brand.secondary,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+            } else if (anySeriesHasBaseline) {
+                Text(
+                    text = "Dashed = 28-day usual",
                     style = HealthType.caption,
                     color = Brand.secondary,
                     modifier = Modifier.align(Alignment.CenterVertically),
@@ -1289,9 +1304,14 @@ internal fun TrendsDetail(
                     color = Brand.text,
                 )
                 Text(
-                    text = "7D, 30D, and 90D trends load directly from your local Vault history — never generated from phone-only workout logs.",
+                    text = if (!state.trendError.isNullOrBlank()) {
+                        "7D, 30D, and 90D trends load directly from your local Vault history — never generated from phone-only workout logs."
+                    } else {
+                        state.emptyTrendsReason()
+                    },
                     style = HealthType.caption,
                     color = Brand.secondary,
+                    modifier = Modifier.testTag("health.trends.emptyReason"),
                 )
             }
         } else {
@@ -1422,7 +1442,7 @@ internal fun ReadinessGaugeOrFirstWeek(
         state.readinessBand
     }
     val firstWeek = state.firstWeek
-    val readinessSeries = remember(state.trendPoints) {
+    val readinessSeries = remember(state.trendPoints, state.trendBaselines) {
         state.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days30)
     }
     val usualLow = state.feedMeta?.usualReadinessLow ?: readinessSeries.iqrLow?.roundToInt()
@@ -1482,7 +1502,7 @@ internal fun ReadinessGaugeOrFirstWeek(
                     usualHigh = null,
                     usualMidpoint = null,
                     accessibilityLabel = gaugeA11y,
-                    emptyTrackMessage = state.readinessMissingReason ?: state.core.missingReason(Metric.Readiness),
+                    emptyTrackMessage = state.readinessMissingReason ?: state.emptyReadinessReason(),
                 )
             }
         }
@@ -1494,9 +1514,7 @@ internal fun readinessDeltaOrReasonText(
     resolvedReadiness: ResolvedReading<Int>? = null,
 ): String {
     val score = resolvedReadiness?.value ?: state.readinessScore
-        ?: return state.firstWeek?.subtitle
-            ?: state.readinessMissingReason
-            ?: state.core.missingReason(Metric.Readiness)
+        ?: return state.emptyReadinessReason()
     val readinessSeries = state.trendChartSeries(TrendMetricKey.Readiness, TrendWindow.Days30)
     val med = state.feedMeta?.usualReadinessMidpoint ?: readinessSeries.median?.roundToInt()
     return if (med != null) {
@@ -1515,7 +1533,7 @@ private fun trendMetaLabel(series: HealthV5TrendSeries, unitSuffix: String): Str
     return if (low != null && high != null) {
         "Usual ${formatTrendNum(low)}–${formatTrendNum(high)}$unitSuffix"
     } else {
-        "Usual ${formatTrendNum(med)}$unitSuffix"
+        ""
     }
 }
 

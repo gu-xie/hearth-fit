@@ -181,9 +181,17 @@ struct HealthDrilldownView: View {
             {
                 emptyUnlinkedBanner
             } else if snapshot.connection == .offline {
+                let hasSavedData = healthV5.trendsWindow(for: .d90).hasAnyData
+                    || snapshot.readiness.effectiveScore != nil
+                    || !snapshot.sleepSessions.isEmpty
+                    || !snapshot.hrvSeries.isEmpty
+                    || snapshot.rhr.todayBpm != nil
+                    || snapshot.activityLoad.totalLoad != nil
                 statusBanner(
                     title: snapshot.statusLabel,
-                    detail: "Showing saved readings while your Mac vault is offline.",
+                    detail: hasSavedData
+                        ? "Showing saved readings while your Mac vault is offline."
+                        : HealthDetailEmptyReason.offline,
                     tone: .caution
                 )
             } else if snapshot.connection == .permissionMissing {
@@ -257,17 +265,16 @@ struct HealthDrilldownView: View {
     // MARK: - 1. Readiness Card
 
     private var readinessCard: some View {
-        let score = snapshot.readiness.effectiveScore
-        let band = snapshot.readinessBand
-        let whyLabel = snapshot.readinessWhyButtonLabel
-        let dateLabel = score.map { _ in
-            HealthDetailReading.label(
-                for: healthV5.currentDate,
-                today: healthV5.currentDate,
-                isReadiness: true,
-                calendar: healthV5.calendar
-            )
-        }
+        let reading = healthV5.detailReading(\.readiness, current: snapshot.readiness.effectiveScore)
+        let score = reading?.value
+        let historical = reading?.historical == true
+        let band = HealthV5ReadinessBand.from(
+            vaultScore: score,
+            recordedNights: snapshot.readiness.recordedNights,
+            connection: snapshot.connection
+        )
+        let whyLabel = historical ? nil : snapshot.readinessWhyButtonLabel
+        let dateLabel = reading?.label
 
         return HealthV5ChamferCard(
             borderColor: isSelected(.readiness) ? HealthV5Colors.accent : HealthV5Colors.separator,
@@ -307,7 +314,12 @@ struct HealthDrilldownView: View {
                         .foregroundStyle(score != nil ? HealthV5Colors.foreground(for: band) : HealthV5Colors.control)
                         .accessibilityIdentifier("healthv5.readiness.score")
                 } trailing: {
-                    if let deltaText = readinessDeltaText {
+                    if historical, let label = dateLabel {
+                        Text("Latest completed reading · \(label)")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let deltaText = readinessDeltaText {
                         Text(deltaText)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(HealthV5Colors.secondary)
@@ -318,12 +330,12 @@ struct HealthDrilldownView: View {
                 HealthV5ReadinessGauge(
                     score: score,
                     band: band,
-                    usualRange: snapshot.readiness.usualRange,
-                    usualMedian: snapshot.readiness.usualMedian,
+                    usualRange: historical ? nil : snapshot.readiness.usualRange,
+                    usualMedian: historical ? nil : snapshot.readiness.usualMedian,
                     buildingNights: band == .building ? snapshot.readiness.clampedBuildingNights : nil,
-                    justReachedBaseline: snapshot.readiness.justReachedBaseline,
+                    justReachedBaseline: !historical && snapshot.readiness.justReachedBaseline,
                     unavailableCaption: score == nil
-                        ? (snapshot.readiness.missingReasonsText ?? snapshot.readiness.firstWeekSubtitle ?? "No score")
+                        ? snapshot.emptyReadinessReason
                         : nil
                 )
                 .accessibilityIdentifier("healthv5.readiness.gauge")
@@ -358,8 +370,14 @@ struct HealthDrilldownView: View {
             if delta < 0 { return "\(delta) vs usual \(median)" }
             return "Matches usual \(median)"
         }
+        if snapshot.connection == .notLinked {
+            return nil
+        }
         if snapshot.readinessBand == .building {
             return snapshot.readiness.firstWeekSubtitle
+        }
+        if snapshot.connection == .offline && snapshot.readiness.effectiveScore == nil {
+            return snapshot.emptyReadinessReason
         }
         return snapshot.readiness.missingReasonsText ?? snapshot.readiness.reasonSummary
     }
@@ -369,17 +387,12 @@ struct HealthDrilldownView: View {
     private var sleepCard: some View {
         let selection = snapshot.primarySleepSelection
         let primary = selection?.primary
-        let dateLabel = primary.map { _ in
-            HealthDetailReading.label(
-                for: healthV5.currentDate,
-                today: healthV5.currentDate,
-                isReadiness: false,
-                calendar: healthV5.calendar
-            )
-        }
+        let reading = healthV5.detailReading(\.sleepHours, current: primary?.asleepMinutes)
+        let historical = reading?.historical == true
+        let dateLabel = reading?.label
         let bedtimeText = HealthV5BedtimeFormatter.targetBedtimeText(
             bedtime: snapshot.bedtime,
-            primarySleep: primary
+            primarySleep: historical ? nil : primary
         )
 
         return HealthV5ChamferCard(
@@ -394,7 +407,7 @@ struct HealthDrilldownView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("healthv5.sleep.header")
                 } trailing: {
-                    if snapshot.canExplain(.sleep) {
+                    if !historical && snapshot.canExplain(.sleep) {
                         Button {
                             triggerWhy(.sleep)
                         } label: {
@@ -412,25 +425,30 @@ struct HealthDrilldownView: View {
                 }
 
                 HealthV5AdaptiveRow(spacing: 6) {
-                    Text(primary?.formattedAsleep ?? "—")
+                    Text(reading.map { HealthV5Copy.formatDuration(minutes: $0.value) } ?? "—")
                         .font(.system(.title, design: .default).weight(.semibold).monospacedDigit())
-                        .foregroundStyle(primary != nil ? HealthV5Colors.text : HealthV5Colors.control)
+                        .foregroundStyle(reading != nil ? HealthV5Colors.text : HealthV5Colors.control)
                         .accessibilityIdentifier("healthv5.sleep.value")
                 } trailing: {
-                    if let primary {
+                    if let primary, !historical {
                         let effText = primary.efficiencyPercent.map { "\($0)% asleep · " } ?? ""
                         Text("\(effText)\(snapshot.bedtime.sleepGoal.formattedHours) goal")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(HealthV5Colors.secondary)
+                    } else if let reading, historical {
+                        Text("Latest completed reading · \(reading.label)")
+                            .font(.caption)
+                            .foregroundStyle(HealthV5Colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Text(snapshot.sleepUnavailableReason ?? HealthV5Copy.noSleepRecordedLastNight)
+                        Text(snapshot.emptySleepReason)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
-                if let primary {
+                if let primary, !historical {
                     if primary.hasDetailedStages {
                         HealthV5SleepStageBar(session: primary, height: 10)
                     }
@@ -442,13 +460,13 @@ struct HealthDrilldownView: View {
                 }
 
                 HealthV5AdaptiveRow(spacing: 8) {
-                    if let nap = selection?.naps.first {
+                    if !historical, let nap = selection?.naps.first {
                         Text("Afternoon nap (\(nap.asleepMinutes) min) kept separate")
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("healthv5.sleep.napSeparate")
-                    } else if primary != nil {
+                    } else if primary != nil && !historical {
                         Text("Goal \(snapshot.bedtime.sleepGoal.formattedHours)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(HealthV5Colors.secondary)
@@ -491,6 +509,20 @@ struct HealthDrilldownView: View {
 
     private var hrvCard: some View {
         let separated = snapshot.separatedHRV
+        let sdnnToday = separated.sdnn.first { $0.todayMs != nil }
+        let rmssdToday = separated.rmssd.first { $0.todayMs != nil }
+        let sdnnReading = healthV5.detailReading(\.hrvSDNN, current: sdnnToday?.todayMs)
+        let rmssdReading = healthV5.detailReading(\.hrvRMSSD, current: rmssdToday?.todayMs)
+        let hasSDNN = !separated.sdnn.isEmpty || sdnnReading != nil
+        let hasRMSSD = !separated.rmssd.isEmpty || rmssdReading != nil
+        let preferredMethod = HealthDetailReading.preferredMethod(
+            sdnn: sdnnReading,
+            rmssd: rmssdReading,
+            hasSDNN: hasSDNN,
+            hasRMSSD: hasRMSSD
+        )
+        let reading = preferredMethod == .sdnn ? sdnnReading : rmssdReading
+        let historical = reading?.historical == true
         let primarySeries = separated.sdnn.first ?? separated.rmssd.first
         let hasBothMethods = !separated.sdnn.isEmpty && !separated.rmssd.isEmpty
 
@@ -505,7 +537,7 @@ struct HealthDrilldownView: View {
                         .foregroundStyle(HealthV5Colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    if snapshot.canExplain(.hrv) {
+                    if !historical && snapshot.canExplain(.hrv) {
                         Button {
                             triggerWhy(.hrv)
                         } label: {
@@ -520,26 +552,23 @@ struct HealthDrilldownView: View {
                     }
                 }
 
-                if primarySeries?.todayMs != nil {
-                    Text(
-                        HealthDetailReading.label(
-                            for: healthV5.currentDate,
-                            today: healthV5.currentDate,
-                            isReadiness: false,
-                            calendar: healthV5.calendar
-                        )
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .accessibilityIdentifier("healthv5.hrv.dateLabel")
+                if let reading {
+                    Text(reading.label)
+                        .font(.caption2)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .accessibilityIdentifier("healthv5.hrv.dateLabel")
                 }
 
-                Text(primarySeries?.todayMs.map { "\($0) ms" } ?? "—")
+                Text(reading.map { "\($0.value) ms" } ?? "—")
                     .font(.title3.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(primarySeries?.todayMs != nil ? HealthV5Colors.hrvSDNN : HealthV5Colors.control)
+                    .foregroundStyle(
+                        reading != nil
+                            ? (preferredMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD)
+                            : HealthV5Colors.control
+                    )
                     .accessibilityIdentifier("healthv5.hrv.value")
 
-                if let primarySeries {
+                if !historical, let primarySeries {
                     Text(hrvDeltaCaption(for: primarySeries))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(HealthV5Colors.secondary)
@@ -566,8 +595,13 @@ struct HealthDrilldownView: View {
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                } else if historical {
+                    Text("\(preferredMethod.rawValue) · Latest completed reading")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(HealthV5Copy.noReadingLastNight)
+                    Text(snapshot.emptyHRVReason(for: preferredMethod))
                         .font(.caption)
                         .foregroundStyle(HealthV5Colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -587,11 +621,16 @@ struct HealthDrilldownView: View {
             }
             return "Matches usual \(usual) · \(series.deviceName)"
         }
+        if series.todayMs == nil && snapshot.connection != .linked {
+            return snapshot.emptyHRVReason(for: series.method)
+        }
         return series.unavailableReason ?? series.deviceName
     }
 
     private var rhrCard: some View {
         let rhr = snapshot.rhr
+        let reading = healthV5.detailReading(\.rhrBpm, current: rhr.todayBpm)
+        let historical = reading?.historical == true
 
         return HealthV5ChamferCard(
             borderColor: isSelected(.vitals) ? HealthV5Colors.accent : HealthV5Colors.separator,
@@ -604,7 +643,7 @@ struct HealthDrilldownView: View {
                         .foregroundStyle(HealthV5Colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
-                    if snapshot.canExplain(.rhr) {
+                    if !historical && snapshot.canExplain(.rhr) {
                         Button {
                             triggerWhy(.rhr)
                         } label: {
@@ -619,36 +658,36 @@ struct HealthDrilldownView: View {
                     }
                 }
 
-                if rhr.todayBpm != nil {
-                    Text(
-                        HealthDetailReading.label(
-                            for: healthV5.currentDate,
-                            today: healthV5.currentDate,
-                            isReadiness: false,
-                            calendar: healthV5.calendar
-                        )
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .accessibilityIdentifier("healthv5.rhr.dateLabel")
+                if let reading {
+                    Text(reading.label)
+                        .font(.caption2)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .accessibilityIdentifier("healthv5.rhr.dateLabel")
                 }
 
-                Text(rhr.todayBpm.map { "\($0) bpm" } ?? "—")
+                Text(reading.map { "\($0.value) bpm" } ?? "—")
                     .font(.title3.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(rhr.todayBpm != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
+                    .foregroundStyle(reading != nil ? HealthV5Colors.rhrPulse : HealthV5Colors.control)
                     .accessibilityIdentifier("healthv5.rhr.value")
 
-                Text(rhrDeltaCaption(for: rhr))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(HealthV5Colors.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if historical, let reading {
+                    Text("Latest completed reading · \(reading.label)")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(rhrDeltaCaption(for: rhr))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                HealthV5MiniVernierBar(
-                    value: rhr.todayBpm,
-                    usualRange: rhr.usualRangeBpm,
-                    usualMedian: rhr.usualMedianBpm,
-                    tint: HealthV5Colors.rhrPulse
-                )
+                    HealthV5MiniVernierBar(
+                        value: rhr.todayBpm,
+                        usualRange: rhr.usualRangeBpm,
+                        usualMedian: rhr.usualMedianBpm,
+                        tint: HealthV5Colors.rhrPulse
+                    )
+                }
 
                 Button {
                     openRoute(.vitals)
@@ -678,6 +717,9 @@ struct HealthDrilldownView: View {
                 return "\(delta) higher than usual \(usual)\(deviceSuffix)"
             }
             return "Matches usual \(usual)\(deviceSuffix)"
+        }
+        if rhr.todayBpm == nil {
+            return snapshot.emptyRHRReason
         }
         return rhr.unavailableReason ?? HealthV5Copy.noReadingLastNight
     }
@@ -817,10 +859,17 @@ struct HealthDrilldownView: View {
                         Text("Trends · 7D, 30D, and 90D")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.text)
-                        Text("Your usual ranges from local history on Mac")
+                        Text(
+                            HealthTrendsCopy.subtitle(
+                                connection: snapshot.connection,
+                                loadState: healthV5.trendsLoadState,
+                                window: healthV5.trendsWindow(for: .d90)
+                            )
+                        )
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.trends.rowSubtitle")
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")

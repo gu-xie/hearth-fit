@@ -209,7 +209,7 @@ struct HealthReadinessDetailView: View {
                         buildingNights: band == .building ? snapshot.readiness.clampedBuildingNights : nil,
                         justReachedBaseline: !historical && snapshot.readiness.justReachedBaseline,
                         unavailableCaption: score == nil
-                            ? (snapshot.readiness.missingReasonsText ?? snapshot.readiness.firstWeekSubtitle ?? "No score")
+                            ? snapshot.emptyReadinessReason
                             : nil
                     )
 
@@ -399,7 +399,7 @@ struct HealthSleepDetailView: View {
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(HealthV5Colors.secondary)
                         } else if reading == nil {
-                            Text(snapshot.sleepUnavailableReason ?? HealthV5Copy.noSleepRecordedLastNight)
+                            Text(snapshot.emptySleepReason)
                                 .font(.caption)
                                 .foregroundStyle(HealthV5Colors.secondary)
                         }
@@ -661,6 +661,14 @@ struct HealthVitalsDetailView: View {
                             tint: selectedMethod == .sdnn ? HealthV5Colors.hrvSDNN : HealthV5Colors.hrvRMSSD
                         )
 
+                        if let baselineNote = activeTrendSeries.baselineNote {
+                            Text(baselineNote)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(HealthV5Colors.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("healthv5.vitals.hrvBaseline")
+                        }
+
                         if let note = activeTrendSeries.summaryNote {
                             Text(note)
                                 .font(.caption)
@@ -709,6 +717,14 @@ struct HealthVitalsDetailView: View {
 
                     if rhr != nil {
                         HealthV5TrendChart(series: window.rhrBpm, tint: HealthV5Colors.rhrPulse)
+
+                        if let baselineNote = window.rhrBpm.baselineNote {
+                            Text(baselineNote)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(HealthV5Colors.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("healthv5.vitals.rhrBaseline")
+                        }
 
                         if let note = window.rhrBpm.summaryNote {
                             Text(note)
@@ -939,7 +955,11 @@ struct HealthTrendsDetailView: View {
 
         HealthV5DetailContainer(
             title: "Trends",
-            subtitle: "Your usual ranges from local history on Mac",
+            subtitle: HealthTrendsCopy.subtitle(
+                connection: healthV5.snapshot.connection,
+                loadState: healthV5.trendsLoadState,
+                window: window
+            ),
             whyMetric: nil,
             wide: wide,
             onDismiss: onDismiss
@@ -953,24 +973,71 @@ struct HealthTrendsDetailView: View {
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("healthv5.trends.rangePicker")
             } trailing: {
-                Text("Shaded = usual range")
-                    .font(.caption)
-                    .foregroundStyle(HealthV5Colors.secondary)
+                if window.hasAnyUsualRange {
+                    Text("Shaded = usual range")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                } else if window.hasAnyBaseline {
+                    Text("Dashed = 28-day median")
+                        .font(.caption)
+                        .foregroundStyle(HealthV5Colors.secondary)
+                }
             }
 
             if !window.hasAnyData {
+                let emptyState = healthV5.trendsEmptyState
                 HealthV5ChamferCard(borderColor: HealthV5Colors.separator, background: HealthV5Colors.surface) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("No trend history yet")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(HealthV5Colors.text)
-                        Text("7D, 30D, and 90D trends appear once your local vault shares historical windows.")
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text(emptyState.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.text)
+                                .accessibilityIdentifier("healthv5.trends.emptyTitle")
+                            if emptyState.isLoading {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                        Text(emptyState.detail)
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("healthv5.trends.emptyReason")
+                        if emptyState.canRetry, let refresh = healthV5.onRefreshTrends {
+                            HealthV5CompactActionButton(title: "Retry", emphasis: .secondary) {
+                                Task { await refresh() }
+                            }
+                            .accessibilityIdentifier("healthv5.trends.retry")
+                        }
                     }
                 }
             } else {
+                if case .failed(let message) = healthV5.trendsLoadState {
+                    HealthV5ChamferCard(borderColor: HealthV5Colors.cautionBorder, background: HealthV5Colors.cautionSubtle, padding: 12) {
+                        HealthV5AdaptiveRow(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Showing saved trends")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(HealthV5Colors.caution)
+                                Text(message.isEmpty ? HealthDetailEmptyReason.offline : message)
+                                    .font(.caption)
+                                    .foregroundStyle(HealthV5Colors.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } trailing: {
+                            if let refresh = healthV5.onRefreshTrends {
+                                Button("Retry") {
+                                    Task { await refresh() }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HealthV5Colors.accent)
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("healthv5.trends.retryBanner")
+                            }
+                        }
+                    }
+                }
+
                 trendCard(
                     title: "Readiness",
                     series: window.readiness,
@@ -1009,6 +1076,13 @@ struct HealthTrendsDetailView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(HealthV5Colors.hrvSDNN)
                                     HealthV5TrendChart(series: window.hrvSDNN, tint: HealthV5Colors.hrvSDNN)
+                                    if let baselineNote = window.hrvSDNN.baselineNote {
+                                        Text(baselineNote)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(HealthV5Colors.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityIdentifier("healthv5.trends.hrvSDNN.baseline")
+                                    }
                                 }
                             }
 
@@ -1022,6 +1096,13 @@ struct HealthTrendsDetailView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(HealthV5Colors.hrvRMSSD)
                                     HealthV5TrendChart(series: window.hrvRMSSD, tint: HealthV5Colors.hrvRMSSD)
+                                    if let baselineNote = window.hrvRMSSD.baselineNote {
+                                        Text(baselineNote)
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(HealthV5Colors.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            .accessibilityIdentifier("healthv5.trends.hrvRMSSD.baseline")
+                                    }
                                 }
                             }
                         }
@@ -1040,6 +1121,11 @@ struct HealthTrendsDetailView: View {
                     .font(.caption)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .task {
+            if healthV5.shouldUseVaultTrends, healthV5.trendsLoadState == .idle {
+                await healthV5.onRefreshTrends?()
             }
         }
     }
@@ -1065,6 +1151,12 @@ struct HealthTrendsDetailView: View {
                     }
                 }
                 HealthV5TrendChart(series: series, tint: tint, goalLineValue: goalValue, goalLineLabel: goalLabel)
+                if let baselineNote = series.baselineNote {
+                    Text(baselineNote)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(HealthV5Colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }

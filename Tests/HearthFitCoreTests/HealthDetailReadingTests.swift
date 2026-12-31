@@ -152,8 +152,39 @@ struct HealthDetailReadingTests {
 
         var offlineNoReadings = HealthV5Snapshot.empty
         offlineNoReadings.connection = .offline
-        #expect(offlineNoReadings.emptyHRVReason(for: .rmssd) == HealthDetailEmptyReason.noReadingsYet)
-        #expect(offlineNoReadings.emptyRHRReason == HealthDetailEmptyReason.noReadingsYet)
+        #expect(offlineNoReadings.emptyHRVReason(for: .rmssd) == HealthDetailEmptyReason.offline)
+        #expect(offlineNoReadings.emptyHRVReason(for: .sdnn) == HealthDetailEmptyReason.offline)
+        #expect(offlineNoReadings.emptyRHRReason == HealthDetailEmptyReason.offline)
+        #expect(offlineNoReadings.emptyHRVReason(for: .rmssd) == "Can't reach your Mac vault")
+        #expect(offlineNoReadings.emptyRHRReason == "Can't reach your Mac vault")
+        #expect(offlineNoReadings.emptyHRVReason(for: .rmssd) != HealthDetailEmptyReason.noReadingsYet)
+        #expect(offlineNoReadings.emptyRHRReason != HealthDetailEmptyReason.noReadingsYet)
+
+        // Even if a stale cached unavailableReason exists, unreachable vault surfaces the offline cause.
+        var offlineWithStaleReason = offlineNoReadings
+        offlineWithStaleReason.rhr = HealthV5RHRReading(unavailableReason: "Collecting overnight baseline")
+        #expect(offlineWithStaleReason.emptyRHRReason == "Can't reach your Mac vault")
+
+        // Readiness & Sleep empty reasons across connection states.
+        #expect(offlineNoReadings.readinessBand == .noScore)
+        #expect(offlineNoReadings.emptyReadinessReason == "Can't reach your Mac vault")
+        #expect(offlineNoReadings.emptySleepReason == "Can't reach your Mac vault")
+
+        #expect(notLinked.emptyReadinessReason == HealthDetailEmptyReason.notLinkedReadiness)
+        #expect(notLinked.emptySleepReason == HealthDetailEmptyReason.notLinkedSleep)
+
+        #expect(permissionMissing.emptyReadinessReason == HealthDetailEmptyReason.permissionMissingReadiness)
+        #expect(permissionMissing.emptySleepReason == HealthDetailEmptyReason.permissionMissingSleep)
+
+        var linkedBuildingReadiness = HealthV5Snapshot.empty
+        linkedBuildingReadiness.connection = .linked
+        linkedBuildingReadiness.readiness = HealthV5ReadinessInput(recordedNights: 4)
+        #expect(linkedBuildingReadiness.readinessBand == .building)
+        #expect(linkedBuildingReadiness.emptyReadinessReason == "Baseline in 3 nights")
+        #expect(linkedBuildingReadiness.emptySleepReason == HealthV5Copy.noSleepRecordedLastNight)
+
+        linkedBuildingReadiness.sleepUnavailableReason = HealthV5Copy.waitingForFirstNight
+        #expect(linkedBuildingReadiness.emptySleepReason == HealthV5Copy.waitingForFirstNight)
 
         #if DEBUG
         let buildingFixture = HealthV5DebugFixtures.snapshot(for: .building)

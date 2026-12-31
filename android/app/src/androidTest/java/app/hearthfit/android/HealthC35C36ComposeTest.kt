@@ -293,13 +293,15 @@ class HealthC35C36ComposeTest {
         composeRule.onNodeWithTag("health.readinessReason").assertIsDisplayed()
         composeRule.onAllNodesWithTag("health.readiness.dateLabel").assertCountEquals(0)
 
-        // Sleep -> "—" + reason, no date label
+        // Sleep -> "—" + cause reason (never generic "No data recorded"), no date label
         composeRule.runOnIdle {
             currentState = currentState.copy(core = currentState.core.navigate(HealthPage.Sleep))
         }
         composeRule.onAllNodesWithTag("health.sleep.dateLabel").assertCountEquals(0)
         composeRule.onAllNodesWithText("—").onFirst().assertIsDisplayed()
-        composeRule.onAllNodesWithText("No data recorded", substring = true).onFirst().assertIsDisplayed()
+        composeRule.onNodeWithTag("health.sleep.emptyReason")
+            .assertIsDisplayed()
+            .assertTextEquals("Not linked to local Vault")
 
         // Vitals -> "—" + reason, no date labels
         composeRule.runOnIdle {

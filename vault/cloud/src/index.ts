@@ -44,7 +44,7 @@ function isE2eeContentType(contentType: string | null): boolean {
 }
 
 /**
- * Canonical phone-feed routes (/api/v1/sync/canonical/feed, /triage,
+ * Canonical phone-feed routes (/api/v1/sync/canonical/feed, /trends, /triage,
  * /triage/conflicts/:id/resolve, /health) are strictly end-to-end encrypted
  * phone sync tunnel endpoints and must never ride the dashboard path.
  */
@@ -52,6 +52,7 @@ export function isCanonicalSyncRoute(pathname: string): boolean {
   const normalized = pathname.toLowerCase();
   return (
     normalized === "/api/v1/sync/canonical/feed" ||
+    normalized === "/api/v1/sync/canonical/trends" ||
     normalized === "/api/v1/sync/canonical/triage" ||
     normalized === "/api/v1/sync/canonical/health" ||
     /^\/api\/v1\/sync\/canonical\/triage\/conflicts\/[^/]+\/resolve$/.test(normalized) ||
