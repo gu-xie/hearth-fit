@@ -47,6 +47,7 @@ data class HealthWorkout(
     val rawSource: String? = null,
     val caloriesKind: CaloriesKind? = null,
     val caloriesLabel: String? = null,
+    val autoRating: WorkoutAutoRating? = null,
 ) {
     /**
      * These are product estimates for planning, never measured readiness.
@@ -79,13 +80,19 @@ data class HealthWorkout(
                 other -> "figure.cooldown"
             }
 
+        val isCardio: Boolean
+            get() = when (this) {
+                run, walk, ride, swim, row, legs, upper, mixed -> true
+                strength, core, other -> false
+            }
+
         val muscles: List<Muscle>
             get() = when (this) {
                 run, walk, legs -> listOf(Muscle.quads, Muscle.glutes, Muscle.hamstrings, Muscle.calves)
-                ride -> listOf(Muscle.quads, Muscle.glutes, Muscle.hamstrings)
-                swim -> listOf(Muscle.shoulders, Muscle.back, Muscle.triceps, Muscle.chest, Muscle.quads)
-                row -> listOf(Muscle.back, Muscle.biceps, Muscle.quads, Muscle.glutes, Muscle.hamstrings)
-                upper -> listOf(Muscle.shoulders, Muscle.triceps, Muscle.biceps, Muscle.back)
+                ride -> listOf(Muscle.quads, Muscle.glutes, Muscle.hamstrings, Muscle.calves)
+                swim -> listOf(Muscle.shoulders, Muscle.back, Muscle.triceps, Muscle.chest, Muscle.core, Muscle.quads)
+                row -> listOf(Muscle.back, Muscle.biceps, Muscle.quads, Muscle.glutes, Muscle.hamstrings, Muscle.core)
+                upper -> listOf(Muscle.shoulders, Muscle.triceps, Muscle.biceps, Muscle.back, Muscle.core)
                 mixed -> Muscle.entries.toList()
                 core -> listOf(Muscle.core)
                 strength, other -> emptyList()
@@ -102,6 +109,13 @@ data class HealthWorkout(
             }
     }
 
+    val effectiveEffortFactor: Double
+        get() = when {
+            review?.effort != null -> review.effortFactor
+            autoRating != null -> autoRating.effortFactor
+            else -> 1.0
+        }
+
     val muscles: List<Muscle>
         get() {
             val focus = review?.muscles.orEmpty()
@@ -114,7 +128,7 @@ data class HealthWorkout(
     fun impact(at: Instant): Double {
         if (muscles.isEmpty()) return 0.0
         val rate = if (review?.focusTitle == null) activity.pointsPerHour else Activity.strength.pointsPerHour
-        val points = rate * duration / 3600.0 * (review?.effortFactor ?: 1.0)
+        val points = rate * duration / 3600.0 * effectiveEffortFactor
         return min(40.0, points) * WorkoutReview.remaining(since = endedAt, at = at)
     }
 
@@ -139,6 +153,7 @@ data class HealthWorkout(
         averageHeartRate = null,
         maximumHeartRate = null,
         effortScore = null,
+        autoRating = null,
     )
 
     companion object {

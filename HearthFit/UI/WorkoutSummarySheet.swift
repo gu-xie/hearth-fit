@@ -6,6 +6,7 @@ struct WorkoutSummarySheet: View {
     @State private var exporting = false
     @State private var savingRoutine = false
     @State private var ratingWorkout = false
+    @State private var feelDismissed = false
     let session: TrainingSession
 
     private var liveSession: TrainingSession {
@@ -85,15 +86,58 @@ struct WorkoutSummarySheet: View {
                     WorkoutReviewView(target: .imported(linked.id), review: review, defaultMuscles: reviewMuscles)
                     saveRoutineButton
                 } else if let review = current.review {
-                    WorkoutReviewView(target: .session(current.id), review: review, defaultMuscles: reviewMuscles)
+                    WorkoutReviewView(
+                        target: .session(current.id),
+                        review: review,
+                        defaultMuscles: reviewMuscles,
+                        autoRating: WorkoutAutoRater.rate(session: current)
+                    )
                     saveRoutineButton
                 } else {
+                    let auto = WorkoutAutoRater.rate(session: current)
+                    if !feelDismissed && !current.completed.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("How did it feel?")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Brand.text)
+                                Spacer()
+                                Text("Auto \(auto.effort)/10")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Brand.secondary)
+                                    .monospacedDigit()
+                            }
+                            HStack(spacing: 6) {
+                                ForEach(SessionFeelAdjustment.allCases, id: \.self) { choice in
+                                    Button {
+                                        if let updated = WorkoutAutoRater.reviewForFeelAdjustment(choice, session: current) {
+                                            _ = store.reviewSession(current.id, review: updated)
+                                        }
+                                        feelDismissed = true
+                                    } label: {
+                                        Text(choice.label)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(choice == .asRated ? Brand.onAccent : Brand.text)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
+                                            .background(choice == .asRated ? Brand.accent : Brand.surface, in: Plate(cut: 6))
+                                            .overlay(Plate(cut: 6).stroke(choice == .asRated ? Brand.accent : Brand.separator, lineWidth: 1))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("summary.feel.\(choice.rawValue)")
+                                }
+                            }
+                        }
+                        .panel()
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("summary.feelRow")
+                    }
                     let layout = type > .xLarge
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
                         : AnyLayout(HStackLayout(spacing: 8))
                     layout {
                         Button { ratingWorkout = true } label: {
-                            Label("Rate workout", systemImage: "square.and.pencil")
+                            Label("Auto-rated · Edit", systemImage: "square.and.pencil")
                                 .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
                         }
                         .accessibilityIdentifier("review.open")

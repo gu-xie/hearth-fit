@@ -116,6 +116,7 @@ fun WorkoutSummarySheet(session: TrainingSession) {
 
     var exporting by remember { mutableStateOf(false) }
     var savingRoutine by remember { mutableStateOf(false) }
+    var feelDismissed by remember(session.id) { mutableStateOf(false) }
     var editingReviewTarget by remember { mutableStateOf<Pair<SummaryReviewTarget, WorkoutReview?>?>(null) }
 
     val current = store.log.history.firstOrNull { it.id == session.id } ?: session
@@ -309,6 +310,64 @@ fun WorkoutSummarySheet(session: TrainingSession) {
                 }
 
                 else -> {
+                    val autoRating = remember(current) { app.hearthfit.core.WorkoutAutoRater.rate(current) }
+                    if (!feelDismissed && current.completed.isNotEmpty()) {
+                        val feelShape = remember { PlateShape(cut = 6.dp) }
+                        Panel(modifier = Modifier.testTag("summary.feelRow")) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "How did it feel?",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Brand.text,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "Auto ${autoRating.effort}/10",
+                                        style = MaterialTheme.typography.bodySmall.tabular,
+                                        color = Brand.secondary,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    app.hearthfit.core.SessionFeelAdjustment.entries.forEach { choice ->
+                                        val isNeutral = choice == app.hearthfit.core.SessionFeelAdjustment.asRated
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 44.dp)
+                                                .clip(feelShape)
+                                                .background(if (isNeutral) Brand.accent else Brand.surface, feelShape)
+                                                .border(1.dp, if (isNeutral) Brand.accent else Brand.separator, feelShape)
+                                                .testTag("summary.feel.${choice.name}")
+                                                .clickable(role = Role.Button) {
+                                                    val updated = app.hearthfit.core.WorkoutAutoRater
+                                                        .reviewForFeelAdjustment(choice, current)
+                                                    if (updated != null) {
+                                                        store.reviewSession(current.id, updated)
+                                                    }
+                                                    feelDismissed = true
+                                                }
+                                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = choice.label,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (isNeutral) Brand.onAccent else Brand.text,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     val rateButton: @Composable () -> Unit = {
                         Row(
                             modifier = Modifier
@@ -327,7 +386,7 @@ fun WorkoutSummarySheet(session: TrainingSession) {
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = "Rate workout",
+                                text = "Auto-rated · Edit",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = Brand.accent,
                             )

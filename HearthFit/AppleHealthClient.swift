@@ -159,7 +159,7 @@ final class AppleHealthClient: WorkoutHealthClient {
             let elevationMeters = (sample.metadata?[HKMetadataKeyElevationAscended] as? HKQuantity)?
                 .doubleValue(for: .meter())
 
-            results.append(HealthWorkout(
+            var imported = HealthWorkout(
                 id: sample.uuid,
                 title: title,
                 activity: activity,
@@ -177,7 +177,11 @@ final class AppleHealthClient: WorkoutHealthClient {
                 maximumHeartRate: pulse?.maximumQuantity()?.doubleValue(for: bpm),
                 effortScore: efforts[sample.uuid],
                 elevationGainMeters: elevationMeters
-            ))
+            )
+            if readMetrics {
+                imported.autoRating = WorkoutAutoRater.rate(workout: imported)
+            }
+            results.append(imported)
         }
         return results
     }

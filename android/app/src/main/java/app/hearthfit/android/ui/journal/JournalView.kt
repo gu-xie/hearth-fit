@@ -437,11 +437,15 @@ fun JournalView(
             )
         }
         is JournalEditorState.Review -> {
+            val isCardio = (editor.target as? JournalSelection.Imported)?.let { importedTarget ->
+                healthState.workouts.firstOrNull { it.id == importedTarget.id }?.activity?.isCardio
+            } == true
             WorkoutReviewEditorSheet(
                 target = editor.target,
                 review = editor.review,
                 defaultMuscles = editor.defaultMuscles,
                 prefill = editor.prefill,
+                isCardio = isCardio,
                 onDismiss = { editorState = null },
             )
         }
@@ -1867,6 +1871,8 @@ private fun HealthWorkoutDetailContent(
             target = JournalSelection.Imported(workout.id),
             review = workout.review,
             defaultMuscles = workout.activity.muscles,
+            autoRating = workout.autoRating ?: app.hearthfit.core.WorkoutAutoRater.rate(workout),
+            isCardio = workout.activity.isCardio,
             onOpenEditor = onOpenReview,
         )
 

@@ -261,7 +261,20 @@ struct JournalView: View {
                 store.saveSessionAsRoutine(session, name: name, pinned: pinned, defaultMode: mode)
             }
         case .review(let target, let review, let defaultMuscles, let prefill):
-            WorkoutReviewEditor(target: target, review: review, defaultMuscles: defaultMuscles, prefill: prefill)
+            let isCardio: Bool = {
+                if case .imported(let id) = target,
+                   let workout = store.health.workouts.first(where: { $0.id == id }) {
+                    return workout.activity.isCardio
+                }
+                return false
+            }()
+            WorkoutReviewEditor(
+                target: target,
+                review: review,
+                defaultMuscles: defaultMuscles,
+                prefill: prefill,
+                isCardio: isCardio
+            )
         }
     }
 
@@ -879,6 +892,8 @@ private struct HealthWorkoutDetailContent: View {
                 target: .imported(workout.id),
                 review: workout.review,
                 defaultMuscles: workout.activity.muscles,
+                autoRating: workout.autoRating ?? WorkoutAutoRater.rate(workout: workout),
+                isCardio: workout.activity.isCardio,
                 onOpenEditor: onOpenReview
             )
             HealthWorkoutFacts(workout: workout)
@@ -1110,6 +1125,7 @@ private struct SessionDetailContent: View {
                     review: session.review,
                     defaultMuscles: trained,
                     prefill: prefill,
+                    autoRating: WorkoutAutoRater.rate(session: session),
                     onOpenEditor: onOpenReview
                 )
             }

@@ -145,6 +145,8 @@ fun WorkoutReviewView(
     defaultMuscles: List<Muscle>,
     modifier: Modifier = Modifier,
     prefill: WorkoutReview? = null,
+    autoRating: app.hearthfit.core.WorkoutAutoRating? = null,
+    isCardio: Boolean = false,
     onOpenEditor: ((JournalSelection, WorkoutReview?, List<Muscle>, WorkoutReview?) -> Unit)? = null,
 ) {
     val store = LocalWorkoutStore.current
@@ -159,6 +161,12 @@ fun WorkoutReviewView(
         target is JournalSelection.Session && source is TrainingRotation.Source.Local -> target.id == source.id
         target is JournalSelection.Imported && source is TrainingRotation.Source.Imported -> target.id == source.id
         else -> false
+    }
+
+    val rowTitle = when {
+        review != null && autoRating != null -> "Edited · Edit"
+        review != null -> "Edit workout review"
+        else -> "Auto-rated · Edit"
     }
 
     Panel(modifier = modifier) {
@@ -185,7 +193,7 @@ fun WorkoutReviewView(
                     modifier = Modifier.size(22.dp),
                 )
                 Text(
-                    text = if (review == null) "Classify & rate" else "Edit workout review",
+                    text = rowTitle,
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = Brand.accent,
                     modifier = Modifier.weight(1f),
@@ -225,9 +233,23 @@ fun WorkoutReviewView(
                         )
                     }
                 }
-            } else {
+            } else if (autoRating != null) {
                 Text(
-                    text = "Add what you trained, how hard it felt and where you’re sore.",
+                    text = autoRating.summaryLine,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
+                    color = Brand.text,
+                    modifier = Modifier.testTag("review.autoSummary"),
+                )
+                if (!isCardio) {
+                    Text(
+                        text = "Tap Edit to adjust focus, effort, or soreness.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Brand.secondary,
+                    )
+                }
+            } else if (!isCardio) {
+                Text(
+                    text = "Tap Edit to adjust focus, effort, or soreness.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Brand.secondary,
                 )
@@ -242,6 +264,7 @@ fun WorkoutReviewView(
             review = review,
             defaultMuscles = defaultMuscles,
             prefill = prefill,
+            isCardio = isCardio,
             onDismiss = { editingTarget = null },
         )
     }
@@ -385,6 +408,7 @@ fun WorkoutReviewEditorSheet(
     defaultMuscles: List<Muscle>,
     setupMethod: TrainingMethod? = null,
     prefill: WorkoutReview? = null,
+    isCardio: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val store = LocalWorkoutStore.current
@@ -401,6 +425,9 @@ fun WorkoutReviewEditorSheet(
     var draft by remember(initialDraft) { mutableStateOf(initialDraft) }
     var custom by remember(initialDraft) { mutableStateOf(initialDraft.customMuscles.isNotEmpty()) }
     var showAll by remember(initialDraft) { mutableStateOf(false) }
+    var showCardioSoreness by remember(initialDraft, isCardio) {
+        mutableStateOf(!isCardio || initialDraft.feelings.isNotEmpty())
+    }
     var saveIssue by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
@@ -656,36 +683,60 @@ fun WorkoutReviewEditorSheet(
                     }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionHeading("How do your muscles feel?")
-                    Text(
-                        text = if (target.isImported && store.log.health?.useForRecovery != true) {
-                            "Use for recovery is off. Your answers stay in Journal."
-                        } else {
-                            "Auto uses the estimate. Fine removes this workout’s fatigue for that muscle. Sore flags it for recovery."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Brand.secondary,
-                    )
-                    visibleMuscles.forEach { muscle ->
-                        MuscleFeelingRow(
-                            muscle = muscle,
-                            current = draft.feelings[muscle],
-                            stackLayout = largeType,
-                            onSelect = { value ->
-                                val updated = draft.feelings.toMutableMap()
-                                if (value == null) updated.remove(muscle) else updated[muscle] = value
-                                draft = draft.copy(feelings = updated)
-                            },
-                        )
-                    }
-                    if (visibleMuscles.size < Muscle.entries.size) {
-                        TextButton(
-                            onClick = { showAll = true },
+                    if (isCardio && !showCardioSoreness) {
+                        Row(
                             modifier = Modifier
+                                .fillMaxWidth()
                                 .defaultMinSize(minHeight = 44.dp)
-                                .testTag("review.showAll"),
+                                .testTag("review.cardioSorenessToggle")
+                                .clickable(role = Role.Button) { showCardioSoreness = true },
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Show all muscles", color = Brand.accent)
+                            Text(
+                                text = "Muscle soreness (optional)",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Brand.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = Brand.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        SectionHeading("How do your muscles feel?")
+                        Text(
+                            text = if (target.isImported && store.log.health?.useForRecovery != true) {
+                                "Use for recovery is off. Your answers stay in Journal."
+                            } else {
+                                "Auto uses the estimate. Fine removes this workout’s fatigue for that muscle. Sore flags it for recovery."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Brand.secondary,
+                        )
+                        visibleMuscles.forEach { muscle ->
+                            MuscleFeelingRow(
+                                muscle = muscle,
+                                current = draft.feelings[muscle],
+                                stackLayout = largeType,
+                                onSelect = { value ->
+                                    val updated = draft.feelings.toMutableMap()
+                                    if (value == null) updated.remove(muscle) else updated[muscle] = value
+                                    draft = draft.copy(feelings = updated)
+                                },
+                            )
+                        }
+                        if (visibleMuscles.size < Muscle.entries.size) {
+                            TextButton(
+                                onClick = { showAll = true },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("review.showAll"),
+                            ) {
+                                Text("Show all muscles", color = Brand.accent)
+                            }
                         }
                     }
                 }
