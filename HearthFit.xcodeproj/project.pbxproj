@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E90000000000000000000001 /* PulseBridgeKit in Frameworks */ = {isa = PBXBuildFile; productRef = E90000000000000000000002 /* PulseBridgeKit */; };
 		E10000000000000000000001 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000002 /* RestTimerAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* RestTimerAttributes.swift */; };
 		E10000000000000000000003 /* HearthFitWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* HearthFitWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -100,6 +101,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E90000000000000000000001 /* PulseBridgeKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -172,6 +174,7 @@
 				F20000000000000000000001 /* HearthFit */,
 			);
 			name = HearthFit;
+			packageProductDependencies = (E90000000000000000000002 /* PulseBridgeKit */,);
 			productName = HearthFit;
 			productReference = F10000000000000000000002 /* HearthFit.app */;
 			productType = "com.apple.product-type.application";
@@ -219,6 +222,21 @@
 		};
 /* End PBXNativeTarget section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		E90000000000000000000003 /* PulseBridgeKit */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = vault/bridges/ios/PulseBridgeKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		E90000000000000000000002 /* PulseBridgeKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = E90000000000000000000003 /* PulseBridgeKit */;
+			productName = PulseBridgeKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+
 /* Begin PBXProject section */
 		A10000000000000000000001 /* Project object */ = {
 			isa = PBXProject;
@@ -250,6 +268,7 @@
 				Base,
 			);
 			mainGroup = F30000000000000000000001;
+			packageReferences = (E90000000000000000000003 /* PulseBridgeKit */,);
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
 			productRefGroup = F30000000000000000000002 /* Products */;
