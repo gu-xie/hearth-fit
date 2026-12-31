@@ -8,8 +8,8 @@ public struct HearthFitCompatibilityView: View {
     public var body: some View {
         NavigationStack {
             List {
-                Section("UUID-Preserving Strength Sync") {
-                    Text("Workouts synced from Pixel / Fitbit Air are written atomically with HKMetadataKeySyncIdentifier before finishWorkout(). Stage-2 GPS routes attach via an independent HKWorkoutRouteBuilder so parent HKWorkout.uuid never changes.")
+                Section("Read-Only Health Sync & Review Links") {
+                    Text("PulseBridge and Hearth Fit operate in strictly read-only health mode and never write to, update, or delete data in Apple Health or Health Connect. Existing mirror identity mappings and previously synced Apple Health workout UUIDs are preserved untouched so Hearth Fit workout review links stay intact and re-reads never create duplicates.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

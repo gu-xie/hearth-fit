@@ -218,37 +218,39 @@ class PublicRepoGuardWorkflowInvariantsTests(unittest.TestCase):
         self.workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.workflow_lines = self.workflow_text.splitlines()
 
-    def test_triggers_cover_all_prs_and_guard_self_checks(self) -> None:
+    def test_triggers_cover_all_pushes_and_prs_without_pull_request_target(self) -> None:
         on_block = _extract_yaml_block(self.workflow_lines, "on", indent=0)
         self.assertTrue(on_block, "workflow must define an 'on:' section")
 
-        prt_block = _extract_yaml_block(on_block, "pull_request_target", indent=2)
-        self.assertTrue(prt_block, "workflow must trigger on pull_request_target")
-        prt_text = "\n".join(prt_block)
-        for event_type in ("opened", "synchronize", "reopened", "edited"):
-            self.assertRegex(
-                prt_text,
-                rf"\b{event_type}\b",
-                f"pull_request_target must include type '{event_type}'",
-            )
-        self.assertNotRegex(
-            prt_text,
-            r"(?m)^\s*branches(?:-ignore)?:",
-            "pull_request_target must not filter branches so stacked PRs are always scanned",
+        self.assertEqual(
+            _extract_yaml_block(on_block, "pull_request_target", indent=2),
+            [],
+            "workflow must not use pull_request_target",
         )
+        self.assertNotIn("pull_request_target", self.workflow_text)
 
-        pr_block = _extract_yaml_block(on_block, "pull_request", indent=2)
-        self.assertTrue(pr_block, "workflow must include path-filtered pull_request trigger")
-        pr_text = "\n".join(pr_block)
-        self.assertRegex(pr_text, r"(?m)^\s*paths:")
-        for expected_path in (
-            ".github/workflows/public-repo-guard.yml",
-            ".github/scripts/**",
-            ".gitleaks.toml",
-        ):
-            self.assertIn(expected_path, pr_text)
+        for trigger in ("push", "pull_request"):
+            block = _extract_yaml_block(on_block, trigger, indent=2)
+            self.assertTrue(block, f"workflow must trigger on '{trigger}'")
+            self.assertEqual(
+                block[0].strip(),
+                f"{trigger}:",
+                f"'{trigger}' trigger must be unfiltered",
+            )
+            sublines = [
+                line.strip()
+                for line in block[1:]
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            self.assertEqual(
+                sublines,
+                [],
+                f"'{trigger}' trigger must not filter branches or paths so stacked PRs and all branch pushes are always scanned",
+            )
+            block_text = "\n".join(block)
+            self.assertNotRegex(block_text, r"(?m)^\s*branches(?:-ignore)?:")
+            self.assertNotRegex(block_text, r"(?m)^\s*paths(?:-ignore)?:")
 
-        self.assertTrue(_extract_yaml_block(on_block, "push", indent=2))
         self.assertTrue(_extract_yaml_block(on_block, "workflow_dispatch", indent=2))
 
     def test_permissions_and_runner_invariants(self) -> None:
@@ -270,38 +272,22 @@ class PublicRepoGuardWorkflowInvariantsTests(unittest.TestCase):
         self.assertTrue(runners, "workflow must specify runs-on")
         self.assertEqual(set(runners), {"ubuntu-latest"})
 
-    def test_pull_request_target_never_executes_untrusted_pr_code(self) -> None:
-        # PR head checkout must be isolated into pr-head with persist-credentials: false.
-        self.assertIn("repository: ${{ github.event.pull_request.head.repo.full_name }}", self.workflow_text)
-        self.assertIn("ref: ${{ github.event.pull_request.head.sha }}", self.workflow_text)
-        self.assertIn("path: pr-head", self.workflow_text)
-        self.assertIn("persist-credentials: false", self.workflow_text)
-
-        # Every checkout step must disable credential persistence.
+    def test_checkout_and_scan_invariants(self) -> None:
+        # Every checkout step must fetch full history and disable credential persistence.
         checkout_count = len(re.findall(r"uses:\s*actions/checkout@", self.workflow_text))
-        persist_false_count = len(re.findall(r"persist-credentials:\s*false", self.workflow_text))
-        self.assertGreaterEqual(checkout_count, 2)
+        fetch_depth_zero_count = len(re.findall(r"fetch-depth:\s*0\b", self.workflow_text))
+        persist_false_count = len(re.findall(r"persist-credentials:\s*false\b", self.workflow_text))
+        self.assertGreaterEqual(checkout_count, 1)
+        self.assertEqual(checkout_count, fetch_depth_zero_count)
         self.assertEqual(checkout_count, persist_false_count)
 
-        # Trusted scripts and config must be used to scan pr-head as data only.
         self.assertIn("python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v", self.workflow_text)
-        self.assertIn("python3 .github/scripts/public-repo-guard.py --repo-root pr-head", self.workflow_text)
-        self.assertIn("gitleaks dir pr-head --config .gitleaks.toml --redact --verbose", self.workflow_text)
-        self.assertIn(
-            'gitleaks git pr-head --config .gitleaks.toml --redact --verbose --log-opts="HEAD"',
-            self.workflow_text,
-        )
+        self.assertIn("python3 .github/scripts/public-repo-guard.py", self.workflow_text)
+        self.assertIn("gitleaks dir . --config .gitleaks.toml --redact --verbose", self.workflow_text)
         self.assertIn(
             'gitleaks git . --config .gitleaks.toml --redact --verbose --log-opts="HEAD"',
             self.workflow_text,
         )
-
-        # Never switch working-directory into pr-head or execute/load anything from pr-head.
-        self.assertNotRegex(self.workflow_text, r"working-directory:\s*pr-head")
-        self.assertNotRegex(self.workflow_text, r"python3?\s+.*pr-head/")
-        self.assertNotRegex(self.workflow_text, r"(?:bash|sh)\s+.*pr-head/")
-        self.assertNotRegex(self.workflow_text, r"--config\s+pr-head/")
-        self.assertNotRegex(self.workflow_text, r"-s\s+pr-head/")
 
 
 if __name__ == "__main__":
