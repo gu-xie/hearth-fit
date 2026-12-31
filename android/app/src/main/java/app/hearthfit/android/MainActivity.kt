@@ -26,6 +26,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.lifecycleScope
+import app.hearthfit.android.account.AccountConnectionManager
+import app.hearthfit.android.account.ChromeCustomTabsAuthLauncher
 import app.hearthfit.android.platform.HealthConnectV1Permissions
 import app.hearthfit.android.platform.RestTimerBridge
 import app.hearthfit.android.ui.AppTab
@@ -78,6 +80,7 @@ class MainActivity : ComponentActivity() {
     private var launchTab by mutableStateOf(AppTab.Today)
     private var launchSignal by mutableIntStateOf(0)
     private var openHealthSettingsSignal by mutableIntStateOf(0)
+    private var openVaultAccountSignal by mutableIntStateOf(0)
     private var debugHealthBundle by mutableStateOf<HealthV5LaunchBundle?>(null)
     private var hasDebugHealthOverride by mutableStateOf(false)
     private var healthLaunchSignal by mutableIntStateOf(0)
@@ -263,11 +266,13 @@ class MainActivity : ComponentActivity() {
                             onExportCsvSets = ::exportCsvSets,
                             onPickImportJson = ::pickImportJson,
                             onShareText = ::shareText,
+                            onStartGoogleSignIn = ::startGoogleSignIn,
                             openTodaySignal = openTodaySignal,
                             openTodayMorningSignal = openTodayMorningSignal,
                             launchSignal = launchSignal,
                             launchTab = launchTab,
                             openHealthSettingsSignal = openHealthSettingsSignal,
+                            openVaultAccountSignal = openVaultAccountSignal,
                             useApplicationHealthSession = !useDebugHealth,
                             trendRepository = resolvedTrendRepository,
                             conflictInbox = if (useDebugHealth) debugHealthBundle?.conflictInbox else null,
@@ -419,11 +424,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val scheme = intent.data?.scheme
+        val dataUri = intent.data
+        if (AccountConnectionManager.isAuthCallbackUri(dataUri)) {
+            openVaultAccountSignal += 1
+            lifecycleScope.launch {
+                hearthApp.accountConnectionManager.handleAuthCallbackUri(dataUri!!)
+            }
+            return
+        }
+
+        val scheme = dataUri?.scheme
         val openActiveExtra = intent.getBooleanExtra(EXTRA_OPEN_ACTIVE_WORKOUT, false)
         if (scheme == "hearthfit" || openActiveExtra) {
-            val host = intent.data?.host?.lowercase(Locale.ROOT)
-            val mode = intent.data?.getQueryParameter("mode")?.lowercase(Locale.ROOT)
+            val host = dataUri?.host?.lowercase(Locale.ROOT)
+            val mode = dataUri?.getQueryParameter("mode")?.lowercase(Locale.ROOT)
             when {
                 !openActiveExtra && host == "health" -> {
                     launchTab = AppTab.Health
@@ -516,6 +530,10 @@ class MainActivity : ComponentActivity() {
         runCatching {
             startActivity(Intent.createChooser(shareIntent, title))
         }
+    }
+
+    private fun startGoogleSignIn() {
+        hearthApp.accountConnectionManager.startGoogleSignIn(ChromeCustomTabsAuthLauncher(this))
     }
 
     private fun parseDebugTab(raw: String?): AppTab? =

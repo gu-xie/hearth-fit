@@ -102,6 +102,8 @@ internal fun HealthV5Screen(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
+    onSignInWithGoogle: () -> Unit = {},
+    onOpenVaultAccount: () -> Unit = {},
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
     onRefreshConflicts: () -> Unit = {},
     onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
@@ -186,6 +188,8 @@ internal fun HealthV5Screen(
                         onUiChange = onUiChange,
                         onCoreChange = onCoreChange,
                         onPermissions = onPermissions,
+                        onSignInWithGoogle = onSignInWithGoogle,
+                        onOpenVaultAccount = onOpenVaultAccount,
                         onRefreshConflicts = onRefreshConflicts,
                         bottomPadding = bottomPadding,
                     )
@@ -243,6 +247,8 @@ internal fun HealthV5Screen(
                                                 onUiChange = onUiChange,
                                                 onCoreChange = onCoreChange,
                                                 onPermissions = onPermissions,
+                                                onSignInWithGoogle = onSignInWithGoogle,
+                                                onOpenVaultAccount = onOpenVaultAccount,
                                                 onRefreshConflicts = onRefreshConflicts,
                                             )
 
@@ -396,6 +402,8 @@ private fun HealthWideOverviewLayout(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onOpenVaultAccount: () -> Unit,
     onRefreshConflicts: () -> Unit,
     bottomPadding: Dp,
 ) {
@@ -426,6 +434,8 @@ private fun HealthWideOverviewLayout(
                     onUiChange = onUiChange,
                     onCoreChange = onCoreChange,
                     onPermissions = onPermissions,
+                    onSignInWithGoogle = onSignInWithGoogle,
+                    onOpenVaultAccount = onOpenVaultAccount,
                     onRefreshConflicts = onRefreshConflicts,
                 )
             }
@@ -570,6 +580,8 @@ private fun HealthOverviewContent(
     onUiChange: (HealthV5UiState) -> Unit,
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
+    onSignInWithGoogle: () -> Unit = {},
+    onOpenVaultAccount: () -> Unit = {},
     onRefreshConflicts: () -> Unit = {},
 ) {
     val isEmptyState = !state.core.missingPermission &&
@@ -707,7 +719,12 @@ private fun HealthOverviewContent(
     }
 
     if (!state.core.missingPermission && isEmptyState) {
-        EmptyFirstRunCard(onPermissions = onPermissions)
+        EmptyFirstRunCard(
+            vaultConnected = state.vaultConnected,
+            onPermissions = onPermissions,
+            onSignInWithGoogle = onSignInWithGoogle,
+            onOpenVaultAccount = onOpenVaultAccount,
+        )
     }
 
     // 3. Readiness Drill-Down Card (LabeledReadinessGauge / FirstWeekProgressBar — ZERO circular rings)
@@ -851,7 +868,10 @@ private fun HealthOverviewHeader(
 
 @Composable
 private fun EmptyFirstRunCard(
+    vaultConnected: Boolean,
     onPermissions: () -> Unit,
+    onSignInWithGoogle: () -> Unit,
+    onOpenVaultAccount: () -> Unit,
 ) {
     val colors = rememberHealthColors()
 
@@ -873,11 +893,29 @@ private fun EmptyFirstRunCard(
             color = Brand.text,
         )
         Text(
-            text = "Connect your local Vault or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
+            text = "Sign in with Google to find your Mac vault automatically, pair manually with a code, or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
             style = HealthType.caption,
             color = Brand.secondary,
         )
-        Row(modifier = Modifier.padding(top = HealthLayout.space1)) {
+        WrapRow(
+            spacing = HealthLayout.space2,
+            lineSpacing = HealthLayout.space2,
+            modifier = Modifier.padding(top = HealthLayout.space1),
+        ) {
+            if (!vaultConnected) {
+                ActionChip(
+                    text = "Sign in with Google",
+                    onClick = onSignInWithGoogle,
+                    style = ActionChipStyle.Primary,
+                    testTag = "health.emptyCard.signInGoogle",
+                )
+                ActionChip(
+                    text = "Manual pairing",
+                    onClick = onOpenVaultAccount,
+                    style = ActionChipStyle.Tonal,
+                    testTag = "health.emptyCard.manualPair",
+                )
+            }
             ActionChip(
                 text = "Health Connect settings",
                 onClick = onPermissions,

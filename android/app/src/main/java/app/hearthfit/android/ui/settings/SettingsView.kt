@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -93,6 +94,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalLiveAccess
@@ -151,6 +154,10 @@ fun SettingsSheet(
     val restAlertState by store.restAlerts.state.collectAsState()
     val restActivityState by store.restActivity.state.collectAsState()
     val healthState by store.health.state.collectAsState()
+    val accountManager = remember(context) {
+        (context.applicationContext as? HearthFitApplication)?.accountConnectionManager
+    }
+    val accountState = accountManager?.state?.collectAsState()?.value
 
     var showMethodPicker by remember { mutableStateOf(false) }
     var showDaysMenu by remember { mutableStateOf(false) }
@@ -203,6 +210,50 @@ fun SettingsSheet(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
+                // Section 0: Account & Mac Vault
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IndexLabel("Account & Mac Vault")
+                    Panel(padding = 0.dp) {
+                        val accountStatusLabel = when {
+                            accountState == null -> "Set up"
+                            accountState.pendingPeerApprovals.isNotEmpty() ->
+                                "${accountState.pendingPeerApprovals.size} to approve"
+                            accountState.phase is AccountPairingPhase.AwaitingApproval -> "Waiting for approval"
+                            accountState.phase is AccountPairingPhase.VaultChangedConfirmation -> "Vault changed"
+                            accountState.sessionExpired -> "Sign in again"
+                            accountState.isPaired && accountState.isSignedIn ->
+                                accountState.pairedVault?.vaultName ?: "Connected"
+                            accountState.isPaired -> "Paired manually"
+                            accountState.phase is AccountPairingPhase.NoVaultLinked -> "Link Mac first"
+                            accountState.isSignedIn -> accountState.signedInUser?.email ?: "Signed in"
+                            else -> "Not signed in"
+                        }
+                        SettingsNavRow(
+                            icon = Icons.Rounded.AccountCircle,
+                            title = "Account & Mac Vault",
+                            trailingText = accountStatusLabel,
+                            tag = "settings.vaultAccount",
+                            onClick = { actions.openVaultAccount() },
+                        )
+                        if (accountState == null || !accountState.isSignedIn) {
+                            Rule()
+                            SettingsActionRow(
+                                icon = Icons.Rounded.AccountCircle,
+                                title = "Sign in with Google",
+                                tint = Brand.accent,
+                                tag = "settings.signInGoogle",
+                                onClick = { actions.startGoogleSignIn() },
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Sign in with Google to find your linked Mac vault automatically with end-to-end encryption. Offline workouts and manual pairing still work without signing in.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Brand.secondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
                 // Section 1: Training
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel("Training")

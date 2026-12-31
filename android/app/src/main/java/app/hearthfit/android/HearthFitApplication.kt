@@ -6,6 +6,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import app.hearthfit.android.account.AccountConnectionManager
+import app.hearthfit.android.account.AccountControlPlaneClient
+import app.hearthfit.android.account.AccountSessionStore
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.HealthSession
@@ -55,6 +58,33 @@ class HearthFitApplication : Application() {
 
     internal val phoneE2eeKeyStore by lazy {
         PhoneE2eeKeyStore(this)
+    }
+
+    internal val accountSessionStore by lazy {
+        AccountSessionStore(this)
+    }
+
+    internal val accountControlPlaneClient by lazy {
+        AccountControlPlaneClient()
+    }
+
+    internal val accountConnectionManager by lazy {
+        AccountConnectionManager(
+            sessionStore = accountSessionStore,
+            keyStoreProvider = { phoneE2eeKeyStore },
+            controlPlaneClient = accountControlPlaneClient,
+            vaultCredentialsProvider = { vaultCredentialsStore.loadOrNull() },
+            applyVaultCredentials = { creds -> configureVaultCredentials(creds) },
+            pauseVaultSyncWithoutDeletingKeys = { pauseVaultSyncKeepingKeys() },
+            unsyncedCountProvider = {
+                if (::trainingSyncController.isInitialized) {
+                    trainingSyncController.pendingMutationCount.value
+                } else {
+                    0
+                }
+            },
+            scope = applicationScope,
+        )
     }
 
     @Volatile
@@ -164,6 +194,18 @@ class HearthFitApplication : Application() {
             credentials = credentials,
             queueFile = activeQueueFile(),
             trigger = if (credentials != null) TrainingSyncTrigger.Paired else TrainingSyncTrigger.Launch,
+        )
+    }
+
+    /**
+     * Stops active sync without removing pinned vault credentials from disk
+     * (used when the account switches to a different vault and waits for explicit owner confirmation).
+     */
+    internal fun pauseVaultSyncKeepingKeys() {
+        wireTrainingSync(
+            credentials = null,
+            queueFile = activeQueueFile(),
+            trigger = TrainingSyncTrigger.Launch,
         )
     }
 
