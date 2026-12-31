@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.health
 
+import android.os.Build
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -68,9 +69,32 @@ import kotlin.math.roundToInt
 /**
  * Health v5 Body & Recovery Drill-Down screen.
  *
- * Strictly focused on Body & Recovery signals, Clarity Trends, Review Queue, and Recorded Sources
+ * Strictly focused on Body & Recovery signals, Trends, Review Queue, and Recorded Sources
  * (zero duplicated Today Workout or Morning Call cards).
  */
+internal const val HEALTH_TRENDS_SECTION_HEADING = "Trends"
+
+internal fun offlineCacheDeviceLabel(
+    model: String? = Build.MODEL,
+    manufacturer: String? = Build.MANUFACTURER,
+): String {
+    val cleanModel = model?.trim().orEmpty()
+    val cleanManufacturer = manufacturer?.trim().orEmpty()
+    return when {
+        cleanModel.isEmpty() && cleanManufacturer.isEmpty() -> "this device"
+        cleanModel.isEmpty() -> cleanManufacturer
+        cleanManufacturer.isEmpty() -> cleanModel
+        cleanModel.startsWith(cleanManufacturer, ignoreCase = true) -> cleanModel
+        else -> "$cleanManufacturer $cleanModel"
+    }
+}
+
+internal fun offlineCacheBannerMessage(
+    model: String? = Build.MODEL,
+    manufacturer: String? = Build.MANUFACTURER,
+): String =
+    "Showing cached readings. Local cache active on ${offlineCacheDeviceLabel(model, manufacturer)}; review choices queue locally."
+
 @Composable
 internal fun HealthV5Screen(
     state: HealthV5UiState,
@@ -167,7 +191,7 @@ internal fun HealthV5Screen(
                             val detailWhyTopic = if (workout == null && !isTrends) whyTopicForPage(page) else null
                             val showDetailWhy = detailWhyTopic != null && shouldShowWhyFor(state, detailWhyTopic)
                             HealthDetailTopBar(
-                                title = workout?.title ?: if (isTrends) "Trends" else v5PageTitle(page),
+                                title = workout?.title ?: if (isTrends) HEALTH_TRENDS_SECTION_HEADING else v5PageTitle(page),
                                 subtitle = v5DetailSubtitle(isTrends, page, workout),
                                 whyLabel = if (showDetailWhy && detailWhyTopic != null) whyLabelFor(state, detailWhyTopic) else null,
                                 whyTestTag = detailWhyTopic?.let(::whyTestTagFor),
@@ -588,7 +612,7 @@ private fun HealthOverviewContent(
     if (state.core.offline) {
         InfoBanner(
             title = "Vault offline${state.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
-            message = "Showing cached readings. Local cache active on Pixel; review choices queue locally.",
+            message = offlineCacheBannerMessage(),
             tone = HealthTone.Caution,
             leadingIcon = Icons.Rounded.CloudOff,
             chamfered = false,
@@ -654,7 +678,7 @@ private fun HealthOverviewContent(
         onEffortReview = { workout -> onUiChange(state.openEffortReview(workout)) },
     )
 
-    // 7. 7D / 30D / 90D Clarity Trends Entry Card
+    // 7. 7D / 30D / 90D Trends Entry Card
     OverviewTrendsCard(
         state = state,
         onClick = { onUiChange(state.openTrends()) },
@@ -1363,7 +1387,7 @@ private fun OverviewTrendsCard(
     ) {
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
             HealthIndexLabel(
-                text = "Clarity trends",
+                text = HEALTH_TRENDS_SECTION_HEADING,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             HealthStatusPill(
