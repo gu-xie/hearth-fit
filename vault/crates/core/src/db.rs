@@ -5,7 +5,8 @@ use std::path::Path;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const SLEEP_REPORT_SCHEMA_VERSION: i64 = 10;
-pub const LATEST_SCHEMA_VERSION: i64 = SLEEP_REPORT_SCHEMA_VERSION;
+const FIELD_EDIT_SCHEMA_VERSION: i64 = 11;
+pub const LATEST_SCHEMA_VERSION: i64 = FIELD_EDIT_SCHEMA_VERSION;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
@@ -419,6 +420,18 @@ impl Database {
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
                 rusqlite::params![SLEEP_REPORT_SCHEMA_VERSION, Utc::now().to_rfc3339()],
+            )?;
+            tx.commit()?;
+        }
+        if max_version >= FIELD_EDIT_SCHEMA_VERSION
+            && self.schema_version()? < FIELD_EDIT_SCHEMA_VERSION
+        {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(include_str!("../migrations/0011_field_edits.sql"))?;
+            crate::sync_conflicts::migrate_legacy_fields(&tx, Utc::now().to_rfc3339())?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                rusqlite::params![FIELD_EDIT_SCHEMA_VERSION, Utc::now().to_rfc3339()],
             )?;
             tx.commit()?;
         }
