@@ -80,6 +80,7 @@ struct HealthWorkout: Codable, Equatable, Identifiable, Sendable {
     var kilocalories: Double?
     var caloriesKind: CaloriesKind? = nil
     var caloriesLabel: String? = nil
+    var indoor: Bool? = nil
     var fromHearthFit = false
 
     var averageHeartRate: Double?
@@ -153,11 +154,13 @@ protocol WorkoutHealthClient: AnyObject {
     func workoutReadPrompt() async -> WorkoutReadPrompt
     func authorize(includeMetrics: Bool) async throws
     func workouts(includeMetrics: Bool) async throws -> [HealthWorkout]
+    func reportRoute(for workout: HealthWorkout) async -> RouteAvailability
     func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples
 }
 
 extension WorkoutHealthClient {
     var earliestReadDate: Date? { nil }
+    func reportRoute(for workout: HealthWorkout) async -> RouteAvailability { .unavailable }
     func workoutReadPrompt() async -> WorkoutReadPrompt { .unknown }
     func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples {
         CardioWorkoutSamples()
@@ -167,6 +170,10 @@ extension WorkoutHealthClient {
 @MainActor @Observable
 final class HealthSync {
     private let client: (any WorkoutHealthClient)?
+    private var suppressed: [HealthWorkout] = []
+    var cardioImportIDs: Set<String> {
+        Set((workouts + suppressed).filter { $0.activity.isCardio }.map { $0.id.uuidString.lowercased() })
+    }
     private(set) var workouts: [HealthWorkout] = []
     private(set) var lastRead: Date?
     private(set) var earliestReadDate: Date?
@@ -240,6 +247,7 @@ final class HealthSync {
             store.replanForHealth()
         } else {
             generation += 1
+            for index in suppressed.indices { suppressed[index].removeMetrics() }
             for index in workouts.indices { workouts[index].removeMetrics() }
         }
     }
@@ -266,6 +274,7 @@ final class HealthSync {
     }
 
     private func clearSnapshot() {
+        suppressed = []
         workouts = []
         lastRead = nil
         earliestReadDate = nil
@@ -308,8 +317,11 @@ final class HealthSync {
         if store.log.health?.reviewStoreID == nil,
            !store.save({ $0.health?.reviewStoreID = namespace }) { return false }
         let file = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
-        let value = edits?.isEmpty == true ? nil : edits
         do {
+            // Editing or clearing metadata must not reset an explicit import choice.
+            var metadata = edits ?? ImportedWorkoutUserEdits()
+            metadata.decision = try file.load()[file.key(for: id)]?.decision
+            let value = metadata.isEmpty ? nil : metadata
             try file.save(value, for: id)
             if let value {
                 workouts[index] = CardioWorkoutBackfill.applyUserEdits(value, to: workouts[index])
@@ -326,7 +338,74 @@ final class HealthSync {
     /// Seeds already-imported workouts (for example from a persisted snapshot or
     /// regression fixture) so the next `refresh(in:)` backfills them in place.
     func seedStoredWorkouts(_ stored: [HealthWorkout]) {
+        suppressed = []
         workouts = stored
+    }
+
+    private func applyDecisions(_ rows: [HealthWorkout], store: WorkoutStore) throws {
+        guard let namespace = store.log.health?.reviewStoreID else {
+            workouts = rows
+            suppressed = []
+            return
+        }
+        let file = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
+        workouts = ImportDecision.counted(rows, edits: try file.load(), key: file.key)
+        let counted = Set(workouts.map(\.id))
+        suppressed = rows.filter { !counted.contains($0.id) }
+    }
+
+    func reportSamples(_ workout: HealthWorkout, metrics: Bool) async throws -> CardioWorkoutSamples {
+        guard let client, workouts.contains(where: { $0.id == workout.id }) else { throw TrainingError.incompatibleFile }
+        var data = try await client.cardioDetailSamples(for: workout, includeMetrics: metrics)
+        if metrics, workout.indoor != true {
+            data.routeAvailability = await client.reportRoute(for: workout)
+        }
+        return data
+    }
+
+    func reportPair(_ w: HealthWorkout, store: WorkoutStore) -> (HealthWorkout?, ImportDecision.Choice?) {
+        let (edits, file) = loadUserEdits(in: store)
+        let candidates = (workouts + suppressed).filter(w.overlaps)
+        if let file {
+            let id = file.key(for: w.id)
+            for other in candidates {
+                let peer = file.key(for: other.id)
+                if edits[peer]?.decision?.deleted == true { continue }
+                if edits[id]?.decision?.peer == peer { return (other, edits[id]?.decision?.choice) }
+                if edits[peer]?.decision?.peer == id {
+                    let c = edits[peer]?.decision?.choice
+                    return (other, c == .first ? .second : c == .second ? .first : c)
+                }
+            }
+        }
+        return (workouts.first(where: w.overlaps), nil)
+    }
+
+    func decide(_ w: HealthWorkout, peer: HealthWorkout? = nil, choice: ImportDecision.Choice? = nil,
+                deleted: Bool? = nil, store: WorkoutStore) -> Bool {
+        let rows = (workouts + suppressed).sorted { $0.startedAt > $1.startedAt }
+        guard store.log.health?.importWorkouts == true, rows.contains(where: { $0.id == w.id }) else { return false }
+        let namespace = store.log.health?.reviewStoreID ?? UUID()
+        if store.log.health?.reviewStoreID == nil, !store.save({ $0.health?.reviewStoreID = namespace }) { return false }
+        let file = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
+        do {
+            let edits = try file.load()
+            let reverse = deleted == nil && peer.flatMap { edits[file.key(for: $0.id)]?.decision?.peer } == file.key(for: w.id)
+            let owner = reverse ? peer ?? w : w
+            var edit = edits[file.key(for: owner.id)] ?? ImportedWorkoutUserEdits()
+            var decision = edit.decision ?? ImportDecision()
+            if let deleted {
+                decision.deleted = deleted
+            } else if let peer, w.overlaps(peer), rows.contains(where: { $0.id == peer.id }) {
+                decision.choice = choice
+                decision.peer = choice == nil ? nil : file.key(for: peer.id)
+            } else { return false }
+            edit.decision = decision == ImportDecision() ? nil : decision
+            try file.save(edit, for: owner.id)
+            try applyDecisions(rows, store: store)
+            store.replanForHealth()
+            return true
+        } catch { return false }
     }
 
     private func loadUserEdits(in store: WorkoutStore) -> (edits: [String: ImportedWorkoutUserEdits], file: ImportedWorkoutEditsStore?) {
@@ -442,7 +521,7 @@ final class HealthSync {
                     }
                 }
 
-                workouts = merged
+                try applyDecisions(merged, store: store)
                 earliestReadDate = client.earliestReadDate
                 lastRead = .now
                 readingIssue = nil

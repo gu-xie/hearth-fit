@@ -3,6 +3,8 @@ import SwiftUI
 // MARK: - Past Activity Feed (Scroll UP above Now)
 
 struct TodayPastTimelineSection: View {
+    @Environment(WorkoutStore.self) private var store
+    @Environment(CardioNavigation.self) private var navigation
     let presentation: TodayTimelinePresentation
     let onSelectCard: (TodayPastFeedCardModel) -> Void
     let onQuickMerge: (String) -> Void
@@ -80,7 +82,12 @@ struct TodayPastTimelineSection: View {
             .accessibilityHidden(true)
 
             Button {
-                onSelectCard(card)
+                if card.kind == .cardioWorkout, let id = card.workoutID.flatMap(UUID.init(uuidString:)),
+                   let workout = store.health.workouts.first(where: { $0.id == id && $0.activity.isCardio }) {
+                    navigation.open(workout, from: "today")
+                } else {
+                    onSelectCard(card)
+                }
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -217,6 +224,8 @@ struct TodayPastTimelineSection: View {
 struct TodayNowAnchorView: View {
     @Environment(\.dynamicTypeSize) private var type
     let nowTimeText: String
+    @Environment(WorkoutStore.self) private var store
+    @Environment(CardioNavigation.self) private var navigation
     let presentation: TodayTimelinePresentation
     let showLatestPastPeek: Bool
     let onTapNow: () -> Void

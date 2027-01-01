@@ -25,3 +25,9 @@ Create one `VaultConflictInbox` per paired device using the HTTPS vault base and
 Check `WorkoutStore.canUseLighterPlan(readiness, day)` with the score's local date. Only the Use lighter plan tap calls `useLighterPlan(readiness, day)`. It rechecks eligibility and swaps an unstarted automatic draft for the light split. Call `undoLighterPlan()` to restore it, and `expireLighterPlan()` at day change. Previewing and dismissing never edit the plan.
 
 Run `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:connectedDebugAndroidTest` from the Android project with an emulator connected.
+
+## Imported cardio detail
+
+Today, Week and Journal open a local report built from the Health Connect session and its authorized samples. The report uses a bundled document with network loads, file access and content access disabled. A foreground request for a route uses the exact session ID with the Health Connect consent contract. No map tiles or coordinates are sent to a map provider. The detail keeps route points in memory.
+
+The maximum heart rate override uses the existing health settings. Effort uses the private review store. Local removal and choices about overlapping records persist in the private import edits store using opaque keys. Undo reverses those choices. Neither operation writes to Health Connect or deletes either source.

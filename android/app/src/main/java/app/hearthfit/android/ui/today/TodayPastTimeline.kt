@@ -57,6 +57,8 @@ internal fun TodayPastTimelineSection(
     heading: String = "EARLIER TODAY · RESETS MIDNIGHT",
 ) {
     if (presentation.pastFeedItems.isEmpty()) return
+    val navigation = app.hearthfit.android.ui.LocalCardio.current
+    val store = app.hearthfit.android.ui.LocalWorkoutStore.current
 
     Column(
         modifier = modifier
@@ -91,7 +93,14 @@ internal fun TodayPastTimelineSection(
         for (card in presentation.pastFeedItems) {
             TodayPastFeedCardRow(
                 card = card,
-                onSelect = { onSelectCard(card) },
+                onSelect = {
+                    val workout = store.health.workouts.firstOrNull {
+                        it.activity.isCardio && it.id.toString().equals(card.workoutId, ignoreCase = true)
+                    }
+                    if (workout != null && card.kind == TodayPastFeedCardModel.Kind.CardioWorkout) {
+                        navigation.open(workout, "today")
+                    } else onSelectCard(card)
+                },
                 onQuickMerge = { onQuickMerge(card) },
             )
         }

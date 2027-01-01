@@ -1059,6 +1059,7 @@ private fun JournalRowsList(
     locale: Locale,
     onSelect: (JournalSelection) -> Unit,
 ) {
+    val cardio = app.hearthfit.android.ui.LocalCardio.current
     val monthFormatter = remember(locale) { DateTimeFormatter.ofPattern("MMMM yyyy", locale) }
     val selectedShape = remember { PlateShape(6.dp) }
     val barShape = remember { PlateShape(1.dp) }
@@ -1101,7 +1102,11 @@ private fun JournalRowsList(
                         this.selected = isSelected
                         role = Role.Button
                     }
-                    .clickable(role = Role.Button) { onSelect(entrySelection) },
+                    .clickable(role = Role.Button) {
+                        if (entry is JournalWorkout.Imported && entry.workout.activity.isCardio) {
+                            cardio.open(entry.workout, "journal")
+                        } else onSelect(entrySelection)
+                    },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isSelected) {

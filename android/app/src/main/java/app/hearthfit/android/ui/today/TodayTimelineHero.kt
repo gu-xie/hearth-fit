@@ -168,7 +168,12 @@ internal object AndroidTodayTimelineAdapter {
         val today = now.atZone(zone).toLocalDate()
         val current = today == healthUi.scoreDate
 
+        // The import feed below owns cardio visibility, local decisions and raw strain.
+        val imports = store.health.state.value
+        val cardioIds = (imports.workouts + imports.suppressed).filter { it.activity.isCardio }
+            .mapTo(mutableSetOf()) { it.id.toString() }
         for (workout in healthUi.core.route.workouts) {
+            if (workout.ids.any { it.lowercase(Locale.US) in cardioIds }) continue
             val minute = workout.primary.startMinute
             val start = when {
                 minute == Long.MAX_VALUE -> null

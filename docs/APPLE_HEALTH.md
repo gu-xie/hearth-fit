@@ -17,6 +17,12 @@ Open **Options** on the setup card or **Apple Health** in **Journal** or **Train
 
 On iOS 27 or later, a recent-history grant shows the earliest shared workout date. Hearth Fit respects each type’s own window. An empty list may mean no matching workouts or no read permission. [HealthKit keeps those cases private](https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data). Check **Health → your profile → Apps and Services → Hearth Fit** to change access. Local training works with access off or unavailable.
 
+## Imported cardio detail
+
+Open a cardio entry in Today, Week or Journal. Workout metrics use the existing read permissions. With metrics enabled, opening an outdoor detail reads any previously shared HealthKit route linked to that workout. Tap the route access line to request permission if needed. HealthKit does not distinguish an absent route from denied access. This foreground view processes coordinates in memory and does not upload them or request map tiles.
+
+**Delete from Hearth Fit** hides the local import on future refreshes. **Undo** restores it. For overlapping recordings, choose which to count or keep both. Linking counts one recording and retains both originals. These choices use opaque keys in the same protected, backup-excluded storage as imported edits. The report only changes local effort when you explicitly save a rating. A custom maximum heart rate is a workout import setting.
+
 ## Optional Mac vault sync on iPhone and Duo
 
 Journal import and vault sync are independent. Pair the Mac vault, open **Apple Health** and choose **Connect Apple Health to vault**. Existing Journal users must opt in separately. Dismiss the settings to skip. Sharing is read-only. Each type is optional.

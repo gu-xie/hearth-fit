@@ -65,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -254,7 +255,8 @@ internal fun TodayDayRail(
             onTriageDecision(workout, "pair")
         }
     }
-    val timelinePresentation = remember(healthUi, snapshot.revision, clock) {
+    val imports by store.health.state.collectAsState()
+    val timelinePresentation = remember(healthUi, snapshot.revision, clock, imports) {
         AndroidTodayTimelineAdapter.build(healthUi = healthUi, store = store, now = clock)
     }
     val responsiveLayout = TodayResponsiveLayout.resolve(

@@ -238,7 +238,7 @@ struct AccountVaultLinkingTests {
         #expect(AccountPKCE.parseCallbackURL(noAllowlist, expectedState: pkce.state) == .failure(.allowlistUnconfigured))
     }
 
-    @Test("Source audit verifies ASWebAuthenticationSession is used and zero embedded WebViews exist")
+    @Test("Sign-in uses ASWebAuthenticationSession. Only the local cardio document may embed WebKit")
     func testNoEmbeddedWebViewSourceAudit() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -250,7 +250,20 @@ struct AccountVaultLinkingTests {
         var foundASWebAuth = false
         for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
             let content = try String(contentsOf: fileURL, encoding: .utf8)
-            #expect(!content.contains("WKWebView"), "Embedded WKWebView forbidden in \(fileURL.lastPathComponent)")
+            if fileURL.path == hearthFitDir.appending(path: "UI/ReportDocument.swift").path {
+                #expect(content.contains("config.websiteDataStore = .nonPersistent()"))
+                #expect(content.contains("loadFileURL(root.appending(path: \"index.html\"), allowingReadAccessTo: root)"))
+                #expect(content.contains("decisionHandler(!ready && local ? .allow : .cancel)"))
+                #expect(!content.contains("URLRequest"))
+                #expect(!content.contains("ASWebAuthenticationSession"))
+                #expect(!content.contains("https://"))
+                let page = try String(contentsOf: hearthFitDir.appending(path: "CardioReport.bundle/index.html"), encoding: .utf8)
+                #expect(page.contains("default-src 'none'"))
+                #expect(page.contains("script-src 'self'"))
+                #expect(page.contains("form-action 'none'"))
+            } else {
+                #expect(!content.contains("WKWebView"), "Embedded WKWebView forbidden in \(fileURL.lastPathComponent)")
+            }
             #expect(!content.contains("UIWebView"), "Embedded UIWebView forbidden in \(fileURL.lastPathComponent)")
             if content.contains("ASWebAuthenticationSession") {
                 foundASWebAuth = true

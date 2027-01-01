@@ -1,0 +1,197 @@
+/* Bundled fonts (SIL Open Font License 1.1; see fonts/OFL.txt) */
+@font-face {
+  font-family: 'Inter';
+  src: url('./fonts/Inter-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('./fonts/JetBrainsMono-Variable.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ==========================================================================
+   Hearth Fit — Blue Steel Design System Tokens (Dark & Light)
+   Follows system appearance by default; explicit [data-theme="light"] /
+   [data-theme="dark"] overrides apply immediately with zero flash.
+   All pairs verified to WCAG 2.1 AA by tools/contrast.py.
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --hf-canvas: #0B111B;
+  --hf-surface: #151E2C;
+  --hf-raised: #202D40;
+  --hf-text: #F4F8FF;
+  --hf-secondary: #AAB9CD;
+  --hf-separator: #304055;
+  --hf-control: #8598AE;
+  --hf-accent: #69CEFF;
+  --hf-on-accent: #071828;
+  --hf-success: #72DDB6;
+  --hf-caution: #F6C567;
+  --hf-on-caution: #141008;
+  --hf-danger: #FF92A1;
+  --hf-pull: #BCA6FF;
+
+  --hf-activity-push: #69CEFF;
+  --hf-activity-pull: #BCA6FF;
+  --hf-activity-legs: #FFB47E;
+  --hf-activity-upper: #72DDB6;
+  --hf-activity-lower: #FF9DC6;
+  --hf-activity-full-body: #F6D675;
+  --hf-activity-cardio: #FF92A1;
+  --hf-activity-rest: #AAB9CD;
+
+  --hf-zone-1: #AAB9CD;
+  --hf-zone-2: #72DDB6;
+  --hf-zone-3: #69CEFF;
+  --hf-zone-4: #F6C567;
+  --hf-zone-5: #FF92A1;
+  --hf-split-bar: #69CEFF;
+  --hf-split-bar-best: #72DDB6;
+  --hf-route-line: #FF92A1;
+  --hf-route-highlight: #69CEFF;
+  --hf-skeleton: #202D40;
+  --hf-skeleton-sheen: #2B3B52;
+
+  --hf-surface-hover: #1B2738;
+  --hf-raised-hover: #28374E;
+  --hf-plate-shadow: 0 1px 2px rgba(4, 8, 15, 0.35);
+  --hf-scrim: rgba(4, 8, 15, 0.68);
+  --hf-accent-subtle: rgba(105, 206, 255, 0.12);
+  --hf-accent-border: rgba(105, 206, 255, 0.46);
+  --hf-success-subtle: rgba(114, 221, 182, 0.12);
+  --hf-success-border: rgba(114, 221, 182, 0.44);
+  --hf-caution-subtle: rgba(246, 197, 103, 0.12);
+  --hf-caution-border: rgba(246, 197, 103, 0.44);
+  --hf-danger-subtle: rgba(255, 146, 161, 0.12);
+  --hf-danger-border: rgba(255, 146, 161, 0.52);
+  --hf-neutral-subtle: rgba(133, 152, 174, 0.14);
+
+  --hf-readiness-high: #72DDB6;
+  --hf-readiness-high-bg: rgba(114, 221, 182, 0.12);
+  --hf-readiness-high-border: rgba(114, 221, 182, 0.30);
+  --hf-readiness-moderate: #69CEFF;
+  --hf-readiness-moderate-bg: rgba(105, 206, 255, 0.12);
+  --hf-readiness-moderate-border: rgba(105, 206, 255, 0.32);
+  --hf-readiness-low: #F6C567;
+  --hf-readiness-low-bg: rgba(246, 197, 103, 0.12);
+  --hf-readiness-low-border: rgba(246, 197, 103, 0.34);
+
+  --hf-sleep-deep: #5B8EF4;
+  --hf-sleep-core: #69CEFF;
+  --hf-sleep-rem: #A592E0;
+  --hf-sleep-awake: #FFB47E;
+
+  --hf-strain-track: #1E2C3E;
+
+  --hf-m3-surface-container-low: #121B28;
+  --hf-m3-outline-variant: #32445C;
+
+  --shadow-overlay: 0 16px 48px rgba(4, 8, 15, 0.32);
+  --map-land: #151E2C;
+  --map-park: #172A2E;
+  --map-road: #304055;
+  --map-water: #102A40;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
+  --dur-micro: 120ms;
+  --dur-transition: 180ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ==========================================================================
+   Blue Steel Light Theme (Explicit Override + System Preference)
+   ========================================================================== */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --hf-canvas: #EDF2F7;
+  --hf-surface: #F8FAFC;
+  --hf-raised: #E2EBF4;
+  --hf-text: #101925;
+  --hf-secondary: #45576B;
+  --hf-separator: #C6D4E3;
+  --hf-control: #52657A;
+  --hf-accent: #0858A8;
+  --hf-on-accent: #FFFFFF;
+  --hf-success: #07654B;
+  --hf-caution: #854D08;
+  --hf-on-caution: #FFFFFF;
+  --hf-danger: #A8243A;
+  --hf-pull: #5E46B0;
+
+  --hf-activity-push: #0858A8;
+  --hf-activity-pull: #5E46B0;
+  --hf-activity-legs: #984B14;
+  --hf-activity-upper: #07654B;
+  --hf-activity-lower: #972458;
+  --hf-activity-full-body: #795000;
+  --hf-activity-cardio: #A8243A;
+  --hf-activity-rest: #45576B;
+
+  --hf-zone-1: #45576B;
+  --hf-zone-2: #07654B;
+  --hf-zone-3: #0858A8;
+  --hf-zone-4: #854D08;
+  --hf-zone-5: #A8243A;
+  --hf-split-bar: #0858A8;
+  --hf-split-bar-best: #07654B;
+  --hf-route-line: #A8243A;
+  --hf-route-highlight: #0858A8;
+  --hf-skeleton: #DCE6F0;
+  --hf-skeleton-sheen: #EBF1F7;
+
+  --hf-surface-hover: #F1F6FB;
+  --hf-raised-hover: #D5E2F0;
+  --hf-plate-shadow: 0 1px 2px rgba(16, 25, 37, 0.06), 0 4px 12px rgba(16, 25, 37, 0.05);
+  --hf-scrim: rgba(16, 25, 37, 0.46);
+  --hf-accent-subtle: rgba(8, 88, 168, 0.09);
+  --hf-accent-border: rgba(8, 88, 168, 0.64);
+  --hf-success-subtle: rgba(7, 101, 75, 0.09);
+  --hf-success-border: rgba(7, 101, 75, 0.66);
+  --hf-caution-subtle: rgba(133, 77, 8, 0.09);
+  --hf-caution-border: rgba(133, 77, 8, 0.68);
+  --hf-danger-subtle: rgba(168, 36, 58, 0.09);
+  --hf-danger-border: rgba(168, 36, 58, 0.64);
+  --hf-neutral-subtle: rgba(82, 101, 122, 0.11);
+
+  --hf-readiness-high: #07654B;
+  --hf-readiness-high-bg: rgba(7, 101, 75, 0.09);
+  --hf-readiness-high-border: rgba(7, 101, 75, 0.66);
+  --hf-readiness-moderate: #0858A8;
+  --hf-readiness-moderate-bg: rgba(8, 88, 168, 0.09);
+  --hf-readiness-moderate-border: rgba(8, 88, 168, 0.64);
+  --hf-readiness-low: #854D08;
+  --hf-readiness-low-bg: rgba(133, 77, 8, 0.09);
+  --hf-readiness-low-border: rgba(133, 77, 8, 0.68);
+
+  --hf-sleep-deep: #163172;
+  --hf-sleep-core: #2278C9;
+  --hf-sleep-rem: #5B3DA6;
+  --hf-sleep-awake: #C26018;
+
+  --hf-strain-track: #D8E3EF;
+
+  --hf-m3-surface-container-low: #E8EFF7;
+  --hf-m3-outline-variant: #B5C6D9;
+
+  --shadow-overlay: 0 16px 44px rgba(16, 25, 37, 0.14);
+  --map-land: #EDF2F7;
+  --map-park: #DDE8E3;
+  --map-road: #C6D4E3;
+  --map-water: #D4E3F0;
+}
