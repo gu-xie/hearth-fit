@@ -56,7 +56,12 @@ try {
         report = trends;
       } else if (key) {
         report = structuredClone(selected);
-        if (key !== "latest") report.sleep_date = key;
+        if (key !== "latest") {
+          report.sleep_date = key;
+          if (key === report.days.at(-1).date && !report.days.at(-1).sleep) {
+            report.sleep_night = null;
+          }
+        }
         assert(isNightReport(report));
       }
       return route.fulfill({json:{...data,report}});
@@ -181,6 +186,18 @@ try {
   await open();
   await see("Last night hasn't synced yet");
   await see("Wed, Oct 14");
+  // Today has a nap, but "latest" still means yesterday's main sleep.
+  fixture.trends.sleep_trends[89] = {nap_ms:32*60000};
+  for (const target of [".night-row", ".day-bar:last-of-type"]) {
+    await click("Trends");
+    await see("Schedule consistency");
+    if (await page.getByRole("button",{name:"Show naps",pressed:false}).count()) await click("Show naps");
+    await page.locator(target).first().click();
+    await see("No overnight sleep recorded");
+    assert.equal(selections.at(-1),"2026-10-15");
+    await see("Thu, Oct 15");
+    await see("Other sleep");
+  }
   fixture.selected={...fixture.data.report,sleep_night:{start_ms,end_ms,start_zone_offset_sec,end_zone_offset_sec,stages:n.stages}};
   await open();
   await see("Update the vault");

@@ -51,13 +51,13 @@ function sleepView() {
   };
   const stageLabel = k => row("stage-name",box("swatch "+k,"span"),strong(names[k]));
   const count = c => !c ? "—" : c.count < 7 ? c.count+" of 7 prior nights available" : "Based on "+c.count+" of 30 nights";
-  const openDay = d => selectSleep(d === today ? "latest" : d);
+  // "latest" skips a nap-only day and can return an earlier main sleep.
+  const openDay = d => selectSleep(d === today && newest?.date === today ? "latest" : d);
   const shell = box("sleep-report");
   const title = el("h1",{tabindex:"-1"},"Sleep");
   const tabs = controls(["Night","Trends"],view.sleepTab,tab=>selectSleep(view.night,tab === "Trends"));
   shell.append(row("between sleep-mast",row("crumb",text("HF","hf"),button("link","Overview",()=>selectSleep()),text("/"),title,text("Read-only","tag")),tabs));
   const left = box("sleep-column"), right = box("sleep-column");
-  if (data.cached) shell.append(row("notice","Offline · Cached sleep · Last synced "+data.cached));
   if (!goal) shell.append(row("notice","Update the vault to see the full sleep report"));
   if (view.sleepTab === "Trends") trendsPanel();
   else nightPanel();

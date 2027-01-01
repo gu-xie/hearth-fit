@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use pulsebridge_core::db::Database;
 use pulsebridge_core::sync_conflicts::{
-    list_conflicts, pull_training_delta, push_training_batch, resolve_conflict,
+    list_conflicts, pull_training_delta, push_training_batch_with_edits, resolve_conflict,
     ConflictListFilter, ResolveConflictRequest, TrainingSyncPushRequest,
 };
 use pulsebridge_reconcile::dedupe_bridge::sync_vault_to_dedupe_engine;
@@ -73,6 +73,15 @@ fn map_resolve_error(err: anyhow::Error) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct PhoneTrainingBatch {
+    #[serde(flatten)]
+    request: TrainingSyncPushRequest,
+    #[serde(default)]
+    field_edits: pulsebridge_core::sync_conflicts::FieldEdits,
+    client_clock: Option<String>,
+}
+
 async fn training_sync_push(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -89,7 +98,7 @@ async fn training_sync_push(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let req: TrainingSyncPushRequest = match decode_mandatory_e2ee_v2(
+    let req: PhoneTrainingBatch = match decode_mandatory_e2ee_v2(
         &state,
         &dev,
         &peer_pub,
@@ -110,7 +119,9 @@ async fn training_sync_push(
         );
     };
 
-    match push_training_batch(&mut db, &dev.device_id, dev.ecosystem.as_str(), &req) {
+    match push_training_batch_with_edits(
+        &mut db, &dev.device_id, dev.ecosystem.as_str(), &req.request, &req.field_edits, req.client_clock.as_deref(),
+    ) {
         Ok(resp) => {
             for td in &resp.applied_triage_decisions {
                 if let Err(e) = apply_reconcile_triage_if_workouts_exist(

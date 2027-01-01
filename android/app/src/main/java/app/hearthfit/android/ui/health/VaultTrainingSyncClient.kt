@@ -2,6 +2,11 @@ package app.hearthfit.android.ui.health
 
 import app.hearthfit.core.TrainingSyncTransport
 import java.io.IOException
+import java.time.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -22,6 +27,20 @@ internal class VaultSyncRevokedException(
     val statusCode: Int,
     message: String,
 ) : IOException(message)
+
+internal class VaultProtocolException : IOException("Expected v2 E2EE response from the vault")
+
+internal class VaultHttpException(val status: Int) : IOException("Vault request failed (HTTP $status)")
+
+internal fun Throwable.isTransientSyncFailure(): Boolean = when (this) {
+    is VaultSyncRevokedException, is VaultSyncRoutingException, is VaultProtocolException -> false
+    is VaultHttpException -> status == 408 || status == 429 || status >= 500
+    is VaultTrendsHttpException -> statusCode == 408 || statusCode == 429 || statusCode >= 500
+    is CanonicalTriageHttpException -> statusCode == 408 || statusCode == 429 || statusCode >= 500
+    // Includes DNS, socket/connect timeouts, network switches and TLS handshakes.
+    is IOException -> true
+    else -> false
+}
 
 internal class VaultOfflineException : IOException("Your Mac vault is offline. Sync will resume when it reconnects.")
 
@@ -100,7 +119,10 @@ internal class VaultTrainingSyncClient(
     private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
 
     override suspend fun pushTraining(payloadJson: String): String = withContext(Dispatchers.IO) {
-        val sealed = e2eeCodec.seal("POST", VAULT_TRAINING_PUSH_PATH, payloadJson.encodeToByteArray())
+        // Sample the phone clock at this attempt, even when replaying a day-old batch.
+        val batch = Json.parseToJsonElement(payloadJson).jsonObject
+        val timed = JsonObject(batch + ("client_clock" to JsonPrimitive(Instant.now().toString())))
+        val sealed = e2eeCodec.seal("POST", VAULT_TRAINING_PUSH_PATH, timed.toString().encodeToByteArray())
         val request = Request.Builder()
             .url(pushEndpoint)
             .post(sealed.toRequestBody(e2eeMediaType))
@@ -143,13 +165,11 @@ internal class VaultTrainingSyncClient(
                         503 -> throw VaultOfflineException()
                     }
                 }
-                throw IOException("Vault training sync request failed (${response.code})")
+                throw VaultHttpException(response.code)
             }
             val contentType = response.header("Content-Type").orEmpty()
             if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
-                throw IOException(
-                    "Expected v2 E2EE response ($PULSEBRIDGE_E2EE_MEDIA_TYPE), got '$contentType'",
-                )
+                throw VaultProtocolException()
             }
             val rawBody = response.body?.bytes() ?: throw IOException("Missing training sync response body")
             return e2eeCodec.open(method, canonicalPath, rawBody).decodeToString()
