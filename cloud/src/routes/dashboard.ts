@@ -4,7 +4,7 @@ import { HEALTH_JS } from "./health";
 export const DASHBOARD_JS = `
   ${HEALTH_JS}
   function startDashboard() {
-    let view = {page:"Health",metric:"readiness",range:30,workout:0};
+    let view = {page:"Health",metric:"readiness",range:30};
     let request;
     let timer;
     let loading = false;
@@ -60,11 +60,10 @@ export const DASHBOARD_JS = `
       root.closest("main").classList.toggle("wide", !!data.report);
       current = data.report ? data : undefined;
       if (data.report) {
-        view.workout = 0;
         showHealth(data,view,selectSleep);
         return;
       }
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
+      view = {page:"Health",metric:"readiness",range:30};
       root.replaceChildren();
       const brand = el("div", {className: "brand"});
       brand.append(el("span", {"aria-hidden":"true"}, "HF"), "Hearth Fit");
@@ -186,7 +185,7 @@ export const DASHBOARD_JS = `
       clearTimeout(timer);
       request?.abort();
       request = previous = current = undefined;
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
+      view = {page:"Health",metric:"readiness",range:30};
       loading = false;
       root.replaceChildren();
     });
