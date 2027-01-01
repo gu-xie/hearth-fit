@@ -26,7 +26,8 @@ struct CardioReportTests {
         }
         let result = CardioReport(w, data: data, settings: HealthSettings(), profile: nil,
             timeline: TodayTimelineBuilder.build(now: w.endedAt), duplicate: state == "duplicate" ? workout("Peloton") : nil,
-            choice: nil, offline: state == "offline" ? w.endedAt : nil)
+            choice: nil, offline: state == "offline" ? w.endedAt : nil, suggestion: state == "indoor" ? .legs : .cardio)
+        #expect(result.weekSuggestion == (state == "indoor" ? "strength" : "cardio"))
         let json = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         #expect(!json.contains(w.id.uuidString))
         #expect(result.defaultRpe == nil)

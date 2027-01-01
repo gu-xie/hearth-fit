@@ -29,7 +29,9 @@ class CardioReportTests {
                 totalCaloriesTotalKcal = if (state == "calories-fallback") 615.0 else null,
             )
             val result = cardioReport(w, data, HealthSettings(), null, TodayTimelineBuilder.build(w.endedAt),
-                if (state == "duplicate") workout("Peloton") else null, null, w.endedAt.takeIf { state == "offline" })
+                if (state == "duplicate") workout("Peloton") else null, null, w.endedAt.takeIf { state == "offline" },
+                if (state == "indoor") WeekActivity.Legs else WeekActivity.Cardio)
+            assertEquals(if (state == "indoor") "strength" else "cardio", result.getValue("weekSuggestion").jsonPrimitive.content)
             assertFalse(result.toString().contains(w.id.toString()))
             assertEquals(JsonNull, result["defaultRpe"])
             assertEquals(state == "indoor", result.getValue("isIndoor").jsonPrimitive.boolean)

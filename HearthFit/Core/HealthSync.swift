@@ -171,6 +171,9 @@ extension WorkoutHealthClient {
 final class HealthSync {
     private let client: (any WorkoutHealthClient)?
     private var suppressed: [HealthWorkout] = []
+    var cardioImportIDs: Set<String> {
+        Set((workouts + suppressed).filter { $0.activity.isCardio }.map { $0.id.uuidString.lowercased() })
+    }
     private(set) var workouts: [HealthWorkout] = []
     private(set) var lastRead: Date?
     private(set) var earliestReadDate: Date?

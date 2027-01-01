@@ -108,8 +108,12 @@ enum TodayTimelineLiveAdapter {
         //    plus any local Hearth Fit sessions or imported workouts not already represented.
         var seenIDs = Set<String>()
         var starts = [String: Date]()
+        // The import feed below owns cardio visibility, local decisions and raw strain.
+        let cardioIDs = store.health.cardioImportIDs
         for item in snapshot.activityLoad.workouts {
             let recording = snapshot.canonicalWorkouts.first { $0.id == item.id }
+            if cardioIDs.contains(item.id.lowercased()) ||
+                recording?.recordings.contains(where: { cardioIDs.contains($0.id.lowercased()) }) == true { continue }
             let roundedStrain = TodayStrainFormatter.roundTenth(item.load ?? 0)
             let isStrength = item.category == .lifting
             let sourceDisplay = WorkoutSourceName.resolve(identifier: item.sourceName ?? (isStrength ? "Hearth Fit" : "Health"))
@@ -173,7 +177,9 @@ enum TodayTimelineLiveAdapter {
         }
 
         for workout in snapshot.canonicalWorkouts where workout.decision == .pending && workout.conflict == nil && !seenIDs.contains(workout.id.lowercased()) {
-            guard let primary = workout.primaryRecording else { continue }
+            guard !cardioIDs.contains(workout.id.lowercased()),
+                  !workout.recordings.contains(where: { cardioIDs.contains($0.id.lowercased()) }),
+                  let primary = workout.primaryRecording else { continue }
             let start = Date(timeIntervalSince1970: primary.startTimestamp)
             starts[workout.id] = start
             cards.append(TodayPastFeedCardModel(

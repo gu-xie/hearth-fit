@@ -1107,18 +1107,20 @@
     return `${name}, ${c.val} ${units[c.unit] || c.unit.replace('kcal ·', 'kilocalories,')}`;
   }
 
-  // Replace this provider when Week (#92) publishes its classifier. Never writes a plan.
+  // Week provides activity, while the badge reflects raw strain. No plan is written.
   const suggestionProvider = {
     suggest(w, strain) {
       if (w.suggestion) return w.suggestion;
       const { before, total, target } = strain;
       const reason = `This workout brought strain from ${before} to ${total} of ${target}. `;
-      if (total > target) return { type: 'rest', glyph: '▼', level: 'low', label: 'Low',
-        desc: reason + 'Consider a rest day tomorrow.' };
-      if (total < target / 2) return { type: 'strength', glyph: '▲', level: 'high', label: 'High',
-        desc: reason + 'Upper strength is an option tomorrow.' };
-      return { type: 'cardio', glyph: '◆', level: 'moderate', label: 'Moderate',
-        desc: reason + 'An easy walk or light cardio fits tomorrow.' };
+      const badge = total > target ? { glyph: '▼', level: 'low', label: 'Low' }
+        : total < target / 2 ? { glyph: '▲', level: 'high', label: 'High' }
+        : { glyph: '◆', level: 'moderate', label: 'Moderate' };
+      // Week returns no prediction until three days have been recorded.
+      const type = w.weekSuggestion || ({low:'rest', high:'strength', moderate:'cardio'})[badge.level];
+      const activity = {rest:'a rest day', strength:'upper strength training', cardio:'light cardio'}[type];
+      const basis = w.weekSuggestion ? 'Your recent training pattern suggests' : 'Based on this load alone, consider';
+      return {type, ...badge, desc: reason + basis + ' ' + activity + ' tomorrow.'};
     }
   };
 

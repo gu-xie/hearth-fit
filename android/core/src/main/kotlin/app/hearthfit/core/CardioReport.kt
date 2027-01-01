@@ -59,7 +59,9 @@ fun HealthWorkout.overlaps(other: HealthWorkout): Boolean {
 fun cardioReport(
     w: HealthWorkout, data: CardioWorkoutSamples, settings: HealthSettings, profile: StrengthProfile?,
     timeline: TodayTimelineSnapshot, duplicate: HealthWorkout?, choice: ImportDecision.Choice?, offline: Instant?,
+    suggestion: WeekActivity? = null,
 ): JsonObject = buildJsonObject {
+    put("weekSuggestion", suggestion?.let { if (it.isStrength) "strength" else it.title.lowercase(Locale.US) })
     val maxRate = ResolvedMaxHeartRate.resolve(healthSettings = settings, strengthProfile = profile)
     val defaults = ResolvedMaxHeartRate.resolve(healthSettings = settings.copy(maxHeartRateBpm = null), strengthProfile = profile)
     val zone = ZoneId.systemDefault()

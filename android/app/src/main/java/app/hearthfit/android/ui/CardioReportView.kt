@@ -152,8 +152,10 @@ private fun CardioScreen(workout: HealthWorkout, store: WorkoutStore, nav: Cardi
             val w = health.workouts.firstOrNull { it.id == workout.id } ?: workout
             val (peer, choice) = health.reportPair(w, store)
             val timeline = TodayTimelineBuilder.build(w.endedAt, store.log.history, health.workouts)
+            val week = WeekActivitySummary(w.startedAt.atZone(ZoneId.systemDefault()).toLocalDate(),
+                w.endedAt, store.log.history, imports = health.workouts, nextSplit = store.nextDay)
             cardioReport(w, samples, store.log.health ?: HealthSettings(), store.log.strengthProfile,
-                timeline, peer, choice, offline).toString()
+                timeline, peer, choice, offline, week.suggestion).toString()
         }
     }
     ReportDocument(report, nav.origin, null, error, revision) { action, value ->

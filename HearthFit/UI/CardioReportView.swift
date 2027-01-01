@@ -95,8 +95,11 @@ private struct CardioScreen: View {
         let w = store.health.workouts.first { $0.id == workout.id } ?? workout
         let pair = store.health.reportPair(w, store: store)
         let timeline = TodayTimelineBuilder.build(now: w.endedAt, sessions: store.log.history, importedWorkouts: store.health.workouts)
+        let week = WeekActivitySummary(at: w.startedAt, now: w.endedAt, sessions: store.log.history,
+                                       imports: store.health.workouts, nextSplit: store.nextDay)
         let snapshot = CardioReport(w, data: data, settings: settings, profile: store.log.strengthProfile,
-                                    timeline: timeline, duplicate: pair.0, choice: pair.1, offline: offline)
+                                    timeline: timeline, duplicate: pair.0, choice: pair.1, offline: offline,
+                                    suggestion: week.suggestion)
         report = try? JSONEncoder().encode(snapshot)
         revision += 1
     }

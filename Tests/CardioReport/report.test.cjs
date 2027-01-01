@@ -135,7 +135,9 @@ test('Cardio report', async t => {
   assert.doesNotMatch(await page.$eval('main',e=>e.innerText),/NaN|undefined|No HR/);
   await page.evaluate(() => window.showReport({...window.testReport, id:'workout',
     points:[[0,0,0],[1350,0.001,0.002],[2700,0.002,0.001]],
-    distanceMi:2, splits:{mi:[{sec:1350,duration:1350},{sec:1350,duration:1350}]}}));
+    weekSuggestion:'strength', distanceMi:2, splits:{mi:[{sec:1350,duration:1350},{sec:1350,duration:1350}]}}));
+  assert.match(await page.$eval('.tomorrow-line',e=>e.textContent),/Strength/);
+  assert.match(await page.$eval('.tomorrow-reason',e=>e.textContent),/recent training pattern/);
   await click('[data-split="2"]');
   assert.match(await page.$eval('.route-svg path[stroke="var(--hf-route-highlight)"]',e=>e.getAttribute('d')),/^M[^L]+L[^L]+$/);
   assert.deepEqual(errors,[]);
