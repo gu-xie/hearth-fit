@@ -209,6 +209,16 @@ extension AppleCursor {
     /// upload must not advance the interval index or suppress the retry.
     func uploading(_ records: [AppleObservation], removed: [UUID], kind: AppleReadType,
                    anchor: Data, sourceRevision: Int, using transport: AppleVaultTransport) async throws -> Self {
+        var next = try await sending(records, removed: removed, kind: kind,
+                                     sourceRevision: sourceRevision, using: transport)
+        next.acknowledge(anchor: anchor, count: records.count + removed.count, kind: kind)
+        return next
+    }
+
+    // A queued local page needs the same split and retry guarantees without
+    // advancing a HealthKit anchor. Preserve aliases only after all receipts.
+    func sending(_ records: [AppleObservation], removed: [UUID], kind: AppleReadType,
+                 sourceRevision: Int, using transport: AppleVaultTransport) async throws -> Self {
         var next = self
         var items = records[...]
         var deletions = removed[...]
@@ -223,8 +233,16 @@ extension AppleCursor {
                                              cursor: &candidate, sourceRevision: sourceRevision)
             ImportTiming.encode.record(since: encodeStart, count: batch.count)
             do {
-                try await batch.send(using: transport)
-            } catch BatchSizeError.tooLarge where limit > 1 {
+                for attempt in 0...3 {
+                    do {
+                        try await batch.send(using: transport)
+                        break
+                    } catch BatchTransportError.busy where attempt < 3 {
+                        // Retry the same stable batch ID with a fresh seal.
+                        try await Task.sleep(for: .milliseconds(250 << attempt))
+                    }
+                }
+            } catch BatchTransportError.tooLarge where limit > 1 {
                 limit /= 2
                 continue
             }
@@ -233,7 +251,6 @@ extension AppleCursor {
             deletions = deletions.dropFirst(removedPart.count)
         }
         try Task.checkCancellation()
-        next.acknowledge(anchor: anchor, count: records.count + removed.count, kind: kind)
         return next
     }
 }

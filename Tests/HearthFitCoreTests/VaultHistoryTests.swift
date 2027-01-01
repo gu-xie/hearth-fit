@@ -340,12 +340,13 @@ private actor MockRelayPace {
     // Hold encoding and the fixture constant to isolate page size and concurrency.
     var runs = [(true, size), (false, size)]
     if ProcessInfo.processInfo.environment["HEARTH_BACKFILL_BASELINE"] == "1" {
-        runs.insert((false, 250), at: 0)
+        runs.insert(contentsOf: [(false, 250), (false, 2000), (true, 2000)], at: 0)
     }
     for (active, pageSize) in runs {
         let relay = MockRelayPace()
         let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
             let wire = try #require(request.httpBody)
+            #expect(wire.count <= BatchEncoding.maxEnvelope)
             let plain = try E2EECrypto.openAuthenticated(
                 recipientPrivateKey: fixture.vault, expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
                 method: "POST", path: "/api/v1/sync/canonical/health", envelope: JSONDecoder().decode(E2EEEnvelope.self, from: wire))
@@ -380,4 +381,28 @@ private actor MockRelayPace {
         #expect(await relay.receipts == inputs.count / pageSize)
         print("Mock relay lanes=\(peak) page=\(pageSize) rows=\(inputs.count) seconds=\(seconds) rows/s=\(Int(Double(inputs.count) / seconds))")
     }
+}
+
+
+private actor BusyRelay {
+    private(set) var calls = 0
+    func next() -> Int { calls += 1; return calls }
+}
+
+@Test func queuedPageRetriesOverloadWithoutAdvancingHistory() async throws {
+    let fixture = HistoryFixture()
+    let relay = BusyRelay()
+    let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+        if await relay.next() == 1 {
+            return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: 503,
+                                            httpVersion: nil, headerFields: nil)!)
+        }
+        return try fixture.respond(request, with: ["read_only_health": true, "ignored_stale": 1])
+    }
+    let cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+    let next = try await cursor.sending([], removed: [UUID()], kind: .stepCount,
+                                        sourceRevision: 1, using: transport)
+    #expect(await relay.calls == 2)
+    #expect(next.anchor == nil)
+    #expect(next.history == nil)
 }
