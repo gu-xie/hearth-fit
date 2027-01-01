@@ -137,9 +137,9 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
   }
 
   const privacyText = privacyHtml.replace(/\s+/g, " ");
-  assert.match(privacyText, /Phone sync stays end-to-end encrypted/i);
-  assert.match(privacyText, /Web dashboard summaries are not end-to-end encrypted/i);
-  assert.match(privacyText, /over TLS through Cloudflare and the Hearth relay\. Both can read the summaries in transit/i);
+  const approvedParagraph = "Web summaries, including workout routes, travel over TLS through Cloudflare and the relay, which can read them. Your browser keeps your last snapshot until you sign out or revoke access. Phone sync is end-to-end encrypted.";
+  assert.ok(privacyHtml.includes(`<p>${approvedParagraph}</p>`));
+  assert.doesNotMatch(privacyText, /sleep summary can remain visible in memory/i);
   assert.match(privacyHtml, /Mac Vault/i);
   assert.match(privacyHtml, /zero health values/i);
   const accountRow = privacyText.split("<tr>").find(row => row.includes("Account sign-in and device linking"));
