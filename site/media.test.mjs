@@ -35,6 +35,13 @@ test("the shipped videos are bounded before deployment", async () => {
   }
 });
 
+test("the homepage distinguishes offline logging from linked features", async () => {
+  const html = await readFile(new URL("./public/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /Hearth accounts or ad trackers/i);
+  assert.match(html, />0<\/strong>\s*<span>Accounts needed for offline logging/i);
+  assert.match(html, /Sign in with Google for optional Mac sync and the web dashboard/i);
+});
+
 test("Safari probe, seek, suffix, open and clipped byte ranges", async () => {
   const length = media.length;
   for (const [range, start, end] of [
