@@ -152,4 +152,4 @@ To check the Mac upgrade from 0.2.1 through the phone relay build, run
 `python3 scripts/qa/verify-mac-vault-upgrade.py --old-ref vault-m5-3 --old-bin "$PRODUCTION_BIN" --same-schema-bin "$RELAY_BIN" --new-bin "$CANDIDATE_BIN"`
 with binaries built from the release tag, `95aff752` and the candidate respectively.
 The relay build must preserve the entire v9 snapshot. The candidate upgrades to
-v10 and restarts once on the same isolated data directory.
+v11 and restarts once on the same isolated data directory.

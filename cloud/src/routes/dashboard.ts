@@ -108,6 +108,8 @@ export const DASHBOARD_JS = `
         }
         if (!data.phones.length) rows.push(["No connected phones", "Sign in with the same Google account on your phone."]);
         root.append(rail(rows));
+        root.append(el("p", null, "When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history."));
+        root.append(el("p", null, "When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history."));
       } else {
         const offline = data.state === "offline";
         const paused = data.state === "paused";

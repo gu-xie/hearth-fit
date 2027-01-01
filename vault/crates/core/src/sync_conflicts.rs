@@ -149,6 +149,10 @@ pub struct SyncConflict {
     pub accepted_revision: i64,
     pub accepted_value: Value,
     pub accepted_by_device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming_device_name: Option<String>,
     pub incoming_value: Value,
     pub incoming_by_device_id: String,
     pub incoming_mutation_id: String,
@@ -776,7 +780,148 @@ pub fn current_vault_revision(db: &Database) -> Result<i64> {
 pub(crate) struct LazyBatchRevision {
     base_rev: i64,
     allocated: Option<i64>,
+    edits: BTreeMap<String, i64>,
     now: String,
+}
+
+pub type FieldEdits = BTreeMap<String, BTreeMap<String, String>>;
+
+// Use the live send-time sample, not client_sent_at (frozen across retries).
+// Correct large clock errors without letting small network delays reorder ties.
+fn normalized_time(edit: &str, sample: Option<&str>, received: i64) -> Option<i64> {
+    let parse = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|d| d.timestamp_millis())
+    };
+    let skew = sample
+        .and_then(parse)
+        .map(|time| received - time)
+        .unwrap_or(0);
+    let correction = if skew.abs() > 120_000 { skew } else { 0 };
+    Some((parse(edit)? + correction).min(received + 120_000))
+}
+
+impl LazyBatchRevision {
+    fn edit(&self, field: &str) -> Option<i64> {
+        self.edits
+            .get(field)
+            .or_else(|| self.edits.get("*"))
+            .copied()
+    }
+
+    fn compare_edit(
+        &self,
+        tx: &Transaction<'_>,
+        ty: &str,
+        id: &str,
+        field: &str,
+        device: &str,
+        mutation: &str,
+    ) -> Result<Option<bool>> {
+        let Some(time) = self.edit(field) else {
+            return Ok(None);
+        };
+        let prior = tx
+            .query_row(
+                "SELECT edited_at,device_id,mutation_id FROM training_field_edits
+             WHERE entity_type=?1 AND entity_id=?2 AND field_name=?3",
+                params![ty, id, field],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(prior.map(|(old, source, mid)| {
+            (time, device, mutation) > (old, source.as_str(), mid.as_str())
+        }))
+    }
+
+    fn record_edits(
+        &self,
+        tx: &Transaction<'_>,
+        device: &str,
+        result: &MutationOutcome,
+    ) -> Result<()> {
+        let ty = &result.entity_type;
+        let id = &result.entity_id;
+        if result.status == MutationOutcomeStatus::Deleted {
+            tx.execute(
+                "DELETE FROM training_field_edits WHERE entity_type=?1 AND entity_id=?2",
+                params![ty, id],
+            )?;
+        }
+        let mut fields = result.applied_fields.clone();
+        if ty == "preference" && result.status == MutationOutcomeStatus::Deleted {
+            fields.push("value".into());
+        }
+        for field in fields {
+            if let Some(time) = self.edit(&field) {
+                tx.execute(
+                    "INSERT OR REPLACE INTO training_field_edits
+                    (entity_type,entity_id,field_name,edited_at,device_id,mutation_id)
+                    VALUES (?1,?2,?3,?4,?5,?6)",
+                    params![ty, id, field, time, device, result.mutation_id],
+                )?;
+            } else {
+                tx.execute("DELETE FROM training_field_edits WHERE entity_type=?1 AND entity_id=?2 AND field_name=?3",
+                    params![ty,id,field])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn republish_winner(
+    tx: &Transaction<'_>,
+    ty: TrainingEntityType,
+    id: &str,
+    rev: i64,
+) -> Result<()> {
+    let sql = match ty {
+        TrainingEntityType::Gym => "UPDATE training_gyms SET revision=?1 WHERE id=?2",
+        TrainingEntityType::Routine => "UPDATE training_routines SET revision=?1 WHERE id=?2",
+        TrainingEntityType::Workout => "UPDATE training_workouts SET revision=?1 WHERE id=?2",
+        TrainingEntityType::Set => "UPDATE training_sets SET revision=?1 WHERE id=?2",
+        TrainingEntityType::Review => "UPDATE training_reviews SET revision=?1 WHERE review_id=?2",
+        TrainingEntityType::DayPlanOverride => {
+            "UPDATE training_day_plan_overrides SET revision=?1 WHERE date=?2"
+        }
+        TrainingEntityType::TriageDecision => {
+            "UPDATE triage_decision_log SET vault_revision=?1 WHERE pair_key=?2"
+        }
+        TrainingEntityType::Preference => {
+            let (scope, key) = split_preference_entity_id(id)?;
+            return republish_preference(tx, scope, key, rev);
+        }
+    };
+    tx.execute(sql, params![rev, id])?;
+    Ok(())
+}
+
+fn close_history(
+    tx: &Transaction<'_>,
+    id: &str,
+    incoming: bool,
+    winner: &Value,
+    rev: i64,
+    now: &str,
+) -> Result<()> {
+    let status = if incoming {
+        "resolved_apply_incoming"
+    } else {
+        "resolved_keep_accepted"
+    };
+    tx.execute(
+        "UPDATE sync_conflicts SET status=?1, resolved_value_json=?2, resolved_revision=?3,
+         resolved_by_device_id='vault', resolved_at=?4 WHERE conflict_id=?5 AND status='open'",
+        params![status, json_str(winner)?, rev, now, id],
+    )?;
+    Ok(())
 }
 
 impl LazyBatchRevision {
@@ -785,6 +930,7 @@ impl LazyBatchRevision {
         Ok(Self {
             base_rev,
             allocated: None,
+            edits: BTreeMap::new(),
             now,
         })
     }
@@ -980,6 +1126,8 @@ fn parse_conflict_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncConflict> {
         accepted_revision: r.get(6)?,
         accepted_value: serde_json::from_str(&accepted_s).unwrap_or(Value::String(accepted_s)),
         accepted_by_device_id: r.get(8)?,
+        accepted_device_name: r.get(18)?,
+        incoming_device_name: r.get(19)?,
         incoming_value: serde_json::from_str(&incoming_s).unwrap_or(Value::String(incoming_s)),
         incoming_by_device_id: r.get(10)?,
         incoming_mutation_id: r.get(11)?,
@@ -997,7 +1145,9 @@ const CONFLICT_SELECT_COLS: &str = "conflict_id, entity_type, entity_id, field_n
     base_revision, accepted_revision, accepted_value_json, accepted_by_device_id,
     incoming_value_json, incoming_by_device_id, incoming_mutation_id,
     status, resolved_value_json, resolved_by_device_id, resolved_revision,
-    created_at, resolved_at";
+    created_at, resolved_at,
+    (SELECT display_name FROM devices WHERE id=accepted_by_device_id),
+    (SELECT display_name FROM devices WHERE id=incoming_by_device_id)";
 
 #[allow(clippy::too_many_arguments)]
 fn record_or_load_conflict(
@@ -1067,6 +1217,8 @@ fn record_or_load_conflict(
         accepted_revision,
         accepted_value: accepted_value.clone(),
         accepted_by_device_id: accepted_by_device_id.to_string(),
+        accepted_device_name: None,
+        incoming_device_name: None,
         incoming_value: incoming_value.clone(),
         incoming_by_device_id: incoming_by_device_id.to_string(),
         incoming_mutation_id: incoming_mutation_id.to_string(),
@@ -1269,6 +1421,13 @@ fn merge_entity_fields(
     for (field, incoming_val) in incoming_patch {
         let current_val = current_fields.get(&field).cloned().unwrap_or(Value::Null);
         if json_values_equal(&current_val, &incoming_val) {
+            // The same value may have been entered again after another offline
+            // edit. Advance its clock without creating a conflict.
+            if batch_rev.edit(&field).is_some() && batch_rev.compare_edit(
+                tx, entity_type.as_str(), entity_id, &field, device_id, &mutation.mutation_id,
+            )?.unwrap_or(true) {
+                applied_fields.push(field);
+            }
             continue;
         }
         let field_rev = meta.field_revisions.get(&field).copied().unwrap_or(0);
@@ -1294,11 +1453,38 @@ fn merge_entity_fields(
                 &mutation.mutation_id,
                 now,
             )?;
-            if is_new {
-                let _ = batch_rev.allocate(tx)?;
+            if !is_new {
+                continue;
             }
-            conflict_ids.push(conflict.conflict_id.clone());
-            created_conflicts.push(conflict);
+            let rev = batch_rev.allocate(tx)?;
+            let comparison = batch_rev.compare_edit(
+                tx, entity_type.as_str(), entity_id, &field, device_id, &mutation.mutation_id,
+            )?;
+            // A new phone can also meet an unclocked value from before v11.
+            // Preserve that winner without opening a new review item.
+            if let Some(wins) = comparison.or_else(|| {
+                (batch_rev.edit(&field).is_some() && entity_type != TrainingEntityType::TriageDecision)
+                    .then_some(false)
+            }) {
+                close_history(tx, &conflict.conflict_id, wins,
+                    if wins { &incoming_val } else { &current_val }, rev, now)?;
+                if wins {
+                    merged.insert(field.clone(), incoming_val);
+                    applied_fields.push(field);
+                } else {
+                    // The losing phone may already have pulled past this row
+                    // while an offline edit was pending. Send the winner again
+                    // without changing its author or its last edit time.
+                    republish_winner(tx, entity_type, entity_id, rev)?;
+                    meta.current_revision = rev;
+                    conflict_ids.push(conflict.conflict_id);
+                }
+            } else {
+                // Legacy edits have no reliable order. The existing accepted field
+                // remains live and ambiguous duplicate decisions remain reviewable.
+                conflict_ids.push(conflict.conflict_id.clone());
+                created_conflicts.push(conflict);
+            }
         } else {
             merged.insert(field.clone(), incoming_val);
             applied_fields.push(field);
@@ -2061,6 +2247,260 @@ fn persist_preference_fields(
     Ok(())
 }
 
+// Preference edit times belong to the queued mutation, never to the replaying batch.
+// Older phones and pre-upgrade conflicts have no clock. Preserve the current winner
+// for concurrent edits in that case. Only an observed edit can replace it.
+#[allow(clippy::too_many_arguments)]
+fn apply_preference(
+    tx: &Transaction<'_>,
+    batch: &mut LazyBatchRevision,
+    device: &str,
+    platform: &str,
+    mutation: &TrainingSyncMutation,
+    scope: &str,
+    key: &str,
+    value: Option<&Value>,
+) -> Result<MutationOutcome> {
+    let ty = TrainingEntityType::Preference;
+    let id = preference_entity_id(scope, key);
+    let now = batch.now.clone();
+    let live = load_preference_fields(tx, scope, key)?;
+    let tomb = load_tombstone(tx, ty, &id)?;
+    let (current, rev, owner) = if let Some(ref deleted) = tomb {
+        (
+            Value::Null,
+            deleted.deleted_revision,
+            deleted.deleted_by_device_id.as_str(),
+        )
+    } else if let Some((fields, revision, source)) = &live {
+        (fields["value"].clone(), *revision, source.as_str())
+    } else {
+        (Value::Null, 0, "")
+    };
+    let mut result = MutationOutcome {
+        mutation_id: mutation.mutation_id.clone(),
+        entity_type: ty.as_str().into(),
+        entity_id: id.clone(),
+        status: MutationOutcomeStatus::NoOp,
+        entity_revision: Some(rev),
+        applied_fields: vec![],
+        conflict_ids: vec![],
+    };
+    if tomb.is_some() && value.is_some() {
+        result.status = MutationOutcomeStatus::RejectedTombstoneNoOp;
+    }
+    if !mutation.has_user_edit
+        && (rev > 0 || vault_has_existing_training_state(tx)? || value.is_none())
+    {
+        return Ok(result);
+    }
+    if value.is_some()
+        && mutation
+            .changed_fields
+            .as_ref()
+            .is_some_and(|f| !f.iter().any(|s| s == "value"))
+    {
+        return Ok(result);
+    }
+    if id == "setting:selectedGymID" && value.is_some() {
+        let gym = value.and_then(Value::as_str).unwrap_or_default();
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM training_gyms WHERE id=?1 COLLATE NOCASE AND is_deleted=0)",
+            [gym], |r| r.get(0),
+        )?;
+        if !valid {
+            // Never replace a live selection with a dangling reference.
+            return Ok(result);
+        }
+    }
+    let incoming = value.unwrap_or(&Value::Null);
+    let concurrent = mutation.base_revision < rev;
+    if concurrent
+        && value.is_some()
+        && batch.edit("value").is_none()
+        && tomb
+            .as_ref()
+            .is_some_and(|t| t.pre_delete_snapshot.get("value") == Some(incoming))
+    {
+        return Ok(result);
+    }
+    let same = value.is_some() == live.is_some() && json_values_equal(&current, incoming);
+    let clock = batch.edit("value");
+    let wins = !concurrent
+        || batch
+            .compare_edit(
+                tx,
+                "preference",
+                &id,
+                "value",
+                device,
+                &mutation.mutation_id,
+            )?
+            .unwrap_or(false);
+    if same && (clock.is_none() || !wins) && rev > 0 {
+        if tomb.is_some() && value.is_none() {
+            result.status = MutationOutcomeStatus::AlreadyDeleted;
+        }
+        return Ok(result);
+    }
+    let next = batch.allocate(tx)?;
+    if concurrent && !same {
+        let kind = if tomb.is_some() {
+            ConflictKind::StaleUpdateOnDeletedEntity
+        } else {
+            ConflictKind::ConcurrentFieldEdit
+        };
+        let (history, fresh) = record_or_load_conflict(
+            tx,
+            ty,
+            &id,
+            "value",
+            kind,
+            mutation.base_revision,
+            rev,
+            &current,
+            owner,
+            incoming,
+            device,
+            &mutation.mutation_id,
+            &now,
+        )?;
+        if !fresh {
+            return Ok(result);
+        }
+        close_history(
+            tx,
+            &history.conflict_id,
+            wins,
+            if wins { incoming } else { &current },
+            next,
+            &now,
+        )?;
+        if !wins {
+            // Do not rebase a second queued edit on a winner the phone hasn't seen.
+            result.status = MutationOutcomeStatus::Conflicted;
+            result.conflict_ids.push(history.conflict_id);
+        }
+    }
+    if !wins {
+        // The losing phone may already have advanced past the winner's revision.
+        republish_preference(tx, scope, key, next)?;
+        result.entity_revision = Some(next);
+        return Ok(result);
+    }
+
+    let mut fields = Map::new();
+    if let Some(v) = value {
+        fields.insert("value".into(), v.clone());
+        tx.execute(
+            "DELETE FROM training_tombstones WHERE entity_type='preference' AND entity_id=?1",
+            [&id],
+        )?;
+        persist_preference_fields(tx, scope, key, &fields, platform, device, next, &now)?;
+        result.status = MutationOutcomeStatus::Applied;
+        result.applied_fields.push("value".to_string());
+    } else {
+        tx.execute(
+            "DELETE FROM training_preferences WHERE scope=?1 AND pref_key=?2",
+            params![scope, key],
+        )?;
+        let snapshot = live
+            .map(|(fields, _, _)| Value::Object(fields))
+            .unwrap_or_else(|| json!({}));
+        upsert_tombstone(tx, ty, &id, next, device, &snapshot, &now)?;
+        result.status = MutationOutcomeStatus::Deleted;
+    }
+    save_entity_revision_meta(tx, ty, &id, &make_initial_meta(&fields, next, device), &now)?;
+    result.entity_revision = Some(next);
+    Ok(result)
+}
+
+fn republish_preference(tx: &Transaction<'_>, scope: &str, key: &str, rev: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE training_preferences SET revision=?1 WHERE scope=?2 AND pref_key=?3",
+        params![rev, scope, key],
+    )?;
+    tx.execute("UPDATE training_tombstones SET deleted_revision=?1 WHERE entity_type='preference' AND entity_id=?2",
+        params![rev, preference_entity_id(scope, key)])?;
+    Ok(())
+}
+
+// Schema v10 stored the conflict creation time, not either edit time. Never
+// infer edit order from arrival order. Republish the live row (or tombstone)
+// for phones whose cursor already passed it, retaining both original proposals.
+pub(crate) fn migrate_legacy_fields(tx: &Transaction<'_>, now: String) -> Result<()> {
+    let mut batch = LazyBatchRevision::new(tx, now)?;
+    let mut stmt = tx.prepare(
+        "SELECT DISTINCT entity_type, entity_id FROM sync_conflicts
+         WHERE status='open' AND entity_type NOT IN ('triage_decision','preference')",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (kind, id) in rows {
+        let Some(ty) = TrainingEntityType::parse(&kind) else { continue };
+        let rev = batch.allocate(tx)?;
+        republish_winner(tx, ty, &id, rev)?;
+        tx.execute(
+            "UPDATE training_tombstones SET deleted_revision=?1 WHERE entity_type=?2 AND entity_id=?3",
+            params![rev, kind, id],
+        )?;
+        tx.execute(
+            "UPDATE sync_conflicts SET status='resolved_keep_accepted',
+             resolved_value_json=accepted_value_json, resolved_revision=?1,
+             resolved_by_device_id='vault', resolved_at=?2
+             WHERE entity_type=?3 AND entity_id=?4 AND status='open'",
+            params![rev, batch.now, kind, id],
+        )?;
+    }
+    cleanup_preferences(tx, &mut batch)
+}
+
+// Run inside the push transaction and before incremental pulls (including pull-only
+// launches). The open status is the migration marker, so this is safe to repeat.
+fn cleanup_preferences(tx: &Transaction<'_>, batch: &mut LazyBatchRevision) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT DISTINCT entity_id FROM sync_conflicts
+        WHERE status='open' AND entity_type='preference'",
+    )?;
+    let keys = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in keys {
+        let (scope, key) = split_preference_entity_id(&id)?;
+        let rev = batch.allocate(tx)?;
+        tx.execute(
+            "UPDATE sync_conflicts SET status='resolved_keep_accepted',
+            resolved_value_json=accepted_value_json, resolved_revision=?1,
+            resolved_by_device_id='vault', resolved_at=?2
+            WHERE entity_type='preference' AND entity_id=?3 AND status='open'",
+            params![rev, batch.now, id],
+        )?;
+        republish_preference(tx, scope, key, rev)?;
+    }
+    if let Some((fields, _, _)) = load_preference_fields(tx, "setting", "selectedGymID")? {
+        let selected = fields["value"].as_str().unwrap_or_default();
+        let valid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM training_gyms WHERE id=?1 COLLATE NOCASE AND is_deleted=0)",
+            [selected], |r| r.get(0),
+        )?;
+        if !valid {
+            let rev = batch.allocate(tx)?;
+            tx.execute("DELETE FROM training_preferences WHERE scope='setting' AND pref_key='selectedGymID'", [])?;
+            upsert_tombstone(
+                tx,
+                TrainingEntityType::Preference,
+                "setting:selectedGymID",
+                rev,
+                "vault",
+                &Value::Object(fields),
+                &batch.now,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 // --- Review ---
 
 fn load_review_fields(tx: &Transaction<'_>, review_id: &str) -> Result<Option<EntityFieldRow>> {
@@ -2400,6 +2840,17 @@ pub fn push_training_batch(
     platform: &str,
     req: &TrainingSyncPushRequest,
 ) -> Result<TrainingSyncPushResponse> {
+    push_training_batch_with_edits(db, device_id, platform, req, &BTreeMap::new(), None)
+}
+
+pub fn push_training_batch_with_edits(
+    db: &mut Database,
+    device_id: &str,
+    platform: &str,
+    req: &TrainingSyncPushRequest,
+    field_edits: &FieldEdits,
+    client_clock: Option<&str>,
+) -> Result<TrainingSyncPushResponse> {
     if req.batch_id.trim().is_empty() {
         bail!("batch_id must be non-empty");
     }
@@ -2443,6 +2894,15 @@ pub fn push_training_batch(
         if mutation.mutation_id.trim().is_empty() {
             bail!("mutation_id must be non-empty");
         }
+        batch_rev.edits.clear();
+        if let Some(edits) = field_edits.get(&mutation.mutation_id) {
+            let received = chrono::DateTime::parse_from_rfc3339(&now)?.timestamp_millis();
+            for (field, stamp) in edits {
+                if let Some(time) = normalized_time(stamp, client_clock, received) {
+                    batch_rev.edits.insert(field.clone(), time);
+                }
+            }
+        }
         let outcome = apply_single_mutation(
             &tx,
             &mut batch_rev,
@@ -2453,9 +2913,11 @@ pub fn push_training_batch(
             &mut conflicts,
             &mut applied_triage_decisions,
         )?;
+        batch_rev.record_edits(&tx, device_id, &outcome)?;
         outcomes.push(outcome);
     }
 
+    cleanup_preferences(&tx, &mut batch_rev)?;
     let resulting_revision = batch_rev.current();
     let response = TrainingSyncPushResponse {
         batch_id: req.batch_id.clone(),
@@ -3235,161 +3697,12 @@ fn apply_single_mutation(
             })
         }
 
-        TrainingMutationOp::UpsertPreference(p) => {
-            let entity_type = TrainingEntityType::Preference;
-            let entity_id = preference_entity_id(&p.scope, &p.pref_key);
-            let mut raw_patch = Map::new();
-            raw_patch.insert("value".into(), p.value.clone());
-            let patch = filter_patch_fields(raw_patch.clone(), changed_fields);
-
-            if let Some(tomb) = load_tombstone(tx, entity_type, &entity_id)? {
-                if mutation.base_revision < tomb.deleted_revision {
-                    return handle_tombstoned_upsert(
-                        tx,
-                        batch_rev,
-                        entity_type,
-                        &entity_id,
-                        "value",
-                        &tomb,
-                        &patch,
-                        serde_json::to_value(p)?,
-                        mutation,
-                        device_id,
-                        now,
-                        conflicts,
-                    );
-                }
-                // Client observed the deletion (base_revision >= deleted_revision): allow re-setting preference.
-                tx.execute(
-                    "DELETE FROM training_tombstones WHERE entity_type = ?1 AND entity_id = ?2",
-                    params![entity_type.as_str(), &entity_id],
-                )?;
-            }
-
-            if let Some((current, row_rev, row_dev)) =
-                load_preference_fields(tx, &p.scope, &p.pref_key)?
-            {
-                let (merged, applied, cids, meta) = merge_entity_fields(
-                    tx,
-                    batch_rev,
-                    entity_type,
-                    &entity_id,
-                    &current,
-                    row_rev,
-                    &row_dev,
-                    patch,
-                    mutation,
-                    device_id,
-                    now,
-                    conflicts,
-                )?;
-                if !applied.is_empty() {
-                    persist_preference_fields(
-                        tx,
-                        &p.scope,
-                        &p.pref_key,
-                        &merged,
-                        platform,
-                        device_id,
-                        meta.current_revision,
-                        now,
-                    )?;
-                }
-                Ok(outcome_from_merge(
-                    &mutation.mutation_id,
-                    entity_type,
-                    &entity_id,
-                    meta.current_revision,
-                    applied,
-                    cids,
-                ))
-            } else {
-                // Never insert untouched default preferences from a fresh phone into a vault
-                // that already has training state.
-                if !mutation.has_user_edit && vault_has_existing_training_state(tx)? {
-                    return Ok(MutationOutcome {
-                        mutation_id: mutation.mutation_id.clone(),
-                        entity_type: entity_type.as_str().to_string(),
-                        entity_id,
-                        status: MutationOutcomeStatus::NoOp,
-                        entity_revision: Some(batch_rev.current()),
-                        applied_fields: Vec::new(),
-                        conflict_ids: Vec::new(),
-                    });
-                }
-                let rev = batch_rev.allocate(tx)?;
-                persist_preference_fields(
-                    tx,
-                    &p.scope,
-                    &p.pref_key,
-                    &raw_patch,
-                    platform,
-                    device_id,
-                    rev,
-                    now,
-                )?;
-                let meta = make_initial_meta(&raw_patch, rev, device_id);
-                save_entity_revision_meta(tx, entity_type, &entity_id, &meta, now)?;
-                Ok(MutationOutcome {
-                    mutation_id: mutation.mutation_id.clone(),
-                    entity_type: entity_type.as_str().to_string(),
-                    entity_id,
-                    status: MutationOutcomeStatus::Applied,
-                    entity_revision: Some(rev),
-                    applied_fields: vec!["value".to_string()],
-                    conflict_ids: Vec::new(),
-                })
-            }
-        }
-
-        TrainingMutationOp::DeletePreference { scope, pref_key } => {
-            let entity_type = TrainingEntityType::Preference;
-            let entity_id = preference_entity_id(scope, pref_key);
-            if let Some(tomb) = load_tombstone(tx, entity_type, &entity_id)? {
-                return Ok(MutationOutcome {
-                    mutation_id: mutation.mutation_id.clone(),
-                    entity_type: entity_type.as_str().to_string(),
-                    entity_id,
-                    status: MutationOutcomeStatus::AlreadyDeleted,
-                    entity_revision: Some(tomb.deleted_revision),
-                    applied_fields: Vec::new(),
-                    conflict_ids: Vec::new(),
-                });
-            }
-            let rev = batch_rev.allocate(tx)?;
-            let snapshot = if let Some((fields, _, _)) = load_preference_fields(tx, scope, pref_key)?
-            {
-                tx.execute(
-                    "DELETE FROM training_preferences WHERE scope = ?1 AND pref_key = ?2",
-                    params![scope, pref_key],
-                )?;
-                Value::Object(fields)
-            } else {
-                json!({})
-            };
-            upsert_tombstone(tx, entity_type, &entity_id, rev, device_id, &snapshot, now)?;
-            save_entity_revision_meta(
-                tx,
-                entity_type,
-                &entity_id,
-                &EntityRevisionMeta {
-                    current_revision: rev,
-                    field_revisions: BTreeMap::new(),
-                    field_devices: BTreeMap::new(),
-                    last_device_id: device_id.to_string(),
-                },
-                now,
-            )?;
-            Ok(MutationOutcome {
-                mutation_id: mutation.mutation_id.clone(),
-                entity_type: entity_type.as_str().to_string(),
-                entity_id,
-                status: MutationOutcomeStatus::Deleted,
-                entity_revision: Some(rev),
-                applied_fields: Vec::new(),
-                conflict_ids: Vec::new(),
-            })
-        }
+        TrainingMutationOp::UpsertPreference(p) => apply_preference(
+            tx, batch_rev, device_id, platform, mutation, &p.scope, &p.pref_key, Some(&p.value),
+        ),
+        TrainingMutationOp::DeletePreference { scope, pref_key } => apply_preference(
+            tx, batch_rev, device_id, platform, mutation, scope, pref_key, None,
+        ),
 
         TrainingMutationOp::UpsertReview(p) => {
             let entity_type = TrainingEntityType::Review;
@@ -4490,6 +4803,10 @@ fn apply_tombstone_resurrection(
 /// ALL currently open conflicts (and conflicts resolved after `since_revision`) so every
 /// synced phone observes the exact same accepted state and conflict set.
 pub fn pull_training_delta(db: &Database, since_revision: i64) -> Result<TrainingSyncPullResponse> {
+    let tx = db.conn().unchecked_transaction()?;
+    let mut batch = LazyBatchRevision::new(&tx, Utc::now().to_rfc3339())?;
+    cleanup_preferences(&tx, &mut batch)?;
+    tx.commit()?;
     let current_revision = current_vault_revision(db)?;
     let conn = db.conn();
 

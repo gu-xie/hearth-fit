@@ -1,5 +1,5 @@
-//! Serialized canonical triage decision sync, offline conflict handling (where neither
-//! offline decision wins automatically), read-only sleep/HRV/RHR health ingest, and
+//! Serialized canonical triage decision sync, review of ambiguous workout matches,
+//! read-only sleep/HRV/RHR health ingest, and
 //! canonical feed assembly for the Vault SQLCipher database.
 
 use crate::db::Database;
@@ -776,7 +776,7 @@ fn record_triage_mutation(
 ///
 /// Offline conflict invariant:
 /// If another device previously applied a DIFFERENT decision on the same or overlapping
-/// records after `req.base_revision`, NEITHER offline decision wins automatically:
+/// records after `req.base_revision`, the match between distinct recordings is ambiguous.
 /// - The first device's tentative decision is surgically reverted via `TriageAction::Undo`
 ///   (preserving all unrelated later decisions).
 /// - An `open` `CanonicalTriageConflict` carrying both proposals is persisted and exposed
@@ -923,7 +923,7 @@ pub fn submit_canonical_triage_decision(
                 }
 
                 // Divergent offline decision from a DIFFERENT device!
-                // NEITHER decision wins automatically: surgically revert Proposal A via Undo!
+                // Restore the unresolved match until the user identifies the recordings.
                 engine
                     .apply_triage_action(TriageAction::Undo {
                         decision_id: DecisionId(existing.decision_id.clone()),
