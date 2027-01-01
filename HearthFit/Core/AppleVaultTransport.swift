@@ -80,7 +80,9 @@ struct AppleVaultTransport: Sendable {
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
-        if status == 503 && batch { throw BatchTransportError.busy }
+        if batch, let status, [500, 502, 503, 504].contains(status) {
+            throw BatchTransportError.busy
+        }
         if status == 413 { throw BatchTransportError.tooLarge }
         if status == 400 && compressed {
             // Older vaults reject non-JSON plaintext before applying the batch.

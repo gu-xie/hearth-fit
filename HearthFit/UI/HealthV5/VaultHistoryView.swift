@@ -11,10 +11,12 @@ struct HistorySyncStatus: View {
                         .foregroundStyle(HealthV5Colors.success)
                 } else {
                     let percent = progress.percent ?? 0
-                    Text("\(progress.phase?.title ?? "Preparing history") · \(percent)% of windows")
+                    let title = importer.waitingForVault ? "Waiting for vault" : progress.phase?.title ?? "Preparing history"
+                    Text("\(title) · \(percent)% of windows")
                         .monospacedDigit()
                     ProgressView(value: Double(percent), total: 100)
-                    let eta = progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
+                    let eta = importer.waitingForVault ? "Will retry automatically" :
+                        progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
                     Text("\(progress.completed) records · \(eta)")
                         .font(.caption)
                         .monospacedDigit()
@@ -22,7 +24,7 @@ struct HistorySyncStatus: View {
             } else if importer.enabled {
                 Text("Preparing history…")
             }
-            if !importer.failed.isEmpty {
+            if !importer.failed.isEmpty && !importer.waitingForVault {
                 Text("Some records are waiting to sync.")
             }
         }

@@ -109,18 +109,38 @@ struct WindowPace {
     }
 }
 
+// Coalesce failures from concurrent lanes into one foreground retry. Keep
+// probing at a bounded rate even when an outage outlasts the page retries.
+struct BackfillRetry {
+    private(set) var interrupted = false
+    private var seconds = 5
+
+    mutating func interrupt() { interrupted = true }
+    mutating func beginPass() { interrupted = false }
+
+    mutating func nextDelay() -> Duration? {
+        guard interrupted else {
+            seconds = 5
+            return nil
+        }
+        defer { seconds = min(120, seconds * 2) }
+        return .seconds(seconds)
+    }
+}
+
 enum BackfillScheduler {
     static let foregroundLimit = 4
     static func capacity(active: Bool) -> Int { active ? foregroundLimit : 1 }
 
     @MainActor
     static func run(_ lanes: [BackfillLane], foreground: () -> Bool,
+                    canStart: () -> Bool = { true },
                     perform: @escaping @Sendable (BackfillLane) async -> Void) async {
         await withTaskGroup(of: Void.self) { group in
             var pending = lanes.makeIterator()
             var active = 0
             while !Task.isCancelled {
-                while active < capacity(active: foreground()), let lane = pending.next() {
+                while canStart(), active < capacity(active: foreground()), let lane = pending.next() {
                     active += 1
                     group.addTask { await perform(lane) }
                 }

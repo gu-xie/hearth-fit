@@ -93,6 +93,9 @@ final class AppleHealthImport {
     private var failedLanes = Set<BackfillLane>()
     let history = VaultHistoryStore()
     private var refreshTask: Task<Void, Never>?
+    private var retry = BackfillRetry()
+    private var retryTask: Task<Void, Never>?
+    var waitingForVault: Bool { retry.interrupted }
     private var reportTask: Task<Void, Never>?
     private var lastReport: Date?
     private var pace = WindowPace()
@@ -176,6 +179,8 @@ final class AppleHealthImport {
     }
 
     func startRefresh() {
+        // Observer and replica notifications share the scheduled retry.
+        guard retryTask == nil else { return }
         Task { await refresh() }
     }
 
@@ -349,6 +354,9 @@ final class AppleHealthImport {
         healthV5?.sleepHistory = SleepHistory()
         refreshTask?.cancel()
         refreshTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retry = BackfillRetry()
         reportTask?.cancel()
         reportTask = nil
         lastReport = nil
@@ -385,6 +393,8 @@ final class AppleHealthImport {
         routeConsent = false
         let wasForeground = foreground
         foreground = false
+        retryTask?.cancel()
+        retryTask = nil
         if enabled {
             // Cancel the foreground group, including its unstructured per-lane
             // children. Only acknowledged pages have durable checkpoints.
@@ -471,6 +481,9 @@ final class AppleHealthImport {
             if refreshTask == pending { refreshTask = nil }
             if let next = refreshTask { return await next.value }
         }
+        retryTask?.cancel()
+        retryTask = nil
+        retry.beginPass()
         if foreground { refreshHistory() }
         guard localReadEnabled || enabled else { return }
         let token = generation
@@ -480,7 +493,15 @@ final class AppleHealthImport {
         if generation == token, refreshTask == task {
             refreshTask = nil
             if enabled {
-                if progress?.finished == true && !task.isCancelled { cancelScheduledImport() }
+                if !task.isCancelled, let delay = retry.nextDelay(), foreground {
+                    retryTask = Task { [weak self] in
+                        try? await Task.sleep(for: delay)
+                        guard !Task.isCancelled, let self, generation == token, enabled, foreground else { return }
+                        retryTask = nil
+                        await refresh()
+                    }
+                }
+                if progress?.finished == true && !task.isCancelled && !waitingForVault { cancelScheduledImport() }
                 else { scheduleImport() }
             }
         }
@@ -505,6 +526,7 @@ final class AppleHealthImport {
                 await run(lanes)
                 guard !Task.isCancelled else { return }
                 publishProgress(force: true)
+                if waitingForVault { return }
                 if stage == .samples, lanes.first?.window == .recent, failed.isDisjoint(with: DailyPreview.kinds) {
                     if needsPreview { await updateDailyPreview(clear: true) }
                     trends.triggerTrendsRefresh()
@@ -526,6 +548,7 @@ final class AppleHealthImport {
         guard !Task.isCancelled else { return }
         if enabled, let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             await flushPendingRecords()
+            if waitingForVault { publishProgress(force: true); return }
             if let activeScope = scope, !Task.isCancelled, pairedScope() == activeScope,
                ledgers[.heartRate]?.indexFinalized != true, !access.disabled.contains(.heartRate),
                !failed.contains(.heartRate), ledgers[.heartRate]?.progress(for: .heartRate)?.finished == true,
@@ -550,12 +573,15 @@ final class AppleHealthImport {
                         options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                     ledgers[.heartRate] = ledger
                 } catch {
-                    if !Task.isCancelled && scope == activeScope { failed.insert(.heartRate) }
+                    if !Task.isCancelled && scope == activeScope {
+                        if case BatchTransportError.busy = error { retry.interrupt() }
+                        failed.insert(.heartRate)
+                    }
                 }
             }
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
-            guard foreground else { return }
+            guard foreground, !waitingForVault else { return }
             history.refresh(using: AppleVaultTransport(credentials: credentials))
             refreshSleep()
             await trends.refreshTrendsNow()
@@ -590,7 +616,7 @@ final class AppleHealthImport {
     // Fill the next free lane immediately. When the app leaves the foreground,
     // already submitted receipts settle before another lane can start.
     private func run(_ lanes: [BackfillLane]) async {
-        await BackfillScheduler.run(lanes, foreground: { foreground }) { [weak self] lane in
+        await BackfillScheduler.run(lanes, foreground: { foreground }, canStart: { !waitingForVault }) { [weak self] lane in
             await self?.sync(lane.kind, window: lane.window)
         }
     }
@@ -655,7 +681,10 @@ final class AppleHealthImport {
                 if token == generation { history.onRevoked?() }
                 return
             } catch {
-                if token == generation { failed.insert(kind) }
+                if token == generation, !Task.isCancelled {
+                    failed.insert(kind)
+                    if case BatchTransportError.busy = error { retry.interrupt(); return }
+                }
                 return
             }
         }
@@ -712,7 +741,11 @@ final class AppleHealthImport {
                 guard generation == token, !Task.isCancelled else { return }
                 if (error as? HKError)?.code == .errorAuthorizationDenied {
                     denied.insert(kind)
-                } else { failedLanes.insert(lane); failed.insert(kind) }
+                } else {
+                    if case BatchTransportError.busy = error, window != .all { retry.interrupt() }
+                    failedLanes.insert(lane)
+                    failed.insert(kind)
+                }
             }
         }
         running[lane] = task

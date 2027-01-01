@@ -406,3 +406,113 @@ private actor BusyRelay {
     #expect(next.anchor == nil)
     #expect(next.history == nil)
 }
+
+@Test func relayFailureRetriesOnlyTheUnacknowledgedPage() async throws {
+    let fixture = HistoryFixture()
+    let relay = BusyRelay()
+    let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+        let wire = try #require(request.httpBody)
+        let plain = try E2EECrypto.openAuthenticated(
+            recipientPrivateKey: fixture.vault, expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
+            method: "POST", path: "/api/v1/sync/canonical/health", envelope: JSONDecoder().decode(E2EEEnvelope.self, from: wire))
+        let json = try (Data(plain.dropFirst(8)) as NSData).decompressed(using: .zlib) as Data
+        let page = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let rows = try #require(page["activity_samples"] as? [[String: Any]])
+        #expect(rows.count == 4000)
+        if await relay.next() == 1 {
+            return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: 500,
+                                            httpVersion: nil, headerFields: nil)!)
+        }
+        return try fixture.respond(request, with: ["read_only_health": true, "accepted_activity": rows.count])
+    }
+    var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+    cursor.history = HistoryProgress(total: 0)
+    cursor.acknowledge(anchor: Data([1]), count: 4000, kind: .stepCount)
+    let checkpoint = try JSONEncoder().encode(cursor)
+    let resumed = try JSONDecoder().decode(AppleCursor.self, from: checkpoint)
+    let page = (0..<4000).map { i in
+        AppleObservation(kind: .stepCount, id: UUID().uuidString, device: "fixture", product: nil,
+            source: "test", start: Date(timeIntervalSince1970: Double(i)),
+            end: Date(timeIntervalSince1970: Double(i + 1)), zone: .gmt, manual: false, payload: .quantity(1))
+    }
+    let next = try await resumed.uploading(page, removed: [], kind: .stepCount, anchor: Data([2]),
+                                          sourceRevision: 1, using: transport)
+    #expect(await relay.calls == 2)
+    #expect(resumed.anchor == Data([1]))
+    #expect(next.anchor == Data([2]))
+    #expect(next.history?.completed == 8000)
+}
+
+@Test func interruptedWindowsCannotReportFinishing() throws {
+    var pace = WindowPace()
+    let kinds: [AppleReadType] = [.workout, .sleepAnalysis, .restingHeartRate, .heartRate, .stepCount,
+                                 .activeEnergyBurned, .distanceWalkingRunning, .flightsClimbed]
+    var ledgers: [AppleReadType: HistoryLedger] = [:]
+    let lanes = BackfillLane.phases(kinds).flatMap(\.1)
+    for lane in lanes.prefix(7) {
+        var ledger = ledgers[lane.kind] ?? HistoryLedger(pivot: .now, bound: nil)
+        var cursor = ledger.cursor(lane.window)
+        cursor.history = HistoryProgress(total: 0)
+        cursor.acknowledge(anchor: Data([1]), count: 0, kind: lane.kind)
+        ledger.commit(cursor, for: lane.window)
+        ledgers[lane.kind] = ledger
+    }
+    let progress = try #require(HistoryProgress.windowed(ledgers: ledgers, kinds: kinds, phase: .finishing,
+        queueReady: false, pace: &pace, now: .now))
+    #expect(progress.percent == 26)
+    #expect(progress.phase == .samples)
+    #expect(!progress.finished)
+}
+
+@Test @MainActor func sustainedRelayOutagePausesNewLanesAndRecoversFromCheckpoint() async throws {
+    let fixture = HistoryFixture()
+    let relay = BusyRelay()
+    let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+        if await relay.next() <= 4 {
+            return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: 503,
+                                            httpVersion: nil, headerFields: nil)!)
+        }
+        return try fixture.respond(request, with: ["read_only_health": true, "ignored_stale": 1])
+    }
+    @MainActor final class Import {
+        var retry = BackfillRetry()
+        var ledger = HistoryLedger(pivot: .now, bound: nil)
+        var started = 0
+        let deletion = UUID()
+
+        func upload(_ lane: BackfillLane, using transport: AppleVaultTransport) async {
+            started += 1
+            var cursor = ledger.cursor(lane.window)
+            cursor.history = HistoryProgress(total: 0)
+            do {
+                let next = try await cursor.uploading([], removed: [deletion], kind: lane.kind,
+                    anchor: Data([1]), sourceRevision: 1, using: transport)
+                ledger.commit(next, for: lane.window)
+            } catch BatchTransportError.busy {
+                retry.interrupt()
+            } catch { Issue.record("Unexpected upload failure") }
+        }
+    }
+    let importer = Import()
+    let lanes = BackfillLane.phases([.stepCount]).flatMap(\.1)
+    func drain() async {
+        importer.retry.beginPass()
+        await BackfillScheduler.run(lanes, foreground: { false }, canStart: { !importer.retry.interrupted }) { lane in
+            await importer.upload(lane, using: transport)
+        }
+    }
+    await drain()
+    #expect(importer.started == 1)
+    #expect(importer.ledger.windows.isEmpty)
+    #expect(await relay.calls == 4)
+    #expect(importer.retry.nextDelay() == .seconds(5))
+    await drain()
+    #expect(importer.ledger.windows.count == lanes.count)
+    #expect(importer.retry.nextDelay() == nil)
+    for seconds in [5, 10, 20, 40, 80, 120, 120] {
+        importer.retry.beginPass()
+        importer.retry.interrupt()
+        importer.retry.interrupt()
+        #expect(importer.retry.nextDelay() == .seconds(seconds))
+    }
+}

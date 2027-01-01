@@ -114,14 +114,21 @@ struct HistoryProgress: Codable, Equatable, Sendable {
     static func windowed(ledgers: [AppleReadType: HistoryLedger], kinds: [AppleReadType],
                          phase: HistoryPhase, queueReady: Bool, pace: inout WindowPace, now: Date) -> Self? {
         guard !kinds.isEmpty else { return nil }
-        let lanes = BackfillLane.phases(kinds).flatMap(\.1)
+        let stages = BackfillLane.phases(kinds)
+        let lanes = stages.flatMap(\.1)
         let receipts = lanes.compactMap { ledgers[$0.kind]?.windows[$0.window.rawValue]?.history }
         let count = receipts.reduce(0) { $0 + $1.completed }
         let done = receipts.filter(\.finished).count
+        // Reaching the end of the scheduler does not prove that each lane
+        // reached an empty anchored read. Failed or missing windows stay open.
+        let unfinished = stages.first { _, lanes in
+            lanes.contains { ledgers[$0.kind]?.windows[$0.window.rawValue]?.history?.finished != true }
+        }?.0
+        let current = phase == .finishing ? unfinished ?? .finishing : phase
         let finished = queueReady && done == lanes.count
         let eta = pace.estimate(done: done, total: lanes.count, now: now)
         return Self(completed: count, total: count, finished: finished,
-                    phase: finished ? .complete : phase,
+                    phase: finished ? .complete : current,
                     percent: finished ? 100 : min(99, done * 100 / lanes.count),
                     etaSeconds: finished ? nil : eta)
     }
