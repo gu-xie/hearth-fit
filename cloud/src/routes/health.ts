@@ -1,7 +1,9 @@
+import { SLEEP_JS } from "./sleep";
+
 // Part of the same-origin external account script. All vault text goes through
 // textContent. Navigation and selections stay in this document, never the URL.
 export const HEALTH_JS = `
-function showHealth(data, view) {
+function showHealth(data, view, selectSleep) {
   const { days, baselines, sources, selected } = data.report;
   const workouts = data.report.workouts.slice().sort((a,b) => b.start - a.start);
   const labels = { readiness:"Readiness", sleep:"Sleep", strain:"Strain", hrv:"HRV", resting:"Resting heart rate", steps:"Steps" };
@@ -67,12 +69,14 @@ function showHealth(data, view) {
     return graph;
   }
 
+  ${SLEEP_JS}
+
   function overview(content) {
     const grid = box("tiles");
     for (const [key,label] of Object.entries(labels)) {
       const readings = points(key);
       const current = ["strain","steps"].includes(key) ? readings.at(-1) : latest(readings);
-      const tile = button("plate tile " + key, "", () => navigate("Trends", key));
+      const tile = button("plate tile " + key, "", () => key === "sleep" ? selectSleep("latest") : navigate("Trends", key));
       const head = box("between");
       head.append(text(label,"label"), text("↗","arrow"));
       const value = box("between");
@@ -99,7 +103,7 @@ function showHealth(data, view) {
   function trends(content) {
     const key = view.metric;
     const controls = box("choices");
-    for (const [k,label] of Object.entries(labels)) controls.append(button("pill",label,() => navigate("Trends",k),k === key));
+    for (const [k,label] of Object.entries(labels)) controls.append(button("pill",label,() => k === "sleep" ? selectSleep("latest") : navigate("Trends",k),k === key));
     content.append(controls);
     const range = box("choices");
     for (const n of [7,30,90]) range.append(button("pill",n + "D",() => { view.range = n; render(); }, n === view.range));
@@ -214,6 +218,7 @@ function showHealth(data, view) {
     render(true);
   }
   function render(focus) {
+    if (view.page === "Sleep") { sleepView(); return; }
     const header = box("between mast","header");
     const brand = box("brand");
     brand.append(el("span", {"aria-hidden":"true"}, "HF"),"Hearth Fit");

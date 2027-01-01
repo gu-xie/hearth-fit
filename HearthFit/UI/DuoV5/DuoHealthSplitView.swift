@@ -142,6 +142,10 @@ struct DuoHealthSplitView: View {
     }
 
     private func selectRoute(_ route: HealthV5DetailRoute) {
+        if route == .sleep {
+            healthV5.sleepDestination = SleepDestination(origin: "Health")
+            return
+        }
         withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
             if route == .postWorkout {
                 healthV5.showingPostWorkoutSummary = true

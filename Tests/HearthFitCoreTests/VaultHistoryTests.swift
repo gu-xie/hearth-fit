@@ -87,6 +87,38 @@ private struct HistoryFixture: Sendable {
 }
 
 struct VaultHistoryTests {
+    @Test func encryptedSleepReportSurvivesOfflineReopen() async throws {
+        let fixture = HistoryFixture()
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let payload = try Data(contentsOf: root.appending(path: "vault/contracts/sleep-v2-night.json"))
+        let date = try #require(VaultTrendsDateFormat.parseDay("2026-05-15", calendar: fixture.calendar))
+            .addingTimeInterval(12 * 3600)
+        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            let url = try #require(request.url)
+            let parameters = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            #expect(request.httpMethod == "GET")
+            #expect(url.path.hasSuffix("/canonical/health/sleep"))
+            #expect(parameters.contains(URLQueryItem(name: "days", value: "90")))
+            #expect(parameters.contains(URLQueryItem(name: "through", value: "2026-05-15")))
+            #expect(parameters.contains(URLQueryItem(name: "sleep_goal_hours", value: "8.0")))
+            let json = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            return try fixture.respond(request, with: json)
+        }
+        let cache = try await transport.fetchSleepDetail(through: date, calendar: fixture.calendar, goal: SleepGoal())
+        let response = try #require(try cache.response(for: fixture.credentials().vaultPubkeyHex))
+        let history = SleepHistory(response, now: date, calendar: fixture.calendar, goal: 480,
+                                   syncedAt: cache.syncedAt, offline: true)
+        let night = try #require(history.latest)
+        #expect(history.offline && !history.legacy)
+        #expect(night.headline == response.days[0].headline)
+        #expect(night.goalPercent == 92 && night.metric("efficiency_percent") == 80)
+        #expect(night.segment(at: night.initialCursor)?.startMs == 1778817600000)
+        #expect(night.vitals?.missing["oxygen_saturation"] != nil)
+        #expect(SleepHistory(response, now: date.addingTimeInterval(-21600),
+                             calendar: fixture.calendar, goal: 480).latest == nil)
+    }
+
     @Test func fullYearUsesCanonicalWinnersAndRetainsOldSleep() async throws {
         let fixture = HistoryFixture()
         let end = try #require(VaultTrendsDateFormat.parseDay("2026-12-31", calendar: fixture.calendar))

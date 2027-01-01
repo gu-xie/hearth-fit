@@ -74,7 +74,7 @@ struct CanonicalSleepSessionDetail: Codable, Equatable, Sendable {
     let startMs: Int64
     let endMs: Int64
     let asleepDurationMs: Int64
-    let inBedDurationMs: Int64?
+    var inBedDurationMs: Int64?
     let stages: [CanonicalSleepStageSegment]?
     let startZoneOffsetSec: Int?
     let endZoneOffsetSec: Int?
@@ -117,20 +117,14 @@ struct CachedSleep: Codable, Sendable {
 }
 
 extension AppleVaultTransport {
-    func fetchSleepDetail(through date: Date, calendar: Calendar, goal: SleepGoal,
-                          store: LocalHealthStorePersistence) async throws -> CanonicalHealthSleepResponse {
+    func fetchSleepDetail(through date: Date, calendar: Calendar, goal: SleepGoal) async throws -> CachedSleep {
         let data = try await perform(path: "/api/v1/sync/canonical/health/sleep", query: [
             URLQueryItem(name: "through", value: VaultTrendsDateFormat.formatDay(date, calendar: calendar)),
             URLQueryItem(name: "days", value: "90"),
             URLQueryItem(name: "tz_offset_minutes", value: String(calendar.timeZone.secondsFromGMT(for: date) / 60)),
             URLQueryItem(name: "sleep_goal_hours", value: String(Double(goal.minutes) / 60))
         ])
-        let snapshot = CachedSleep(vault: credentials.vaultPubkeyHex, syncedAt: Date(), data: data)
-        guard let response = try snapshot.response(for: credentials.vaultPubkeyHex) else { throw AppleImportError.rejected }
-        var local = store.load()
-        local.cachedSleep = snapshot
-        try store.save(local)
-        return response
+        return CachedSleep(vault: credentials.vaultPubkeyHex, syncedAt: Date(), data: data)
     }
 }
 
@@ -146,7 +140,9 @@ extension CanonicalSleepSessionDetail {
 }
 
 extension CanonicalSleepStageSegment {
-    var label: String {
+    var label: String { Self.label(stage) }
+
+    static func label(_ stage: String) -> String {
         switch stage {
         case "core", "light": "Core / Light"
         case "rem": "REM"
@@ -164,6 +160,7 @@ struct OfflineSleep {
     typealias Segment = CanonicalSleepStageSegment
     let timeline: [Segment]
     let headline: String
+    let awakenings: [Segment]?
     let totalsMs: [String: Int64]
     let asleepPercent: [String: Double]
 
@@ -188,30 +185,38 @@ struct OfflineSleep {
         let sleeping = totals.filter { !["unknown", "awake"].contains($0.key) }
         let total = Double(sleeping.values.reduce(0, +))
         asleepPercent = sleeping.mapValues { 100 * Double($0) / total }
+        let detailed = sleeping.keys.contains { $0 != "unspecified" }
+        let recorded = segments.filter { sleeping[$0.stage] != nil }
+        let pauses = segments.filter {
+            $0.stage == "awake" && $0.startMs >= (recorded.first?.endMs ?? end)
+                && $0.endMs <= (recorded.last?.startMs ?? start)
+        }
+        awakenings = detailed || totals["awake"] != nil ? pauses : nil
+        headline = Self.headline(asleep: asleep, goalMinutes: goalMinutes, detailed: detailed,
+                                 estimated: estimated, pauses: pauses, offset: offset)
+    }
+
+    static func headline(asleep: Int64, goalMinutes: Int, detailed: Bool, estimated: Bool,
+                         pauses: [Segment], offset: Int) -> String {
         let goal = Int64(goalMinutes) * 60_000
         let close = asleep * 10 >= goal * 9
         if asleep <= 0 {
-            headline = "No overnight sleep recorded"
+            return "No overnight sleep recorded"
         } else if estimated {
             let minutes = (asleep + 30_000) / 60_000
-            headline = "Estimated sleep: \(minutes / 60)h \(minutes % 60)m"
-        } else if sleeping.keys.allSatisfy({ $0 == "unspecified" }) {
-            headline = asleep >= goal ? "Sleep goal met" : close ? "Close to your sleep goal" : "Short sleep"
+            return "Estimated sleep: \(minutes / 60)h \(minutes % 60)m"
+        } else if !detailed {
+            return asleep >= goal ? "Sleep goal met" : close ? "Close to your sleep goal" : "Short sleep"
         } else {
             let base = close ? "Solid sleep" : "Short sleep"
-            let recorded = segments.filter { sleeping[$0.stage] != nil }
-            let pauses = segments.filter {
-                $0.stage == "awake" && $0.startMs >= (recorded.first?.endMs ?? end)
-                    && $0.endMs <= (recorded.last?.startMs ?? start)
-            }
             if let longest = pauses.max(by: { $0.endMs - $0.startMs < $1.endMs - $1.startMs }),
                longest.endMs - longest.startMs >= 1_800_000 {
                 let seconds = longest.startMs / 1000 + Int64(offset)
                 let hour = ((seconds % 86400 + 86400) % 86400) / 3600
-                headline = base + (hour < 4 ? " with a long night pause" :
+                return base + (hour < 4 ? " with a long night pause" :
                     hour < 12 ? " with a long morning pause" : " with a long pause")
             } else {
-                headline = base + (pauses.count >= 3 ? " with several awakenings" : "")
+                return base + (pauses.count >= 3 ? " with several awakenings" : "")
             }
         }
     }

@@ -9,6 +9,36 @@ export const DASHBOARD_JS = `
     let timer;
     let loading = false;
     let previous;
+    let current;
+    let synced;
+    // Cancel an in-flight poll before changing selection. A late response
+    // must never replace a newer night or restore a disconnected session.
+    function selectSleep(night, trends = false) {
+      request?.abort();
+      loading = false;
+      previous = undefined;
+      if (!night) {
+        view.page = "Health";
+        delete view.night;
+        delete view.sleepTab;
+        delete view.comparison;
+        showHealth(current, view, selectSleep);
+      } else {
+        if (trends && current?.report.sleep_night?.comparisons) {
+          view.comparison = {date:current.report.sleep_date, revision:current.report.vault_revision,
+            ...current.report.sleep_night.comparisons.asleep_ms};
+        }
+        if (view.night !== night || view.page !== "Sleep") {
+          view.cursor = undefined;
+          view.average = false;
+        }
+        view.page = "Sleep";
+        view.night = night;
+        view.sleepTab = trends ? "Trends" : "Night";
+        root.replaceChildren(el("p", { role:"status" }, "Loading sleep…"));
+      }
+      load();
+    }
     const retry = el("button", {type: "button", className: "btn"}, "Retry now");
     retry.addEventListener("click", load);
 
@@ -28,9 +58,10 @@ export const DASHBOARD_JS = `
       if (previous === key) return;
       previous = key;
       root.closest("main").classList.toggle("wide", !!data.report);
+      current = data.report ? data : undefined;
       if (data.report) {
         view.workout = 0;
-        showHealth(data,view);
+        showHealth(data,view,selectSleep);
         return;
       }
       view = {page:"Health",metric:"readiness",range:30,workout:0};
@@ -99,30 +130,63 @@ export const DASHBOARD_JS = `
       loading = true;
       const controller = request = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
+      const night = view.sleepTab === "Trends" && view.supportsSchedule ? "trends" : view.night;
+      const headers = {"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())};
+      if (night) headers["X-Dashboard-Night"] = night;
       let data;
       try {
         const response = await api("/api/v1/vaults/dashboard", {
-          signal:controller.signal, cache:"no-store", headers:{"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())}
+          signal:controller.signal, cache:"no-store", headers
         });
         if (response.status === 401) data = {state:"signed-out"};
+        else if (response.status === 400 && night && night !== "latest" && night !== "trends" &&
+                 response.data.code === "invalid_night" && request === controller) {
+          // The oldest day can leave the rolling window while open.
+          selectSleep("latest");
+          return;
+        }
         else if (response.ok && ["online","offline","paused","unlinked"].includes(response.data.state)) data = response.data;
       } catch {
-        // A transport failure is not evidence that the account has no vault.
+        // An explicit offline/paused/unlinked response always clears the
+        // dashboard. Only network loss can retain the current in-memory view.
+        if (view.page === "Sleep" && current?.selector) {
+          data = {...current, cached:synced};
+        }
       } finally {
         clearTimeout(timeout);
         if (controller === request) loading = false;
       }
       if (request !== controller) return;
+      if (data?.cached && current.selector !== night) {
+        // Offline navigation can still use the visible snapshot. Never put
+        // another date's detail under the requested date.
+        view.night = current.selector === "trends" ? view.night : current.selector;
+        if (current.selector === "trends") view.sleepTab = "Trends";
+      }
+      if (data?.report && !data.cached) {
+        synced = new Date().toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+        data.selector = night;
+        if (night && night !== "trends") {
+          view.supportsSchedule = !!data.report.sleep_date;
+          if (current?.report.sleep_date !== data.report.sleep_date) view.cursor = undefined;
+          if (night !== "latest" && current?.selector === night && current.report.sleep_night && !data.report.sleep_night &&
+              !data.report.days.find(d => d.date === night)?.sleep) {
+            selectSleep("latest");
+            return;
+          }
+        }
+      }
       data = data || {state:"unavailable"};
       try { render(data); } catch { data = {state:"unavailable"}; render(data); }
       if (data.state !== "signed-out") {
-        timer = setTimeout(load, data.state === "online" ? 30000 : 5000);
+        timer = setTimeout(load, data.state === "online" && !data.cached ? 30000 : 5000);
       }
     }
     window.addEventListener("pagehide", () => {
       clearTimeout(timer);
       request?.abort();
-      request = previous = undefined;
+      request = previous = current = undefined;
+      view = {page:"Health",metric:"readiness",range:30,workout:0};
       loading = false;
       root.replaceChildren();
     });

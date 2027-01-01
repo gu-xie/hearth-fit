@@ -221,7 +221,7 @@ export function createVaultsRouter() {
         return c.json({ code: "invalid_offset" }, 400);
       }
       const night = c.req.header("X-Dashboard-Night");
-      if (night !== undefined && night !== "latest") {
+      if (night !== undefined && night !== "latest" && night !== "trends") {
         const date = Date.parse(night);
         const today = Math.floor((c.get("now")() + Number(offset) * 60000) / 86400000);
         const age = today - date / 86400000;

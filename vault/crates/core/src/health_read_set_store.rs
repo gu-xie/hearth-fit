@@ -1807,6 +1807,17 @@ pub fn build_canonical_health_sleep(
     tz_offset_minutes: i32,
     sleep_goal_hours: f64,
 ) -> Result<CanonicalHealthSleepResponse> {
+    build_sleep(db, from, through, tz_offset_minutes, sleep_goal_hours, true)
+}
+
+pub(crate) fn build_sleep(
+    db: &Database,
+    from: NaiveDate,
+    through: NaiveDate,
+    tz_offset_minutes: i32,
+    sleep_goal_hours: f64,
+    include_vitals: bool,
+) -> Result<CanonicalHealthSleepResponse> {
     let span = validate_health_range(from, through, tz_offset_minutes)?;
     if !sleep_goal_hours.is_finite() || sleep_goal_hours <= 0.0 {
         bail!("invalid_sleep_goal: sleep_goal_hours must be finite and positive");
@@ -1887,6 +1898,7 @@ pub fn build_canonical_health_sleep(
         &mut days,
         sleep_goal_hours,
         tz_offset_minutes * 60,
+        include_vitals,
     )?;
     days.drain(..days.len() - span as usize);
     let now = Utc::now().timestamp_millis();

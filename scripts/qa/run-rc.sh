@@ -347,6 +347,7 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
         if [[ "${SIM_NAME}" == "iPhone Duo" ]]; then
           UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/DuoHealthV5UITests -only-testing:HearthFitUITests/WeekRingsUITests -only-testing:HearthFitUITests/CardioWorkoutDetailUITests"
         fi
+        UI_TESTS+=" -only-testing:HearthFitUITests/SleepReportUITests"
         # shellcheck disable=SC2086
         run_step "iOS XCUITest (${SIM_NAME})" "ios-uitest-${SLUG}" \
           bash -c "cd '${REPO_ROOT}' && HEARTH_ACCOUNT_URL='${ACCOUNT_URL}' xcodebuild -jobs 2 -parallel-testing-enabled NO -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'platform=iOS Simulator,id=${SIM_UDID}' ${UI_TESTS} test" \
@@ -455,6 +456,8 @@ fi
 
 # 7. Web read-only probe (staging + production read-only health/security headers)
 if [[ "${RUN_WEB}" -eq 1 ]]; then
+  run_step "Sleep v2 read-only browser and relay (#130)" "sleep-v2-web" \
+    bash "${SCRIPT_DIR}/verify-sleep-v2.sh" web "${REPORT_DIR}/screenshots/sleep-web" || OVERALL_FAIL=1
   run_step "Web Account Control Plane read-only check (${ACCOUNT_URL} & app.hearthfit.app)" "web-probe" \
     bash -c "
       set -euo pipefail

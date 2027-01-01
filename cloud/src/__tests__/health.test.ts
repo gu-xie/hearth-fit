@@ -1,6 +1,7 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
+import { syntheticSleep } from "./syntheticSleep";
 import { syntheticDashboard } from "./syntheticDashboard";
 
 const origin = "https://app.hearthfit.app";
@@ -25,6 +26,7 @@ async function visit(data: unknown) {
     expect(options?.cache).toBe("no-store");
     expect(options?.method ?? "GET").toBe("GET");
     expect(options?.headers).toHaveProperty("X-Dashboard-Offset");
+    if (data instanceof Error) throw data;
     return Response.json(data);
   };
   for (const script of document.querySelectorAll("script[src]")) {
@@ -33,13 +35,14 @@ async function visit(data: unknown) {
   await vi.waitFor(() => expect(root.querySelector("h1")).toBeTruthy());
   return {
     root, calls,
+    next(value: unknown) { data = value; },
     click: (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click(),
     async poll(next: unknown) { data = next; await timers.shift()!(); },
   };
 }
 
 describe("read-only Health, Trends and Workouts", () => {
-  it.each(["readiness", "sleep", "resting", "hrv"])("opens the latest dated %s reading across a missing today", async metric => {
+  it.each(["readiness", "resting", "hrv"])("opens the latest dated %s reading across a missing today", async metric => {
     const data = syntheticDashboard();
     Object.assign(data.report.days.at(-1)!, { [metric]: metric === "hrv" ? [] : null });
     const { root, click, calls } = await visit(data);
@@ -55,6 +58,24 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(dom.window.localStorage.length).toBe(0);
     expect(dom.window.sessionStorage.length).toBe(0);
     expect(dom.window.document.cookie).toBe("");
+  });
+
+  it("retains the current night only on network loss and clears it on pause", async () => {
+    const {data,selected} = syntheticSleep();
+    const {root,click,next,poll,calls} = await visit(data);
+    next({...data,report:selected});
+    click(".tile.sleep");
+    await vi.waitFor(()=>expect(root.querySelector(".goal > strong")?.textContent).toBe("92"));
+    await poll(new Error("network lost"));
+    expect(root.textContent).toContain("Offline · Cached sleep · Last synced");
+    click(".sleep-card .switches button:last-child");
+    expect(root.textContent).toContain("Based on 28 of 30 nights");
+    expect(new Set(calls)).toEqual(new Set(["/api/v1/vaults/dashboard"]));
+    expect(dom.window.location.href).toBe(origin+"/");
+    expect(dom.window.localStorage.length + dom.window.sessionStorage.length).toBe(0);
+    await poll({state:"paused"});
+    expect(root.textContent).toContain("Vault sync is paused");
+    expect(root.querySelector(".sleep-report")).toBeNull();
   });
 
   it("keeps methods, baselines, gaps, measured zeros and empty states distinct", async () => {

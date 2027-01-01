@@ -86,6 +86,13 @@
       "description": "Run verify-android-sleep.sh on the synthetic emulator. Verify Today ring, timeline, Health and historical Week navigation, synchronized stage and heart cursors, source sheet, 30-day lens and 7/30/90-day Trends. Inspect light, dark and 200% text captures."
     },
     {
+      "id": "rc-perm-sleep-v2-11-web",
+      "source": "#130",
+      "name": "Sleep report — Web layouts, navigation and keyboard inspection",
+      "platforms": "Web",
+      "description": "Run verify-sleep-web.mjs with synthetic data in Chrome. Capture wide and narrow light and dark views, verify 200% text, latest and historical selection, the 6/7/30-night boundary, missing stages, legacy vaults, Trends, read-only requests and clean URLs."
+    },
+    {
       "id": "rc-perm-sleep-v2-12",
       "source": "#130",
       "name": "Sleep data — Web privacy and read-only access",
