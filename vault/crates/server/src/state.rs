@@ -35,8 +35,51 @@ impl Default for RelayRuntimeStatus {
     }
 }
 
+/// The write permit excludes new uploads only during the final bundle exchange.
+/// During normal operation uploads share the read side and never serialize here.
+pub struct SyncActivity {
+    gate: tokio::sync::RwLock<()>,
+    last_write: Mutex<tokio::time::Instant>,
+}
+
+impl SyncActivity {
+    fn new() -> Self {
+        Self {
+            gate: tokio::sync::RwLock::new(()),
+            last_write: Mutex::new(tokio::time::Instant::now()),
+        }
+    }
+
+    pub(crate) async fn upload(&self) -> Upload<'_> {
+        Upload {
+            activity: self,
+            _permit: self.gate.read().await,
+        }
+    }
+
+    fn idle(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let permit = self.gate.try_write().ok()?;
+        let elapsed = self.last_write.lock().ok()?.elapsed();
+        (elapsed >= std::time::Duration::from_secs(60)).then_some(permit)
+    }
+}
+
+pub(crate) struct Upload<'a> {
+    activity: &'a SyncActivity,
+    _permit: tokio::sync::RwLockReadGuard<'a, ()>,
+}
+
+impl Drop for Upload<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut last) = self.activity.last_write.lock() {
+            *last = tokio::time::Instant::now();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) sync_activity: Arc<SyncActivity>,
     pub(crate) phone_relay: bool,
     pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
     pub(crate) indexing: Arc<AtomicBool>,
@@ -61,6 +104,14 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn try_update(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let permit = self.sync_activity.idle()?;
+        if self.indexing.load(Ordering::Acquire) || self.account.status().ok()?.progress.is_some() {
+            return None;
+        }
+        Some(permit)
+    }
+
     pub fn new(
         db: Database,
         master_key: &MasterKey,
@@ -175,6 +226,7 @@ impl AppState {
         let (events_tx, _) = broadcast::channel(128);
         let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
+            sync_activity: Arc::new(SyncActivity::new()),
             phone_relay: false,
             index_writer,
             indexing: Arc::new(AtomicBool::new(false)),
@@ -272,5 +324,42 @@ impl AppState {
             }
         }
         total
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn updates_wait_for_completed_uploads_and_exclude_new_writes_during_exchange() {
+        use tokio::time::{advance, Duration};
+        let key = MasterKey::from_bytes([43; 32]);
+        let state = AppState::new(
+            Database::open_in_memory(&key).unwrap(),
+            &key,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let minute = Duration::from_secs(60);
+        assert!(state.try_update().is_none());
+        advance(minute).await;
+        assert!(state.try_update().is_some());
+        let upload = state.sync_activity.upload().await;
+        advance(minute).await;
+        assert!(state.try_update().is_none());
+        drop(upload);
+        advance(Duration::from_secs(59)).await;
+        assert!(state.try_update().is_none());
+        advance(Duration::from_secs(1)).await;
+        state.indexing.store(true, Ordering::Release);
+        assert!(state.try_update().is_none());
+        state.indexing.store(false, Ordering::Release);
+        let exchange = state.try_update().unwrap();
+        assert!(state.sync_activity.gate.try_read().is_err());
+        drop(exchange);
+        assert!(state.sync_activity.gate.try_read().is_ok());
     }
 }

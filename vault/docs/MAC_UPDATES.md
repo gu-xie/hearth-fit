@@ -1,6 +1,10 @@
 # Mac Vault updates
 
-Install the first updater-enabled, signed `Hearth Fit Vault.app` manually. The menu bar app checks GitHub at launch and every 24 hours. Choose **Stable updates** or **Pre-release updates** on the Mac. With no saved choice, versions before 1.0 default to Pre-release. Pre-release includes stable releases. Only **Install update** or an authenticated web trigger starts an installation.
+Install the first updater-enabled, signed `Hearth Fit Vault.app` manually. The menu bar app checks GitHub at launch and every 24 hours. Choose **Stable updates** or **Pre-release updates** on the Mac. With no saved choice, versions before 1.0 default to Pre-release. Pre-release includes stable releases. Starting with 0.2.4, scheduled checks download, verify and install newer signed versions on the selected channel. The updater waits for a minute without uploads after launch or the last phone write, and for active imports and indexing to finish. It checks again after staging and before exchanging bundles. A failed release is skipped on subsequent automatic checks after rollback. A manual install can retry it.
+
+### Moving from 0.2.3
+
+The installed 0.2.3 checks automatically and waits for confirmation. With sync idle, select **Check for Updates**, then **Install update 0.2.4 and restart** from the Mac menu. Alternatively confirm **Update vault** on the authenticated account page. Acknowledgement means the request was sent. Verify the new version and heartbeat after restart.
 
 The Mac sends its channel, installed version and available version over a separate outbound `/api/v1/vaults/self/updates` socket while the link is active. It accepts only `{"type":"trigger_update"}`. Changing the offer during the install check requires another click. Unlinking invalidates an outstanding web request.
 
@@ -22,7 +26,7 @@ only the app bundle. Keep the existing Vault data and pairing.
 
 ## Recovery and QA
 
-The app needs a writable install directory on a volume supporting atomic directory exchange, and access to `xcrun stapler validate`. Missing verification tools fail closed. The current and candidate bundles must have the same Developer ID team. The updater checks Gatekeeper, the stapled ticket, bundle version and smoke-test version before exchanging paths. The previous binary supervises startup for up to 60 seconds. The candidate reports ready after opening the vault, binding the listener and creating its tray icon. If startup fails, the supervisor exchanges the bundles back and runs the previous version. The next launch also checks for an interrupted transaction. Keep the hidden pending directory intact during recovery.
+The app needs a writable install directory on a volume supporting atomic directory exchange, and access to `xcrun stapler validate`. Missing verification tools fail closed. The current and candidate bundles must have the same Developer ID team. The updater checks Gatekeeper, the stapled ticket, bundle version and smoke-test version before exchanging paths. From 0.2.4 the old process waits up to 15 seconds for the supervisor to open the pending directory before exchanging bundles. The supervisor monitors startup for up to 60 seconds and requires the new process to remain running for two seconds after readiness. The candidate reports ready after opening the vault, binding the listener and creating its tray icon. If startup fails, the supervisor exchanges the bundles back and runs the previous version. The next launch also checks for an interrupted transaction. Keep the hidden pending directory intact during recovery.
 
 Only the bundle rolls back. A release must keep schema migrations compatible with the previous binary. The updater never restores a database snapshot over incoming phone writes.
 
