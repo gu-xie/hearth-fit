@@ -166,12 +166,9 @@ final class TodayTimelineUITests: XCTestCase {
 
         let scrollView = app.scrollViews.firstMatch
         XCTAssertTrue(scrollView.waitForExistence(timeout: 5))
-        scrollView.swipeUp()
+        scrollView.swipeDown()
 
         let compactNow = app.buttons["today.hero.compactNow"]
-        if !compactNow.waitForExistence(timeout: 3) {
-            scrollView.swipeUp()
-        }
         XCTAssertTrue(compactNow.waitForExistence(timeout: 5), "Hero must collapse to sticky compact bar after scrolling past 42 pt")
         XCTAssertTrue(app.buttons["today.compactRing.recovery"].exists)
         XCTAssertTrue(app.buttons["today.compactRing.strain"].exists)
@@ -180,5 +177,7 @@ final class TodayTimelineUITests: XCTestCase {
         // Tap Now chip -> restores expanded Hero
         compactNow.tap()
         XCTAssertTrue(app.buttons["today.ring.recovery"].waitForExistence(timeout: 5), "Tapping Now must restore expanded Hero")
+        scrollView.swipeUp()
+        XCTAssertTrue(compactNow.waitForExistence(timeout: 5), "Future scroll also collapses the header")
     }
 }

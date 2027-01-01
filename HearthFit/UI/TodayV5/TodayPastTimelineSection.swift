@@ -191,7 +191,7 @@ struct TodayPastTimelineSection: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(HealthV5Colors.onAccent)
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
+                        .frame(minHeight: 44)
                         .background(HealthV5Colors.caution, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -213,6 +213,7 @@ struct TodayPastTimelineSection: View {
 // MARK: - Latest Past Peek + Centered Now Datum Divider + Completed Count Pill
 
 struct TodayNowAnchorView: View {
+    @Environment(\.dynamicTypeSize) private var type
     let nowTimeText: String
     let presentation: TodayTimelinePresentation
     let showLatestPastPeek: Bool
@@ -249,7 +250,8 @@ struct TodayNowAnchorView: View {
                 .accessibilityIdentifier("today.pastPeek")
             }
 
-            HStack(spacing: 6) {
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
                 Rectangle()
                     .fill(HealthV5Colors.nowLine)
                     .frame(height: 1)
@@ -265,10 +267,11 @@ struct TodayNowAnchorView: View {
                     }
                     .foregroundStyle(HealthV5Colors.now)
                     .padding(.horizontal, 11)
-                    .frame(minHeight: 32)
+                    .frame(minHeight: 44)
                     .background(HealthV5Colors.surface, in: Capsule())
                     .overlay(Capsule().stroke(HealthV5Colors.nowLine, lineWidth: 1))
                 }
+                .layoutPriority(1)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Now, \(nowTimeText).")
                 .accessibilityHint("Double tap to anchor timeline at current time.")
@@ -280,11 +283,12 @@ struct TodayNowAnchorView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(HealthV5Colors.text)
                             .padding(.horizontal, 10)
-                            .frame(minHeight: 32)
+                            .frame(minHeight: 44)
                             .background(HealthV5Colors.raised, in: Capsule())
                             .overlay(Capsule().stroke(HealthV5Colors.separator, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(1)
                     .accessibilityLabel("\(presentation.completedSessionCount) completed today.")
                     .accessibilityHint("Double tap to scroll into earlier activity.")
                     .accessibilityIdentifier("today.pastJumpPill")

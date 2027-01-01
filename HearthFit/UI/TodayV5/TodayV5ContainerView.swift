@@ -21,10 +21,10 @@ struct TodayV5ContainerView: View {
     @State private var toastDismissTask: Task<Void, Never>? = nil
     @State private var collapseState = TodayHeaderCollapseState()
     @State private var scrollDeltaFromNow: Double = 0
-    @State private var baselineNowY: CGFloat? = nil
-    @State private var initialAnchorLockUntil: Date = .distantPast
+    @State private var pastHeight: CGFloat = 0
+    @State private var expandedHeight: CGFloat = 0
+    @State private var compactHeight: CGFloat = 0
     @State private var collapseLockUntil: Date = .distantPast
-    @State private var hasAnchoredToNow = false
 
     private struct SwapUndoToast: Identifiable {
         let id = UUID()
@@ -97,6 +97,10 @@ struct TodayV5ContainerView: View {
                                     )
                                     .padding(.horizontal, 14)
                                     .padding(.bottom, 8)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                        if collapseState.isCollapsed { compactHeight = height }
+                                        else { expandedHeight = height }
+                                    }
 
                                     ScrollView {
                                         VStack(spacing: 0) {
@@ -112,11 +116,16 @@ struct TodayV5ContainerView: View {
                                                 onQuickMerge: { healthV5.mergeCanonicalWorkout(id: $0) }
                                             )
                                             .id("today.pastTop")
+                                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                                let atNow = !collapseState.isCollapsed || pastHeight == 0
+                                                pastHeight = height
+                                                if atNow { jumpToNow(with: scrollProxy, animated: false) }
+                                            }
 
                                             TodayNowAnchorView(
                                                 nowTimeText: nowTime,
                                                 presentation: presentation,
-                                                showLatestPastPeek: responsive.showLatestPastPeek,
+                                                showLatestPastPeek: responsive.showLatestPastPeek && bounds.size.height >= 700,
                                                 onTapNow: { jumpToNow(with: scrollProxy) },
                                                 onJumpToPast: { jumpToPast(with: scrollProxy) }
                                             )
@@ -138,30 +147,22 @@ struct TodayV5ContainerView: View {
                                                 }
                                             )
                                         }
+                                        // Preserve the scroll range when the sticky header releases space.
+                                        .padding(.bottom, collapseState.isCollapsed ? max(0, expandedHeight - compactHeight) : 0)
                                         .background(
-                                            GeometryReader { contentGeo in
-                                                Color.clear.preference(
-                                                    key: TodayNowAnchorYKey.self,
-                                                    value: -contentGeo.frame(in: .named("today.timeline.scroll")).minY
-                                                )
+                                            GeometryReader { content in
+                                                Color.clear.preference(key: TodayNowAnchorYKey.self,
+                                                    value: -content.frame(in: .named("today.timeline.scroll")).minY)
                                             }
                                         )
                                     }
                                     .coordinateSpace(name: "today.timeline.scroll")
-                                    .modifier(TodayScrollOffsetObserver { offsetY in
-                                        handleScrollOffsetChange(offsetY: offsetY)
+                                    .modifier(TodayScrollOffsetObserver { offset in
+                                        handleScrollOffsetChange(offsetY: offset - Double(pastHeight))
                                     })
-                                    .onPreferenceChange(TodayNowAnchorYKey.self) { offsetY in
+                                    .onPreferenceChange(TodayNowAnchorYKey.self) { offset in
                                         if #unavailable(iOS 18.0) {
-                                            handleScrollOffsetChange(offsetY: Double(offsetY))
-                                        }
-                                    }
-                                    .onAppear {
-                                        if !hasAnchoredToNow && !presentation.pastFeedItems.isEmpty {
-                                            hasAnchoredToNow = true
-                                            initialAnchorLockUntil = Date().addingTimeInterval(0.30)
-                                            baselineNowY = nil
-                                            scrollProxy.scrollTo("today.nowAnchor", anchor: .top)
+                                            handleScrollOffsetChange(offsetY: Double(offset - pastHeight))
                                         }
                                     }
                                 }
@@ -409,30 +410,16 @@ struct TodayV5ContainerView: View {
 
     private func handleScrollOffsetChange(offsetY: Double) {
         guard offsetY.isFinite else { return }
-        let now = Date()
-        if now < initialAnchorLockUntil {
-            baselineNowY = CGFloat(offsetY)
-            return
-        }
-        if baselineNowY == nil {
-            baselineNowY = CGFloat(offsetY)
-        }
-        let delta = offsetY - Double(baselineNowY ?? 0)
-        scrollDeltaFromNow = delta
-
-        guard now >= collapseLockUntil else { return }
-        let wasCollapsed = collapseState.isCollapsed
-        let nextCollapsed = collapseState.update(scrollDeltaFromNow: delta)
-        if nextCollapsed != wasCollapsed {
-            collapseLockUntil = now.addingTimeInterval(0.22)
-        }
+        guard Date() >= collapseLockUntil else { return }
+        scrollDeltaFromNow = offsetY
+        collapseState.update(scrollDeltaFromNow: offsetY)
     }
 
-    private func jumpToNow(with proxy: ScrollViewProxy) {
-        collapseLockUntil = Date().addingTimeInterval(0.24)
+    private func jumpToNow(with proxy: ScrollViewProxy, animated: Bool = true) {
+        collapseLockUntil = Date().addingTimeInterval(animated ? 0.18 : 0.05)
         collapseState = TodayHeaderCollapseState(isCollapsed: false)
         scrollDeltaFromNow = 0
-        withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.16)) {
+        withAnimation(!animated || reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.16)) {
             proxy.scrollTo("today.nowAnchor", anchor: .top)
         }
     }
