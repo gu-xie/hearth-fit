@@ -82,6 +82,22 @@ Schema v11 adds `training_field_edits` for the latest normalized edit time, devi
 - **Schema v3 (`0003_hearthfit_training.sql`):** Adds user-owned training tables (`training_gyms`, `training_routines`, `training_workouts`, `training_sets`, `training_preferences`, `training_reviews`), `healthkit_workout_links` (linking imported workouts to canonical IDs and training logs), and `migration_runs` (recording migration fingerprints and version transitions).
 - **Schema v4 (`0004_sync_conflicts.sql`):** Adds serialized Vault revision tracking (`vault_revision_state`), per-field revision metadata (`training_entity_revisions`), deletion tombstones (`training_tombstones`), field-level conflict persistence (`sync_conflicts`), idempotent sync batch logs (`training_sync_batches`), and `triage_decision_log`.
 
+### Settings diagnostic
+
+The local CLI reads one committed SQLCipher snapshot on schema v11. It creates no tables, writes no audit or report files, and exposes no HTTP or relay endpoint.
+
+- `paired_phones` lists active phone identifiers as keyed hashes. A UUID-backed identifier also has a six-character suffix. A previous writer may no longer be paired.
+- `vault_fields` covers synced preferences and preference deletions. Each field has a keyed identifier, a fixed label where recognized, the last writer, the published revision and the modification time. Deletions omit the old value and have a null hash. An object such as a strength profile also has hashes for its top-level members. Those members share the parent revision. A republished winner may have a newer revision with the same normalized edit time.
+- `conflict_history` attributes the accepted and incoming hashes to the observed writers. `resolution_matches_choice` checks whether the stored resolution hash matches the side recorded as the winner. A custom or unresolved choice has no side to check. `latest_edit_verified` is null because the losing edit clock is unavailable. Commit order alone cannot establish edit order. All timestamps are UTC epoch milliseconds, with missing information represented by null.
+
+The vault derives a dedicated key using HKDF-SHA256 with the context `hearth-fit/settings-diagnostic/v1`. HMAC-SHA256 inputs separate field IDs, device IDs, values and object members. Value hashes cover the field identity and typed JSON with sorted object keys. Array order matters. Equal values for the same field can be compared across writers within the same vault. Free-form identifiers, mutation IDs, plaintext preferences and the key stay out of the output.
+
+#### What phones would need to report
+
+`device_snapshots` is unavailable today. A writer identifies the source of a stored edit. Even a successful push does not establish that the phone subsequently applied a pull. To check convergence, each authenticated phone would need to send an encrypted, fresh receipt after applying a sync. Include a snapshot time, the applied vault revision, and each field’s identifier, applied revision, deletion state and a keyed hash of its actual local value. A pending offline edit must be distinguished from an applied revision. Use a separate per-device comparison key shared over the paired encrypted channel, never the vault master key. The vault can recompute the same hash locally for that device.
+
+To independently verify latest-edit-wins, retain both competing normalized edit times, base revisions and the device and mutation tie-break order at resolution. Phones must supply their original edit times and send-time clock samples. A later snapshot alone cannot reconstruct that history.
+
 ---
 
 ## 4. Schema v5 & v6 Additive Tables (`hearth-dedupe`, Read-Only Health, Revisions & Canonical Triage Conflicts)
