@@ -85,8 +85,6 @@ import app.hearthfit.core.WorkoutSourceName
 import app.hearthfit.core.WorkoutStore
 import java.text.NumberFormat
 import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -125,18 +123,16 @@ internal fun TodayPastFeedSegment.Tone.color(colors: HealthColors): Color = when
 // MARK: - Live Adapter: HealthV5UiState + WorkoutStore -> TodayTimelinePresentation
 
 internal object AndroidTodayTimelineAdapter {
-    private val clockFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
-
     fun build(
         healthUi: HealthV5UiState,
         store: WorkoutStore,
-        now: Instant = Instant.now(),
-        zone: ZoneId = ZoneId.systemDefault(),
+        time: TodayTime,
     ): TodayTimelinePresentation {
+        val now = time.instant
+        val zone = time.zone
         val isOffline = healthUi.core.offline
         val needsPerm = healthUi.core.missingPermission
         val goalMinutes = healthUi.core.goalMinutes
-        val nowTimeText = now.atZone(zone).format(clockFormatter)
         val cards = mutableListOf<TodayPastFeedCardModel>()
 
         // 1. Last night's primary sleep (always item #1 when available).
@@ -209,7 +205,7 @@ internal object AndroidTodayTimelineAdapter {
                         isStrength -> TodayPastFeedCardModel.Kind.StrengthSession
                         else -> TodayPastFeedCardModel.Kind.CardioWorkout
                     },
-                    timestampLabel = start?.atZone(zone)?.format(clockFormatter) ?: "Today",
+                    timestampLabel = start?.let(time::label) ?: "Today",
                     sourceLabel = sourceDisplay,
                     title = workout.title,
                     metricSummary = listOfNotNull(workout.primary.activeMinutes?.let { "${it}m" }, metricSummary).joinToString(" · "),
@@ -248,7 +244,7 @@ internal object AndroidTodayTimelineAdapter {
                         TodayTimelineItem.Kind.importedWorkout -> TodayPastFeedCardModel.Kind.CardioWorkout
                         else -> TodayPastFeedCardModel.Kind.ActivityBlock
                     },
-                    timestampLabel = item.time.atZone(zone).format(clockFormatter),
+                    timestampLabel = time.label(item.time),
                     sourceLabel = item.sourceName,
                     title = item.title,
                     metricSummary = item.keyMetric,
@@ -279,7 +275,7 @@ internal object AndroidTodayTimelineAdapter {
                 TodayPastFeedCardModel(
                     id = "steps:today",
                     kind = TodayPastFeedCardModel.Kind.Steps,
-                    timestampLabel = nowTimeText,
+                    timestampLabel = time.nowLabel,
                     sourceLabel = if (isOffline) "Local" else "Activity",
                     title = "$formattedSteps steps",
                     metricSummary = "Day total",
@@ -398,7 +394,7 @@ internal object AndroidTodayTimelineAdapter {
             needsHealthPermission = needsPerm,
             isOffline = isOffline,
             sleepGoalMinutes = goalMinutes,
-            nowTimeLabel = nowTimeText,
+            nowTimeLabel = time.nowLabel,
             hrvSummary = hrvSummary,
             rhrSummary = rhrSummary,
             sleepStages = sleepStages,

@@ -123,6 +123,7 @@ import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PrivacyShieldContent
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.today.WorkoutView
+import app.hearthfit.android.ui.today.rememberDeviceClock
 import app.hearthfit.android.ui.week.WeekView
 import app.hearthfit.android.ui.workout.ActiveWorkoutView
 import app.hearthfit.android.ui.workout.WorkoutSummarySheet
@@ -433,7 +434,7 @@ internal fun RootView(
     trainingSyncController: AndroidTrainingSyncController? = null,
     initialHealthUi: HealthV5UiState? = null,
     healthLaunchSignal: Int = 0,
-    clock: Clock = Clock.systemDefaultZone(),
+    clock: Clock = rememberDeviceClock(),
 ) {
     rememberStoreRevision(store)
 
@@ -1318,6 +1319,7 @@ internal fun RootView(
                                         }
                                         summarySession != null -> WorkoutSummarySheet(session = summarySession)
                                         else -> WorkoutView(
+                                            clock = clock,
                                             gym = gym,
                                             healthUi = healthUi,
                                             onUiChange = onUiChange,

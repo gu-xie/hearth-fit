@@ -105,8 +105,7 @@ import app.hearthfit.core.TodayResponsiveLayout
 import app.hearthfit.core.TodayRingKind
 import app.hearthfit.core.TodayRingVisualTone
 import app.hearthfit.core.TodayStrainFormatter
-import java.time.Instant
-import java.time.ZoneId
+import java.time.Clock
 import androidx.compose.animation.core.tween
 import kotlin.math.roundToInt
 import app.hearthfit.android.platform.HealthV5ReminderTime
@@ -171,6 +170,7 @@ import kotlin.math.round
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TodayDayRail(
+    clock: Clock,
     gym: Gym,
     store: WorkoutStore,
     snapshot: WorkoutStoreSnapshot,
@@ -242,13 +242,7 @@ internal fun TodayDayRail(
         buildWakeRationale(healthUi, effectiveIsRestDay)
     }
 
-    var clock by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(60_000 - System.currentTimeMillis() % 60_000)
-            clock = Instant.now()
-        }
-    }
+    val time = rememberTodayTime(clock)
     val mergeCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
         healthUi.reviewWorkouts.firstOrNull { it.conflict == null && card.workoutId in it.ids }?.let { workout ->
             onCoreChange { it.mergeWorkout(workout.ids) }
@@ -256,8 +250,8 @@ internal fun TodayDayRail(
         }
     }
     val imports by store.health.state.collectAsState()
-    val timelinePresentation = remember(healthUi, snapshot.revision, clock, imports) {
-        AndroidTodayTimelineAdapter.build(healthUi = healthUi, store = store, now = clock)
+    val timelinePresentation = remember(healthUi, snapshot.revision, time, imports) {
+        AndroidTodayTimelineAdapter.build(healthUi, store, time)
     }
     val responsiveLayout = TodayResponsiveLayout.resolve(
         viewportWidth = screenWidthDp.value.toDouble(),
@@ -283,9 +277,6 @@ internal fun TodayDayRail(
         }
     }
 
-    val nowTimeText = remember(clock) {
-        clock.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
-    }
     val heroVerdictTone = when (healthUi.readinessBand) {
         ReadinessBand.High -> TodayRingVisualTone.High
         ReadinessBand.Steady -> TodayRingVisualTone.Moderate
@@ -1953,7 +1944,7 @@ internal fun TodayDayRail(
 
                         HorizontalDivider(color = Brand.separator)
                         TodayNowAnchor(
-                            nowTimeText = nowTimeText,
+                            nowTimeText = time.nowLabel,
                             presentation = timelinePresentation,
                             showLatestPastPeek = false,
                             onTapNow = {
@@ -2074,7 +2065,7 @@ internal fun TodayDayRail(
                         )
 
                         TodayNowAnchor(
-                            nowTimeText = nowTimeText,
+                            nowTimeText = time.nowLabel,
                             presentation = timelinePresentation,
                             showLatestPastPeek = responsiveLayout.showLatestPastPeek,
                             onTapNow = {
