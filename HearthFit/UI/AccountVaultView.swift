@@ -227,7 +227,7 @@ struct AccountVaultView: View {
             } else {
                 if onboarding.chosenPath == .offline {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Your workouts and settings on this phone will sync, end-to-end encrypted, to your Mac vault.")
+                        Text("Your workouts and settings sync to your Mac vault with end-to-end encryption. If two phones edit the same field, the latest edit wins. Your vault keeps the other value in history.")
                             .font(.footnote)
                             .foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)

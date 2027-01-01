@@ -506,14 +506,14 @@ struct PrivateReplicaTests {
         #expect(item.iCloudCopy == "Minutes: 20 · Notes: sensitive-payload-token")
         #expect(item.macVaultCopy == "Minutes: 30 · Notes: updated-vault-secret")
         #expect(item.summary.contains("revision 1"))
+        #expect(!item.summary.contains("(w)"))
 
         let voiceOver = HealthV5Accessibility.replicaTriageItemLabel(
             entityLabel: item.entityLabel,
-            entityID: item.key.id,
             revision: item.revision,
             isResolved: item.isResolved
         )
-        #expect(voiceOver == "Private replica mismatch. Workout w at revision 1. Waiting for vault confirmation.")
+        #expect(voiceOver == "Private replica mismatch. Workout at revision 1. Waiting for vault confirmation.")
 
         // Re-running recheck while mismatch persists does not duplicate or auto-resolve the triage alert.
         #expect(await store.recheckReplicaTriageItem(itemID: item.id) == .needsTriage([expected]))
@@ -744,6 +744,29 @@ struct PrivateReplicaTests {
     }
 
     // MARK: - Recursive Nested Diff Summaries
+
+    @Test func replicaComparisonHidesIdentifiersAndSerializedValues() async throws {
+        let cloud = FakeCloud()
+        let stored = #"{"id":"record-key","revision":1,"gym_id":"gym-key","plan":{"id":"plan-key","minutes":25},"notes":"{\"private\":1}"}"#
+        let remote = #"{"id":"record-key","revision":1,"gym_id":"other-key","plan":{"id":"second-key","minutes":45},"notes":"[1,2]"}"#
+        let snapshot = try ReplicaSnapshot(vaultID: id).advancing(with: delta(0, 1, workouts: stored))
+        try await cloud.save(snapshot, matching: nil)
+        let vault = SyntheticVault([0: delta(0, 1, workouts: remote)])
+        let replica = PrivateReplica(vaultID: id, vault: vault, store: cloud, enabled: true)
+        guard case .needsTriage(let items) = await replica.refresh() else {
+            Issue.record("Expected a same-revision mismatch")
+            return
+        }
+        let item = try #require(items.first)
+        #expect(item.key.id == "record-key")
+        #expect(item.iCloudCopy.contains("25"))
+        #expect(item.macVaultCopy.contains("45"))
+        for label in [item.iCloudCopy, item.macVaultCopy] {
+            #expect(!label.contains("-key"))
+            #expect(!label.contains("{"))
+            #expect(!label.contains("["))
+        }
+    }
 
     @Test func routineAndWorkoutPlanLiftsNestedMismatchShowsActualValuesNotItemCounts() async throws {
         // 1. Saved routine with 1 lift on both sides differing ONLY in nested reps and load.

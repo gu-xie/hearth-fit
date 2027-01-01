@@ -26,6 +26,7 @@ internal data class HistoryState(
     val needsReadAccess: Boolean = false,
     val progress: HistoryProgress? = null,
     val paused: Boolean = false,
+    val pauseReason: String? = null,
     val syncedAtMs: Long? = null,
     val days: List<MergedDay> = emptyList(),
 )
@@ -41,6 +42,8 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private var job: Job? = null
     private var generation = 0L
     private var retry: Job? = null
+    private var attempts = 0
+    private var blockedSince: Instant? = null
 
     @Synchronized
     fun configure(credentials: VaultSyncCredentials?) {
@@ -51,6 +54,8 @@ internal class HistoryController(private val app: HearthFitApplication) {
             mutableState.value = HistoryState()
             cache.clear()
         }
+        attempts = 0
+        blockedSince = null
         current = credentials
         job = null
         refresh()
@@ -66,15 +71,25 @@ internal class HistoryController(private val app: HearthFitApplication) {
         job = app.applicationScope.launch {
             try {
                 sync(credentials, ticket)
+                active(ticket) { attempts = 0; blockedSince = null }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: VaultSyncRevokedException) {
                 active(ticket) { app.accountConnectionManager.handleRevokedByVault() }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 active(ticket) {
-                    mutableState.value = state.value.copy(paused = true)
+                    val now = Instant.now()
+                    blockedSince = if (error.isTransientSyncFailure()) null else blockedSince ?: now
+                    val sustained = blockedSince?.plusSeconds(900)?.let { !now.isBefore(it) } == true
+                    val reason = if (!sustained) null else when (error) {
+                        is VaultHttpException, is VaultProtocolException -> error.message
+                        is SecurityException -> "Health Connect access is unavailable"
+                        else -> "Could not validate the saved history or vault response"
+                    }
+                    mutableState.value = state.value.copy(paused = sustained, pauseReason = reason)
+                    val wait = syncRetryDelay(attempts++)
                     retry = app.applicationScope.launch {
-                        delay(60_000)
+                        delay(wait)
                         active(ticket) { refresh() }
                     }
                 }

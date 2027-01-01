@@ -51,6 +51,80 @@ class AndroidTrainingSyncControllerTest {
 
     private val today: Instant = Instant.parse("2026-06-15T12:00:00Z")
 
+    @Test
+    fun dnsAndRelayFailuresBackOffQuietlyUntilAutomaticRecovery() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val delays = mutableListOf<Int>()
+        val errors = listOf(
+            java.net.UnknownHostException(), java.net.ConnectException(), java.net.SocketTimeoutException(),
+            javax.net.ssl.SSLHandshakeException("test"), VaultHttpException(502), VaultOfflineException(),
+        )
+        var attempt = 0
+        var time = today
+        val transport = object : app.hearthfit.core.TrainingSyncTransport {
+            override suspend fun pushTraining(payloadJson: String) = error("No pending changes")
+            override suspend fun pullTraining(sinceRevision: Long): String {
+                if (attempt < errors.size) {
+                    time = time.plusSeconds(300)
+                    throw errors[attempt++]
+                }
+                return """{"current_revision":1,"since_revision":0}"""
+            }
+        }
+        val controller = AndroidTrainingSyncController(
+            store = WorkoutStore(LocalLog(File(folder.root, "new.json"))),
+            queueFile = File(folder.root, "retry.json"), transport = transport,
+            conflictInbox = null, scope = scope, now = { time },
+            retryDelayMs = { delays.add(it); 20L },
+        )
+        try {
+            assertTrue(controller.syncNow(TrainingSyncTrigger.Launch).isFailure)
+            kotlinx.coroutines.withTimeout(5000) {
+                while (controller.lastSyncedAt.value == null) {
+                    assertNull(controller.syncError.value)
+                    kotlinx.coroutines.delay(5)
+                }
+            }
+            assertEquals(errors.indices.toList(), delays)
+            assertNull(controller.syncError.value)
+            assertNull(app.hearthfit.android.ui.lastSyncAge(today, today.plusSeconds(899)))
+            assertEquals("15m ago", app.hearthfit.android.ui.lastSyncAge(today, today.plusSeconds(900)))
+        } finally {
+            controller.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun sustainedBlockerReportsOnlyItsReasonAndClearsOnSuccess() = runBlocking {
+        var time = today
+        var blocked = true
+        val transport = object : app.hearthfit.core.TrainingSyncTransport {
+            override suspend fun pushTraining(payloadJson: String) = error("No pending changes")
+            override suspend fun pullTraining(sinceRevision: Long): String {
+                if (blocked) throw VaultHttpException(422)
+                return """{"current_revision":1,"since_revision":0}"""
+            }
+        }
+        val controller = AndroidTrainingSyncController(
+            store = WorkoutStore(LocalLog(File(folder.root, "new.json"))),
+            queueFile = File(folder.root, "retry.json"), transport = transport,
+            conflictInbox = null, scope = this, now = { time },
+        )
+        try {
+            assertTrue(controller.syncNow(TrainingSyncTrigger.Launch).isFailure)
+            assertNull(controller.syncError.value)
+            time = today.plusSeconds(901)
+            assertTrue(controller.syncNow(TrainingSyncTrigger.Reconnect).isFailure)
+            assertEquals("Vault request failed (HTTP 422). Retrying automatically.", controller.syncError.value)
+            blocked = false
+            controller.syncNow(TrainingSyncTrigger.Reconnect).getOrThrow()
+            assertNull(controller.syncError.value)
+        } finally {
+            controller.close()
+        }
+    }
+
     private fun seededStore(name: String): Pair<WorkoutStore, File> {
         val file = File(folder.root, "$name.json")
         val store = WorkoutStore(file = LocalLog(file), now = { today })
@@ -69,7 +143,7 @@ class AndroidTrainingSyncControllerTest {
     }
 
     @Test
-    fun launchForegroundConflictSurfaceAndResolutionOverAuthenticatedV2E2ee() = runBlocking {
+    fun offlineReplayAutomaticallyKeepsVaultWinnerOverAuthenticatedV2E2ee() = runBlocking {
         val deviceId = "android-emu-1"
         val phoneKeypair = E2eeKeypair.generate()
         val vaultKeypair = E2eeKeypair.generate()
@@ -356,18 +430,12 @@ class AndroidTrainingSyncControllerTest {
             assertTrue(pushCount >= 1)
             assertTrue(pullCount >= 1)
 
-            // Conflict is surfaced in openVaultConflicts for Health / Today UI
-            assertEquals(1, controller2.openVaultConflicts.value.size)
-            val surfaced = controller2.openVaultConflicts.value.single()
-            assertEquals("conf_ov_1", surfaced.id)
-            assertEquals("ios-sim-1", surfaced.acceptedDevice)
-            assertEquals(deviceId, surfaced.incomingDevice)
-
-            // Resolve conflict choosing incoming (Cardio) -> Vault updates -> immediately pulled back -> 0 open conflicts
-            val resolved = controller2.resolveVaultConflict(surfaced, VaultChoice.ApplyIncoming)
-            assertTrue("Expected conflict resolution success, got $resolved", resolved.isSuccess)
+            assertEquals("resolved_keep_accepted", conflictStatus)
             assertTrue(controller2.openVaultConflicts.value.isEmpty())
-            assertEquals(DayPlanOverride("2026-06-15", DayPlanKind.cardio), relaunchedStore.log.dayPlanOverride)
+            assertEquals(DayPlanOverride("2026-06-15", DayPlanKind.rest), relaunchedStore.log.dayPlanOverride)
+            assertTrue(controller2.syncNow(TrainingSyncTrigger.Manual).isSuccess)
+            assertTrue(pullCount >= 2)
+            assertNull(controller2.syncError.value)
             controller2.close()
         } finally {
             scope.cancel()

@@ -90,7 +90,7 @@ internal fun HistoryCard(
     InfoBanner(
         title = status,
         message = when {
-            state.paused -> "Saved days are still available. Sync will resume automatically."
+            state.paused -> "${state.pauseReason ?: "History unavailable"}. Retrying automatically."
             state.days.isEmpty() -> "Daily summaries, sleep and workouts from your linked devices will appear here."
             else -> "${state.days.size} days saved on this phone from your linked devices."
         },

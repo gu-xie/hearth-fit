@@ -18,7 +18,7 @@ async function visit(data: unknown) {
   const timers: Array<() => void> = [];
   const calls: string[] = [];
   window.setTimeout = ((cb: () => void, delay: number) => {
-    if (delay === 5000 || delay === 30000) timers.push(cb);
+    if ([1000,2000,4000,5000,8000,16000,30000].includes(delay)) timers.push(cb);
     return 1;
   }) as typeof window.setTimeout;
   window.fetch = async (path, options) => {
@@ -60,22 +60,31 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(dom.window.document.cookie).toBe("");
   });
 
-  it("retains the current night only on network loss and clears it on pause", async () => {
+  it("retains the current night on network loss and pause", async () => {
     const {data,selected} = syntheticSleep();
     const {root,click,next,poll,calls} = await visit(data);
     next({...data,report:selected});
     click(".tile.sleep");
     await vi.waitFor(()=>expect(root.querySelector(".goal > strong")?.textContent).toBe("92"));
     await poll(new Error("network lost"));
-    expect(root.textContent).toContain("Offline · Cached sleep · Last synced");
+    expect(root.ownerDocument.querySelector(".snapshot")?.textContent).toContain("Last synced");
     click(".sleep-card .switches button:last-child");
     expect(root.textContent).toContain("Based on 28 of 30 nights");
     expect(new Set(calls)).toEqual(new Set(["/api/v1/vaults/dashboard"]));
     expect(dom.window.location.href).toBe(origin+"/");
     expect(dom.window.localStorage.length + dom.window.sessionStorage.length).toBe(0);
     await poll({state:"paused"});
-    expect(root.textContent).toContain("Vault sync is paused");
-    expect(root.querySelector(".sleep-report")).toBeNull();
+    expect(root.ownerDocument.querySelector(".snapshot")?.textContent).toContain("Sync paused");
+    expect(root.querySelector(".sleep-report")).toBeTruthy();
+  });
+
+  it.each(["signed-out","session-ended"])("erases the open snapshot on %s", async state => {
+    const {root,poll} = await visit(syntheticDashboard());
+    await poll({state:"offline",progress:{completed:12,total:100}});
+    expect(root.ownerDocument.body.textContent).toContain("Vault busy importing 12 of 100");
+    await poll({state});
+    expect(root.querySelector(".sheet")).toBeNull();
+    expect(root.ownerDocument.querySelector(".snapshot")).toBeNull();
   });
 
   it("keeps methods, baselines, gaps, measured zeros and empty states distinct", async () => {
@@ -110,9 +119,13 @@ describe("read-only Health, Trends and Workouts", () => {
     data.report.vault_revision++;
     await poll(data);
     expect(detail()).toBe("Traditional strength");
+    await poll({state:"offline",progress:{completed:12,total:100}});
+    expect(root.ownerDocument.querySelector(".snapshot")?.textContent).toContain("Vault busy importing 12 of 100");
+    expect(detail()).toBe("Traditional strength");
     workouts.unshift({ ...workouts[1], start: workouts[0].start + 60000, activity: "walking" });
     workouts[2].avg = 101;
     await poll(data);
+    expect(root.ownerDocument.querySelector(".snapshot")).toBeNull();
     expect(selected()).toBe("Traditional strength");
     expect(detail()).toBe(selected());
     expect(root.querySelector(".workout")?.textContent).toContain("101 bpm");
@@ -130,7 +143,7 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(root.textContent).toContain("No workouts have synced");
   });
 
-  it("renders only canonical summary fields and clears readings on disconnection, pause, unlink and navigation", async () => {
+  it("renders only canonical summary fields and keeps readings on disconnection and clears them on unlink and navigation", async () => {
     const data = syntheticDashboard();
     data.report.workouts[0].sources = ["<img src=x>"];
     const { root, click, poll } = await visit(data);
@@ -142,7 +155,12 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(root.querySelector("img,form,input")).toBeNull();
     click(".session:nth-child(2)");
     expect(root.querySelector(".workout")?.textContent).toContain("—");
-    for (const [state, title] of [["paused","Vault sync is paused"], ["offline","Can’t reach your Mac vault"], ["unlinked","Set up your Mac vault"]]) {
+    await poll({state:"offline"});
+    expect(root.querySelector(".workout")).toBeTruthy();
+    expect(root.ownerDocument.querySelector(".snapshot")?.textContent).toContain("Last synced");
+    await poll(data);
+    expect(root.ownerDocument.querySelector(".snapshot")).toBeNull();
+    for (const [state, title] of [["unlinked","Set up your Mac vault"]]) {
       await poll({ state, name:data.name });
       expect(root.textContent).toContain(title);
       expect(root.querySelector(".sheet")).toBeNull();

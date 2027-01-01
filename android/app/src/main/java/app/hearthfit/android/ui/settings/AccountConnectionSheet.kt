@@ -381,7 +381,7 @@ internal fun AccountConnectionSheetContent(
                             )
                             Text(
                                 text = if (isOfflineLinkingLater) {
-                                    "Your workouts and settings on this phone will sync, end-to-end encrypted, to your Mac vault."
+                                    "Your workouts and settings sync to your Mac vault with end-to-end encryption. If two phones edit the same field, the latest edit wins. Your vault keeps the other value in history."
                                 } else {
                                     "Sign in with the Google account you use on your Mac. This phone will find your vault and start encrypted sync automatically."
                                 },

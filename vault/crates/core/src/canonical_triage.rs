@@ -1,5 +1,5 @@
-//! Serialized canonical triage decision sync, offline conflict handling (where neither
-//! offline decision wins automatically), read-only sleep/HRV/RHR health ingest, and
+//! Serialized canonical triage decision sync, review of ambiguous workout matches,
+//! read-only sleep/HRV/RHR health ingest, and
 //! canonical feed assembly for the Vault SQLCipher database.
 
 use crate::db::Database;
@@ -597,15 +597,15 @@ fn persist_engine_and_bump_revision(
 }
 
 fn bump_revision_without_snapshot_change(conn: &Connection, now: &str) -> Result<i64> {
-    let existing: Option<(String, i64)> = conn
+    let existing: Option<i64> = conn
         .query_row(
-            "SELECT state_json, canonical_revision FROM dedupe_engine_state WHERE id = 1",
+            "SELECT canonical_revision FROM dedupe_engine_state WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?;
     match existing {
-        Some((_, old_rev)) => {
+        Some(old_rev) => {
             let next_rev = old_rev + 1;
             conn.execute(
                 "UPDATE dedupe_engine_state SET canonical_revision = ?1, updated_at = ?2 WHERE id = 1",
@@ -776,7 +776,7 @@ fn record_triage_mutation(
 ///
 /// Offline conflict invariant:
 /// If another device previously applied a DIFFERENT decision on the same or overlapping
-/// records after `req.base_revision`, NEITHER offline decision wins automatically:
+/// records after `req.base_revision`, the match between distinct recordings is ambiguous.
 /// - The first device's tentative decision is surgically reverted via `TriageAction::Undo`
 ///   (preserving all unrelated later decisions).
 /// - An `open` `CanonicalTriageConflict` carrying both proposals is persisted and exposed
@@ -923,7 +923,7 @@ pub fn submit_canonical_triage_decision(
                 }
 
                 // Divergent offline decision from a DIFFERENT device!
-                // NEITHER decision wins automatically: surgically revert Proposal A via Undo!
+                // Restore the unresolved match until the user identifies the recordings.
                 engine
                     .apply_triage_action(TriageAction::Undo {
                         decision_id: DecisionId(existing.decision_id.clone()),
@@ -1231,12 +1231,13 @@ pub(crate) fn query_health_sample_tombstone_rev(
     origin_record_id: &str,
 ) -> Result<Option<i64>> {
     let rev = conn
-        .query_row(
+        .prepare_cached(
             "SELECT revision FROM health_sample_tombstones
              WHERE ecosystem = ?1 AND entity_type = ?2 AND origin_record_id = ?3",
-            params![ecosystem, entity_type, origin_record_id],
-            |r| r.get::<_, i64>(0),
-        )
+        )?
+        .query_row(params![ecosystem, entity_type, origin_record_id], |r| {
+            r.get::<_, i64>(0)
+        })
         .optional()?;
     Ok(rev)
 }
@@ -1700,7 +1701,42 @@ pub fn ingest_canonical_health_batch(
 
         // Recompute cardio calories, source display name, and HR zones for any
         // unmigrated workouts when fresh activity/HR samples arrive.
-        let _ = crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
+        let cardio = crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
+        // Sleep and changed workouts still need engine reconciliation. Raw
+        // samples are read from SQL. Commit their revision with the page.
+        if req.sleep_sessions.is_empty() && cardio.updated_workouts == 0 {
+            let accepted = accepted_hrv
+                + accepted_rhr
+                + ext_counts.accepted_heart_rate
+                + ext_counts.accepted_vitals
+                + ext_counts.accepted_body
+                + ext_counts.accepted_activity;
+            let vault_revision = if accepted > 0 {
+                bump_revision_without_snapshot_change(&tx, &now)?
+            } else {
+                tx.query_row(
+                    "SELECT canonical_revision FROM dedupe_engine_state WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0)
+            };
+            tx.commit()?;
+            return Ok(CanonicalHealthIngestResponse {
+                vault_revision,
+                read_only_health: true,
+                accepted_sleep,
+                accepted_hrv,
+                accepted_rhr,
+                accepted_heart_rate: ext_counts.accepted_heart_rate,
+                accepted_vitals: ext_counts.accepted_vitals,
+                accepted_body: ext_counts.accepted_body,
+                accepted_activity: ext_counts.accepted_activity,
+                ignored_stale,
+                blocked_tombstoned,
+            });
+        }
 
         tx.commit()?;
     }
@@ -1804,7 +1840,11 @@ pub(crate) fn build_health_summary_input(
     sleep_goal_hours: f64,
 ) -> Result<HealthSummaryInput> {
     let reconciled_sleep = reconciled_nights(engine);
-    let reconciled_passive = engine.reconcile_passive();
+    let reconciled_passive = crate::dedupe_bridge::passive_intervals(
+        db,
+        engine.state_snapshot(),
+        Some((sample_window_start, sample_window_end)),
+    )?;
 
     let policy = WatchPriorityPolicy {
         versions: engine
