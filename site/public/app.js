@@ -609,7 +609,8 @@
       picker.innerHTML = showcase
         .map(
           (item, i) => `
-          <button class="stage-tab${i === 0 ? " is-active" : ""}" type="button" role="tab" aria-selected="${i === 0}" data-stage-idx="${i}">
+          <button class="stage-tab" type="button" role="tab"
+                  id="stageTab${i}" aria-controls="stagePanel" data-stage-idx="${i}">
             <span class="stage-tab-idx">${String(i + 1).padStart(2, "0")}</span>
             <span class="stage-tab-name">${item.title}</span>
             <span class="stage-tab-meta">${item.equipmentLabel}</span>
@@ -617,18 +618,44 @@
         )
         .join("");
 
-      picker.querySelectorAll("[data-stage-idx]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.index = Number(btn.dataset.stageIdx);
+      const tabs = picker.querySelectorAll("[data-stage-idx]");
+      const panel = document.getElementById("stagePanel");
+
+      function syncTabs() {
+        tabs.forEach((tab, index) => {
+          const selected = index === state.index;
+          tab.tabIndex = selected ? 0 : -1;
+          tab.classList.toggle("is-active", selected);
+          tab.setAttribute("aria-selected", String(selected));
+        });
+        panel?.setAttribute("aria-labelledby", tabs[state.index].id);
+      }
+
+      tabs.forEach((tab, index) => {
+        tab.addEventListener("click", () => {
+          state.index = index;
           state.angle = 0;
           state.time = 0;
-          picker.querySelectorAll("[data-stage-idx]").forEach((b, j) => {
-            b.classList.toggle("is-active", j === state.index);
-            b.setAttribute("aria-selected", String(j === state.index));
-          });
+          syncTabs();
           applyExercise(false);
         });
+        tab.addEventListener("keydown", (event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          let next;
+          switch (event.key) {
+            case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
+            case "ArrowRight": next = (index + 1) % tabs.length; break;
+            case "Home": next = 0; break;
+            case "End": next = tabs.length - 1; break;
+            default: return;
+          }
+          event.preventDefault();
+          if (next === index) return;
+          tabs[next].click();
+          tabs[next].focus();
+        });
       });
+      if (tabs.length) syncTabs();
     }
 
     function syncPlayButton() {
