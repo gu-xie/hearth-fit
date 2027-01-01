@@ -71,6 +71,10 @@ main {
 }
 .choice:hover { background: var(--raised); }
 .actions a { color: var(--accent); }
+.vault-offer:not(:empty) { margin:18px 0; }
+.analytics-links { display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:18px; font-size:.9rem; }
+.analytics-links a { color:var(--accent); padding:4px 0; }
+.analytics-links [aria-current] { color:var(--text); text-decoration:none; font-weight:700; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .btn, .card, .theme-switcher, .theme-btn { border-radius: 8px; }
 h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.02em; }
@@ -225,6 +229,27 @@ const ACCOUNT_UI_JS = `
     root.replaceChildren(el("p",{role:"status"},"View cleared. Reconnect and retry to finish signing out."), retry);
   }
 
+  function vaultUpdateButton(vault, confirmRestart) {
+    const update = vault?.update;
+    if (!vault?.online || !vault.capabilities?.start_update || !update?.offer || !update.available_version) return;
+    const install = el("button", {type:"button", className:"btn btn-primary"}, "Update vault");
+    install.onclick = async () => {
+      if (confirmRestart && !window.confirm("Install version " + update.available_version + " and restart your Mac vault? Sync will resume automatically.")) return;
+      install.disabled = true;
+      try {
+        const result = await api("/api/v1/vaults/" + encodeURIComponent(vault.id) + "/update",
+          {method:"POST", headers:{"If-Match":update.offer}, signal:AbortSignal.timeout(12000)});
+        if (!result.ok) throw Error();
+        install.textContent = "Update requested";
+      } catch {
+        install.textContent = "Couldn’t start update. Check your Mac and retry.";
+        install.disabled = false;
+        install.focus();
+      }
+    };
+    return install;
+  }
+
   async function renderAccountPage() {
     root.replaceChildren(el("p", {role:"status"}, "Checking sign-in…"));
     let auth;
@@ -282,23 +307,8 @@ const ACCOUNT_UI_JS = `
         if (update) {
           panel.append(el("p", null, (update.channel === "stable" ? "Stable" : "Pre-release") +
             " channel · " + (update.available_version ? "Update available · " + update.available_version : "Installed " + update.current_version)));
-          if (vault.capabilities.start_update && update.offer) {
-            const install = el("button", {type:"button", className:"btn btn-primary"}, "Update vault");
-            install.onclick = async () => {
-              if (!window.confirm("Install version " + update.available_version + " and restart your Mac vault? Sync will resume automatically.")) return;
-              install.disabled = true;
-              try {
-                const result = await api("/api/v1/vaults/" + encodeURIComponent(vault.id) + "/update",
-                  {method:"POST", headers:{"If-Match":update.offer}});
-                if (!result.ok) throw Error();
-                install.textContent = "Update requested";
-              } catch {
-                install.textContent = "Couldn’t start update. Check your Mac and retry.";
-                install.disabled = false;
-              }
-            };
-            panel.append(install);
-          }
+          const install = vaultUpdateButton(vault, true);
+          if (install) panel.append(install);
         }
         panel.append(el("h2", null, "Linked devices"));
         if (!devices.length) panel.append(el("p", null, "Sign in with Google on your phone to connect it."));

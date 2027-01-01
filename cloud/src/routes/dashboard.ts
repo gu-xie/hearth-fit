@@ -1,3 +1,4 @@
+import { analyticsViews } from "../analytics-v2/overview/model";
 import { HEALTH_JS } from "./health";
 
 // Served in the external account script to retain the Worker's strict CSP.
@@ -10,6 +11,39 @@ export const DASHBOARD_JS = `
     let loading = false;
     let previous;
     let viewingSummaries = false;
+    const destinations = ${JSON.stringify(analyticsViews)};
+    function destination() {
+      const key = new URLSearchParams(location.hash.slice(1)).get("view");
+      return Object.hasOwn(destinations,key) ? key : undefined;
+    }
+    function followDestination() {
+      if (!current || stopped || (!destination() && !root.querySelector(".analytics-links"))) return;
+      viewingSummaries = false;
+      previous = undefined;
+      render(current);
+      offerUpdate(root.querySelector(".vault-offer"));
+    }
+    let displayedOffer;
+    async function offerUpdate(slot) {
+      if (!slot || !scope) return;
+      const owner = request;
+      try {
+        const hub = await api("/api/v1/vaults/hub", {cache:"no-store", signal:AbortSignal.timeout(12000)});
+        if (owner !== request || !slot.isConnected || stopped) return;
+        if (hub.status === 401 || hub.status === 403 || (hub.scope && hub.scope !== scope)) return endSession();
+        if (!hub.ok || hub.scope !== scope) return;
+        const vault = hub.data.vault;
+        const install = vaultUpdateButton(vault, false);
+        if (!install) {
+          slot.replaceChildren();
+          displayedOffer = undefined;
+        } else if (!slot.childElementCount || displayedOffer !== vault.update.offer) {
+          displayedOffer = vault.update.offer;
+          slot.replaceChildren(el("p", null, "Version " + vault.update.available_version +
+            " is available. Updating restarts your Mac vault."), install);
+        }
+      } catch { /* A failed offer lookup must not block the read-only view. */ }
+    }
     let current;
     let synced, scope, failedAt, ageTimer, expiryTimer;
     let failures = 0;
@@ -27,6 +61,7 @@ export const DASHBOARD_JS = `
       request = previous = current = synced = scope = failedAt = undefined;
       failures = 0;
       viewingSummaries = false;
+      displayedOffer = undefined;
       view = {page:"Health",metric:"readiness",range:30};
       loading = false;
       banner.remove();
@@ -124,7 +159,7 @@ export const DASHBOARD_JS = `
       const key = JSON.stringify(data);
       if (previous === key) return;
       previous = key;
-      const update = !viewingSummaries && data.report && data.analyticsUpdate;
+      const update = !viewingSummaries && data.report && (data.analyticsUpdate || destination());
       root.closest("main").classList.toggle("wide", !!data.report && !update);
       current = data.report ? data : undefined;
       if (data.report && !update) {
@@ -158,8 +193,23 @@ export const DASHBOARD_JS = `
       }
 
       if (update) {
-        title.textContent = "Update your Mac vault to see analytics";
-        const summaries = el("button", {type:"button", className:"btn btn-primary"}, "View Health");
+        const selected = destination() || "overview";
+        const nav = el("nav",{className:"analytics-links","aria-label":"Analytics"});
+        for (const [key,label] of Object.entries(destinations)) {
+          const params = new URLSearchParams(location.hash.slice(1));
+          params.set("view",key);
+          const link = el("a",{href:key==="account" ? "/account" : "#"+params},label);
+          if (selected===key) link.setAttribute("aria-current","page");
+          nav.append(link);
+        }
+        title.before(nav);
+        const version = data.analyticsUpdate;
+        title.textContent = version ? "Update your Mac vault to see analytics" : "Analytics unavailable";
+        root.append(el("p", null, version ? "Your Mac is running Hearth Fit Vault " + version.installed +
+          ". Analytics requires version " + version.required + " or later." :
+          "Your Mac hasn’t returned analytics for this view. We’ll try again automatically."));
+        if (version) root.append(el("div",{className:"vault-offer","aria-live":"polite"}));
+        const summaries = el("button", {type:"button", className:"btn view-health"}, "View Health");
         summaries.onclick = () => {
           viewingSummaries = true;
           if (location.hash) history.replaceState(null, "", location.pathname);
@@ -167,9 +217,7 @@ export const DASHBOARD_JS = `
           render(current);
           root.querySelector("h1")?.focus();
         };
-        root.append(el("p", null, "Your Mac is running Hearth Fit Vault " + update.installed +
-          ". Analytics requires version " + update.required + " or later."),
-          el("p", null, "Health, Trends and Workouts are still available."), summaries);
+        root.append(el("p", null, "Health, Trends and Workouts are still available."), summaries);
       } else if (data.state === "unlinked") {
         title.textContent = "Set up your Mac vault";
         root.append(el("a", {className:"btn btn-primary", href:"https://github.com/gu-xie/hearth-fit/releases/download/vault-v0.2.3/Hearth-Fit-Vault-0.2.3-build5-arm64.dmg"}, "Download Hearth Fit Vault"));
@@ -318,6 +366,7 @@ export const DASHBOARD_JS = `
       }
       try {
         render(data);
+        if (data.analyticsUpdate) offerUpdate(root.querySelector(".vault-offer"));
         if (data.report) {
           synced = Date.now();
           const responseScope = scope;
@@ -339,11 +388,13 @@ export const DASHBOARD_JS = `
       window.removeEventListener("pagehide", clearView);
       window.removeEventListener("pageshow", resume);
       window.removeEventListener("online", load);
+      window.removeEventListener("hashchange", followDestination);
       startAnalytics(response);
     }
     window.addEventListener("pagehide", clearView);
     window.addEventListener("pageshow", resume);
     window.addEventListener("online", load);
+    window.addEventListener("hashchange", followDestination);
     load();
   }
 `;

@@ -43,14 +43,14 @@ async function visit(data: unknown) {
 
 describe("read-only Health, Trends and Workouts", () => {
   it("explains the older Mac version and keeps read-only summaries accessible across polls", async () => {
-    const data = {...syntheticDashboard(), analyticsUpdate:{installed:"0.2.3", required:"0.2.4"}};
+    const data = {...syntheticDashboard(), analyticsUpdate:{installed:"0.2.3", required:"0.2.5"}};
     const {root,click,poll} = await visit(data);
     expect(root.querySelector("h1")?.textContent).toBe("Update your Mac vault to see analytics");
-    expect(root.textContent).toMatch(/0\.2\.3.*0\.2\.4/);
+    expect(root.textContent).toMatch(/0\.2\.3.*0\.2\.5/);
     expect(root.querySelector('a[href="/account"]')).toBeTruthy();
     expect(root.querySelector(".sheet")).toBeNull();
     dom.window.location.hash = "view=strength";
-    click("button.btn-primary");
+    click("button.view-health");
     expect(dom.window.location.hash).toBe("");
     expect(dom.window.document.activeElement?.textContent).toBe("Health");
     click("nav button:last-child");
@@ -62,7 +62,7 @@ describe("read-only Health, Trends and Workouts", () => {
   });
 
   it("removes the version prompt when disconnected and restores it only for a fresh legacy report", async () => {
-    const data = {...syntheticDashboard(), analyticsUpdate:{installed:"0.2.3", required:"0.2.4"}};
+    const data = {...syntheticDashboard(), analyticsUpdate:{installed:"0.2.3", required:"0.2.5"}};
     const {root,poll} = await visit(data);
     await poll({state:"paused"});
     expect(root.textContent).not.toContain("0.2.3");

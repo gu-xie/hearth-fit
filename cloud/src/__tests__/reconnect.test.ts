@@ -29,7 +29,7 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
   const env = makeEnv(fixture.db);
   const owner = await signInWeb(app,env);
   const vault = await linkPrimaryVault(app,env,owner.sessionCookieValue!);
-  await fixture.db.prepare("UPDATE vaults SET app_version='0.2.3' WHERE id=?").bind(vault.vaultId).run();
+  await fixture.db.prepare("UPDATE vaults SET app_version='0.2.4' WHERE id=?").bind(vault.vaultId).run();
   let cookie = owner.sessionCookieHeader!;
   const authorization = "Bearer " + vault.vaultToken;
   const {mf} = fixture;
@@ -54,16 +54,40 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     await context.route("**/*", async route => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin !== origin || request.method() !== "GET") return route.abort();
-      const res = await mf.dispatchFetch(url.href,{headers:{cookie,...request.headers()}});
+      const update = request.method()==="POST" && url.pathname==="/api/v1/vaults/"+vault.vaultId+"/update";
+      if (url.origin !== origin || (request.method() !== "GET" && !update)) return route.abort();
+      const res = await mf.dispatchFetch(url.href,{method:request.method(),headers:{cookie,...request.headers()}});
       await route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:res.body ?
         Buffer.from(await res.arrayBuffer()) : ""});
     });
     await page.clock.install();
     let mac = await start(81);
+    const hubRead = page.waitForResponse(origin+"/api/v1/vaults/hub");
     await page.goto(origin + "/#view=strength");
     await page.getByRole("heading", {name:"Update your Mac vault to see analytics"}).waitFor();
-    expect(await page.locator("main").innerText()).toContain("0.2.3");
+    const prompt = await page.locator("main").innerText();
+    expect(prompt).toContain("Hearth Fit Vault 0.2.4");
+    expect(prompt).toContain("Analytics requires version 0.2.5 or later");
+    expect(await page.locator(".sheet").count()).toBe(0);
+    const install = page.getByRole("button",{name:"Update vault",exact:true});
+    const selected = page.locator('nav[aria-label="Analytics"] [aria-current="page"]');
+    await hubRead;
+    expect(await selected.innerText()).toBe("Strength");
+    expect(new URL(page.url()).hash).toBe("#view=strength");
+    expect(await install.count()).toBe(0);
+    if (dir) await page.screenshot({path:dir+"/no-offer.png"});
+    const updates = (await mf.dispatchFetch(origin+"/api/v1/vaults/self/updates", {
+      headers:{authorization,Upgrade:"websocket"},
+    })).webSocket!;
+    updates.accept();
+    const triggered:string[] = [];
+    updates.addEventListener("message", e=>triggered.push(String(e.data)));
+    updates.send(JSON.stringify({type:"update_status",current_version:"0.2.4",
+      available_version:"0.2.5",channel:"stable"}));
+    await page.getByRole("link",{name:"Cardio",exact:true}).click();
+    await install.waitFor();
+    expect(await selected.innerText()).toBe("Cardio");
+    expect(new URL(page.url()).hash).toBe("#view=cardio");
     expect(await page.locator(".sheet").count()).toBe(0);
     if (dir) {
       await page.screenshot({path:dir+"/update-desktop.png"});
@@ -71,6 +95,11 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
       await page.screenshot({path:dir+"/update-mobile.png"});
       await page.setViewportSize(viewport);
     }
+    await install.click();
+    await page.getByRole("button",{name:"Update requested",disabled:true}).waitFor();
+    await expect.poll(()=>triggered).toEqual(['{"type":"trigger_update"}']);
+    expect(new URL(page.url()).hash).toBe("#view=cardio");
+    updates.close(1000);
     await page.getByRole("button", {name:"View Health"}).click();
     expect(page.url()).toBe(origin + "/");
     await page.locator(".sheet").waitFor();
@@ -135,10 +164,12 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     await poll();
     await page.getByRole("navigation", {name:"Analytics"}).waitFor();
     await page.getByText("Training estimate",{exact:true}).waitFor();
+    expect(await page.getByText("Update your Mac vault to see analytics").count()).toBe(0);
     mac = await start(88);
     await poll();
     await page.getByRole("heading", {name:"Update your Mac vault to see analytics"}).waitFor();
-    expect(await page.getByRole("navigation", {name:"Analytics"}).count()).toBe(0);
+    expect(await selected.innerText()).toBe("Overview");
+    expect(await page.locator(".sheet, .ov-root").count()).toBe(0);
     const revoke = await mf.dispatchFetch(origin+"/api/v1/vaults/self/unlink",{method:"POST",headers:{authorization}});
     expect(revoke.status).toBe(200);
     await poll();

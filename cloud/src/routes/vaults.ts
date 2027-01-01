@@ -21,7 +21,7 @@ import type { SealedEnrollmentEnvelope, VaultHubResponse, VaultUpdate, VaultSumm
 import type { AppEnv } from "./auth";
 import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
 
-const ANALYTICS_MIN_VERSION = "0.2.4";
+const ANALYTICS_MIN_VERSION = "0.2.5";
 
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
 

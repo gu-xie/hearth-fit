@@ -49,12 +49,12 @@ describe("account Worker and live read-only relay", () => {
       mac.send(JSON.stringify({id, ...(paused ? {state:"paused"} : syntheticDashboard())}));
     });
     try {
-      for (const installed of ["0.1.12", "0.2.3", "0.2.4", "0.2.10", "1.0.0", "unknown", "0.2"]) {
+      for (const installed of ["0.1.12", "0.2.3", "0.2.4", "0.2.5", "0.2.10", "1.0.0", "unknown", "0.2"]) {
         await fixture.db.prepare("UPDATE vaults SET app_version=? WHERE id=?").bind(installed, vaultId).run();
         const result = await request();
         expect(result.state).toBe("online");
-        expect(result.analyticsUpdate).toEqual(["0.1.12","0.2.3"].includes(installed)
-          ? {installed,required:"0.2.4"} : undefined);
+        expect(result.analyticsUpdate).toEqual(["0.1.12","0.2.3","0.2.4"].includes(installed)
+          ? {installed,required:"0.2.5"} : undefined);
       }
       await fixture.db.prepare("UPDATE vaults SET app_version='0.2.3' WHERE id=?").bind(vaultId).run();
       paused = true;
