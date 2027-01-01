@@ -96,6 +96,7 @@ class HearthFitApplication : Application() {
                 }
             },
             scope = applicationScope,
+            allowDebugLoopbackHttp = BuildConfig.DEBUG,
         )
     }
 

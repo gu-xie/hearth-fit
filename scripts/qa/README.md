@@ -1,0 +1,75 @@
+# Hearth Fit Release-Candidate QA Gate
+
+Repeatable, issue-agnostic QA harness for verifying Hearth Fit release candidates across iOS (`iPhone 18 Pro` and `iPhone Duo` folded/unfolded), Android (`Pixel` Google Play API 36 emulator), Mac Test Vault (isolated `--data-dir`), and Web (`staging-app.hearthfit.app` / `app.hearthfit.app`).
+
+## Quick Start
+
+```bash
+./scripts/qa/run-rc.sh --candidate <sha-or-build>
+```
+
+Reports and synthetic-only screen recordings are written **outside the public repository** by default:
+
+```text
+~/knowledge/hearth-fit-qa/<candidate>/
+├── REPORT.md
+├── logs/
+├── recordings/
+└── screenshots/
+```
+
+## Safety Invariants
+
+1. **Production Vault Isolation:** `run-rc.sh` validates `--vault-data-dir` and refuses to run if it resolves to or inside `~/Library/Application Support/PulseBridgeVault`.
+2. **Account Control Plane Isolation:** `cloud/migrations/0001_account_control_plane.sql` enforces strictly one active primary vault per account (`idx_vaults_primary_active`). Testing vault linking or revocation against `https://app.hearthfit.app` would replace or break a linked production vault, so QA defaults to staging (`https://staging-app.hearthfit.app`, Worker `hearth-fit-account-staging`, D1 `hearth-fit-account-staging-db`).
+3. **iOS Simulator Allowlist:** Only `iPhone 18 Pro` and `iPhone Duo` are permitted. Any other simulator model (including `iPhone 17`) is rejected.
+4. **Memory & State Preservation:** Simulators, the Android emulator, the test Vault daemon, and the Gradle daemon are shut down on exit (`--no-daemon` + `./gradlew --stop`) while preserving emulator/simulator data (never erased) so approved Google sign-in sessions persist across runs.
+5. **Privacy & Public Repo Safety:** Reports are scanned for raw tokens (`hfs_`, `hfv_`, `pb_dev_`, OAuth secrets, API keys) before writing, and `run-rc.sh` refuses to write reports inside the git working tree.
+
+## Staging Account Worker Setup
+
+`cloud/wrangler.jsonc` includes a `staging` environment (`hearth-fit-account-staging` -> `https://staging-app.hearthfit.app`) backed by its own D1 database (`hearth-fit-account-staging-db`).
+
+One-time setup steps for real Google sign-in on staging:
+
+1. Add `https://staging-app.hearthfit.app/api/v1/auth/google/callback` to the Authorized Redirect URIs (and `https://staging-app.hearthfit.app` to Authorized JavaScript Origins) on the Web OAuth client in Google Cloud Console.
+2. Set the three staging Worker secrets (never commit or print secrets):
+   ```bash
+   cd cloud
+   wrangler secret put GOOGLE_OAUTH_CLIENT_ID --env staging
+   wrangler secret put GOOGLE_OAUTH_CLIENT_SECRET --env staging
+   wrangler secret put ALLOWED_ACCOUNT_EMAIL --env staging
+   ```
+3. Point debug builds at staging:
+   - **Mac Test Vault:** `--control-plane-url https://staging-app.hearthfit.app` (or `HEARTHFIT_CONTROL_PLANE_URL`)
+   - **iOS Debug:** `HEARTH_ACCOUNT_URL=https://staging-app.hearthfit.app`
+   - **Android Debug:** `./gradlew :app:assembleDebug -Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app`
+
+## Permanent RC Checklist
+
+`scripts/qa/checklist.json` defines the permanent issue-agnostic regression matrix checked on every release candidate, including:
+
+- Core regression flows: pairing, encrypted sync, Today, Week, workouts, settings, and both themes (Dark & Light).
+- Real Google Sign-In lifecycle against isolated staging: link, matching code, approve, sync, revoke, sign out.
+- **Upgrade recomputation (#87 / PR #94):** After updating over an older build, an earlier-imported Fitbit-origin 50 min, 2.01 mi run with a small active-calories slice and ~615 kcal total recomputes on the next sync with no manual re-import while preserving user edits; displays ~615 kcal labeled `Total` (within 5%), source `Fitbit` (not raw package/bundle ID), and HR zones 1–5.
+- **Health read-set parity (#87 / PR #94):** `scripts/qa/verify-health-read-set.py` verifies that the Health permission read set shown/requested on iOS and Android matches `vault/contracts/health-read-set.json` (33 iOS read types / 26 Android read permissions, 0 write/share types, foreground-only routes).
+- **Today timeline & three-ring header (#91, active once #91 lands):**
+  - Past-feed items sum to the Strain ring.
+  - Tapping a ring opens the latest completed reading.
+  - The header collapses at 42 px of scroll.
+  - The verdict stays above the fold on iPhone 18 Pro and iPhone Duo (folded and unfolded).
+- **Pre-approval quick set to populated vault (#84 / #95, merged `076642af`):** `scripts/qa/verify-preapproval-populated-vault.py` seeds an isolated populated test Mac vault, snapshots its gyms and preferences byte-for-byte, and verifies after a fresh phone (app data cleared) logs a quick set BEFORE vault approval/pairing and links to the vault that: (1) vault gyms and settings are byte-for-byte unchanged, (2) the pre-approval set is uploaded to the vault, and (3) no phantom starter or default gyms appear. Run on both Android and iPhone 18 Pro.
+- **Week activity classification & Duo split (#92, active once #92 lands):**
+  - All 8 day types are distinguishable in grayscale (desaturate a screenshot and verify distinction by shape/icon/pattern or text label, never color alone).
+  - On the iPhone Duo unfolded view, today is preselected in the right pane.
+- **Light mode launch & Appearance override (#86):**
+  - On every platform (`iPhone 18 Pro`, `iPhone Duo`, `Android`, `Mac Test Vault`, and `Web`), with the OS set to Light, the app opens in light mode with **no dark flash at launch**.
+  - Verify the opening frames with `scripts/qa/verify-launch-no-dark-flash.py` using either a launch screenshot burst (`--frames-dir`) or the first 1.0 s of a launch recording extracted to PNG frames (`--video <mp4> --extract-dir <dir> --duration 1.0 --fps 15`). Inspect PNG frames only — never feed video files to a model.
+  - Verify the in-app **Appearance** setting (`System` / `Light` / `Dark`) overrides the OS appearance and persists across relaunch.
+
+## Self-Tests
+
+```bash
+python3 -m unittest discover -s scripts/qa -p 'test_*.py' -v
+shellcheck scripts/qa/*.sh
+```
