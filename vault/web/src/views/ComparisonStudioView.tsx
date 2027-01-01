@@ -115,11 +115,11 @@ export function ComparisonStudioView({
             </button>
           )}
         </div>
-        <div className="banner" data-testid="unpaired-studio-banner">
-          <span>
-            Both native workouts are currently queued for independent cross-ecosystem sync. Overview and Interval Audit reflect this queued state.
-          </span>
-        </div>
+        {unpairedSnapshot && (
+          <div className="banner" data-testid="unpaired-studio-banner">
+            Overview and Interval Audit reflect the unpaired workouts.
+          </div>
+        )}
       </section>
     );
   }
