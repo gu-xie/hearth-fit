@@ -1006,6 +1006,27 @@ struct TrainingSyncEndToEndTests {
         #expect(Set(syncedSessionB.completed.compactMap(\.id)) == Set(loggedSetIDs))
     }
 
+    @Test("Queued edit clocks survive replay and only duplicate decisions reach Review")
+    func fieldEditReplayAndReview() throws {
+        var queue = TrainingSyncQueueState()
+        let date = Self.fixedDate()
+        let op = TrainingMutationOp.upsertPreference(.init(scope: "setting", prefKey: "minutes", value: .int(30)))
+        queue.enqueue(op, editedAt: date)
+        let disk = try JSONEncoder().encode(queue)
+        let restored = try JSONDecoder().decode(TrainingSyncQueueState.self, from: disk)
+        let mutation = try #require(restored.pendingMutations.first)
+        let batch = InFlightTrainingBatch(batchId: "fixture", clientSentAt: "later", mutations: [mutation])
+        #expect(batch.pushRequest.fieldEdits?[mutation.mutationId]?["*"] == TrainingSyncTimestamp.format(date))
+        let health = HealthV5Store()
+        health.applyVaultSyncConflicts([VaultConflict(
+            conflictId: "old", entityType: "preference", entityId: "strength_profile:default",
+            acceptedValue: "{}", incomingValue: "{}", acceptedByDeviceId: "a", incomingByDeviceId: "b", status: "open"
+        )])
+        #expect(!health.snapshot.hasVaultSyncConflictAlert)
+        #expect(TrainingSyncController.transient(URLError(.cannotFindHost)))
+        #expect(TrainingSyncController.transient(URLError(.secureConnectionFailed)))
+    }
+
     @Test("First start uploads pre-existing local dayPlanOverride before first full pull (never clobbered by Vault)")
     func firstStartUploadsLocalStateBeforeFirstFullPull() async throws {
         let today = Self.fixedDate()
@@ -1036,7 +1057,7 @@ struct TrainingSyncEndToEndTests {
         #expect(store.activeDayPlanOverride == .cardio)
         #expect(try paths.queueStore.load().hasCompletedInitialSync == false)
 
-        // Now connect -> push MUST execute strictly BEFORE pull -> conflict surfaces in HealthV5Store!
+        // Now connect -> push MUST execute strictly BEFORE pull -> apply the accepted value.
         await vault.setOffline(false)
         #expect(await controller.syncNow(trigger: .reconnect))
 
@@ -1045,18 +1066,13 @@ struct TrainingSyncEndToEndTests {
         let firstPullIdx = try #require(calls.firstIndex(where: { $0.hasPrefix("pull:iphone-18-pro") }))
         #expect(firstPushIdx < firstPullIdx)
 
-        // Explicit conflict surfaced instead of silently discarding local Cardio!
-        #expect(healthV5.snapshot.hasConflictAlert)
-        #expect(healthV5.snapshot.hasVaultSyncConflictAlert)
-        #expect(healthV5.snapshot.openAlertCount == 1)
-        let conflict = try #require(healthV5.snapshot.vaultSyncConflicts.first)
-        #expect(conflict.entityType == "day_plan_override")
-        #expect(conflict.acceptedValue == "rest")
-        #expect(conflict.incomingValue == "cardio")
+        #expect(!healthV5.snapshot.hasVaultSyncConflictAlert)
+        #expect(healthV5.snapshot.trainingSyncError == nil)
+        #expect(store.activeDayPlanOverride == .rest)
     }
 
-    @Test("Dual-device concurrent conflict surfaces in VaultConflictInbox & HealthV5Store and resolves over v2 E2EE")
-    func concurrentConflictSurfacesInHealthV5AndResolvesOverV2E2EE() async throws {
+    @Test("Concurrent training edits keep the accepted field over v2 E2EE without a badge")
+    func concurrentConflictResolvesOverV2E2EE() async throws {
         let today = Self.fixedDate()
         let vault = FullInMemoryTrainingVault()
         let vaultKey = E2EECrypto.generateKeypair()
@@ -1161,26 +1177,16 @@ struct TrainingSyncEndToEndTests {
         #expect(storeA.selectDayPlan(.cardio))
         #expect(storeB.selectDayPlan(.rest))
 
-        // Reconnect and sync both -> Vault opens conflict; BOTH HealthV5Stores surface it!
+        // Reconnect and sync both -> the accepted plan wins.
         await vault.setOffline(false)
         #expect(await ctrlA.syncNow(trigger: .foreground))
         #expect(await ctrlB.syncNow(trigger: .foreground))
         // Sync A once more to pick up the conflict created when B pushed
         #expect(await ctrlA.syncNow(trigger: .foreground))
 
-        #expect(healthA.snapshot.hasConflictAlert)
-        #expect(healthB.snapshot.hasConflictAlert)
-        #expect(healthA.snapshot.vaultSyncConflicts.count == 1)
-        #expect(healthB.snapshot.vaultSyncConflicts.count == 1)
-
-        // Resolve conflict on Phone B choosing incoming (`rest`) over v2 E2EE
-        let conflictB = try #require(healthB.snapshot.vaultSyncConflicts.first)
-        #expect(await healthB.resolveVaultSyncConflict(conflictB, choice: .applyIncoming))
-
-        // Foreground Phone A -> both converge to `.rest` with ZERO open conflicts!
-        #expect(await ctrlA.syncNow(trigger: .foreground))
-        #expect(storeA.activeDayPlanOverride == .rest)
-        #expect(storeB.activeDayPlanOverride == .rest)
+        #expect(await vault.openConflictList().isEmpty)
+        #expect(storeA.activeDayPlanOverride == .cardio)
+        #expect(storeB.activeDayPlanOverride == .cardio)
         #expect(healthA.snapshot.vaultSyncConflicts.isEmpty)
         #expect(healthB.snapshot.vaultSyncConflicts.isEmpty)
         #expect(!healthA.snapshot.hasConflictAlert)

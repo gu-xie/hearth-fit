@@ -826,18 +826,10 @@ struct VaultTrendsRepositoryTests {
         // 3. Offline error AFTER load preserves cached vault trends (never wipes or invents)
         await mockTrends.setResult(.failure(VaultTrendsError.httpStatus(503)))
         #expect(await controller.refreshTrendsNow() == false)
-        #expect(healthV5.snapshot.connection == .offline)
+        #expect(healthV5.snapshot.connection != .offline)
         #expect(healthV5.trendsRepository is VaultBackedHealthV5TrendsRepository)
         #expect(healthV5.detailReading(\.readiness, current: nil)?.value == 84)
-        #expect(healthV5.snapshot.emptyHRVReason(for: .sdnn) == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptyRHRReason == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptyReadinessReason == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptySleepReason == "Can't reach your Mac vault")
-        if case .failed = healthV5.trendsLoadState {
-            // expected
-        } else {
-            Issue.record("Expected failed trendsLoadState when vault is offline")
-        }
+        #expect(healthV5.trendsLoadState == .loaded(vaultRevision: 7, throughDate: "2026-06-15"))
 
         // 4. Same-day check does not spuriously re-fetch; calendar day change DOES trigger refresh
         await mockTrends.setResult(.success(VaultTrendsResponse(
@@ -896,16 +888,12 @@ struct VaultTrendsRepositoryTests {
         #expect(controller.isConfigured)
         #expect(healthV5.trendsLoadState == .idle)
 
-        // 8. Paired launch with unreachable vault transitions connection -> .offline and Criterion 35 copy
+        // A transient relay outage leaves the connection and review queue alone.
         await mockTrends.setResult(.failure(VaultTrendsError.httpStatus(503)))
         #expect(await controller.refreshTrendsNow() == false)
-        #expect(healthV5.snapshot.connection == .offline)
-        #expect(healthV5.snapshot.emptyHRVReason(for: .sdnn) == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptyRHRReason == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptyReadinessReason == "Can't reach your Mac vault")
-        #expect(healthV5.snapshot.emptySleepReason == "Can't reach your Mac vault")
-        #expect(healthV5.trendsEmptyState.title == "Can't reach your Mac vault")
-        #expect(healthV5.trendsEmptyState.canRetry)
+        #expect(healthV5.snapshot.connection != .offline)
+        #expect(healthV5.trendsLoadState == .idle)
+        #expect(healthV5.snapshot.trainingSyncError == nil)
 
         controller.stop()
     }

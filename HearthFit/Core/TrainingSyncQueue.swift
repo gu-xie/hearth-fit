@@ -570,6 +570,7 @@ extension TrainingMutationOp: Codable {
 struct QueuedTrainingMutation: Codable, Equatable, Sendable {
     let mutationId: String
     let entityKey: String
+    let fieldEdits: [String: String]?
     let baseRevision: Int64
     let hasUserEdit: Bool
     let changedFields: [String]?
@@ -577,6 +578,7 @@ struct QueuedTrainingMutation: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case mutationId = "mutation_id"
+        case fieldEdits = "field_edits"
         case entityKey = "entity_key"
         case baseRevision = "base_revision"
         case hasUserEdit = "has_user_edit"
@@ -589,9 +591,11 @@ struct QueuedTrainingMutation: Codable, Equatable, Sendable {
         baseRevision: Int64,
         hasUserEdit: Bool = true,
         changedFields: [String]? = nil,
+        fieldEdits: [String: String]? = nil,
         op: TrainingMutationOp
     ) {
         self.mutationId = mutationId
+        self.fieldEdits = fieldEdits
         self.entityKey = op.entityKey
         self.baseRevision = baseRevision
         self.hasUserEdit = hasUserEdit
@@ -615,6 +619,7 @@ struct QueuedTrainingMutation: Codable, Equatable, Sendable {
             baseRevision: newBaseRevision,
             hasUserEdit: hasUserEdit,
             changedFields: changedFields,
+            fieldEdits: fieldEdits,
             op: op
         )
     }
@@ -640,9 +645,11 @@ struct FullTrainingSyncPushRequest: Codable, Equatable, Sendable {
     let batchId: String
     let clientSentAt: String?
     let mutations: [FullTrainingSyncMutation]
+    var fieldEdits: [String: [String: String]]? = nil
 
     enum CodingKeys: String, CodingKey {
         case batchId = "batch_id"
+        case fieldEdits = "field_edits"
         case clientSentAt = "client_sent_at"
         case mutations
     }
@@ -660,10 +667,15 @@ struct InFlightTrainingBatch: Codable, Equatable, Sendable {
     }
 
     var pushRequest: FullTrainingSyncPushRequest {
-        FullTrainingSyncPushRequest(
+        var edits: [String: [String: String]] = [:]
+        for mutation in mutations {
+            edits[mutation.mutationId] = mutation.fieldEdits
+        }
+        return FullTrainingSyncPushRequest(
             batchId: batchId,
             clientSentAt: clientSentAt,
-            mutations: mutations.map(\.wireMutation)
+            mutations: mutations.map(\.wireMutation),
+            fieldEdits: edits.isEmpty ? nil : edits
         )
     }
 }
@@ -679,6 +691,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
     var pendingMutations: [QueuedTrainingMutation] = []
     var pairedVaultFingerprint: String? = nil
     var hasUnpairedLocalEdits: Bool = false
+    var lastSyncedAt: Date?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -688,6 +701,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         case inFlightBatch = "in_flight_batch"
         case pendingMutations = "pending_mutations"
         case pairedVaultFingerprint = "paired_vault_fingerprint"
+        case lastSyncedAt = "last_synced_at"
         case hasUnpairedLocalEdits = "has_unpaired_local_edits"
     }
 
@@ -720,6 +734,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         inFlightBatch = try container.decodeIfPresent(InFlightTrainingBatch.self, forKey: .inFlightBatch)
         pendingMutations = try container.decode([QueuedTrainingMutation].self, forKey: .pendingMutations)
         pairedVaultFingerprint = try container.decodeIfPresent(String.self, forKey: .pairedVaultFingerprint)
+        lastSyncedAt = try container.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
         hasUnpairedLocalEdits = try container.decodeIfPresent(Bool.self, forKey: .hasUnpairedLocalEdits) ?? false
     }
 
@@ -736,25 +751,56 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
         inFlightBatch != nil || !pendingMutations.isEmpty
     }
 
+    // Compare wire fields in both directions so a stale copy of an untouched
+    // field never competes with a real edit from the other phone.
+    mutating func enqueueChanges(_ ops: [TrainingMutationOp], previous: [TrainingMutationOp], at: Date) {
+        let prior = Dictionary(previous.map { ($0.entityKey, $0) }, uniquingKeysWith: { _, last in last })
+        func fields(_ op: TrainingMutationOp) -> [String: TrainingJSONValue]? {
+            guard let data = try? JSONEncoder().encode(op) else { return nil }
+            return try? JSONDecoder().decode([String: TrainingJSONValue].self, from: data)
+        }
+        for op in ops {
+            var changed: [String]?
+            if op.entityType != "day_plan_override", let old = prior[op.entityKey],
+               let lhs = fields(old), let rhs = fields(op), lhs["kind"] == rhs["kind"] {
+                changed = Set(lhs.keys).union(rhs.keys).filter { lhs[$0] != rhs[$0] }.sorted()
+            }
+            enqueue(op, editedAt: at, changedFields: changed)
+        }
+    }
+
     /// Coalesces a mutation by `entity_key` while preserving strict dependency order
     /// and a stable `mutation_id` once enqueued.
     mutating func enqueue(
         _ op: TrainingMutationOp,
         baseRevision: Int64? = nil,
         hasUserEdit: Bool = true,
+        editedAt: Date? = nil,
         changedFields: [String]? = nil
     ) {
         let key = op.entityKey
+        var edits: [String: String] = [:]
+        if let editedAt, hasUserEdit {
+            let stamp = TrainingSyncTimestamp.format(editedAt)
+            for field in changedFields ?? ["*"] { edits[field] = stamp }
+        }
         let resolvedBase = baseRevision ?? entityRevisions[key] ?? lastPulledRevision
         if let existingIndex = pendingMutations.firstIndex(where: { $0.entityKey == key }) {
             // Preserve the original baseRevision if the entity was already modified locally
             // since the last sync, and assign a fresh mutation_id because payload changed.
-            let originalBase = pendingMutations[existingIndex].baseRevision
+            let previous = pendingMutations[existingIndex]
+            let originalBase = previous.baseRevision
+            var combined = changedFields
+            if let changedFields {
+                combined = previous.changedFields.map { Set($0 + changedFields).sorted() }
+                edits = (previous.fieldEdits ?? [:]).merging(edits) { _, new in new }
+            }
             pendingMutations[existingIndex] = QueuedTrainingMutation(
                 mutationId: UUID().uuidString.lowercased(),
                 baseRevision: originalBase,
                 hasUserEdit: hasUserEdit,
-                changedFields: changedFields,
+                changedFields: combined,
+                fieldEdits: edits.isEmpty ? nil : edits,
                 op: op
             )
         } else {
@@ -764,6 +810,7 @@ struct TrainingSyncQueueState: Codable, Equatable, Sendable {
                     baseRevision: resolvedBase,
                     hasUserEdit: hasUserEdit,
                     changedFields: changedFields,
+                    fieldEdits: edits.isEmpty ? nil : edits,
                     op: op
                 )
             )

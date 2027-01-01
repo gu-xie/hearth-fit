@@ -1658,7 +1658,7 @@ struct TodayDayRailView: View {
             case .replicaConflict:
                 return "Private replica mismatch"
             case .offlineConflict, .vaultSyncConflict:
-                return "Devices disagree"
+                return "Possible duplicate workout"
             case .duplicateWorkout, .staleSync:
                 return "Possible duplicate · \(snapshot.openAlertCount) open"
             }

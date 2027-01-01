@@ -26,9 +26,9 @@ Use one `HealthDecisionStore(file:)` per private log. Load at startup and save a
 
 Run `swift test` for the calculation, source selection and conflict tests.
 
-## Vault conflict banner
+## Offline edits and workout review
 
-Create one `VaultConflictInbox` per paired device using the HTTPS vault base and a device token provider. Call `refresh()` on connection and after a sync conflict. Read `await inbox.conflicts`. Each open triage item carries the pair key, both decisions and the device IDs. Use the list size for the banner. Send `resolve` only for an explicit choice of the accepted or incoming decision. The device API acknowledges the choice before the inbox removes it. On failure keep the banner and refresh before retrying. Reload the canonical feed after success. Local undo does not reverse an acknowledged vault decision.
+When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history. Only ambiguous duplicate recordings appear in Review or count towards its badge. Display readable choices and device names. Retry temporary network failures quietly. Show the time since the last successful sync after 15 minutes.
 
 ## Today's call
 

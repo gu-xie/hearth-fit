@@ -1294,7 +1294,7 @@ struct HealthReviewQueueView: View {
     var body: some View {
         HealthV5DetailContainer(
             title: "Review queue",
-            subtitle: "Duplicates & offline conflicts",
+            subtitle: "Workout matches and source choices",
             whyMetric: nil,
             wide: wide,
             onDismiss: onDismiss
@@ -1306,16 +1306,16 @@ struct HealthReviewQueueView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Offline device conflicts (both decisions preserved; newest NEVER auto-wins)
+            // Ambiguous duplicate recordings
             ForEach(conflictWorkouts) { workout in
                 if let conflict = workout.conflict {
                     conflictCard(workout: workout, conflict: conflict)
                 }
             }
 
-            // Live Vault sync conflicts (day-plan overrides, workouts, sets, preferences, triage)
+            // Unresolved matches between source recordings
             if !vaultSyncConflicts.isEmpty {
-                Text("Vault sync conflicts (\(vaultSyncConflicts.count))")
+                Text("Workout matches (\(vaultSyncConflicts.count))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(HealthV5Colors.secondary)
 
@@ -1433,30 +1433,30 @@ struct HealthReviewQueueView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Your devices disagree")
+                    Text("Possible duplicate workout")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(HealthV5Colors.danger)
                 } trailing: {
-                    HealthV5StatusTag(text: "Pick 1 choice", tone: .danger)
+                    HealthV5StatusTag(text: "Needs review", tone: .danger)
                 }
 
                 Text(conflict.displayTitle)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(HealthV5Colors.text)
 
-                Text("Two devices edited this item while offline. Newest never wins automatically — both stay saved until you pick one.")
+                Text("These recordings may describe the same workout. Should they count as one?")
                     .font(.caption)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 LazyVGrid(columns: cols, spacing: 8) {
                     conflictChoiceBox(
-                        device: conflict.acceptedByDeviceId,
+                        device: conflict.acceptedDevice,
                         choice: conflict.acceptedLabel,
                         selected: false
                     )
                     conflictChoiceBox(
-                        device: conflict.incomingByDeviceId,
+                        device: conflict.incomingDevice,
                         choice: conflict.incomingLabel,
                         selected: false
                     )
@@ -1655,12 +1655,12 @@ struct HealthReviewQueueView: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HealthV5AdaptiveRow(spacing: 8) {
-                    Text("Your devices disagree")
+                    Text("Possible duplicate workout")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(conflict.isResolved ? HealthV5Colors.success : HealthV5Colors.danger)
                 } trailing: {
                     HealthV5StatusTag(
-                        text: conflict.isResolved ? "Resolved" : "Pick 1 choice",
+                        text: conflict.isResolved ? "Resolved" : "Needs review",
                         tone: conflict.isResolved ? .success : .danger
                     )
                 }
@@ -1669,7 +1669,7 @@ struct HealthReviewQueueView: View {
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(HealthV5Colors.text)
 
-                Text("Two devices made different choices while offline. Newest never wins automatically — both stay saved until you pick one.")
+                Text("These recordings may describe the same workout. Should they count as one?")
                     .font(.caption)
                     .foregroundStyle(HealthV5Colors.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -238,7 +238,7 @@ final class HealthV5DrilldownUITests: XCTestCase {
         XCTAssertEqual(undoMerge.label, "Combine again")
     }
 
-    // 5. Offline Conflict Resolution (neither auto-wins) + Undo + §10.4 Why this source?
+    // 5. Review ambiguous recordings + Undo + §10.4 Why this source?
     func testOfflineConflictPreservesBothDecisionsAndResolvesWithUndo() {
         continueAfterFailure = false
         let app = launchApp(extraArgs: [
@@ -249,7 +249,7 @@ final class HealthV5DrilldownUITests: XCTestCase {
         ])
 
         XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["Your devices disagree"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Possible duplicate workout"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["iPhone"].exists)
         XCTAssertTrue(app.staticTexts["Pixel"].exists)
 

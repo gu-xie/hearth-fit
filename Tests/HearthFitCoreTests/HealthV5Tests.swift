@@ -192,7 +192,7 @@ struct HealthV5Tests {
                 title: "Evening Ride",
                 localSummary: "iPhone chose Merge",
                 remoteSummary: "Pixel chose Keep separate"
-            ) == "PM offline conflict. Evening Ride: iPhone chose Merge, Pixel chose Keep separate."
+            ) == "Possible duplicate workout. Evening Ride: iPhone chose Merge, Pixel chose Keep separate."
         )
         #expect(
             HealthV5Accessibility.travelBannerLabel(offsetText: "+7h", cityName: "London")
