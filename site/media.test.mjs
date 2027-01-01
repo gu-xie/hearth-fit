@@ -142,6 +142,11 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
   assert.match(privacyText, /over TLS through Cloudflare and the Hearth relay\. Both can read the summaries in transit/i);
   assert.match(privacyHtml, /Mac Vault/i);
   assert.match(privacyHtml, /zero health values/i);
+  const accountRow = privacyText.split("<tr>").find(row => row.includes("Account sign-in and device linking"));
+  assert.ok(accountRow);
+  assert.match(accountRow, /history sync progress for each linked phone/i);
+  assert.match(accountRow, /completed and total counts .*records on iOS, days on Android.*whether sync has finished/i);
+  assert.match(accountRow, /no individual readings/i);
   assert.match(privacyHtml, /openid/i);
   assert.match(privacyHtml, /SHA-256/i);
 

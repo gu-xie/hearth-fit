@@ -70,7 +70,11 @@
                 </tr>
                 <tr>
                   <td><strong>Account sign-in and device linking (<code>app.hearthfit.app</code>)</strong></td>
-                  <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names and models, the last minute each phone successfully contacted the relay, X25519 public keys, link/approval/revocation status, and request timing/sizes.</td>
+                  <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names and models, the last minute each phone successfully contacted the relay, X25519 public keys, link/approval/revocation status, and request timing/sizes.
+                    The account service also stores history sync progress for each linked phone and
+                    shows it on the account page. This includes completed and total counts
+                    (records on iOS, days on Android) and whether sync has finished.
+                    These counts contain no individual readings.</td>
                   <td><strong>No (zero health values)</strong></td>
                 </tr>
                 <tr>
