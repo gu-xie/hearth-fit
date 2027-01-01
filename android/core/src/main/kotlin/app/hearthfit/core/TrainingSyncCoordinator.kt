@@ -72,6 +72,8 @@ data class TrainingSyncConflictRecord(
     @SerialName("resolved_revision") val resolvedRevision: Long? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("resolved_at") val resolvedAt: String? = null,
+    @SerialName("accepted_device_name") val acceptedDeviceName: String? = null,
+    @SerialName("incoming_device_name") val incomingDeviceName: String? = null,
 )
 
 @Serializable

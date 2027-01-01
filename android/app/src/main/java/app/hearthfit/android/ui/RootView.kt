@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -363,6 +364,13 @@ internal fun lastSyncAge(last: Instant?, current: Instant): String? {
         else -> "${minutes / 1440}d ago"
     }
 }
+
+// MainActivity requests a training pull on resume. Its completion refreshes the paired
+// repository even when the training revision is unchanged. Standalone repositories have no pull.
+internal fun refreshTrendsOnResume(
+    repository: VaultHealthRepository?,
+    controller: AndroidTrainingSyncController?,
+): Boolean = repository != null && repository !== controller?.trendRepository
 
 internal suspend fun reloadTrends(
     repository: VaultHealthRepository?,
@@ -1103,6 +1111,12 @@ internal fun RootView(
         }
     }
 
+    // Pairing can change without replacing the lifecycle observer.
+    val onResumeSync by rememberUpdatedState {
+        handleForegroundSync(
+            refreshTrends = pausedSinceLastResume && refreshTrendsOnResume(trendRepository, trainingSyncController),
+        )
+    }
     // LifecycleRegistry delivers ON_RESUME immediately when attaching to a resumed owner.
     DisposableEffect(lifecycleOwner, store, liveAccess) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1113,7 +1127,7 @@ internal fun RootView(
                     app?.accountConnectionManager?.onAppBackgrounded()
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    handleForegroundSync(refreshTrends = pausedSinceLastResume)
+                    onResumeSync()
                     app?.accountConnectionManager?.onAppForegrounded()
                     pausedSinceLastResume = false
                 }

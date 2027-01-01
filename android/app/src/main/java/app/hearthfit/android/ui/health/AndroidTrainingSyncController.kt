@@ -330,7 +330,7 @@ internal class AndroidTrainingSyncController(
         }
         var retry = false
         try {
-            inbox.refresh()
+            inbox.refresh(active.openConflicts.value)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
