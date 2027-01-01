@@ -109,18 +109,51 @@ struct WindowPace {
     }
 }
 
+// Coalesce failures from concurrent lanes into one foreground retry. Keep
+// probing at a bounded rate even when an outage outlasts the page retries.
+struct BackfillRetry {
+    private(set) var interrupted = false
+    private var seconds = 5
+    private var unavailable = false
+
+    var message: String? {
+        interrupted || unavailable ? "Relay unavailable, will retry" : nil
+    }
+
+    mutating func reportUnavailable(_ value: Bool) { unavailable = value }
+
+    // Equal jitter spreads retries across the upper half of each interval,
+    // including at the cap. Supply a fixed draw in deterministic tests.
+    static func delay(milliseconds: Int, draw: Double = .random(in: 0...1)) -> Duration {
+        .milliseconds(Int(Double(milliseconds) * (0.5 + draw / 2)))
+    }
+
+    mutating func interrupt() { interrupted = true }
+    mutating func beginPass() { interrupted = false; unavailable = false }
+
+    mutating func nextDelay(draw: Double = .random(in: 0...1)) -> Duration? {
+        guard interrupted else {
+            seconds = 5
+            return nil
+        }
+        defer { seconds = min(120, seconds * 2) }
+        return Self.delay(milliseconds: seconds * 1000, draw: draw)
+    }
+}
+
 enum BackfillScheduler {
     static let foregroundLimit = 4
     static func capacity(active: Bool) -> Int { active ? foregroundLimit : 1 }
 
     @MainActor
     static func run(_ lanes: [BackfillLane], foreground: () -> Bool,
+                    canStart: () -> Bool = { true },
                     perform: @escaping @Sendable (BackfillLane) async -> Void) async {
         await withTaskGroup(of: Void.self) { group in
             var pending = lanes.makeIterator()
             var active = 0
             while !Task.isCancelled {
-                while active < capacity(active: foreground()), let lane = pending.next() {
+                while canStart(), active < capacity(active: foreground()), let lane = pending.next() {
                     active += 1
                     group.addTask { await perform(lane) }
                 }

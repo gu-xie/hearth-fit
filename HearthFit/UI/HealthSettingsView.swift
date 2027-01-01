@@ -54,7 +54,7 @@ struct HealthSettingsView: View {
                                             Text(kind.sampleType == nil ? "Unavailable on this version" :
                                                  off ? "Permission off" : importer.inventory[kind]?.summary ?? "No data")
                                                 .font(.footnote)
-                                            if importer.failed.contains(kind) { Text("Sync pending").font(.footnote) }
+                                            if importer.failed.contains(kind) { Text(importer.pendingMessage).font(.footnote) }
                                         }
                                     }
                                 }
@@ -64,7 +64,7 @@ struct HealthSettingsView: View {
                         }
                         if let message = importer.message { Text(message) }
                         ForEach(AppleReadType.allCases.filter { importer.denied.contains($0) || importer.failed.contains($0) }, id: \.self) { kind in
-                            Text(kind.rawValue + (importer.denied.contains(kind) ? " · Permission off" : " · Sync pending"))
+                            Text(kind.rawValue + (importer.denied.contains(kind) ? " · Permission off" : " · " + importer.pendingMessage))
                         }
                     }
 

@@ -5,13 +5,21 @@ struct HistorySyncStatus: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let progress = importer.progress {
+            if let message = importer.relayMessage {
+                Label(message, systemImage: "wifi.exclamationmark")
+                    .fixedSize(horizontal: false, vertical: true)
+                if let progress = importer.progress {
+                    Text("\(progress.completed) records · \(progress.percent ?? 0)% of windows")
+                        .font(.caption).monospacedDigit()
+                }
+            } else if let progress = importer.progress {
                 if progress.finished {
                     Label("History synced", systemImage: "checkmark.circle")
                         .foregroundStyle(HealthV5Colors.success)
                 } else {
                     let percent = progress.percent ?? 0
-                    Text("\(progress.phase?.title ?? "Preparing history") · \(percent)% of windows")
+                    let title = progress.phase?.title ?? "Preparing history"
+                    Text("\(title) · \(percent)% of windows")
                         .monospacedDigit()
                     ProgressView(value: Double(percent), total: 100)
                     let eta = progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
@@ -22,7 +30,7 @@ struct HistorySyncStatus: View {
             } else if importer.enabled {
                 Text("Preparing history…")
             }
-            if !importer.failed.isEmpty {
+            if !importer.failed.isEmpty && importer.relayMessage == nil {
                 Text("Some records are waiting to sync.")
             }
         }

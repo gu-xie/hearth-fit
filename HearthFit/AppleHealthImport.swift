@@ -93,6 +93,21 @@ final class AppleHealthImport {
     private var failedLanes = Set<BackfillLane>()
     let history = VaultHistoryStore()
     private var refreshTask: Task<Void, Never>?
+    private var retry = BackfillRetry()
+    private var retryTask: Task<Void, Never>?
+    private var waitingForVault: Bool { retry.interrupted }
+    var relayMessage: String? { retry.message }
+    var pendingMessage: String { relayMessage ?? "Sync pending" }
+
+    private func batchTransport(_ credentials: SyncCredentials) -> AppleVaultTransport {
+        let token = generation
+        var transport = AppleVaultTransport(credentials: credentials)
+        transport.onRelayStatus = { [weak self] unavailable in
+            guard let self, token == generation, !Task.isCancelled else { return }
+            retry.reportUnavailable(unavailable)
+        }
+        return transport
+    }
     private var reportTask: Task<Void, Never>?
     private var lastReport: Date?
     private var pace = WindowPace()
@@ -176,6 +191,8 @@ final class AppleHealthImport {
     }
 
     func startRefresh() {
+        // Observer and replica notifications share the scheduled retry.
+        guard retryTask == nil else { return }
         Task { await refresh() }
     }
 
@@ -349,6 +366,9 @@ final class AppleHealthImport {
         healthV5?.sleepHistory = SleepHistory()
         refreshTask?.cancel()
         refreshTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retry = BackfillRetry()
         reportTask?.cancel()
         reportTask = nil
         lastReport = nil
@@ -385,6 +405,8 @@ final class AppleHealthImport {
         routeConsent = false
         let wasForeground = foreground
         foreground = false
+        retryTask?.cancel()
+        retryTask = nil
         if enabled {
             // Cancel the foreground group, including its unstructured per-lane
             // children. Only acknowledged pages have durable checkpoints.
@@ -471,6 +493,9 @@ final class AppleHealthImport {
             if refreshTask == pending { refreshTask = nil }
             if let next = refreshTask { return await next.value }
         }
+        retryTask?.cancel()
+        retryTask = nil
+        retry.beginPass()
         if foreground { refreshHistory() }
         guard localReadEnabled || enabled else { return }
         let token = generation
@@ -480,7 +505,15 @@ final class AppleHealthImport {
         if generation == token, refreshTask == task {
             refreshTask = nil
             if enabled {
-                if progress?.finished == true && !task.isCancelled { cancelScheduledImport() }
+                if !task.isCancelled, let delay = retry.nextDelay(), foreground {
+                    retryTask = Task { [weak self] in
+                        try? await Task.sleep(for: delay)
+                        guard !Task.isCancelled, let self, generation == token, enabled, foreground else { return }
+                        retryTask = nil
+                        await refresh()
+                    }
+                }
+                if progress?.finished == true && !task.isCancelled && !waitingForVault { cancelScheduledImport() }
                 else { scheduleImport() }
             }
         }
@@ -505,6 +538,7 @@ final class AppleHealthImport {
                 await run(lanes)
                 guard !Task.isCancelled else { return }
                 publishProgress(force: true)
+                if waitingForVault { return }
                 if stage == .samples, lanes.first?.window == .recent, failed.isDisjoint(with: DailyPreview.kinds) {
                     if needsPreview { await updateDailyPreview(clear: true) }
                     trends.triggerTrendsRefresh()
@@ -526,6 +560,7 @@ final class AppleHealthImport {
         guard !Task.isCancelled else { return }
         if enabled, let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             await flushPendingRecords()
+            if waitingForVault { publishProgress(force: true); return }
             if let activeScope = scope, !Task.isCancelled, pairedScope() == activeScope,
                ledgers[.heartRate]?.indexFinalized != true, !access.disabled.contains(.heartRate),
                !failed.contains(.heartRate), ledgers[.heartRate]?.progress(for: .heartRate)?.finished == true,
@@ -535,7 +570,7 @@ final class AppleHealthImport {
                         try Task.checkCancellation()
                         guard enabled, pairedScope() == activeScope, scope == activeScope,
                               !access.disabled.contains(.heartRate) else { return }
-                        let result = try await AppleVaultTransport(credentials: credentials).perform(
+                        let result = try await batchTransport(credentials).perform(
                             path: "/api/v1/sync/canonical/health", body: Data(#"{"batch_id":"finish-bulk-v1"}"#.utf8))
                         let object = try JSONSerialization.jsonObject(with: result) as? [String: Any]
                         guard object?["read_only_health"] as? Bool == true else { throw AppleImportError.rejected }
@@ -550,12 +585,15 @@ final class AppleHealthImport {
                         options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                     ledgers[.heartRate] = ledger
                 } catch {
-                    if !Task.isCancelled && scope == activeScope { failed.insert(.heartRate) }
+                    if !Task.isCancelled && scope == activeScope {
+                        if case BatchTransportError.busy = error { retry.interrupt() }
+                        failed.insert(.heartRate)
+                    }
                 }
             }
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
-            guard foreground else { return }
+            guard foreground, !waitingForVault else { return }
             history.refresh(using: AppleVaultTransport(credentials: credentials))
             refreshSleep()
             await trends.refreshTrendsNow()
@@ -590,7 +628,7 @@ final class AppleHealthImport {
     // Fill the next free lane immediately. When the app leaves the foreground,
     // already submitted receipts settle before another lane can start.
     private func run(_ lanes: [BackfillLane]) async {
-        await BackfillScheduler.run(lanes, foreground: { foreground }) { [weak self] lane in
+        await BackfillScheduler.run(lanes, foreground: { foreground }, canStart: { !waitingForVault }) { [weak self] lane in
             await self?.sync(lane.kind, window: lane.window)
         }
     }
@@ -643,7 +681,7 @@ final class AppleHealthImport {
                     let items = Array(records.prefix(limit))
                     let deletions = Array(removed.prefix(limit - items.count))
                     cursor = try await cursor.sending(items, removed: deletions, kind: kind,
-                                                       sourceRevision: 1, using: AppleVaultTransport(credentials: credentials))
+                                                       sourceRevision: 1, using: batchTransport(credentials))
                     guard token == generation, !Task.isCancelled else { return }
                     localHealthStore.markUploadedToVault(kind: kind, observationIDs: items.map(\.id),
                         removedIDs: deletions.map(\.uuidString), sleepIndex: cursor.sleep, vaultPubkeyHex: key)
@@ -655,7 +693,10 @@ final class AppleHealthImport {
                 if token == generation { history.onRevoked?() }
                 return
             } catch {
-                if token == generation { failed.insert(kind) }
+                if token == generation, !Task.isCancelled {
+                    failed.insert(kind)
+                    if case BatchTransportError.busy = error { retry.interrupt(); return }
+                }
                 return
             }
         }
@@ -712,7 +753,11 @@ final class AppleHealthImport {
                 guard generation == token, !Task.isCancelled else { return }
                 if (error as? HKError)?.code == .errorAuthorizationDenied {
                     denied.insert(kind)
-                } else { failedLanes.insert(lane); failed.insert(kind) }
+                } else {
+                    if case BatchTransportError.busy = error, window != .all { retry.interrupt() }
+                    failedLanes.insert(lane)
+                    failed.insert(kind)
+                }
             }
         }
         running[lane] = task
@@ -817,7 +862,7 @@ final class AppleHealthImport {
                         try checkAccess()
                         cursor = try await cursor.uploading(records, removed: page.removed, kind: kind,
                             anchor: page.anchor, sourceRevision: sourceRevision,
-                            using: AppleVaultTransport(credentials: credentials))
+                            using: batchTransport(credentials))
                         try checkAccess()
                         if !recent.isEmpty || !page.removed.isEmpty {
                             changedLocalStore = true
@@ -864,3 +909,70 @@ final class AppleHealthImport {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+// Exercise the actual status view, page sender and protected checkpoint
+// across process death. No HealthKit reads, stored credentials or network.
+extension AppleHealthImport {
+    func exerciseRelayRecovery(_ id: UUID) async {
+        let file = URL.applicationSupportDirectory.appending(path: "relay-test-" + id.uuidString)
+        let vault = E2EECrypto.generateKeypair()
+        let device = E2EECrypto.generateKeypair()
+        let credentials = SyncCredentials(baseURL: URL(string: "https://fixture.invalid/phone")!,
+            deviceId: "fixture", deviceToken: "synthetic", vaultPubkeyHex: E2EECrypto.hexEncode(vault.publicKey.rawRepresentation),
+            devicePrivateKey: device)
+        do {
+            let saved = try? Data(contentsOf: file)
+            var ledger = try saved.map { try JSONDecoder().decode(HistoryLedger.self, from: $0) }
+                ?? HistoryLedger(pivot: .now, bound: nil)
+            var cursor = ledger.cursor(.recent)
+            if saved == nil {
+                cursor.history = HistoryProgress(total: 0)
+                cursor.acknowledge(anchor: Data([1]), count: 7, kind: .stepCount)
+                ledger.commit(cursor, for: .recent)
+                try JSONEncoder().encode(ledger).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+            guard cursor.anchor == Data([1]), cursor.history?.completed == 7 else { return }
+            progress = ledger.progress(for: .stepCount)
+            let failures = RelayFixtureFaults()
+            var transport = batchTransport(credentials)
+            transport.send = { request in
+                guard let url = request.url else { throw AppleImportError.rejected }
+                let code = await failures.next()
+                let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!
+                guard code == 200 else { return (Data(), response) }
+                let path = "/api/v1/sync/canonical/health"
+                let pub = E2EECrypto.hexEncode(device.publicKey.rawRepresentation)
+                _ = try E2EECrypto.openAuthenticated(recipientPrivateKey: vault, expectedSenderPubkeyHex: pub,
+                    method: "POST", path: path, envelope: JSONDecoder().decode(E2EEEnvelope.self, from: request.httpBody ?? Data()))
+                let reply = try E2EECrypto.sealAuthenticated(senderPrivateKey: vault, recipientPubkeyHex: pub,
+                    deviceId: "fixture", method: "POST", path: path,
+                    plaintext: Data(#"{"read_only_health":true,"ignored_stale":1}"#.utf8))
+                return (try JSONEncoder().encode(reply), response)
+            }
+            for _ in 0..<2 {
+                retry.beginPass()
+                do {
+                    let next = try await cursor.uploading([], removed: [id], kind: .stepCount,
+                        anchor: Data([2]), sourceRevision: 1, using: transport)
+                    ledger.commit(next, for: .recent)
+                    try JSONEncoder().encode(ledger).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    progress = ledger.progress(for: .stepCount)
+                    return
+                } catch BatchTransportError.busy {
+                    retry.interrupt()
+                    if let delay = retry.nextDelay() { try await Task.sleep(for: delay) }
+                }
+            }
+        } catch { assertionFailure("Relay fixture failed") }
+    }
+}
+
+private actor RelayFixtureFaults {
+    var count = 0
+    func next() -> Int {
+        defer { count += 1 }
+        return count == 0 ? 500 : count < 4 ? 503 : 200
+    }
+}
+#endif

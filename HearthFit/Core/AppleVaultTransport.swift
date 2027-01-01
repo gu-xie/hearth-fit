@@ -21,7 +21,14 @@ enum BatchTransportError: Error { case tooLarge, busy }
 
 struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
-    var send: PairedVaultTrendsClient.Transport = { try await URLSession.shared.data(for: $0) }
+    var onRelayStatus: (@MainActor @Sendable (Bool) -> Void)?
+    var send: PairedVaultTrendsClient.Transport
+
+    init(credentials: SyncCredentials,
+         send: @escaping PairedVaultTrendsClient.Transport = { try await URLSession.shared.data(for: $0) }) {
+        self.credentials = credentials
+        self.send = send
+    }
 
     private func authorizedRequest(path: String, query: [URLQueryItem] = []) throws -> URLRequest {
         guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL),
@@ -80,7 +87,10 @@ struct AppleVaultTransport: Sendable {
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
-        if status == 503 && batch { throw BatchTransportError.busy }
+        if batch, let status, status == 429 || (500...599).contains(status) {
+            await onRelayStatus?(true)
+            throw BatchTransportError.busy
+        }
         if status == 413 { throw BatchTransportError.tooLarge }
         if status == 400 && compressed {
             // Older vaults reject non-JSON plaintext before applying the batch.
@@ -88,8 +98,10 @@ struct AppleVaultTransport: Sendable {
         }
         guard status == 200 else { throw AppleImportError.rejected }
         let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: data)
-        return try E2EECrypto.openAuthenticated(
+        let plaintext = try E2EECrypto.openAuthenticated(
             recipientPrivateKey: credentials.devicePrivateKey, expectedSenderPubkeyHex: credentials.vaultPubkeyHex,
             method: method, path: path, envelope: envelope)
+        if batch { await onRelayStatus?(false) }
+        return plaintext
     }
 }

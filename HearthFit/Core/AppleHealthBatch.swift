@@ -239,7 +239,7 @@ extension AppleCursor {
                         break
                     } catch BatchTransportError.busy where attempt < 3 {
                         // Retry the same stable batch ID with a fresh seal.
-                        try await Task.sleep(for: .milliseconds(250 << attempt))
+                        try await Task.sleep(for: BackfillRetry.delay(milliseconds: 250 << attempt))
                     }
                 }
             } catch BatchTransportError.tooLarge where limit > 1 {
