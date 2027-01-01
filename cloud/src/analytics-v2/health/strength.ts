@@ -12,9 +12,24 @@ export const STRENGTH_JS = `
     const rows=history.filter(w=>inRange(w,s));
     const controls=div("hv-actions",toggle("Load unit",["kg","lb"],s.wt,wt=>a.change({wt})));
     if(a.exportSets) {
-      const csv=button("Export Strength Sets CSV ↓",()=>a.exportSets(rows.map(w=>w.key),s.wt,s.muscle),null,"hv-primary");
+      const label="Export Strength Sets CSV ↓";
+      const status=node("span","hv-note");
+      status.setAttribute("role","status");
+      const csv=button(label,async()=>{
+        csv.disabled=true;
+        csv.textContent="Preparing CSV…";
+        status.textContent="";
+        try {
+          await a.exportSets(rows.map(w=>w.key),s.wt,s.muscle);
+        } catch {
+          status.textContent="Couldn’t export strength sets. Please try again.";
+        } finally {
+          csv.disabled=false;
+          csv.textContent=label;
+        }
+      },null,"hv-primary");
       csv.disabled=!rows.length;
-      controls.append(csv);
+      controls.append(csv,status);
     }
     page.append(head("Strength Analytics","Working sets only · Per-hand volume counts both sides · Epley e1RM",controls));
     const names=s.byGroup?groups:muscles;

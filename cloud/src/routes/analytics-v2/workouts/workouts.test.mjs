@@ -4,7 +4,7 @@ import { JSDOM } from "jsdom";
 import { assets } from "./preview.mjs";
 import { fixtures } from "./fixtures.mjs";
 
-const { WORKOUTS_JS } = assets();
+const { WORKOUTS_JS, WORKOUT_BRIDGE_JS } = assets();
 const sample = fixtures();
 const run = "wk_1094";
 const tick = () => new Promise(resolve=>setImmediate(resolve));
@@ -164,4 +164,88 @@ test("navigation rejects stale data, preserves search, restores focus and destro
   release(sample.readWorkout(run));
   await tick();
   assert.equal(all("main *").length,0);
+});
+
+function integrated(t,read=sample.readWorkout) {
+  const env=setup(t);
+  const {window,ui}=env;
+  ui.destroy();
+  const create=window.eval(WORKOUTS_JS+WORKOUT_BRIDGE_JS+"\ncreateWorkoutSlots");
+  const controller=new window.AbortController();
+  const slots=create(read,sample);
+  const ctx={state:{view:"workouts"},workouts:sample.workouts,logRows:sample.workouts,signal:controller.signal};
+  t.after(()=>{controller.abort();slots.destroy();});
+  return {...env,slots,ctx,controller};
+}
+
+test("shared log keeps local search, sort and page in inspector navigation",t=>{
+  const {window,find,all,enter,ctx,slots,controller}=integrated(t);
+  let origin,patch;
+  ctx.openWorkout=(key,row)=>{ origin={key,row}; };
+  ctx.go=value=>{patch=value;};
+  slots.workouts(find("main"),ctx);
+  enter(find(".hfw-search"),"run","input");
+  all(".hfw-card button").at(-1).click();
+  const row=find("tbody tr");
+  row.click();
+  assert.equal(origin.key,row.dataset.workout);
+  assert.equal(origin.row,row);
+  assert.equal(find("dialog"),null);
+  const matches=slots.neighbors(ctx);
+  assert.ok(matches.length>25 && matches.every(w=>w.activity==="run"));
+  assert.equal(matches[Math.floor((matches.length-1)/25)*25].key,origin.key);
+  all("th button")[0].click();
+  assert.equal(patch.dir,"asc");
+  controller.abort();
+  const signal=new window.AbortController().signal;
+  slots.workouts(find("main"),{...ctx,state:{...ctx.state,...patch},signal});
+  assert.equal(find(".hfw-search").value,"run");
+  assert.equal(find("tbody tr").dataset.workout,matches.at(-1).key);
+});
+
+test("shared inspector shows only index metrics offline and retries with activity-specific rates",async t=>{
+  let offline=true;
+  const {slots,ctx,find}=integrated(t,key=>{
+    if (offline) throw new Error("offline");
+    const d=sample.readWorkout(key);
+    return {...d,workout:{...d.workout,speed:12,activity:"running_outdoor"}};
+  });
+  slots.detail(find("main"),{...ctx,workout:sample.workouts[1]});
+  await tick();
+  assert.match(find("main").textContent,/Detail unavailable.*8.40 km/s);
+  assert.doesNotMatch(find("main").textContent,/No pauses|No route|0 PRs/);
+  offline=false;
+  find("button").click();
+  await tick();
+  assert.match(find(".hfw-metrics").textContent,/Pace.*\/km/);
+});
+
+test("shared strength export filters sets and cancels incomplete downloads",async t=>{
+  const {slots,window,controller}=integrated(t);
+  const downloads=[];
+  window.URL.createObjectURL=blob=>{downloads.push(blob);return "blob:test";};
+  window.Blob=class {constructor([value]){this.value=value;}};
+  window.HTMLAnchorElement.prototype.click=()=>{};
+  await slots.exportSets(["wk_1095"],"lb","Chest");
+  assert.match(downloads[0].value,/Volume \(lb\).*Barbell Bench Press/s);
+  assert.doesNotMatch(downloads[0].value,/Dumbbell|shoulders/);
+  await assert.rejects(slots.exportSets(["wk_1095",run],"kg"));
+  const pending=slots.exportSets(["wk_1095"],"kg",null,controller.signal);
+  controller.abort();
+  await pending;
+  assert.equal(downloads.length,1);
+});
+
+test("vault-trimmed GPS maps survive absent or shorter reported workout distances",async t=>{
+  const {find,ui,enter}=setup(t,{state:{wk:run},readWorkout:id=>{
+    const d=sample.readWorkout(id);
+    return {...d,workout:{...d.workout,distance:id===run?7200:null}};
+  }});
+  await tick();
+  enter(find(".hfw-slider"),"2052","input");
+  assert.match(find(".hfw-route .hfw-readout").textContent,/7\.00 km/);
+  ui.update({wk:"wk_1093"});
+  await tick();
+  assert.ok(find(".hfw-map"));
+  assert.doesNotMatch(find(".hfw-route").textContent,/null|undefined|NaN/);
 });

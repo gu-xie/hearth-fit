@@ -1,3 +1,4 @@
+export { WORKOUT_BRIDGE_JS } from "./bridge";
 import { MODEL_JS } from "./model";
 import { DETAIL_JS } from "./detail";
 import { ROUTE_JS } from "./route";
@@ -14,7 +15,8 @@ ${DETAIL_JS}
 ${ROUTE_JS}
 ${STREAMS_JS}
 ${LOG_JS}
-return {mount, filterLog, workoutsCSV, setsCSV,
+return {mount, filterLog, workoutsCSV, setsCSV, renderDetail, renderSummary,
+  exportLog: (rows, state) => download("hearthfit-workouts.csv", workoutsCSV(rows, state)),
   exportSets: (details, wt) => download("hearthfit-strength-sets.csv", setsCSV(details, wt))};
 })();
 `;

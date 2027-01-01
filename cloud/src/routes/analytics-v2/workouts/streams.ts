@@ -62,7 +62,7 @@ function hrPanel(c,total,link) {
     dot.setAttribute("cy",y(p.bpm));
     dot.setAttribute("fill",zoneColor(p.zone));
     slider.value=String(t);
-    reading.replaceChildren(clock(t)+" · "+p.bpm+" bpm ",node("span","z"+p.zone,"Z"+p.zone));
+    reading.replaceChildren(clock(t)+" · "+round(p.bpm)+" bpm ",node("span","z"+p.zone,"Z"+p.zone));
     graph.setAttribute("aria-valuenow",t);
     for (const input of [graph,slider]) input.setAttribute("aria-valuetext",reading.textContent);
   }
@@ -110,7 +110,7 @@ function streams(w,c,u) {
   const points=project(w,c);
   const splits=(u==="mi"?c.miles:c.splits).map((s,i) => {
     const distance=+length(s.distance,u);
-    const size=w.speed!=null ? 5 : 1;
+    const size=usesSpeed(w) ? 5 : 1;
     const name=distance===size ? (size===1 ? title(u)+" "+(i+1) : (i+1)*size+" "+u) : distance+" "+u;
     return {...s,name};
   });
@@ -146,7 +146,7 @@ function streams(w,c,u) {
   const chart=hrPanel(c,total,link);
   const route=routePanel(w,c,u,points,splits,link);
   const rows=splits.map((s,i)=>{
-    const v=s.distance>0 && s.duration>0 ? (w.speed!=null ?
+    const v=s.distance>0 && s.duration>0 ? (usesSpeed(w) ?
       {speed:3.6*s.distance/s.duration} : {pace:s.duration*1000/s.distance}) : {};
     const row=button(bold(s.name),()=>link.select(i));
     row.append(node("span","",clock(s.duration)),node("span","",rate(v,u)),node("span","",show(round(s.avg)," bpm")));
@@ -167,7 +167,7 @@ function streams(w,c,u) {
   const grid=box(points.length ? "linked" : "stack",chart.element);
   const view=box("stack",grid,selection);
   if (rows.length) view.append(box("splits",label("Splits ("+rows.length+" · "+u+") · Select to highlight"),
-    box("splithead",...["Split","Time",w.speed!=null?"Speed":"Pace","Avg HR"].map(label)),...rows));
+    box("splithead",...["Split","Time",usesSpeed(w)?"Speed":"Pace","Avg HR"].map(label)),...rows));
   else view.append(note("No splits recorded"));
   // DOM order matches phone order. Wide screens place the map beside the HR chart.
   view.classList.add("hfw-streams");

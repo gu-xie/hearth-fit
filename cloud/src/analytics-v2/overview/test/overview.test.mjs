@@ -4,7 +4,8 @@ import { JSDOM } from "jsdom";
 import { assets } from "./assets.mjs";
 import { fixture } from "./fixture.mjs";
 
-const {OVERVIEW_JS,OVERVIEW_CSS,THEME_INIT_JS} = await assets();
+const {OVERVIEW_JS,OVERVIEW_CSS,THEME_INIT_JS,HEALTH_V2_JS,HEALTH_BRIDGE_JS,
+  WORKOUTS_JS,WORKOUT_BRIDGE_JS} = await assets();
 function visit(t,hash="",report=fixture(),slots={}) {
   const dom=new JSDOM("<div id='root'></div>",{url:"https://example.test/"+hash,runScripts:"outside-only"});
   t.after(()=>dom.window.close());
@@ -24,7 +25,7 @@ function visit(t,hash="",report=fixture(),slots={}) {
   const $=selector=>win.document.querySelector(selector);
   const all=selector=>Array.from(win.document.querySelectorAll(selector));
   const mount=win.eval(OVERVIEW_JS+"\nmountAnalyticsOverview");
-  const destroy=mount($("#root"),report,slots);
+  const destroy=mount($("#root"),report,typeof slots==="function"?slots(win):slots);
   const key=(key,target=win,init={})=>target.dispatchEvent(new win.KeyboardEvent("keydown",{key,bubbles:true,...init}));
   const params=()=>Object.fromEntries(new URLSearchParams(win.location.hash.slice(1)));
   const click=text=>all("button").find(b=>b.textContent.trim()===text).click();
@@ -77,8 +78,8 @@ test("today stays anchored while comparisons, session volume and load follow the
 
 test("URL strips arbitrary keys, numbers, free text and invalid dates; valid navigation reloads",t=>{
   const {params,win,$,key}=visit(t,"#view=workouts&from=2026-02-30&to=2031-04-01&hr=166&strain=81&wk=unknown&source=notes&sort=avg&search=private&day=2026-11-31&route=has&ex=Bench+press&dir=1&state=loading");
-  assert.deepEqual(params(),{view:"workouts",from:"2026-10-03",to:"2026-12-31",route:"has",sort:"avg",dir:"1",ex:"Bench press"});
-  const hash="#view=strength&from=2026-09-01&to=2026-12-31&source=Garmin&ex=Squat&wk=wk_1&units=mi&wt=lb&scatter=1";
+  assert.deepEqual(params(),{view:"workouts",from:"2026-10-03",to:"2026-12-31",route:"has",sort:"avg",dir:"1",ex:"bench-press"});
+  const hash="#view=strength&from=2026-09-01&to=2026-12-31&source=Garmin&ex=squat&wk=wk_1&units=mi&wt=lb&scatter=1";
   win.history.replaceState(null,"",hash);
   win.dispatchEvent(new win.PopStateEvent("popstate"));
   assert.ok($(".ov-detail"));
@@ -242,4 +243,103 @@ test("the URL writer cannot copy unknown slot properties or private values",t=>{
   context.go({route:"none",lat:1,lon:2,source:"unknown",activity:"Garmin",
     wk:report.workouts[0].key,ex:"123",hr:"84",effort:5,search:"abc",sort:"???",day:"2026-02-30"});
   assert.deepEqual(params(),{view:"workouts",from:"2026-10-03",to:"2026-12-31",route:"none"});
+});
+
+test("health and workout bridges share a single scope, inspector and account",t=>{
+  const report=fixture();
+  report.cardio=[];
+  report.total=report.workouts.length;
+  const byKey=new Map(report.workouts.map(w=>[w.key,w]));
+  for (const w of report.strength) {
+    const part=w.muscles[0];
+    part.group=part.muscle==="chest"?"Push":"Legs";
+    w.exercises=[{...part,working_sets:14,exercise:byKey.get(w.key).exercises[0]}];
+  }
+  const {win,$,all,key,params,click,destroy}=visit(t,"#view=strength&ex=bench-press",report,win=>{
+    const script=[HEALTH_V2_JS,HEALTH_BRIDGE_JS,WORKOUTS_JS,WORKOUT_BRIDGE_JS,
+      "({createWorkoutSlots,createHealthSlots})"].join("\n");
+    const {createWorkoutSlots,createHealthSlots}=win.eval(script);
+    const log=createWorkoutSlots(()=>new Promise(()=>{}),report);
+    return {...log,...createHealthSlots(report,log)};
+  });
+  assert.equal($('[aria-label="Exercise"]').value,"Bench press");
+  click("Monthly");
+  assert.equal($('[aria-label="Period"] [aria-pressed=true]').textContent,"Monthly");
+  click("Chest");
+  assert.equal(params().muscle,"chest");
+  key("/");
+  assert.equal(win.document.activeElement,$("input[type=search]"));
+  assert.ok(all("tbody tr").every(row=>byKey.get(row.dataset.workout).kind==="strength"));
+  click("Clear all");
+  function choose(label,value) {
+    const control=$('select[aria-label="'+label+'"]');
+    control.value=value;
+    control.dispatchEvent(new win.Event("change"));
+  }
+  choose("Duplicates","none");
+  choose("Sort by","rate");
+  assert.equal(params().dup,"none");
+  assert.equal(params().sort,"rate");
+  const search=$("input[type=search]");
+  search.value="ride";
+  search.dispatchEvent(new win.Event("input"));
+  const [first,second]=all("tbody tr");
+  first.click();
+  assert.equal($('tr[aria-current=true]'),first);
+  all(".ov-detail button").find(b=>b.textContent==="Next").click();
+  assert.equal($('tr[aria-current=true]')?.dataset.workout,second.dataset.workout);
+  key("Escape");
+  assert.equal($("tr[aria-current]"),null);
+  assert.equal(win.document.activeElement,first);
+  click("Cardio");
+  click("Ride");
+  assert.equal(params().cardioMode,"ride");
+  assert.equal($('[aria-label="Activity"] [aria-pressed=true]').textContent,"Ride");
+  click("Recovery & Sleep");
+  click("Show Prior-Day Strain Scatter");
+  assert.equal(params().scatter,"1");
+  click("Account");
+  assert.equal($(".ov-content .ov-page"),null);
+  key("t");
+  assert.equal($('[aria-label="Appearance"] [aria-pressed=true]').textContent,"Light");
+  destroy();
+});
+
+test("revision changes and unmount dispose the banner, inspector and screen once",t=>{
+  const disposed=[];
+  let ctx;
+  const {destroy,$}=visit(t,"#view=workouts",fixture(),{
+    banner(){return ()=>disposed.push("banner");},
+    workouts(node,current){ctx=current;return ()=>disposed.push("log");},
+    detail(){return ()=>disposed.push("detail");}
+  });
+  ctx.openWorkout(ctx.workouts[0].key);
+  assert.ok($(".ov-detail"));
+  const old=ctx;
+  destroy.update({...fixture(),workouts:[]});
+  assert.equal(old.signal.aborted,true);
+  assert.equal($(".ov-detail"),null);
+  assert.deepEqual(disposed,["detail","banner","log"]);
+  destroy();
+  destroy();
+  assert.deepEqual(disposed,["detail","banner","log","banner","log"]);
+});
+
+test("the mobile drawer and desktop rail share appearance and navigation state",t=>{
+  const {win,$,params,key}=visit(t);
+  for (const query of ["(max-width: 979px)","(max-width: 767px)"]) {
+    const media=win.matchMedia(query);
+    media.matches=true;
+    media.dispatchEvent(new win.Event("change"));
+  }
+  assert.equal($(".ov-history"),null);
+  $(".ov-top button").click();
+  $(".ov-drawer [data-mode=dark]").click();
+  assert.equal(win.hearthTheme.get(),"dark");
+  assert.equal($(".ov-root > nav .ov-theme [aria-pressed=true]").dataset.mode,"dark");
+  key("Escape");
+  assert.equal($(".ov-drawer"),null);
+  assert.equal(params().view,"overview");
+  key("t");
+  assert.equal($(".ov-root > nav .ov-theme [aria-pressed=true]").dataset.mode,"light");
 });

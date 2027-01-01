@@ -254,6 +254,7 @@ export function createVaultsRouter() {
       try {
         const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
           headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}),
+            ...(c.req.header("X-Dashboard-Prefer") === "analytics-v2" ? { "X-Dashboard-Prefer": "analytics-v2" } : {}),
             ...(analytics ? { [analyticsHeader]: JSON.stringify(analytics) } : {}) },
         });
         data = await response.json<{ state: string; report?: unknown }>();

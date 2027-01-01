@@ -115,7 +115,11 @@ export class DashboardRelay {
     if (!Number.isInteger(offset) || offset < -720 || offset > 840) return offline();
     const night = request.headers.get("X-Dashboard-Night") ?? undefined;
     const raw = request.headers.get(analyticsHeader);
-    const analytics = raw === null ? undefined : parseSelector(raw);
+    // Negotiate only the initial read. Old browsers and old Macs both
+    // retain the original report, with no extra round trip on reconnect.
+    const prefer = !night && request.headers.get("X-Dashboard-Prefer") === "analytics-v2"
+      && mac.deserializeAttachment() === "analytics-v2";
+    const analytics: Selector | undefined = raw !== null ? parseSelector(raw) : prefer ? { kind: "overview" } : undefined;
     if (raw !== null && (!analytics || night !== undefined || mac.deserializeAttachment() !== "analytics-v2")) return offline();
     const key = JSON.stringify([offset, night, analytics]);
     const reads = [...this.pending.values()];

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 export async function assets() {
   const result = await build({
     stdin: {
-      contents: 'export * from "./index"; export * from "../../themeTokens"; export { STRICT_CSP } from "../../security";',
+      contents: 'export * from "./index"; export * from "../health"; export * from "../../routes/analytics-v2/workouts"; export * from "../../themeTokens"; export { STRICT_CSP } from "../../security";',
       resolveDir: fileURLToPath(new URL("../", import.meta.url)),
     },
     bundle:true,write:false,platform:"node",format:"esm",

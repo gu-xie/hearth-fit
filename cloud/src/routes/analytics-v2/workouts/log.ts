@@ -1,5 +1,5 @@
 export const LOG_JS = String.raw`
-function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,total=workouts.length}) {
+function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,total=workouts.length,shell}) {
   const defaults={units:"km",wt:"kg",sort:"start",dir:"desc"};
   const state={...defaults};
   const pageSize=25;
@@ -13,6 +13,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
   search.type="search";
   search.placeholder="Search activity, split, exercise, source… (/)";
   search.setAttribute("aria-label","Search workouts");
+  search.value=shell?.query || "";
   search.oninput=()=>{ page=0; renderLog(); if (selected) inspect(false); };
   filters.append(search);
   const fields={};
@@ -34,9 +35,10 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     fields[key]=input;
     filters.append(node("label","row",name,input));
   }
-  categories("kind","Kinds",workouts.map(w=>w.kind));
-  categories("activity","Activities",workouts.map(w=>w.activity));
-  categories("source","Sources",workouts.flatMap(w=>w.sources),s=>s);
+  const catalog=shell?.catalog || workouts;
+  categories("kind","Kinds",catalog.map(w=>w.kind));
+  categories("activity","Activities",catalog.map(w=>w.activity));
+  categories("source","Sources",catalog.flatMap(w=>w.sources),s=>s);
   field("route","Route",[["","Any route"],["has","Has route"],["none","No route"]]);
   field("hr","Heart rate",[["","Any HR"],["has","Has HR"],["none","No HR"]]);
   field("effort","Effort",[["","Any effort"],["easy","Easy (1–4)"],["mod","Moderate (5–7)"],["hard","Hard (8–10)"]]);
@@ -45,6 +47,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
   field("dir","Order",[["asc","Ascending"],["desc","Descending"]]);
   filters.append(button("Reset",()=>{
     search.value="";
+    if (shell) { page=0; renderLog(); }
     change(Object.fromEntries(Object.keys(fields).map(k=>[k,defaults[k]||""])));
   }));
   const distance=button("",()=>change({units:state.units==="km"?"mi":"km"}),"Change distance units");
@@ -55,7 +58,8 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
   log.append(box("between",box("title",node("h2","","Workouts Log"),count),box("row",distance,mass,save)),card);
   card.append(filters,scroll,pager);
   sheet.append(header,body);
-  layout.append(log,sheet);
+  layout.append(log);
+  if (!shell) layout.append(sheet);
   root.replaceChildren(layout);
 
   function renderLog() {
@@ -69,6 +73,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     page=Math.min(page,last);
     const index=filtered.findIndex(w=>w.key===state.wk);
     if (index>=0 && selected!==state.wk) page=Math.floor(index/pageSize);
+    shell?.remember(search.value,page);
     const begin=page*pageSize;
     const head=node("thead","");
     table.replaceChildren(head);
@@ -78,7 +83,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
       const active=k===state.sort;
       const sort=button(name+(active ? (state.dir==="asc"?" ↑":" ↓"):""),()=>{
         change({sort:k,dir:active && state.dir==="desc"?"asc":"desc"});
-        table.tHead.rows[0].cells[Object.keys(columns).indexOf(k)].firstChild.focus();
+        if (!shell) table.tHead.rows[0].cells[Object.keys(columns).indexOf(k)].firstChild.focus();
       });
       const cell=node("th","",sort);
       if (active) cell.setAttribute("aria-sort",state.dir==="asc"?"ascending":"descending");
@@ -89,8 +94,10 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     visible.forEach((w,i)=>{
       const tr=tbody.insertRow();
       tr.tabIndex=0;
+      tr.dataset.workout=w.key;
       if (w.key===state.wk) tr.setAttribute("aria-current","true");
       tr.onclick=()=>{
+        if (shell) return shell.openWorkout(w.key,tr);
         origin=w.key;
         change({wk:w.key});
       };
@@ -135,7 +142,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     else sheet.show();
     header.querySelector("button:last-child")?.focus({preventScroll:true});
   }
-  narrow.addEventListener("change",position);
+  if (!shell) narrow.addEventListener("change",position);
   function draw() {
     const top=body.scrollTop;
     if (detail) renderDetail(body,detail,state,change,onExercise);
@@ -194,7 +201,7 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
       load(w);
     } else if (rebuild) draw();
   }
-  function apply(next) {
+  function apply(next,first=false) {
     if (destroyed) return;
     const rebuild=next.units!==state.units || next.wt!==state.wt;
     if (Object.keys(fields).some(k=>(next[k]||"")!==(state[k]||""))) page=0;
@@ -208,10 +215,12 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
     if (next.units==="mi") state.units="mi";
     if (next.wt==="lb") state.wt="lb";
     if (workouts.some(w=>w.key===next.wk)) state.wk=next.wk;
+    if (first && shell) page=shell.page;
     renderLog();
-    inspect(rebuild);
+    if (!shell) inspect(rebuild);
   }
   function change(patch) {
+    if (shell) return onState(patch);
     apply({...state,...patch});
     onState?.({...state});
   }
@@ -223,16 +232,18 @@ function mount(root,{workouts,readWorkout,state:initial={},onState,onExercise,to
       search.focus();
     }
   }
-  document.addEventListener("keydown",keydown);
-  apply(initial);
+  if (!shell) document.addEventListener("keydown",keydown);
+  apply(initial,true);
   return {
     update:apply,exportLog,focusSearch:()=>search.focus(),
     destroy() {
       pending++;
       destroyed=true;
-      narrow.removeEventListener("change",position);
-      document.removeEventListener("keydown",keydown);
-      sheet.close();
+      if (!shell) {
+        narrow.removeEventListener("change",position);
+        document.removeEventListener("keydown",keydown);
+        if (sheet.open) sheet.close();
+      }
       layout.remove();
       detail=null;
     }

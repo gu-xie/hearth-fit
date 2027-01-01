@@ -14,7 +14,7 @@ export const OVERVIEW_CSS = `
 }
 .ov-root *, .ov-root *::before, .ov-root *::after { box-sizing:border-box; min-width:0 }
 .ov-root :is(h1,h2,h3) { margin:0; color:var(--text); line-height:1.2; letter-spacing:-.03em }
-.ov-root h1 { font-size:22px }
+.ov-root h1,.entry .ov-root h1 { font-size:22px; margin:0; line-height:1.2; letter-spacing:-.03em }
 .ov-root h2 { font-size:20px }
 .ov-root h3 { font-size:15px; font-weight:600 }
 .ov-root :focus-visible { outline:2px solid var(--accent); outline-offset:2px; z-index:2 }
@@ -41,13 +41,13 @@ export const OVERVIEW_CSS = `
   overflow:auto; background:var(--ov-rail); border-right:1px solid var(--border); padding:16px 12px;
 }
 .ov-nav .ov-btn { flex-shrink:0; display:flex; gap:10px; align-items:center; min-height:40px; text-align:left; padding:8px 10px; font-size:14px }
-.ov-nav .ov-btn:not([aria-current]):not(:hover),.ov-collapse,.ov-crumbs .ov-btn,.ov-dial {
+.ov-nav > .ov-btn:not([aria-current]):not(:hover),.ov-collapse,.ov-crumbs .ov-btn,.ov-dial {
   background:transparent; border-color:transparent; color:var(--muted);
 }
 .ov-brand { padding:0 8px 14px; font-size:16px; letter-spacing:-.03em }
 .ov-brand svg { width:28px; height:28px; padding:4px; border:1px solid var(--ov-line); background:var(--ov-wash); color:var(--accent); border-radius:8px }
 .ov-brand .ov-label { font-size:10px }
-.ov-status { margin-top:auto; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:10px 18px }
+.ov-status { margin-top:auto; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:10px }
 .ov-top { display:none; padding:10px 12px; background:var(--ov-rail); border-bottom:1px solid var(--border); font-size:16px }
 .ov-ribbon,.ov-scope,.ov-history { border-bottom:1px solid var(--border); padding:10px var(--ov-gutter) }
 .ov-ribbon { background:linear-gradient(120deg,var(--ov-wash),var(--surface) 60%); color:var(--muted) }
@@ -97,6 +97,8 @@ export const OVERVIEW_CSS = `
 .ov-dates,.ov-read,.ov-history .ov-push,.ov-hint { font:11px/1.5 var(--ov-mono); color:var(--muted) }
 .ov-segment { display:flex; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:2px }
 .ov-segment .ov-btn { padding:4px 9px; font-weight:600; color:var(--muted); border:none; border-radius:6px }
+.ov-theme { margin-top:10px }
+.ov-nav .ov-theme .ov-btn { font-size:12px; padding:4px; min-height:30px; flex:1; justify-content:center }
 .ov-segment .ov-btn[aria-pressed=true] { background:var(--accent); color:var(--on-accent) }
 .ov-chip { display:inline-flex; gap:6px; align-items:center; padding:3px 8px; color:var(--muted); background:var(--bg); border-radius:20px }
 .ov-swatch { width:10px; height:10px; border-radius:2px }
@@ -134,6 +136,8 @@ export const OVERVIEW_CSS = `
 .ov-handle::after { content:""; position:absolute; top:22%; height:56%; width:6px; background:var(--accent); border-radius:3px }
 .ov-from::after { right:-2px }
 .ov-to::after { left:-2px }
+.ov-padded { padding:var(--ov-gutter) }
+.ov-workspace { scroll-margin-top:var(--ov-scope-height,56px) }
 .ov-page,.ov-detail-body { display:grid; gap:16px; padding:var(--ov-gutter) }
 .ov-page > :first-child { margin-bottom:16px }
 .ov-card,.ov-kpi { border:1px solid var(--border); border-radius:12px; background:var(--surface); box-shadow:var(--plate-shadow); padding:18px 20px }
@@ -177,7 +181,7 @@ export const OVERVIEW_CSS = `
 }
 @media (min-width:1220px) {
   .ov-split { display:grid; grid-template-columns:minmax(0,1fr) 470px }
-  .ov-detail { position:sticky; top:56px; height:calc(100dvh - 56px) }
+  .ov-detail { position:sticky; top:var(--ov-scope-height,56px); height:calc(100dvh - var(--ov-scope-height,56px)) }
   .ov-split .ov-kpis { grid-template-columns:repeat(2,1fr) }
   .ov-split .ov-charts { grid-template-columns:1fr }
 }

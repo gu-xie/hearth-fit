@@ -7,6 +7,20 @@ export { OVERVIEW_CSS } from "./styles";
 // Embed in the external account script, alongside the other read-only views.
 export const OVERVIEW_JS = String.raw`
 function mountAnalyticsOverview(root, report, slots={}) {
+  let dispose=mountOverviewScreen(root,report,slots);
+  function destroy() {
+    dispose?.();
+    dispose=null;
+  }
+  destroy.update=(nextReport,nextSlots=slots)=>{
+    if (!dispose) return;
+    dispose();
+    slots=nextSlots;
+    dispose=mountOverviewScreen(root,nextReport,slots);
+  };
+  return destroy;
+}
+function mountOverviewScreen(root, report, slots) {
   const el=(tag,cls,...children)=>{
     const node=document.createElement(tag);
     node.className=cls;
@@ -33,8 +47,8 @@ function mountAnalyticsOverview(root, report, slots={}) {
   let screen, detail;
   function destroy() {
     life.abort();
-    screen?.abort();
     detail?.abort();
+    screen?.abort();
     root.replaceChildren();
     root.classList.remove("ov-root");
   }
@@ -74,6 +88,11 @@ function mountAnalyticsOverview(root, report, slots={}) {
     origin=null;
   }
   function go(patch) {
+    if (life.signal.aborted) return;
+    if (!state.wk && !state.day && !Object.keys(patch).length) {
+      render();
+      return;
+    }
     navigate(sanitize({...state,wk:null,day:null,...patch}),true);
   }
   function navigate(next,push) {
@@ -94,14 +113,26 @@ function mountAnalyticsOverview(root, report, slots={}) {
   }
   function context(signal=screen.signal) {
     return { state:{...state}, report, workouts:data.workouts, days:data.days,
-      filtered:data.filtered, signal, go, range, toggle, openDay, openWorkout, closeDetail, brush, rove };
+      filtered:data.filtered, logRows:data.logRows, visibleDays:data.included, filteredDays:data.included,
+      signal, go, range, toggle, openDay, openWorkout, closeDetail, brush, rove };
+  }
+  function mountSlot(slot,node,ctx) {
+    const dispose=slot(node,ctx);
+    if (typeof dispose==="function") {
+      if (ctx.signal.aborted) dispose();
+      else ctx.signal.addEventListener("abort",()=>dispose(),{once:true});
+    }
   }
   function inspector() {
     detail?.abort();
     root.querySelector(".ov-detail")?.remove();
     workspace.classList.toggle("ov-split",!!(state.wk || state.day));
-    for (const row of workspace.querySelectorAll("[data-workout]"))
-      row.classList.toggle("ov-selected",row.dataset.workout===state.wk);
+    for (const row of workspace.querySelectorAll("[data-workout]")) {
+      const selected=row.dataset.workout===state.wk;
+      row.classList.toggle("ov-selected",selected);
+      if (selected) row.setAttribute("aria-current","true");
+      else row.removeAttribute("aria-current");
+    }
     if (!state.wk && !state.day) return;
     detail=new AbortController();
     // A docked inspector can open while its trigger is above the workspace.
@@ -119,10 +150,11 @@ function mountAnalyticsOverview(root, report, slots={}) {
       panel.showModal();
     }
     if (w) {
-      const index=data.workouts.findIndex(item=>item.key===w.key);
+      const rows=state.view==="workouts" && slots.neighbors ? slots.neighbors(context()) : data.workouts;
+      const index=rows.findIndex(item=>item.key===w.key);
       const steps=box("ov-row");
       for (const [name,delta] of [["Previous",-1],["Next",1]]) {
-        const item=data.workouts[index+delta];
+        const item=rows[index+delta];
         const button=btn(name,()=>openWorkout(item?.key));
         button.disabled=index<0 || !item;
         steps.append(button);
@@ -131,16 +163,20 @@ function mountAnalyticsOverview(root, report, slots={}) {
       body.append(steps);
       const content=box("");
       body.append(content);
-      if (slots.detail) slots.detail(content,{...context(detail.signal),workout:w});
+      if (slots.detail) mountSlot(slots.detail,content,{...context(detail.signal),workout:w});
       else content.append(sub(full(w.date)+" · "+duration(w.duration/60000)+" · Strain "+num(w.strain)));
     } else {
       const day=dayMap.get(state.day);
-      body.append(label(kinds[day?.kind||"missing"][1]),workoutList(data.perDay.get(state.day)||[]),
+      body.append(label(kinds[day?.kind||"missing"][1]));
+      if (day) body.append(box("ov-row", "Recovery "+num(day.readiness),"Strain "+num(day.strain),
+        "Sleep "+duration(day.sleep), "Steps "+num(day.steps)));
+      body.append(workoutList(data.perDay.get(state.day)||[]),
         btn("View this day",()=>range(state.day,state.day)));
     }
     header.querySelector("button").focus({preventScroll:true});
   }
   function render() {
+    detail?.abort();
     screen?.abort();
     screen=new AbortController();
     data=selection();
@@ -153,23 +189,32 @@ function mountAnalyticsOverview(root, report, slots={}) {
     if (slots.banner) {
       const banner=box("");
       main.append(banner);
-      slots.banner(banner,context());
+      mountSlot(slots.banner,banner,context());
     }
     if (workouts.length) main.append(ribbon());
     if (state.view!=="account") {
-      main.append(scope());
+      const bar=scope();
+      main.append(bar);
+      if (window.ResizeObserver) {
+        const observer=new ResizeObserver(([entry])=>{
+          const height=entry.borderBoxSize?.[0]?.blockSize || bar.offsetHeight;
+          main.style.setProperty("--ov-scope-height",height+"px");
+        });
+        observer.observe(bar);
+        screen.signal.addEventListener("abort",()=>observer.disconnect(),{once:true});
+      }
       if (showBrush) main.append(historyBrush());
     }
     main.append(workspace);
     if (state.view==="overview") page.append(overview());
     else if (state.view==="load") page.append(loadPage());
     else {
-      if (state.view==="account") page.append(account());
       if (slots[state.view]) {
-        const node=box("ov-slot");
+        const node=box(state.view==="workouts"?"ov-slot":"ov-slot ov-padded");
         page.append(node);
-        slots[state.view](node,context());
-      } else if (state.view!=="account") {
+        mountSlot(slots[state.view],node,context());
+      } else if (state.view==="account") page.append(account());
+      else {
         page.append(box("ov-page",el("h1","",views[state.view])));
       }
     }
@@ -184,6 +229,10 @@ function mountAnalyticsOverview(root, report, slots={}) {
   listen(window,"hashchange",restore);
   listen(window,"popstate",restore);
   listen(window,"keydown",shortcuts);
+  listen(window,"hearth-theme-change",()=>{
+    for (const choice of root.querySelectorAll(".ov-theme button"))
+      choice.setAttribute("aria-pressed",String(choice.dataset.mode===window.hearthTheme.get()));
+  });
   listen(shortScreen,"change",()=>{collapsed=shortScreen.matches || state.view!=="overview";render();});
   listen(mobile,"change",()=>{showBrush=!mobile.matches;render();});
   listen(narrow,"change",closeModal);

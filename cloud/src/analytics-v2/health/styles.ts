@@ -1,4 +1,5 @@
 export const HEALTH_V2_CSS = `
+.ov-slot.hv-sleep.wide { max-width:none; }
 .hv {
   --hv-0:var(--accent); --hv-1:#8ab8ff; --hv-2:#7adff1; --hv-3:#bca7ff; --hv-4:#d7a7ff;
   --hv-5:var(--success); --hv-6:#ffb67e; --hv-7:#ff9dcc; --hv-8:#f6c567; --hv-9:#b9e48c;

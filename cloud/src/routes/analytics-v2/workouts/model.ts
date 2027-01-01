@@ -13,7 +13,9 @@ const elapsed = ms => {
   const min = Math.round(ms / 60000);
   return min < 60 ? min + "m" : Math.floor(min / 60) + "h " + min % 60 + "m";
 };
-const rate = (w, unit) => w.speed != null ? speed(w.speed, unit) + " " + speedUnit(unit) :
+// Both rate fields can be populated. Use speed only for rides.
+const usesSpeed = w => w.activity ? /ride|cycl/i.test(w.activity) : w.speed != null;
+const rate = (w, unit) => usesSpeed(w) && w.speed != null ? speed(w.speed, unit) + " " + speedUnit(unit) :
   w.pace != null ? clock(pace(w.pace, unit)) + " /" + unit : "—";
 const title = name => name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
 const activity = w => w.split || title(w.activity);
@@ -29,7 +31,7 @@ const columns = {
   kind:["Kind", w => title(w.kind)],
   duration:["Duration", w => w.duration, w => elapsed(w.duration)],
   distance:["Distance", w => w.distance, (w,s) => show(length(w.distance,s.units)," "+s.units)],
-  rate:["Pace / speed", w => w.pace ?? w.speed, (w,s) => rate(w,s.units)],
+  rate:["Pace / speed", w => usesSpeed(w) ? w.speed : w.pace, (w,s) => rate(w,s.units)],
   avg:["Avg HR", w => w.avg, w => show(round(w.avg)," bpm")],
   peak:["Peak HR", w => w.peak, w => show(round(w.peak)," bpm")],
   energy:["Energy", w => w.energy, w => show(round(w.energy)," kcal")],
@@ -94,6 +96,9 @@ function setsCSV(details, wt = "kg") {
     }))]);
 }
 function prLabel(pr) {
+  if (pr === "e1rm") return "e1RM PR";
+  if (pr === "load") return "Load PR";
+  if (pr === "reps") return "Rep PR";
   return Array.isArray(pr) ? pr.join(" / ") : pr === true ? "PR" : pr || "";
 }
 function download(filename, content) {

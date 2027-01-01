@@ -28,7 +28,7 @@ export const ACCOUNT_JS = `
       if(banner) banner.replaceChildren(...(badge?[badge.chip]:[]));
       if(last) return {report:last.report,synced:last.synced,offline};
     }
-    function dispose() {
+    function dispose(leaving) {
       stopped=true;
       generation++;
       clearTimeout(expiry);
@@ -36,12 +36,12 @@ export const ACCOUNT_JS = `
       window.removeEventListener("pagehide",dispose);
       last=scope=undefined;
       publish(false);
-      reset();
+      reset(leaving===true);
       root.replaceChildren();
     }
     function clear() {
       if(stopped) return;
-      dispose();
+      dispose(true);
       render(root,{}, {view:"signedOut"},{});
     }
     function receive(e) {
@@ -119,6 +119,9 @@ export const ACCOUNT_JS = `
         window.hearthTheme?.set(v.toLowerCase());
         a.change({theme:v});
       })),note("This browser keeps your last snapshot so you can view it when your Mac vault is offline. Signing out, revoking access, unlinking the vault or ending the session clears it."));
+    const manage=node("a","hv-signin","Manage linked devices and Vault");
+    manage.href="/account";
+    vault.append(manage);
     const access=card("Browser Access","Both actions clear this browser’s saved data and end its session. Other devices stay connected.");
     access.append(div("hv-actions",button("Sign out",()=>a.leave()),button("Revoke this browser",()=>a.leave(),null,"hv-revoke")));
     const privacy=card("What the web dashboard receives","");

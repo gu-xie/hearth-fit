@@ -69,20 +69,26 @@ const filters = {
   source:catalog(workouts.flatMap(w=>w.sources)), route:["has","none"],
   muscle:catalog(workouts.flatMap(w=>muscles(w).map(m=>m.muscle))),
   weekKind:Object.keys(kinds).filter(k=>k!=="ahead"), hr:["has","none"],
-  effort:["easy","mod","hard"], dup:["only"]
+  effort:["easy","mod","hard"], dup:["only","none"]
 };
 const options = {
   ...filters, sort:["start","date","dayIdx","activity","kind","duration","distance","pace","speed",
-    "avg","peak","energy","effort","strain","working_sets","volume","sources","possible_duplicate"],
+    "avg","peak","energy","effort","strain","working_sets","volume","sources","possible_duplicate","rate","dup"],
   dir:["1","-1","asc","desc"], ex:catalog(workouts.flatMap(w=>w.exercises || [])),
-  byGroup:["1"], cardioMode:["run","ride","walk","all"], units:["km","mi"], wt:["kg","lb"], scatter:["1"]
+  byGroup:["1"], cardioMode:["Run","Ride","Walk","All"], units:["km","mi"], wt:["kg","lb"], scatter:["1"]
 };
+const exerciseSlug = name => name.toLowerCase().replace(/[^a-z]+/g,"-").replace(/-$/,"");
 function sanitize(raw) {
   const s = { view:Object.hasOwn(views,raw.view) ? raw.view : "overview",
     from:validDay(raw.from) ? raw.from : last(90), to:validDay(raw.to) ? raw.to : today };
   if (s.from > s.to) s.from = s.to;
   for (const [key,allowed] of Object.entries(options)) {
-    if (allowed.includes(raw[key])) s[key] = raw[key];
+    let value=raw[key];
+    if (key==="ex") value=allowed.find(name=>name===value || exerciseSlug(name)===value);
+    if (key==="cardioMode" || key==="muscle")
+      value=allowed.find(name=>name.toLowerCase()===String(value).toLowerCase());
+    if ((key==="scatter" || key==="byGroup") && value===true) value="1";
+    if (allowed.includes(value)) s[key] = value;
   }
   if (byKey.has(raw.wk) && /^wk_[a-zA-Z0-9_-]{1,96}$/.test(raw.wk) && !/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(raw.wk)) s.wk = raw.wk;
   else if (validDay(raw.day)) s.day = raw.day;
@@ -90,21 +96,30 @@ function sanitize(raw) {
 }
 const read = () => sanitize(Object.fromEntries(new URLSearchParams(location.hash.slice(1))));
 function sync(push) {
-  const hash = "#"+new URLSearchParams(state);
+  const params = new URLSearchParams(state);
+  if (state.ex) params.set("ex",exerciseSlug(state.ex));
+  if (state.cardioMode) params.set("cardioMode",state.cardioMode.toLowerCase());
+  const hash = "#"+params;
   if (hash !== location.hash) history[push ? "pushState" : "replaceState"](null,"",hash);
 }
 const scoped = rows => rows.filter(row=>row.date >= state.from && row.date <= state.to);
+function matchesScope(w) {
+  return (!state.muscle || muscles(w).some(m=>m.muscle===state.muscle)) &&
+    (!state.weekKind || dayMap.get(w.date)?.kind===state.weekKind);
+}
 function matches(w) {
   const f = state;
   if (f.kind && w.kind !== f.kind || f.activity && w.activity !== f.activity ||
-      f.source && !w.sources.includes(f.source) || f.muscle && !muscles(w).some(m=>m.muscle===f.muscle) ||
-      f.weekKind && dayMap.get(w.date)?.kind !== f.weekKind || f.dup && !w.possible_duplicate ||
+      f.source && !w.sources.includes(f.source) ||
+      f.dup && w.possible_duplicate !== (f.dup==="only") ||
       f.route && w.has_route !== (f.route==="has") || f.hr && w.has_hr !== (f.hr==="has")) return false;
   return !f.effort || Number.isFinite(w.effort) &&
     f.effort === (w.effort <= 4 ? "easy" : w.effort <= 7 ? "mod" : "hard");
 }
 function selection() {
-  const filtered = workouts.filter(matches).sort((a,b)=>b.start-a.start);
+  // Keep equal sort values in the same order in the log and inspector.
+  const logRows = workouts.filter(matchesScope).sort((a,b)=>b.start-a.start);
+  const filtered = logRows.filter(matches);
   const perDay = new Map();
   for (const w of filtered) {
     if (!perDay.has(w.date)) perDay.set(w.date,[]);
@@ -114,13 +129,15 @@ function selection() {
   const included = days.filter(d=>(!state.weekKind || d.kind===state.weekKind) &&
     (!constrained || perDay.has(d.date)));
   const visible = new Map(included.map(d=>[d.date,d]));
-  return { filtered, perDay, visible, constrained, workouts:scoped(filtered), days:scoped(included) };
+  return { logRows, filtered, included, perDay, visible, constrained, workouts:scoped(filtered), days:scoped(included) };
 }
 function totals(from,to) {
   const rows = data.filtered.filter(w=>w.date>=from && w.date<=to);
   const cardio = rows.filter(w=>w.kind==="cardio");
-  const sum = (items,get) => items.some(w=>!Number.isFinite(get(w))) ? null :
-    items.reduce((v,w)=>v+get(w),0);
+  const sum = (items,get) => {
+    const values=items.map(get).filter(Number.isFinite);
+    return items.length && !values.length ? null : values.reduce((v,n)=>v+n,0);
+  };
   return [rows.length, sum(rows.filter(w=>w.kind==="strength"),w=>state.muscle ?
     muscles(w).find(m=>m.muscle===state.muscle)?.volume : w.volume),
     sum(cardio,w=>w.distance),sum(cardio,w=>w.duration),new Set(rows.map(w=>w.date)).size];

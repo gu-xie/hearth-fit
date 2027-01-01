@@ -2,11 +2,13 @@ export const ROUTE_JS = String.raw`
 // Only a complete, vault-trimmed stream can be drawn. Keep offsets absolute
 // so the first visible point doesn't become the beginning of split one.
 function project(w,c) {
-  if (c.route_status !== "complete" || !(w.distance > 400)) return [];
-  const data = c.route;
-  // The vault also trims return paths near either endpoint. A raw track
-  // cannot safely be repaired from just cumulative distances, so fail closed.
-  if (data.length < 2 || data.some(p => !(p.distance >= 200 && p.distance <= w.distance - 200))) return [];
+  if (c.route_status !== "complete" || !w.has_route || (w.distance != null && w.distance <= 400)) return [];
+  // The vault trims both endpoints using cumulative GPS distance and a
+  // radius around each actual endpoint. A workout's optional reported
+  // distance can be shorter. Clip the extra tail without losing the map.
+  if (c.route.some((p,i) => !(p.distance >= 200) || (i && p.distance < c.route[i-1].distance))) return [];
+  const data = w.distance == null ? c.route : c.route.filter(p => p.distance <= w.distance - 200);
+  if (data.length < 2) return [];
   const origin = data[0], rad = Math.PI / 180, m = 6371000 * rad;
   const points = data.map(p => ({
     t:p.offset, distance:p.distance, gap:p.gap,
@@ -33,7 +35,7 @@ function routePanel(w,c,u,points,splits,link) {
   if (!points.length) {
     const status = c.route_status;
     const notice = status === "indoor" ? indoor() : box("tile",
-      status === "short" || (status === "complete" && w.distance <= 400) ?
+      status === "short" || (status === "complete" && w.distance != null && w.distance <= 400) ?
         "Route hidden · Privacy trim covers routes 400 m or shorter." :
       status === "hidden" ? "Route hidden · Allow route access on your phone." : "No route recorded");
     return {element:notice,paint:()=>{},move:()=>{}};
@@ -50,16 +52,17 @@ function routePanel(w,c,u,points,splits,link) {
     svg("circle",{cx:p.x,cy:p.y,r:2.5,fill:"var(--bg)"})),marks,cursor);
   const legend = box("legend"), controls = box("buttons"), readout = box("readout");
   readout.setAttribute("aria-live","polite");
-  const panel = box("route",box("between",box("row",label("Route"),note(length(w.distance,u)+" "+u)),controls),
+  const panel = box("route",box("between",box("row",label("Route"),note(show(length(w.distance,u)," "+u))),controls),
     box("row",node("span","z3","● Start"),node("span","z5","■ End"),legend),graph,readout,
     note("Privacy trim on · first and last ~200 m and points near both ends hidden."));
   const gaps = points.reduce((sum,p,i) => sum + (i && p.gap ? p.distance-points[i-1].distance : 0),0);
   if (points.some(p=>p.gap)) panel.append(note("Dashed line · GPS dropout (~"+length(gaps,u)+" "+u+")"));
   let mode = "Plain", current = 0;
-  const baseline = w.speed ?? (w.pace > 0 ? 3600 / w.pace : 3600*w.distance/w.duration);
+  const baseline = w.speed ?? (w.pace > 0 ? 3600 / w.pace :
+    last.t > first.t ? 3.6*(last.distance-first.distance)/(last.t-first.t) : 0);
   function formatRate(v) {
     if (!(v > 0)) return "—";
-    return w.speed != null ? rate({speed:v},u) : rate({pace:3600/v},u);
+    return usesSpeed(w) ? rate({speed:v},u) : rate({pace:3600/v},u);
   }
   const speeds = points.map((p,i) => {
     const b = points[i-1] || p, a = points[i+1] || p;
@@ -116,7 +119,7 @@ function routePanel(w,c,u,points,splits,link) {
     current = points.indexOf(p);
     const hr = nearest(c.hr,p.t);
     const text = clock(p.t)+" · "+length(p.distance,u)+" "+u+" · "+formatRate(speeds[current])+
-      (hr ? " · "+hr.bpm+" bpm · Z"+hr.zone : "");
+      (hr ? " · "+round(hr.bpm)+" bpm · Z"+hr.zone : "");
     const visible = t >= first.t && t <= last.t && !points.some((b,i)=>i && b.gap && t > points[i-1].t && t < b.t);
     cursor.setAttribute("visibility",visible ? "visible" : "hidden");
     cursor.setAttribute("cx",p.x);

@@ -23,7 +23,18 @@ function nav() {
     if (view==="workouts") button.append(el("small","ov-push",num(data.workouts.length)));
     menu.append(button);
   }
-  menu.append(box("ov-status",el("strong","","Mac vault"),sub("Read-only health view")));
+  const appearance=box("ov-segment ov-theme");
+  appearance.setAttribute("role","group");
+  appearance.setAttribute("aria-label","Theme");
+  for (const mode of ["system","light","dark"]) {
+    const choice=btn(title(mode),()=>{
+      window.hearthTheme.set(mode);
+      if (state.view==="account") render();
+    },"",window.hearthTheme.get()===mode);
+    choice.dataset.mode=mode;
+    appearance.append(choice);
+  }
+  menu.append(box("ov-status",el("strong","","Mac vault"),sub("Read-only health view"),appearance));
   return menu;
 }
 function modal(name,content,drawer=false) {
@@ -44,6 +55,7 @@ function closeModal() {
 function toggleTheme() {
   const light=getComputedStyle(document.documentElement).colorScheme==="light";
   window.hearthTheme.set(light?"dark":"light");
+  if (state.view==="account") render();
 }
 function account() {
   const group=box("ov-row");
@@ -117,7 +129,7 @@ function filterMenu() {
 }
 const filterLabel=k=>({hr:"Heart rate",weekKind:"Day type",dup:"Duplicates"}[k]||title(k));
 const filterName=(k,v)=>k==="weekKind"?kinds[v][1]:k==="effort"?{easy:"Easy",mod:"Moderate",hard:"Hard"}[v]:
-  ({has:"Recorded",none:"Missing",only:"Possible duplicates"}[v]||title(v));
+  k==="dup" && v==="none"?"No duplicates":({has:"Recorded",none:"Missing",only:"Possible duplicates"}[v]||title(v));
 function scope() {
   const d=state.to;
   const week=Math.ceil(span(sunday(d.slice(0,4)+"-01-01"),d)/7);

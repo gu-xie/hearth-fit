@@ -5,6 +5,7 @@ import { CARDIO_JS } from "./cardio";
 import { RECOVERY_JS } from "./recovery";
 import { ACCOUNT_JS } from "./account";
 
+export { HEALTH_BRIDGE_JS } from "./bridge";
 export { HEALTH_V2_CSS } from "./styles";
 export { SLEEP_V2_JS } from "./sleep";
 

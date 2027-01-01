@@ -1,3 +1,7 @@
+import { OVERVIEW_JS, OVERVIEW_CSS } from "../analytics-v2/overview";
+import { HEALTH_V2_JS, HEALTH_V2_CSS, HEALTH_BRIDGE_JS } from "../analytics-v2/health";
+import { WORKOUTS_JS, WORKOUTS_CSS, WORKOUT_BRIDGE_JS } from "./analytics-v2/workouts";
+import { ANALYTICS_JS } from "../analytics-v2/dashboard";
 import { SNAPSHOT_JS } from "./snapshot";
 import { HEALTH_CSS } from "./healthStyles";
 import { DASHBOARD_JS } from "./dashboard";
@@ -129,6 +133,13 @@ footer a { color: var(--accent); text-decoration: none; }
   color: var(--on-accent);
 }
 ${HEALTH_CSS}
+${OVERVIEW_CSS}
+${WORKOUTS_CSS}
+${HEALTH_V2_CSS}
+body:has(.entry.analytics) {display:block;padding:0}
+.entry.analytics {width:100%;max-width:none}
+.entry.analytics>footer {padding:12px 24px}
+.entry.analytics>footer .theme-switcher {display:none}
 `.trim();
 
 const ACCOUNT_UI_JS = `
@@ -345,6 +356,12 @@ const ACCOUNT_UI_JS = `
   }
 
   ${DASHBOARD_JS}
+  ${OVERVIEW_JS}
+  ${WORKOUTS_JS}
+  ${WORKOUT_BRIDGE_JS}
+  ${HEALTH_V2_JS}
+  ${HEALTH_BRIDGE_JS}
+  ${ANALYTICS_JS}
   if (page === "dashboard") startDashboard();
   else renderAccountPage();
 })();

@@ -88,21 +88,29 @@ function cardioSummary(d,u,toggle) {
     title(w.activity)+" · "+elapsed(w.duration);
   return box("stack",box("between",bold(takeaway),button("Distance · "+u.toUpperCase(),toggle)),
     metrics([["Duration",elapsed(w.duration)],["Distance",show(length(w.distance,u)," "+u)],
-      [w.speed != null ? "Speed" : "Pace",rate(w,u)],["Active energy",show(round(w.energy)," kcal")],
+      [usesSpeed(w) ? "Speed" : "Pace",rate(w,u)],["Active energy",show(round(w.energy)," kcal")],
       ["Avg HR",show(round(w.avg)," bpm")],["Peak HR",show(round(w.peak)," bpm")]]),
     note("Elevation gain "+show(round(w.gain)," m")+" · "+(c.pauses.length ?
       c.pauses.length+" pauses · "+clock(c.pauses.reduce((t,p)=>t+p.end-p.start,0)) : "No pauses recorded")),strip);
 }
+function renderSummary(host,w,state,status,retry) {
+  const summary = [["Duration",elapsed(w.duration)],["Effort",show(w.effort,"/10")],["Strain",show(round(w.strain))]];
+  if (w.kind === "strength") summary.push(["Working sets",show(w.working_sets)],["Volume",show(weight(w.volume,state.wt)," "+state.wt)]);
+  else summary.push(["Distance",show(length(w.distance,state.units)," "+state.units)],["Avg HR",show(round(w.avg)," bpm")]);
+  host.replaceChildren(box("stack",note(day(w.date)+" · "+time(w)),box("between",status,retry),
+    metrics(summary),note("Sources · "+w.sources.join(", "))));
+}
 function renderDetail(host,d,state,change,onExercise) {
   const w = d.workout;
   const body = box("stack");
+  if (host.closest(".ov-detail")) body.append(note(day(w.date)+" · "+time(w)));
   const toggleWeight = () => change({wt:state.wt === "kg" ? "lb" : "kg"});
   const toggleDistance = () => change({units:state.units === "km" ? "mi" : "km"});
   if (w.kind === "strength") body.append(strength(d,state.wt,toggleWeight,onExercise));
   else {
     body.append(cardioSummary(d,state.units,toggleDistance));
     body.append(streams(w,d.cardio,state.units));
-    if (d.tomorrow) body.append(box("call",box("between",bold("Tomorrow’s Call"),label("Non-binding suggestion")),note(d.tomorrow)));
+    if (d.tomorrow) body.append(box("call",box("between",bold("Tomorrow’s Call"),label("Non-binding suggestion")),note(title(d.tomorrow))));
   }
   if (w.possible_duplicate) body.append(box("tile","Possible duplicate · Review on your phone."));
   body.append(box("between",note("Sources · "+w.sources.join(", ")),note("Read-only · Edit on phone")));

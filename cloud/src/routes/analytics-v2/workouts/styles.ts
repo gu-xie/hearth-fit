@@ -11,6 +11,8 @@ export const WORKOUTS_CSS = `
   font: .8125rem/1.5 var(--hf-font-sans,-apple-system,BlinkMacSystemFont,system-ui,sans-serif);
   font-variant-numeric:tabular-nums;
 }
+.ov-detail .hfw-layout>.hfw-stack {padding:0;gap:16px}
+.ov-detail .hfw-layout button {font-size:.75rem}
 .hfw-layout *, .hfw-layout {box-sizing:border-box}
 .hfw-layout [hidden] {display:none}
 .hfw-layout :is(button,input,select) {
@@ -101,10 +103,10 @@ export const WORKOUTS_CSS = `
 .hfw-splits button:last-child {border-radius:0 0 8px 8px}
 @media (min-width:1280px) {
   .hfw-layout .hfw-sheet.hfw-wide {width:clamp(660px,50vw,780px)}
-  .hfw-streams.hfw-outdoor {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
-  .hfw-outdoor>* {grid-column:1 / -1}
-  .hfw-outdoor>.hfw-linked {grid-column:1; grid-row:1; min-width:0}
-  .hfw-outdoor>.hfw-route {grid-column:2; grid-row:1}
+  .hfw-sheet .hfw-streams.hfw-outdoor {display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hfw-sheet .hfw-outdoor>* {grid-column:1 / -1}
+  .hfw-sheet .hfw-outdoor>.hfw-linked {grid-column:1; grid-row:1; min-width:0}
+  .hfw-sheet .hfw-outdoor>.hfw-route {grid-column:2; grid-row:1}
 }
 @media (max-width:1219px) {
   .hfw-layout .hfw-sheet {position:fixed; inset:0 0 0 auto; height:100dvh; width:min(500px,100vw)}
