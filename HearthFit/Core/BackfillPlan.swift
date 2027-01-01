@@ -114,17 +114,30 @@ struct WindowPace {
 struct BackfillRetry {
     private(set) var interrupted = false
     private var seconds = 5
+    private var unavailable = false
+
+    var message: String? {
+        interrupted || unavailable ? "Relay unavailable, will retry" : nil
+    }
+
+    mutating func reportUnavailable(_ value: Bool) { unavailable = value }
+
+    // Equal jitter spreads retries across the upper half of each interval,
+    // including at the cap. Supply a fixed draw in deterministic tests.
+    static func delay(milliseconds: Int, draw: Double = .random(in: 0...1)) -> Duration {
+        .milliseconds(Int(Double(milliseconds) * (0.5 + draw / 2)))
+    }
 
     mutating func interrupt() { interrupted = true }
-    mutating func beginPass() { interrupted = false }
+    mutating func beginPass() { interrupted = false; unavailable = false }
 
-    mutating func nextDelay() -> Duration? {
+    mutating func nextDelay(draw: Double = .random(in: 0...1)) -> Duration? {
         guard interrupted else {
             seconds = 5
             return nil
         }
         defer { seconds = min(120, seconds * 2) }
-        return .seconds(seconds)
+        return Self.delay(milliseconds: seconds * 1000, draw: draw)
     }
 }
 

@@ -307,7 +307,12 @@ struct HearthFitApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("cardio=") }) {
+                if let id = ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)),
+                   ProcessInfo.processInfo.arguments.contains("-relay-recovery-fixture") {
+                    #if targetEnvironment(simulator)
+                    HistorySyncStatus().padding().task { await healthImport.exerciseRelayRecovery(id) }
+                    #endif
+                } else if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("cardio=") }) {
                     ReportDocument(fixture: String(argument.dropFirst(7)))
                         .preferredColorScheme(argument.contains("light") ? .light : .dark)
                 } else if let previewMode = HealthV5DebugLaunch.previewMode() {

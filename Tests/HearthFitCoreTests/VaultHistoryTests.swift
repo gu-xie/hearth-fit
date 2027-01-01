@@ -505,14 +505,60 @@ private actor BusyRelay {
     #expect(importer.started == 1)
     #expect(importer.ledger.windows.isEmpty)
     #expect(await relay.calls == 4)
-    #expect(importer.retry.nextDelay() == .seconds(5))
+    #expect(importer.retry.nextDelay(draw: 1) == .seconds(5))
     await drain()
     #expect(importer.ledger.windows.count == lanes.count)
-    #expect(importer.retry.nextDelay() == nil)
+    #expect(importer.retry.nextDelay(draw: 1) == nil)
     for seconds in [5, 10, 20, 40, 80, 120, 120] {
         importer.retry.beginPass()
         importer.retry.interrupt()
         importer.retry.interrupt()
-        #expect(importer.retry.nextDelay() == .seconds(seconds))
+        #expect(importer.retry.nextDelay(draw: 1) == .seconds(seconds))
     }
+}
+
+@Test @MainActor func relayAndQuotaFailuresAreVisibleUntilAuthenticatedRecovery() async throws {
+    let fixture = HistoryFixture()
+    @MainActor final class Status {
+        var retry = BackfillRetry()
+        var messages: [String?] = []
+        func update(_ unavailable: Bool) {
+            retry.reportUnavailable(unavailable)
+            messages.append(retry.message)
+        }
+    }
+    let status = Status()
+    let relay = BusyRelay()
+    var transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+        let call = await relay.next()
+        if call <= 3 {
+            // The existing Worker returns 500. The updated Worker translates
+            // duration exhaustion to 503. A rate limit may also return 429.
+            let code = [500, 503, 429][call - 1]
+            return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: code,
+                                           httpVersion: nil, headerFields: nil)!)
+        }
+        return try fixture.respond(request, with: ["read_only_health": true, "ignored_stale": 1])
+    }
+    transport.onRelayStatus = { status.update($0) }
+    var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+    cursor.history = HistoryProgress(total: 0)
+    cursor.acknowledge(anchor: Data([1]), count: 7, kind: .stepCount)
+    let resumed = try await cursor.uploading([], removed: [UUID()], kind: .stepCount, anchor: Data([2]),
+                                             sourceRevision: 1, using: transport)
+    let expected = "Relay unavailable, will retry"
+    #expect(status.messages == [expected, expected, expected, nil])
+    #expect(cursor.anchor == Data([1]))
+    #expect(resumed.anchor == Data([2]))
+    #expect(resumed.history?.completed == 8)
+    for attempt in 0..<3 {
+        let upper = 250 << attempt
+        #expect(BackfillRetry.delay(milliseconds: upper, draw: 0) == .milliseconds(upper / 2))
+        #expect(BackfillRetry.delay(milliseconds: upper, draw: 1) == .milliseconds(upper))
+    }
+    var retry = BackfillRetry()
+    retry.interrupt()
+    #expect(retry.nextDelay(draw: 0) == .milliseconds(2500))
+    #expect(retry.nextDelay(draw: 0.5) == .milliseconds(7500))
+    #expect(retry.message == expected)
 }

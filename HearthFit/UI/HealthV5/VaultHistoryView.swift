@@ -5,18 +5,24 @@ struct HistorySyncStatus: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let progress = importer.progress {
+            if let message = importer.relayMessage {
+                Label(message, systemImage: "wifi.exclamationmark")
+                    .fixedSize(horizontal: false, vertical: true)
+                if let progress = importer.progress {
+                    Text("\(progress.completed) records · \(progress.percent ?? 0)% of windows")
+                        .font(.caption).monospacedDigit()
+                }
+            } else if let progress = importer.progress {
                 if progress.finished {
                     Label("History synced", systemImage: "checkmark.circle")
                         .foregroundStyle(HealthV5Colors.success)
                 } else {
                     let percent = progress.percent ?? 0
-                    let title = importer.waitingForVault ? "Waiting for vault" : progress.phase?.title ?? "Preparing history"
+                    let title = progress.phase?.title ?? "Preparing history"
                     Text("\(title) · \(percent)% of windows")
                         .monospacedDigit()
                     ProgressView(value: Double(percent), total: 100)
-                    let eta = importer.waitingForVault ? "Will retry automatically" :
-                        progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
+                    let eta = progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
                     Text("\(progress.completed) records · \(eta)")
                         .font(.caption)
                         .monospacedDigit()
@@ -24,7 +30,7 @@ struct HistorySyncStatus: View {
             } else if importer.enabled {
                 Text("Preparing history…")
             }
-            if !importer.failed.isEmpty && !importer.waitingForVault {
+            if !importer.failed.isEmpty && importer.relayMessage == nil {
                 Text("Some records are waiting to sync.")
             }
         }
