@@ -131,6 +131,10 @@ final class WorkoutStartUITests: XCTestCase {
         XCTAssertFalse(app.buttons["logSet"].exists)
         add.tap()
         let search = app.searchFields.firstMatch
+        // Folded Duo collapses searchable into a button on the system strip.
+        if !search.waitForExistence(timeout: 2), app.buttons["Search"].exists {
+            app.buttons["Search"].tap()
+        }
         XCTAssertTrue(search.waitForExistence(timeout: 6))
         search.tap()
         search.typeText("Push-up")

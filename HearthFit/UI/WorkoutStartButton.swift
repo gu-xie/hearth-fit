@@ -59,7 +59,7 @@ private struct WorkoutStartButton: View {
                         path.addLine(to: CGPoint(x: 6, y: 20))
                         path.closeSubpath()
                     }
-                    .stroke(style: StrokeStyle(lineWidth: 2.3, lineJoin: .round))
+                    .stroke(style: StrokeStyle(lineWidth: 2, lineJoin: .round))
                     .frame(width: 24, height: 24)
                     .foregroundStyle(Brand.onAccent)
                     .frame(width: WorkoutStartLayout.diameter, height: WorkoutStartLayout.diameter)
