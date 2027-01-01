@@ -144,24 +144,25 @@ function selection() {
 function totals(from,to) {
   const rows = data.filtered.filter(w=>w.date>=from && w.date<=to);
   const cardio = rows.filter(w=>w.kind==="cardio");
+  const trainingDays = new Set(rows.filter(w=>dayMap.get(w.date)?.kind!=="rest").map(w=>w.date));
   const sum = (items,get) => {
     const values=items.map(get).filter(Number.isFinite);
     return items.length && !values.length ? null : values.reduce((v,n)=>v+n,0);
   };
   return [rows.length, sum(rows.filter(w=>w.kind==="strength"),w=>state.muscle ?
     muscles(w).find(m=>m.muscle===state.muscle)?.volume : w.volume),
-    sum(cardio,w=>w.distance),sum(cardio,w=>w.duration),new Set(rows.map(w=>w.date)).size];
+    sum(cardio,w=>w.distance),sum(cardio,w=>w.duration),trainingDays.size];
 }
 function series(from,to,unit,load) {
   return buckets(from,to,unit).map(b=>{
     let strength=0, cardio=0, rest=0, other=0;
     for (let date=b.from; date<=b.to; date=offset(date,1)) {
       const day = data.visible.get(date);
+      if (load && day?.kind==="rest") rest++;
       if (load && day && !data.constrained) {
         // The Week projection already includes steps in cardio.
         strength += day.strength;
         cardio += day.cardio;
-        if (day.kind==="rest") rest++;
       } else {
         for (const w of data.perDay.get(date) || []) {
           const n = load ? w.strain : 1;

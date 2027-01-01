@@ -16,7 +16,7 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use chrono::{Datelike, Duration, NaiveDate};
-use hearth_dedupe::{CanonicalWorkout, DeviceKind, Ecosystem, WorkoutSubtype};
+use hearth_dedupe::{CanonicalWorkout, DeviceKind, Ecosystem};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -325,12 +325,6 @@ impl Projection {
                 training.as_ref().map(|s| s.rating_sets.as_slice()),
             );
             let strain = duration as f64 / 60_000. * f64::from(rating) / 5.;
-            loads.entry(date).or_default().add(
-                kind,
-                w.subtype == WorkoutSubtype::Walking,
-                duration,
-                strain,
-            );
             local.date = date;
             local.review_effort = Some(rating);
             let distance = w
@@ -338,6 +332,10 @@ impl Projection {
                 .as_ref()
                 .map(|m| m.value)
                 .filter(|d| *d >= 0.);
+            loads
+                .entry(date)
+                .or_default()
+                .add(kind, w.subtype, duration, distance, strain);
             let pace = distance
                 .filter(|d| *d > 0. && duration > 0)
                 .map(|d| duration as f64 / d);
@@ -453,7 +451,7 @@ impl Projection {
             let empty = effort::Day::default();
             let load = self.loads.get(&date).unwrap_or(&empty);
             let kind = load.classify(
-                steps, None, sleep.is_some() || readiness.is_some(), self.planned.contains(&date),
+                steps.is_some() || sleep.is_some() || readiness.is_some(), self.planned.contains(&date),
             );
             let target = effort::target(readiness,h.strain.seven_day_average);
             let row = json!({"date":date,"readiness":readiness.map(|v|v as i32),"sleep":sleep,"strain":h.strain.daily_load,

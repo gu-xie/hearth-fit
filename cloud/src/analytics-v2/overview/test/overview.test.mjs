@@ -39,7 +39,7 @@ test("today stays anchored while comparisons, session volume and load follow the
   assert.equal(all(".ov-workout").length,10);
   assert.match($(".ov-intro").textContent,/Training estimateGood day to train hard/);
   assert.equal($(".ov-dial.ov-strain strong").textContent,"96");
-  assert.deepEqual(all(".ov-number").map(n=>n.textContent),["24","75,910 kg","229.8 km","22 / 28d"]);
+  assert.deepEqual(all(".ov-number").map(n=>n.textContent),["24","75,910 kg","229.8 km","20 / 28d"]);
   assert.match($(".ov-time").textContent,/14h 16m vs 11h 45m/);
   key("5");
   assert.equal(params().from,"2023-01-01");
@@ -73,7 +73,8 @@ test("today stays anchored while comparisons, session volume and load follow the
   click("Training Load");
   assert.equal($(".ov-today"),null);
   assert.equal(all(".ov-calendar button").length,90);
-  assert.equal(new Set(all(".ov-calendar button").map(b=>b.dataset.kind)).size,7);
+  assert.deepEqual(new Set(all(".ov-calendar button").map(b=>b.dataset.kind)),
+    new Set(["strength","mixed","cardio","rest","missing","planned"]));
 });
 
 test("URL strips arbitrary keys, numbers, free text and invalid dates; valid navigation reloads",t=>{
@@ -183,7 +184,9 @@ test("baseline, no workouts, inert loading skeleton and untrusted display text",
   assert.equal($(".ov-readiness strong").textContent,"—");
   report.workouts=[];
   const empty=visit(t,"",report);
-  assert.equal(empty.$(".ov-ribbon"),null);
+  assert.equal(empty.$(".ov-week [aria-current=date]").dataset.kind,"rest");
+  report.days.forEach(d=>{d.steps=null;});
+  assert.equal(visit(t,"",report).$(".ov-ribbon"),null);
   assert.match(empty.$(".ov-page").textContent,/No workouts yet/);
   assert.ok(visit(t,"",null).$(".ov-skeleton"));
   assert.match(OVERVIEW_CSS,/prefers-reduced-motion:no-preference/);

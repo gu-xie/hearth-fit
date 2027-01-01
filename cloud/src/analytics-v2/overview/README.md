@@ -18,8 +18,14 @@ its short days and recent workouts arrays. Set `report.strength` to the strength
 range rows keyed by workout key (for muscle filters). Keep inclusive ISO
 `from` and `through`, day kinds, step-inclusive daily cardio, active duration
 in ms, distance in metres and working volume in kg. Use the vault's auto-rated effort and strain. The browser never estimates effort from HR.
-The shell uses the vault's tomorrow suggestion and supports a label or
-`{title, reason}`. The four-week comparisons and 84-day mini chart end on the
+The shell classifies the complete, unfiltered history on display, including offline
+snapshots from older vaults. Walking and hikes at up to 2 m/s (or without usable
+pace) remain light activity in the timeline. Only faster hikes count as cardio.
+Steps and walks retain their load but cannot create a training day. If a day
+changes, the shell recomputes the affected 14-day suggestions for both the
+ribbon and workout details. Shared examples live in `vault/contracts/week-day-kind.json`.
+
+The four-week comparisons and 84-day mini chart end on the
 selected last day. Today stays anchored to `through`.
 
 Each optional screen receives `(node, ctx)` and may return a cleanup function.
