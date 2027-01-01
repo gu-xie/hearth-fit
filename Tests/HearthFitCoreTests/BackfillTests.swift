@@ -39,3 +39,17 @@ import Testing
     #expect(ledger.progress(for: .heartRate)?.completed == 8000)
     #expect(ledger.progress(for: .heartRate)?.finished == true)
 }
+
+@Test func wakeCoalescesNotificationsAndCompletesOnceOnExpiration() {
+    var wake = BackfillWake()
+    #expect(!wake.submit(enabled: false) == true)
+    #expect(wake.submit(enabled: true) == true)
+    #expect(!wake.submit(enabled: true) == true)
+    wake.rejected()
+    #expect(wake.submit(enabled: true) == true)
+    wake.begin()
+    #expect(wake.submit(enabled: true) == true)
+    #expect(wake.finish() == true)
+    #expect(!wake.finish() == true)
+    #expect(wake.scheduled)
+}

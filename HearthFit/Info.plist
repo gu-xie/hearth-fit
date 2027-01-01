@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>UIBackgroundModes</key>
+    <array><string>processing</string></array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array><string>app.hearthfit.ios.health-import</string></array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>When you start Live Coach, Hearth Fit sends microphone audio to Google Gemini to understand workout requests and play spoken replies. Stop Live to turn the microphone off.</string>
 	<key>UILaunchScreen</key>
