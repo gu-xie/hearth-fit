@@ -284,6 +284,8 @@ pub struct AccountStatusResponse {
     pub lan_only: bool,
     pub control_plane_url: String,
     pub control_plane_connection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::control_plane::ImportProgress>,
     pub vault_name: String,
     pub vault_pubkey_x25519: String,
     pub vault_key_fingerprint: String,
@@ -601,6 +603,8 @@ pub(crate) fn constant_time_hash_eq(a: &str, b: &str) -> bool {
 #[derive(Clone)]
 pub struct AccountLinkService {
     sign_in: Arc<Mutex<google::SignIn>>,
+    reader: Arc<Mutex<Database>>,
+    progress: Arc<RwLock<Option<crate::control_plane::ImportProgress>>>,
     db: Arc<Mutex<Database>>,
     vault: Arc<EncryptedSqlVault>,
     e2ee: E2eeKeypair,
@@ -632,6 +636,8 @@ impl AccountLinkService {
             control_plane_url
         };
         Self {
+            reader: db.clone(),
+            progress: Default::default(),
             db,
             vault,
             e2ee,
@@ -646,11 +652,24 @@ impl AccountLinkService {
         }
     }
 
+    pub(crate) fn with_reader(mut self, reader: Arc<Mutex<Database>>) -> Self {
+        self.reader = reader;
+        self
+    }
+
+    fn read_secret(&self, key: &str) -> Result<Option<Zeroizing<String>>> {
+        let db = self.reader.lock().map_err(|_| anyhow!("DB lock failed"))?;
+        Ok(self.vault.get_with_db(&db, key)?)
+    }
+
     pub fn subscribe_tunnel_signal(&self) -> watch::Receiver<u64> {
         self.tunnel_signal_tx.subscribe()
     }
 
     fn notify_tunnel_changed(&self) {
+        if let Ok(mut progress) = self.progress.write() {
+            *progress = None;
+        }
         let next = self.tunnel_signal_tx.borrow().wrapping_add(1);
         let _ = self.tunnel_signal_tx.send(next);
     }
@@ -735,7 +754,7 @@ impl AccountLinkService {
     }
 
     pub fn load_link_state(&self) -> Result<AccountLinkState> {
-        let db = self.db.lock().map_err(|_| anyhow!("DB lock failed"))?;
+        let db = self.reader.lock().map_err(|_| anyhow!("DB lock failed"))?;
         self.load_link_state_with_db(&db)
     }
 
@@ -753,7 +772,7 @@ impl AccountLinkService {
     }
 
     pub fn load_enrollments(&self) -> Result<Vec<PendingPhoneEnrollment>> {
-        let Some(raw) = self.vault.get(SECRET_KEY_PENDING_ENROLLMENTS)? else {
+        let Some(raw) = self.read_secret(SECRET_KEY_PENDING_ENROLLMENTS)? else {
             return Ok(Vec::new());
         };
         Ok(serde_json::from_str(raw.as_str())?)
@@ -766,7 +785,7 @@ impl AccountLinkService {
     }
 
     pub fn load_linked_devices(&self) -> Result<BTreeMap<String, AccountLinkedDevice>> {
-        let Some(raw) = self.vault.get(SECRET_KEY_LINKED_DEVICES)? else {
+        let Some(raw) = self.read_secret(SECRET_KEY_LINKED_DEVICES)? else {
             return Ok(BTreeMap::new());
         };
         Ok(serde_json::from_str(raw.as_str())?)
@@ -779,7 +798,7 @@ impl AccountLinkService {
     }
 
     pub fn load_pending_revocations(&self) -> Result<Vec<PendingRevocationReport>> {
-        let Some(raw) = self.vault.get(SECRET_KEY_PENDING_REVOCATIONS)? else {
+        let Some(raw) = self.read_secret(SECRET_KEY_PENDING_REVOCATIONS)? else {
             return Ok(Vec::new());
         };
         Ok(serde_json::from_str(raw.as_str())?)
@@ -861,6 +880,7 @@ impl AccountLinkService {
             lan_only: self.is_lan_only(),
             control_plane_url: self.client().base_url().to_string(),
             control_plane_connection: self.connection_status(),
+            progress: self.progress.read().ok().and_then(|p| *p),
             vault_name: self.vault_name(),
             vault_pubkey_x25519: vault_pubkey,
             vault_key_fingerprint: fingerprint,
@@ -937,7 +957,7 @@ impl AccountLinkService {
     }
 
     fn relay_devices(&self) -> Result<Vec<RelayDevice>, ControlPlaneError> {
-        let db = self.db.lock().map_err(|_| ControlPlaneError::Unreachable("vault busy".into()))?;
+        let db = self.reader.lock().map_err(|_| ControlPlaneError::Unreachable("vault busy".into()))?;
         let read = || -> rusqlite::Result<Vec<RelayDevice>> {
             let mut stmt = db.conn().prepare(
                 "SELECT id, api_token_hash FROM devices WHERE revoked_at IS NULL AND e2ee_public_key_hex IS NOT NULL AND api_token_hash IS NOT NULL"
@@ -977,6 +997,11 @@ impl AccountLinkService {
                 },
             )
             .await;
+        if let Ok(reply) = &hb_res {
+            if let Ok(mut progress) = self.progress.write() {
+                *progress = reply.progress.filter(|p| !p.finished && p.total > 0 && p.completed <= p.total);
+            }
+        }
         if let Err(err) = hb_res {
             if err.is_vault_replaced() {
                 let _ = self.handle_remote_vault_replaced(&err.to_string());
