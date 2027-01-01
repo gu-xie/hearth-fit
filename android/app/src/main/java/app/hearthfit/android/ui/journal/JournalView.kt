@@ -130,7 +130,6 @@ import app.hearthfit.core.WorkoutReview
 import app.hearthfit.core.elapsed
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -1844,8 +1843,6 @@ private fun HealthWorkoutDetailContent(
     inline: Boolean,
     onOpenReview: (JournalSelection, WorkoutReview?, List<Muscle>, WorkoutReview?) -> Unit,
 ) {
-    val store = LocalWorkoutStore.current
-    rememberStoreRevision(store)
     val dateFormatter = remember {
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
             .withZone(ZoneId.systemDefault())
@@ -1884,39 +1881,6 @@ private fun HealthWorkoutDetailContent(
         )
 
         HealthWorkoutFacts(workout = workout)
-
-        if (store.log.health?.useForRecovery == true) {
-            val affected = workout.muscles.filter { workout.review?.feelings?.get(it) != WorkoutReview.Feeling.fine }
-            if (affected.isNotEmpty()) {
-                SectionHeading("Recovery estimate")
-                Text(
-                    text = affected.joinToString(" · ") { it.rawValue },
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = Brand.text,
-                )
-                Text(
-                    text = if (WorkoutReview.remaining(workout.endedAt, Instant.now()) > 0.0) {
-                        "This workout affects the training estimate for up to 48 hours."
-                    } else {
-                        "More than 48 hours have passed. This workout’s effect on recovery has ended."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Brand.secondary,
-                )
-            } else if (workout.muscles.isEmpty() && workout.activity == HealthWorkout.Activity.strength) {
-                Text(
-                    text = "Choose a training day or muscles in your review to guide recovery and your next workout.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Brand.secondary,
-                )
-            } else if (workout.muscles.isNotEmpty()) {
-                Text(
-                    text = "You marked every muscle fine. This workout adds no fatigue to your recovery estimate.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Brand.secondary,
-                )
-            }
-        }
 
         Text(
             text = "The original workout stays in Health Connect. To change it, open Health Connect or the recording app.",

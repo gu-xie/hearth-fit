@@ -876,7 +876,6 @@ private struct HealthWorkoutDetail: View {
 }
 
 private struct HealthWorkoutDetailContent: View {
-    @Environment(WorkoutStore.self) private var store
     let workout: HealthWorkout
     var inline = false
     let onOpenReview: (JournalSelection, WorkoutReview?, [Muscle], WorkoutReview?) -> Void
@@ -901,30 +900,7 @@ private struct HealthWorkoutDetailContent: View {
                 onOpenEditor: onOpenReview
             )
             HealthWorkoutFacts(workout: workout)
-            if store.log.health?.useForRecovery == true {
-                recovery
-            }
             Text("The original workout stays in Apple Health. To change it, open Health or the recording app.")
-                .font(.footnote).foregroundStyle(Brand.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private var recovery: some View {
-        let affected = workout.muscles.filter { workout.review?.feelings[$0] != .fine }
-        if !affected.isEmpty {
-            SectionHeading("Recovery estimate")
-            Text(affected.map(\.rawValue).joined(separator: " · "))
-                .font(.subheadline.weight(.medium))
-            Text(WorkoutReview.remaining(since: workout.endedAt, at: .now) > 0
-                 ? "This workout affects the training estimate for up to 48 hours."
-                 : "More than 48 hours have passed. This workout’s effect on recovery has ended.")
-                .font(.footnote).foregroundStyle(Brand.secondary)
-        } else if workout.muscles.isEmpty && workout.activity == .strength {
-            Text("Choose a training day or muscles in your review to guide recovery and your next workout.")
-                .font(.footnote).foregroundStyle(Brand.secondary)
-        } else if !workout.muscles.isEmpty {
-            Text("You marked every muscle fine. This workout adds no fatigue to your recovery estimate.")
                 .font(.footnote).foregroundStyle(Brand.secondary)
         }
     }
