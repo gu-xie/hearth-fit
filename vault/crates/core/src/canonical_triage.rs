@@ -1300,14 +1300,27 @@ pub fn ingest_canonical_health_batch(
     let ext_counts;
 
     {
-        let tx = db.conn_mut().transaction()?;
+        // Reconstruct the engine before opening the batch transaction. Check
+        // the revision inside the transaction before using that snapshot.
+        // Keep each phone batch atomic and reconciliation outside the write.
         let (mut sleep_engine, current_engine_rev) = if !req.sleep_sessions.is_empty() {
-            let (eng, rev) = load_engine_on_conn(&tx)?;
+            let (eng, rev) = load_engine_on_conn(db.conn())?;
             (Some(eng), rev)
         } else {
             (None, 0)
         };
         let initial_sleep_snapshot = sleep_engine.as_ref().map(|e| e.state_snapshot().clone());
+        let tx = db.conn_mut().transaction()?;
+        if sleep_engine.is_some() {
+            let revision: i64 = tx.query_row(
+                "SELECT COALESCE((SELECT canonical_revision FROM dedupe_engine_state WHERE id = 1), 0)",
+                [],
+                |row| row.get(0),
+            )?;
+            if revision != current_engine_rev {
+                bail!("vault changed before ingest");
+            }
+        }
 
         for item in &req.sleep_sessions {
             let origin = item.origin_record_id.trim();

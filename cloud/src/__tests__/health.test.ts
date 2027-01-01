@@ -98,6 +98,38 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(plots[1].textContent).toContain("3 more days needed");
   });
 
+  it("keeps the selected workout through updates and insertions until it disappears", async () => {
+    const data = syntheticDashboard();
+    const { root, click, poll } = await visit(data);
+    click(".session:nth-child(2)");
+    const selected = () => root.querySelector(".session[aria-pressed=true] .label")?.textContent;
+    const detail = () => root.querySelector(".workout h2")?.textContent;
+    expect(selected()).toBe("Traditional strength");
+
+    const { workouts } = data.report;
+    data.report.vault_revision++;
+    await poll(data);
+    expect(detail()).toBe("Traditional strength");
+    workouts.unshift({ ...workouts[1], start: workouts[0].start + 60000, activity: "walking" });
+    workouts[2].avg = 101;
+    await poll(data);
+    expect(selected()).toBe("Traditional strength");
+    expect(detail()).toBe(selected());
+    expect(root.querySelector(".workout")?.textContent).toContain("101 bpm");
+
+    workouts.splice(2, 0, { ...workouts[2], duration: 60000, avg: 120 });
+    await poll(data);
+    expect(root.querySelector(".workout")?.textContent).toContain("101 bpm");
+    workouts.splice(2, 2);
+    await poll(data);
+    expect(selected()).toBe("Walking");
+    expect(detail()).toBe(selected());
+    workouts.length = 0;
+    await poll(data);
+    expect(root.querySelector(".workout")).toBeNull();
+    expect(root.textContent).toContain("No workouts have synced");
+  });
+
   it("renders only canonical summary fields and clears readings on disconnection, pause, unlink and navigation", async () => {
     const data = syntheticDashboard();
     data.report.workouts[0].sources = ["<img src=x>"];

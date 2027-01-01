@@ -54,6 +54,15 @@ export function IntervalAuditView({
   const totalFitbitWalk = minutes.reduce((s, m) => s + m.fitbitSteps, 0);
   const currentPrimary = policy.current?.primary_watch_id ?? "apple_watch_ultra_3";
   const activeMinute = minutes[selectedMinuteIdx];
+  function decisions(field: "export_ios" | "export_android") {
+    const counts = new Map<string, number>();
+    for (const interval of audit.intervals) {
+      const decision = interval[field];
+      counts.set(decision, (counts.get(decision) ?? 0) + 1);
+    }
+    return [...counts].map(([decision, n]) => `${decision.replaceAll("_", " ")} · ${n}`).join(", ")
+      || "No interval decisions recorded.";
+  }
 
   const handlePolicy = async (target: "apple_watch_ultra_3" | "fitbit_air") => {
     if (target === currentPrimary) return;
@@ -70,7 +79,7 @@ export function IntervalAuditView({
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Reconciliation Policy &amp; Destination Lanes</h2>
+            <h2 className="card-title">Reconciliation Policy &amp; Export Decisions</h2>
             <p className="card-subtitle">
               Immutable policy history — changing primary watch appends a new policy version without rewriting past intervals.
             </p>
@@ -101,44 +110,29 @@ export function IntervalAuditView({
         </div>
 
         <div className="grid-2">
-          <div style={{ padding: 12, borderRadius: "var(--radius-control)", background: "var(--bg-elevated)", border: "1px solid var(--border-hairline)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <SourceMark source="apple" label="Apple Health Destination" />
-              <span className="pill" data-testid="audit-apple-lane-status">
-                {sprintUnpaired ? "Queued (Fitbit sprint cross-sync)" : "Native coverage (no duplicate write)"}
-              </span>
-            </div>
-            <p className="card-subtitle" style={{ marginTop: 8 }}>
-              {sprintUnpaired
-                ? "Sprint unpaired: Fitbit Air sprint queued for export to Apple Health."
-                : "Paired sprint & dual walk covered natively on Apple Watch; afternoon Fitbit gap-fill (+3,460 steps) written cleanly."}
-            </p>
-          </div>
-
-          <div style={{ padding: 12, borderRadius: "var(--radius-control)", background: "var(--bg-elevated)", border: "1px solid var(--border-hairline)" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <SourceMark source="fitbit" label="Health Connect Destination" />
-              <span className="pill" data-testid="audit-hc-lane-status">
-                {sprintUnpaired ? "Queued (Apple sprint cross-sync)" : "Workout suppressed (paired)"}
-              </span>
-            </div>
-            <p className="card-subtitle" style={{ marginTop: 8 }}>
-              {sprintUnpaired
-                ? "Sprint unpaired: Apple Watch sprint queued for export to Health Connect."
-                : "Paired sprint suppressed; uncovered morning Apple steps (+400) gap-filled to Health Connect."}
-            </p>
-          </div>
+          {(["apple", "fitbit"] as const).map(source => {
+            const apple = source === "apple";
+            return (
+              <div key={source} className="card">
+                <SourceMark source={source} label={apple ? "Apple Health Destination" : "Health Connect Destination"} />
+                <p className="card-subtitle" data-testid={apple ? "audit-apple-lane-status" : "audit-hc-lane-status"}>
+                  {sprintUnpaired && "Queued after unpairing · "}
+                  {decisions(apple ? "export_ios" : "export_android")}
+                </p>
+              </div>
+            );
+          })}
         </div>
       </section>
 
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Minute-by-Minute Dual-Wear Walk Comparison (10:15–10:29 CST)</h2>
+            <h2 className="card-title">Minute-by-Minute Step Comparison</h2>
             <p className="card-subtitle" data-testid="audit-walk-totals">
-              Apple Watch {totalAppleWalk.toLocaleString()} steps vs Fitbit Air {totalFitbitWalk.toLocaleString()} steps (Δ{" "}
-              {totalFitbitWalk - totalAppleWalk} steps) · Canonical winner:{" "}
-              {currentPrimary === "apple_watch_ultra_3" ? "Apple Watch Ultra 3" : "Fitbit Air"}
+              {minutes.length
+                ? `iOS ${totalAppleWalk.toLocaleString()} steps vs Android ${totalFitbitWalk.toLocaleString()} steps (Δ ${totalFitbitWalk - totalAppleWalk})`
+                : "No minute readings available."}
             </p>
           </div>
           {activeMinute && (
@@ -188,7 +182,6 @@ export function IntervalAuditView({
                 <th>Apple Watch Steps</th>
                 <th>Fitbit Air Steps</th>
                 <th>Delta (Fitbit − Apple)</th>
-                <th>Export Decision</th>
               </tr>
             </thead>
             <tbody>
@@ -209,9 +202,6 @@ export function IntervalAuditView({
                   <td className="metric">{m.appleSteps}</td>
                   <td className="metric">{m.fitbitSteps}</td>
                   <td className="metric">{m.delta >= 0 ? `+${m.delta}` : m.delta}</td>
-                  <td>
-                    <span className="pill">Suppressed (native coverage on both)</span>
-                  </td>
                 </tr>
               ))}
             </tbody>

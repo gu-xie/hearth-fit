@@ -6,6 +6,16 @@ export const HEALTH_JS = `
 function showHealth(data, view, selectSleep) {
   const { days, baselines, sources, selected } = data.report;
   const workouts = data.report.workouts.slice().sort((a,b) => b.start - a.start);
+  // The summary has no record IDs. Keep an explicit selection across
+  // refreshes and insertions without depending on the row's position.
+  const matches = view.workout ? workouts.filter(w =>
+    w.start === view.workout.start && w.activity === view.workout.activity) : [];
+  let selectedWorkout = matches.length === 1 ? matches[0] : matches.find(w =>
+    w.duration === view.workout.duration && w.sources.join() === view.workout.sources.join());
+  if (!selectedWorkout) {
+    delete view.workout;
+    selectedWorkout = workouts[0];
+  }
   const labels = { readiness:"Readiness", sleep:"Sleep", strain:"Strain", hrv:"HRV", resting:"Resting heart rate", steps:"Steps" };
   const reason = {
     readiness:"Waiting for enough sleep and heart readings.",
@@ -175,12 +185,13 @@ function showHealth(data, view, selectSleep) {
   function workoutList(limit) {
     const list = box("plate sessions");
     if (!workouts.length) list.append(el("p",null,"No workouts have synced to this vault."));
-    workouts.slice(0,limit).forEach((w,i) => {
+    workouts.slice(0,limit).forEach(w => {
       const item = button("session","",() => {
-        view.workout = i;
+        selectedWorkout = w;
+        view.workout = { start:w.start, activity:w.activity, duration:w.duration, sources:w.sources };
         navigate("Workouts");
         root.querySelector(".session[aria-pressed=true]")?.scrollIntoView?.({block:"nearest"});
-      },limit ? undefined : i === view.workout);
+      },limit ? undefined : w === selectedWorkout);
       const copy = box("stack");
       copy.append(text(activity(w),"label"),text(when(w)));
       item.append(copy,text(elapsed(w),"clock"),text("›","arrow"));
@@ -191,7 +202,7 @@ function showHealth(data, view, selectSleep) {
   function history(content) {
     if (!workouts.length) { content.append(workoutList()); return; }
     const group = box("history");
-    const w = workouts[view.workout] || workouts[0];
+    const w = selectedWorkout;
     const panel = box("plate workout","section");
     panel.append(text(when(w)),el("h2",null,activity(w)));
     if (w.possible_duplicate) panel.append(el("p",null,"Possible duplicate · Review on your phone."));

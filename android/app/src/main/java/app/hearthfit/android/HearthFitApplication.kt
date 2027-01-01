@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import app.hearthfit.android.account.AccountConnectionManager
 import app.hearthfit.android.account.AccountControlPlaneClient
 import app.hearthfit.android.account.AccountSessionStore
@@ -504,18 +503,23 @@ class HearthFitApplication : Application() {
         if (connectivityCallbackRegistered) return
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return
-            val request = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            cm.registerNetworkCallback(
-                request,
+            cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
+                    private var validated: Network? = null
+
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                            if (validated == network) validated = null
+                            return
+                        }
+                        if (validated == network) return
+                        validated = network
                         onForegroundSync(TrainingSyncTrigger.Reconnect)
                         accountConnectionManager.onNetworkAvailable()
                     }
 
                     override fun onLost(network: Network) {
+                        if (validated == network) validated = null
                         accountConnectionManager.onNetworkLost()
                     }
                 },
