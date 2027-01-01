@@ -29,12 +29,8 @@ struct SleepVitalsCard: View {
                 Text(reason("heart_rate")).font(.caption)
             }
             Divider()
-            if data["sdnn"] != nil || data["rmssd"] == nil {
-                vital("sdnn", "HRV · SDNN", "%.0f ms", "Median during sleep")
-            }
-            if data["rmssd"] != nil || data["sdnn"] == nil {
-                vital("rmssd", "HRV · RMSSD", "%.0f ms", "Median during sleep")
-            }
+            vital("sdnn", "HRV · SDNN", "%.0f ms", "Median during sleep")
+            vital("rmssd", "HRV · RMSSD", "%.0f ms", "Median during sleep")
             vital("respiratory_rate", "Respiratory rate", "%.1f br/min", "Average breaths per minute during sleep")
             vital("oxygen_saturation", "SpO₂", "%.0f%%", "Average oxygen saturation during sleep")
             let kind = data["skin_temperature"]?.kind
@@ -52,6 +48,8 @@ struct SleepVitalsCard: View {
 
     private func vital(_ key: String, _ name: String, _ format: String, _ description: String) -> some View {
         let reading = data[key]
+        let value = reading.map { String(format: format, $0.value) } ?? "—"
+        let note = reading.map(source) ?? reason(key)
         return DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
                 if reading != nil { Text(description) }
@@ -66,11 +64,15 @@ struct SleepVitalsCard: View {
             HealthV5AdaptiveRow(spacing: 4) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(.footnote.bold())
-                    Text(reading.map(source) ?? reason(key)).font(.caption).foregroundStyle(SleepColor.secondary)
+                    Text(note).font(.caption).foregroundStyle(SleepColor.secondary)
                 }
             } trailing: {
-                Text(reading.map { String(format: format, $0.value) } ?? "—").font(.footnote.monospaced().bold())
+                Text(value).font(.footnote.monospaced().bold())
             }
-        }.padding(10).background(SleepColor.raised, in: RoundedRectangle(cornerRadius: 11))
+        }
+        .accessibilityIdentifier("sleep.vital.\(key)")
+        .accessibilityLabel(name)
+        .accessibilityValue("\(value) · \(note)")
+        .padding(10).background(SleepColor.raised, in: RoundedRectangle(cornerRadius: 11))
     }
 }

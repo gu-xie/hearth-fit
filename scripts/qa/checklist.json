@@ -9,6 +9,13 @@
       "description": "U1–U8. Verify automatic checks and manual installation, stable and pre-release filtering, refusal of tampering, unsigned, unstapled and older builds, same-origin primary-only live trigger, key and data preservation after a second restart, interrupted swap rollback and phone resumption with no lost writes. Require an actual signed staging candidate before release."
     },
     {
+      "id": "rc-perm-sleep-v2-ios-native",
+      "source": "#130",
+      "name": "Sleep native screenshots, hinge continuity and VoiceOver",
+      "platforms": "iPhone 18 Pro, iPhone Duo folded and unfolded",
+      "description": "Follow scripts/qa/sleep-ios-native.md before the next build. Require SleepReportUITests results and native light, dark and large-text images on all three layouts, Week opening a past night, independent HRV and missing vitals, a live fold and unfold preserving date, chart mode and cursor, and a listening pass with VoiceOver."
+    },
+    {
       "id": "rc-perm-sleep-v2-01",
       "source": "#130",
       "name": "Sleep data — Full night",

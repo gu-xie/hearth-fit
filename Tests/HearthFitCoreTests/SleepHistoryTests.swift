@@ -42,6 +42,21 @@ struct SleepHistoryTests {
         #expect(history.days.filter { $0.night == nil }.count == 2)
     }
 
+    @Test func overnightVitalsRemainIndependent() throws {
+        let both = try #require(fixture("both-hrv").latest?.vitals?.readings)
+        #expect(both["sdnn"]?.value == 62)
+        #expect(both["rmssd"]?.value == 41)
+        #expect(both["respiratory_rate"]?.value == 14.2)
+        #expect(both["oxygen_saturation"]?.value == 97)
+        let change = try #require(both["skin_temperature"]?.value)
+        #expect(abs(change - 0.1) < 0.001)
+        let rmssd = try #require(fixture("rmssd-only").latest?.vitals?.readings)
+        #expect(rmssd["rmssd"]?.value == 41)
+        #expect(rmssd["sdnn"] == nil)
+        #expect(fixture("missing-vitals").latest?.vitals?.readings.isEmpty == true)
+        #expect(fixture("6").latest?.vitals?.missing["skin_temperature"] == "Fewer than 7 wrist temperature nights")
+    }
+
     @Test func calendarWindowAndMissingData() throws {
         let six = try #require(fixture("6").latest)
         let seven = try #require(fixture("7").latest)
