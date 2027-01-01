@@ -50,11 +50,9 @@ struct BackfillLane: Hashable, Sendable {
     }
 
     static func pageSize(_ kind: AppleReadType) -> Int {
-        switch kind {
-        case .workout: 100
-        case .sleepAnalysis, .route: 250
-        default: 2000
-        }
+        // Route geometry keeps its separate foreground-only protocol.
+        if kind == .route { return 250 }
+        return raw(kind) ? 4000 : 2000
     }
 }
 
@@ -112,6 +110,9 @@ struct WindowPace {
 }
 
 enum BackfillScheduler {
+    static let foregroundLimit = 4
+    static func capacity(active: Bool) -> Int { active ? foregroundLimit : 1 }
+
     @MainActor
     static func run(_ lanes: [BackfillLane], foreground: () -> Bool,
                     perform: @escaping @Sendable (BackfillLane) async -> Void) async {
@@ -119,7 +120,7 @@ enum BackfillScheduler {
             var pending = lanes.makeIterator()
             var active = 0
             while !Task.isCancelled {
-                while active < (foreground() ? 4 : 1), let lane = pending.next() {
+                while active < capacity(active: foreground()), let lane = pending.next() {
                     active += 1
                     group.addTask { await perform(lane) }
                 }

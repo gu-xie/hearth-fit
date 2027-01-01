@@ -383,11 +383,12 @@ final class AppleHealthImport {
 
     func leaveForeground() {
         routeConsent = false
+        let wasForeground = foreground
         foreground = false
         if enabled {
             // Cancel the foreground group, including its unstructured per-lane
             // children. Only acknowledged pages have durable checkpoints.
-            if !wake.processing { interruptImport() }
+            if wasForeground || !wake.processing { interruptImport() }
             scheduleImport()
         }
         running[BackfillLane(kind: .route, window: .all)]?.cancel()
@@ -641,8 +642,8 @@ final class AppleHealthImport {
                     let limit = BackfillLane.pageSize(kind)
                     let items = Array(records.prefix(limit))
                     let deletions = Array(removed.prefix(limit - items.count))
-                    let batch = try AppleHealthBatch(kind: kind, observations: items, removed: deletions, cursor: &cursor)
-                    try await batch.send(using: AppleVaultTransport(credentials: credentials))
+                    cursor = try await cursor.sending(items, removed: deletions, kind: kind,
+                                                       sourceRevision: 1, using: AppleVaultTransport(credentials: credentials))
                     guard token == generation, !Task.isCancelled else { return }
                     localHealthStore.markUploadedToVault(kind: kind, observationIDs: items.map(\.id),
                         removedIDs: deletions.map(\.uuidString), sleepIndex: cursor.sleep, vaultPubkeyHex: key)

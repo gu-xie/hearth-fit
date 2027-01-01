@@ -6,7 +6,7 @@ enum BatchEncoding {
     static let maxEnvelope = 2 << 20
 
     static func encode(_ body: Data) throws -> Data {
-        guard body.count <= maxPlaintext else { throw BatchSizeError.tooLarge }
+        guard body.count <= maxPlaintext else { throw BatchTransportError.tooLarge }
         guard body.count >= 4096 else { return body }
         let compressed = try (body as NSData).compressed(using: .zlib) as Data
         guard compressed.count + 8 < body.count else { return body }
@@ -17,7 +17,7 @@ enum BatchEncoding {
     }
 }
 
-enum BatchSizeError: Error { case tooLarge }
+enum BatchTransportError: Error { case tooLarge, busy }
 
 struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
@@ -69,7 +69,7 @@ struct AppleVaultTransport: Sendable {
                 senderPrivateKey: credentials.devicePrivateKey, recipientPubkeyHex: credentials.vaultPubkeyHex,
                 deviceId: credentials.deviceId, method: method, path: path, plaintext: payload)
             let wire = try JSONEncoder().encode(envelope)
-            if batch && wire.count > BatchEncoding.maxEnvelope { throw BatchSizeError.tooLarge }
+            if batch && wire.count > BatchEncoding.maxEnvelope { throw BatchTransportError.tooLarge }
             request.httpBody = wire
             if let recordCount { ImportTiming.seal.record(since: sealStart, count: recordCount) }
         }
@@ -80,7 +80,8 @@ struct AppleVaultTransport: Sendable {
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
-        if status == 413 { throw BatchSizeError.tooLarge }
+        if status == 503 && batch { throw BatchTransportError.busy }
+        if status == 413 { throw BatchTransportError.tooLarge }
         if status == 400 && compressed {
             // Older vaults reject non-JSON plaintext before applying the batch.
             return try await perform(path: path, body: body, query: query, recordCount: recordCount, compress: false)
