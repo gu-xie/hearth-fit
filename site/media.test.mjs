@@ -136,6 +136,19 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
     assert.ok(!/\sstyle="/i.test(html), name + " must not use inline style attributes");
   }
 
+  const css = await readFile(new URL("styles.css", root), "utf8");
+  for (const html of [privacyHtml, termsHtml]) {
+    assert.match(html, /<html [^>]*data-theme="system"/);
+  }
+  const systemLight = css.split("@media (prefers-color-scheme: light) {")[1];
+  assert.ok(systemLight);
+  const palette = css.split('[data-theme="light"] {')[1].split("}")[0];
+  const legalPalette = systemLight.split('[data-theme="system"] {')[1].split("}")[0];
+  for (const token of ["--canvas", "--surface", "--text", "--secondary", "--accent"]) {
+    const line = palette.split("\n").find(row => row.trim().startsWith(token + ":"));
+    assert.ok(line && legalPalette.includes(line.trim()), token);
+  }
+
   const privacyText = privacyHtml.replace(/\s+/g, " ");
   const approvedParagraph = "Web summaries, including workout routes, travel over TLS through Cloudflare and the relay, which can read them. Your browser keeps your last snapshot until you sign out or revoke access. Phone sync is end-to-end encrypted.";
   assert.ok(privacyHtml.includes(`<p>${approvedParagraph}</p>`));
