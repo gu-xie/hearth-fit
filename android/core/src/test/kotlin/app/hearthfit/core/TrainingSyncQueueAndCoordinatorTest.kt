@@ -407,6 +407,24 @@ class TrainingSyncQueueAndCoordinatorTest {
 
     private val baseInstant: Instant = Instant.parse("2026-06-15T12:00:00Z")
 
+    @Test
+    fun offlineEditsPreserveIndividualFieldTimesAcrossCoalescingAndRestart() {
+        val queueFile = File(folder.root, "offline.json")
+        val log = TrainingLog()
+        val first = log.copy(gyms = log.gyms.mapIndexed { index, gym ->
+            if (index == 0) gym.copy(name = "Garage") else gym
+        })
+        val second = first.copy(gyms = first.gyms.mapIndexed { index, gym ->
+            if (index == 0) gym.copy(unit = if (gym.unit == WeightUnit.lb) WeightUnit.kg else WeightUnit.lb) else gym
+        })
+        TrainingSyncQueueStore(queueFile, now = { baseInstant }).recordOfflineEdits(log, first)
+        val later = baseInstant.plusSeconds(90)
+        TrainingSyncQueueStore(queueFile, now = { later }).recordOfflineEdits(first, second)
+        val gym = TrainingSyncQueueStore(queueFile).state.pendingMutations.single { it.opKind == "upsert_gym" }
+        assertEquals(setOf("name", "unit"), gym.changedFields?.toSet())
+        assertEquals(mapOf("name" to baseInstant.toString(), "unit" to later.toString()), gym.fieldEdits)
+    }
+
     private fun createSeededStore(name: String, clock: () -> Instant = { baseInstant }): Pair<WorkoutStore, File> {
         val file = File(folder.root, "$name.json")
         val store = WorkoutStore(file = LocalLog(file), now = clock)
