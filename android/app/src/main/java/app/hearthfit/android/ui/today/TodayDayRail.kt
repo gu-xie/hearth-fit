@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -53,6 +56,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -60,10 +64,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +78,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -82,9 +91,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+import app.hearthfit.core.TodayHeaderCollapseState
+import app.hearthfit.core.TodayHeroLayoutMode
+import app.hearthfit.core.TodayMergeStatus
+import app.hearthfit.core.TodayResponsiveLayout
+import app.hearthfit.core.TodayRingKind
+import app.hearthfit.core.TodayRingVisualTone
+import app.hearthfit.core.TodayStrainFormatter
+import java.time.Instant
+import java.time.ZoneId
+import androidx.compose.animation.core.tween
+import kotlin.math.roundToInt
 import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningReminderNotification
 import app.hearthfit.android.ui.LiveCoachRequest
@@ -112,7 +135,6 @@ import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.health.HealthViewState
 import app.hearthfit.android.ui.health.InfoBanner
 import app.hearthfit.android.ui.health.LabeledReadinessGauge
-import app.hearthfit.android.ui.health.NowTimeDivider
 import app.hearthfit.android.ui.health.ReadinessBand
 import app.hearthfit.android.ui.health.TomorrowPreview
 import app.hearthfit.android.ui.health.UnifiedWorkout
@@ -197,6 +219,8 @@ internal fun TodayDayRail(
     }
 
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val activeSplitPill = TodayWorkoutControlsHelper.activeSplitPill(store, snapshot)
     val activeMode = TodayWorkoutControlsHelper.activeMode(store)
     val stats = remember(snapshot.revision, gym, store.minutes, snapshot.split, snapshot.dayPlanOverride) {
@@ -215,6 +239,85 @@ internal fun TodayDayRail(
     )
     val wakeRationale = remember(healthUi, effectiveIsRestDay) {
         buildWakeRationale(healthUi, effectiveIsRestDay)
+    }
+
+    var clock by remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000 - System.currentTimeMillis() % 60_000)
+            clock = Instant.now()
+        }
+    }
+    val mergeCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
+        healthUi.reviewWorkouts.firstOrNull { it.conflict == null && card.workoutId in it.ids }?.let { workout ->
+            onCoreChange { it.mergeWorkout(workout.ids) }
+            onTriageDecision(workout, "pair")
+        }
+    }
+    val timelinePresentation = remember(healthUi, snapshot.revision, clock) {
+        AndroidTodayTimelineAdapter.build(healthUi = healthUi, store = store, now = clock)
+    }
+    val responsiveLayout = TodayResponsiveLayout.resolve(
+        viewportWidth = screenWidthDp.value.toDouble(),
+        isLargeAccessibilityText = fontScale >= HealthLayout.highFontScaleThreshold,
+        hasPastItems = timelinePresentation.pastFeedItems.isNotEmpty(),
+    )
+    var selectedCard by remember { mutableStateOf<app.hearthfit.core.TodayPastFeedCardModel?>(null) }
+    var selectedRingDetail by remember { mutableStateOf<TodayRingKind?>(null) }
+    var collapseState by remember { mutableStateOf(TodayHeaderCollapseState()) }
+    var nowAnchorTopPx by remember { mutableIntStateOf(0) }
+    var hasAnchoredToNow by remember { mutableStateOf(false) }
+    val scrollDeltaDp = (scrollState.value - nowAnchorTopPx) / density.density.coerceAtLeast(1f)
+
+    LaunchedEffect(scrollState.value, nowAnchorTopPx, density.density) {
+        val delta = (scrollState.value - nowAnchorTopPx) / density.density.coerceAtLeast(1f)
+        collapseState = collapseState.updated(delta.toDouble())
+    }
+    LaunchedEffect(nowAnchorTopPx, timelinePresentation.pastFeedItems.size, responsiveLayout.isDualPane) {
+        if (!responsiveLayout.isDualPane && !hasAnchoredToNow && timelinePresentation.pastFeedItems.isNotEmpty() && nowAnchorTopPx > 0) {
+            hasAnchoredToNow = true
+            scrollState.scrollTo(nowAnchorTopPx)
+            collapseState = TodayHeaderCollapseState(isCollapsed = false)
+        }
+    }
+
+    val nowTimeText = remember(clock) {
+        clock.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+    }
+    val heroVerdictTone = when (healthUi.readinessBand) {
+        ReadinessBand.High -> TodayRingVisualTone.High
+        ReadinessBand.Steady -> TodayRingVisualTone.Moderate
+        ReadinessBand.Lower -> TodayRingVisualTone.Low
+        ReadinessBand.Building, ReadinessBand.NoScore -> TodayRingVisualTone.Unavailable
+    }
+    val heroReasonText = remember(wakeRationale, timelinePresentation.strainRingTotal, timelinePresentation.strainTarget) {
+        val total = timelinePresentation.strainRingTotal
+        val target = timelinePresentation.strainTarget
+        if (total != null && target != null && target > 0.0 && readinessScore != null) {
+            "$wakeRationale Strain ${TodayStrainFormatter.format(total)} of your usual ${TodayStrainFormatter.format(target)}."
+        } else {
+            wakeRationale
+        }
+    }
+    val heroPrimaryLinkLabel = when {
+        healthUi.dayPhase == DayPhase.Evening -> "Review bedtime"
+        healthUi.core.missingPermission -> "Connect Health"
+        canUseLighter -> "Preview lighter $planTitle"
+        effectiveIsRestDay -> "Log workout anyway"
+        else -> "Start $planTitle"
+    }
+    val handleHeroPrimaryAction: () -> Unit = {
+        when {
+            healthUi.dayPhase == DayPhase.Evening -> onUiChange(healthUi.copy(showBedtimeSheet = true))
+            healthUi.core.missingPermission -> selectedRingDetail = TodayRingKind.Recovery
+            canUseLighter -> {
+                if (store.useLighterPlan(readinessScore, scoreDate)) {
+                    onUiChange(healthUi.withToast("Switched to lighter $planTitle for today."))
+                }
+            }
+            isCardioDay -> showCardioRecordDialog = true
+            else -> onStartWorkout()
+        }
     }
 
     val phaseText = when (healthUi.dayPhase) {
@@ -237,317 +340,752 @@ internal fun TodayDayRail(
         TodayWorkoutControlsHelper.computeTomorrowPreview(store, gym, healthUi.scoreDate)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brand.canvas),
-    ) {
-        Column(
+    val topHeaderContent: @Composable () -> Unit = {
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
-                modifier = Modifier
-                    .widthIn(max = 680.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(
-                        top = 10.dp,
-                        bottom = if (healthUi.toastMessage != null || healthUi.canUndo) {
-                            HealthLayout.scrollBottomClearance + 76.dp
-                        } else {
-                            HealthLayout.scrollBottomClearance
-                        },
-                    ),
-                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                // Header: date/phase subtitle + Today title + quick utility actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                Text(
+                    text = headerSubtitle,
+                    style = HealthType.caption,
+                    color = Brand.secondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Today",
+                    style = HealthType.pageTitle,
+                    color = Brand.text,
+                    modifier = Modifier
+                        .testTag("today.title")
+                        .semantics { heading() },
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (liveConfigured && store.log.strengthProfile?.age != StrengthProfile.AgeBand.under18) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("today.liveCoach")
+                            .semantics {
+                                contentDescription = "Live Coach"
+                                role = Role.Button
+                            }
+                            .clickable(role = Role.Button) {
+                                actions.openLiveCoach(LiveCoachRequest())
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = headerSubtitle,
-                            style = HealthType.caption,
-                            color = Brand.secondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Today",
-                            style = HealthType.pageTitle,
-                            color = Brand.text,
-                            modifier = Modifier
-                                .testTag("today.title")
-                                .semantics { heading() },
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Brand.accent,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
+                }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("today.routines")
+                        .semantics {
+                            contentDescription = "Routines"
+                            role = Role.Button
+                        }
+                        .clickable(role = Role.Button, onClick = onOpenRoutines),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (store.savedRoutines.isEmpty()) {
+                            Icons.Outlined.BookmarkBorder
+                        } else {
+                            Icons.Rounded.Bookmark
+                        },
+                        contentDescription = null,
+                        tint = Brand.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("today.settings")
+                        .semantics {
+                            contentDescription = "Training settings"
+                            role = Role.Button
+                        }
+                        .clickable(role = Role.Button) { actions.openSettings() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = Brand.text,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    val eveningStops: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+        // 7. Bedtime Stop
+        val bedtimeText = healthUi.resolvedBedtimeLabel ?: "—"
+        val bedtimeRailLabel = healthUi.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
+            ?: "Tonight"
+        DayRailStop(
+            timeLabel = bedtimeRailLabel,
+            isActive = healthUi.dayPhase == DayPhase.Evening,
+            nodeColor = colors.dayRail.bedtimeTokenFg,
+            accessibilityLabel = HealthV5Copy.bedtimeStopA11yLabel(
+                bedtimeText = healthUi.resolvedBedtimeLabel ?: "unavailable",
+                surfaceSubtitle = healthUi.bedtimeSurfaceSubtitle,
+                goalHoursLabel = healthUi.sleepGoalHoursLabel,
+            ),
+        ) {
+            WrapRow(
+                spacing = HealthLayout.space2,
+                lineSpacing = 2.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Bedtime · Tonight", style = HealthType.caption, color = Brand.secondary)
+                Text("Goal ${healthUi.sleepGoalHoursLabel}", style = HealthType.captionTabular, color = Brand.secondary)
+            }
+            ChamferedPlate(
+                cut = HealthLayout.chamferMd,
+                containerColor = Brand.surface,
+                borderColor = Brand.separator,
+                testTag = "today.bedtimeCard",
+            ) {
+                WrapRow(
+                    spacing = HealthLayout.space2,
+                    lineSpacing = HealthLayout.space1,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Aim for",
+                        style = HealthType.sectionHeading,
+                        color = Brand.text,
+                        modifier = Modifier.align(Alignment.CenterVertically),
+                    )
+                    BedtimeTokenPill(
+                        timeText = bedtimeText,
+                        onClick = { onUiChange(healthUi.openBedtimeSheet()) },
+                        contentDescription = "Target bedtime $bedtimeText. Edit sleep goal.",
+                        testTag = "today.bedtimePill",
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("today.whyBedtime")
+                        .clickable(role = Role.Button) {
+                            onUiChange(healthUi.openBedtimeSheet())
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Why this time?",
+                        style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                        color = Brand.accent,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = Brand.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = healthUi.bedtimeSurfaceSubtitle,
+                    style = HealthType.caption,
+                    color = Brand.secondary,
+                )
+            }
+        }
+
+        // 8. Tomorrow Stop (0-tap visibility; never fabricates set counts)
+        DayRailStop(
+            timeLabel = "${tomorrowPreview.dayLabel.take(3)}\nNext",
+            isMuted = true,
+            showBottomLine = false,
+            accessibilityLabel = HealthV5Copy.tomorrowStopA11yLabel(
+                dayName = tomorrowPreview.dayLabel,
+                tomorrowName = tomorrowPreview.title,
+                durationMin = tomorrowPreview.durationMinutes,
+                totalSets = tomorrowPreview.totalSets,
+                openingSummary = tomorrowPreview.openingSummary,
+            ),
+        ) {
+            val tomorrowStats = tomorrowPreview.statsLabel
+            WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
+                Text("Tomorrow", style = HealthType.caption, color = Brand.secondary)
+                Text(
+                    text = tomorrowStats,
+                    style = HealthType.captionTabular,
+                    color = Brand.secondary,
+                )
+            }
+            ChamferedPlate(
+                cut = HealthLayout.chamferMd,
+                containerColor = Brand.surface,
+                borderColor = Brand.separator,
+                testTag = "today.tomorrowCard",
+            ) {
+                Text(
+                    text = if (tomorrowStats == "—") {
+                        tomorrowPreview.title
+                    } else {
+                        "${tomorrowPreview.title} · $tomorrowStats"
+                    },
+                    style = HealthType.sectionHeading,
+                    color = Brand.text,
+                )
+                if (tomorrowPreview.openingSummary.isNotBlank()) {
+                    Text(
+                        text = tomorrowPreview.openingSummary,
+                        style = HealthType.sub,
+                        color = Brand.secondary,
+                    )
+                }
+            }
+        }
+    }
+
+    val futureRail: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
+        if (healthUi.dayPhase == DayPhase.Evening) eveningStops()
+        if (!healthUi.syncError.isNullOrBlank()) {
+            InfoBanner(
+                title = "Vault sync paused",
+                message = healthUi.syncError,
+                tone = HealthTone.Danger,
+                leadingIcon = Icons.Rounded.WarningAmber,
+                chamfered = true,
+                testTag = "today.banner.syncError",
+            )
+        }
+
+        healthUi.travelNotice?.let { travel ->
+            InfoBanner(
+                title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
+                message = "Wake and bedtime are adjusting to your local clock. No data lost.",
+                tone = HealthTone.Info,
+                leadingIcon = Icons.Rounded.Public,
+                testTag = "today.travelBanner",
+                modifier = Modifier.semantics(mergeDescendants = true) {
+                    contentDescription = HealthV5Copy.travelBannerA11yLabel(travel.offsetHours, travel.city)
+                },
+            )
+        }
+
+        // Offline banner is rendered above the Hero so it stays pinned in offline state.
+
+        if (healthUi.core.missingPermission) {
+            ChamferedPlate(
+                cut = HealthLayout.chamferMd,
+                containerColor = colors.cautionTone.surface,
+                borderColor = colors.cautionTone.border,
+                contentPadding = PaddingValues(HealthLayout.space4),
+                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                testTag = "today.banner.permission",
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = colors.cautionTone.foreground,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(18.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
                     ) {
-                        if (liveConfigured && store.log.strengthProfile?.age != StrengthProfile.AgeBand.under18) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("today.liveCoach")
-                                    .semantics {
-                                        contentDescription = "Live Coach"
-                                        role = Role.Button
-                                    }
-                                    .clickable(role = Role.Button) {
-                                        actions.openLiveCoach(LiveCoachRequest())
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = Brand.accent,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Sleep & HRV read permission off",
+                            style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.cautionTone.foreground,
+                        )
+                        Text(
+                            text = "Grant read-only access in Health Connect. Hearth Fit reads signals only and never writes back.",
+                            style = HealthType.caption,
+                            color = Brand.text,
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    ActionChip(
+                        text = "Grant read",
+                        onClick = { actions.openHealthSettings() },
+                        style = ActionChipStyle.Caution,
+                        testTag = "today.banner.permission.action",
+                    )
+                }
+            }
+        }
 
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("today.routines")
-                                .semantics {
-                                    contentDescription = "Routines"
-                                    role = Role.Button
-                                }
-                                .clickable(role = Role.Button, onClick = onOpenRoutines),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (store.savedRoutines.isEmpty()) {
-                                    Icons.Outlined.BookmarkBorder
-                                } else {
-                                    Icons.Rounded.Bookmark
-                                },
-                                contentDescription = null,
-                                tint = Brand.accent,
-                                modifier = Modifier.size(20.dp),
+        val hcDiagnostics = healthUi.healthConnectDiagnostics
+        val hcInlineReason = hcDiagnostics.inlineReason?.takeIf { it.isNotBlank() }
+        if (hcInlineReason != null && !healthUi.core.missingPermission) {
+            val hcFailureKind = hcDiagnostics.failureKind
+            val hcIsDanger = hcFailureKind == HealthConnectFailureKind.ReadError
+            val hcTone = if (hcIsDanger) colors.dangerTone else colors.cautionTone
+            val hcTitle = when (hcFailureKind) {
+                HealthConnectFailureKind.NotInstalled -> "Health Connect not installed"
+                HealthConnectFailureKind.UpdateRequired -> "Health Connect update required"
+                HealthConnectFailureKind.PermissionMissing -> "Health Connect permissions missing"
+                HealthConnectFailureKind.HistoryPermissionMissing -> "Health Connect 30-day history limit"
+                HealthConnectFailureKind.ReadError -> "Health Connect read error"
+                null -> "Health Connect"
+            }
+            val hcIcon = when (hcFailureKind) {
+                HealthConnectFailureKind.UpdateRequired -> Icons.Rounded.SystemUpdate
+                HealthConnectFailureKind.ReadError -> Icons.Rounded.WarningAmber
+                else -> Icons.Rounded.Lock
+            }
+            val hcActionLabel = when (hcFailureKind) {
+                HealthConnectFailureKind.UpdateRequired -> "Update Health Connect"
+                HealthConnectFailureKind.PermissionMissing,
+                HealthConnectFailureKind.HistoryPermissionMissing -> "Grant read"
+                else -> "Health Connect settings"
+            }
+            ChamferedPlate(
+                cut = HealthLayout.chamferMd,
+                containerColor = hcTone.surface,
+                borderColor = hcTone.border,
+                contentPadding = PaddingValues(HealthLayout.space4),
+                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                testTag = "today.banner.healthConnect",
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = hcIcon,
+                        contentDescription = null,
+                        tint = hcTone.foreground,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(18.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
+                    ) {
+                        Text(
+                            text = hcTitle,
+                            style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                            color = hcTone.foreground,
+                        )
+                        Text(
+                            text = hcInlineReason,
+                            style = HealthType.caption,
+                            color = Brand.text,
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    ActionChip(
+                        text = hcActionLabel,
+                        onClick = { actions.openHealthSettings() },
+                        style = ActionChipStyle.Caution,
+                        testTag = "today.banner.healthConnect.action",
+                    )
+                }
+            }
+        }
+
+        // 4. Workout Stop (Normal / Expanded / Rest / Missed / Completed + Two Workouts)
+        when {
+            effectiveIsRestDay && !healthUi.workoutExpanded -> {
+                DayRailStop(
+                    timeLabel = "Day\nOff",
+                    isMuted = true,
+                    accessibilityLabel = HealthV5Copy.restDayStopA11yLabel(),
+                ) {
+                    WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
+                        Text("Scheduled day off", style = HealthType.caption, color = Brand.secondary)
+                        Text("· Active recovery", style = HealthType.caption, color = Brand.secondary)
+                    }
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = Brand.surface,
+                        borderColor = Brand.separator,
+                        testTag = "today.restDayCard",
+                    ) {
+                        Text("Rest Day", style = HealthType.metricMd, color = Brand.text)
+                        Text(
+                            text = "Active recovery · Walk, stretch, or stay off your feet.",
+                            style = HealthType.sub,
+                            color = Brand.secondary,
+                        )
+                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                            ActionChip(
+                                text = "Customize",
+                                onClick = { onUiChange(healthUi.setWorkoutExpanded(true)) },
+                                style = ActionChipStyle.Secondary,
+                                leadingIcon = Icons.Rounded.Tune,
+                                testTag = "today.customizeWorkout",
                             )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("today.settings")
-                                .semantics {
-                                    contentDescription = "Training settings"
-                                    role = Role.Button
-                                }
-                                .clickable(role = Role.Button) { actions.openSettings() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
-                                tint = Brand.text,
-                                modifier = Modifier.size(21.dp),
+                            ActionChip(
+                                text = "Log workout anyway",
+                                onClick = {
+                                    store.clearDayPlanOverride()
+                                    onUiChange(
+                                        healthUi.copy(
+                                            edgeDayMode = EdgeDayMode.None,
+                                            workoutExpanded = true,
+                                        ),
+                                    )
+                                },
+                                style = ActionChipStyle.Outlined,
+                                trailingIcon = Icons.Rounded.ChevronRight,
+                                testTag = "today.logWorkoutAnyway",
                             )
                         }
                     }
                 }
+            }
 
-                Spacer(Modifier.height(2.dp))
-
-                // 1. Wake Stop (verdict leads; all status/permission prompts appear below or as Day Rail stops)
-                val wakeNodeColor = colors.readinessColors(healthUi.readinessBand).foreground
-                val wakeTimeDisplay = healthUi.wakeTimeLabel?.replace(" ", "\n") ?: "—\nWake"
+            healthUi.edgeDayMode == EdgeDayMode.MissedWorkout -> {
                 DayRailStop(
-                    timeLabel = wakeTimeDisplay,
-                    isActive = healthUi.dayPhase == DayPhase.Morning && !healthUi.workoutExpanded,
-                    showTopLine = false,
-                    showBottomLine = true,
-                    nodeColor = wakeNodeColor,
-                    accessibilityLabel = HealthV5Copy.wakeStopA11yLabel(
-                        wakeTime = healthUi.wakeTimeLabel,
-                        verdict = effectiveWakeHeadline,
-                        score = readinessScore,
-                        band = healthUi.readinessBand,
-                        verdictReason = wakeRationale,
-                    ),
+                    timeLabel = "8:00\nAM",
+                    isMuted = true,
+                    accessibilityLabel = HealthV5Copy.missedWorkoutStopA11yLabel(planTitle),
                 ) {
-                    // Wake meta row: Wake · Training estimate + badge + Why trigger (Polish #1)
-                    WrapRow(
-                        spacing = HealthLayout.space2,
-                        lineSpacing = HealthLayout.space1,
-                        modifier = Modifier.fillMaxWidth(),
+                    WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
+                        Text("Planned workout", style = HealthType.caption, color = Brand.secondary)
+                        Text("· Skipped · No problem", style = HealthType.caption, color = Brand.secondary)
+                    }
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = Brand.surface,
+                        borderColor = Brand.separator,
+                        testTag = "today.missedWorkoutCard",
                     ) {
                         Text(
-                            text = "Wake · Training estimate",
-                            style = HealthType.caption,
+                            text = if (healthUi.missedWorkoutMovedToTomorrow) {
+                                "$planTitle · Moved to tomorrow"
+                            } else {
+                                "$planTitle · Skipped"
+                            },
+                            style = HealthType.metricMd,
+                            color = Brand.text,
+                        )
+                        Text(
+                            text = if (healthUi.missedWorkoutMovedToTomorrow) {
+                                "Tomorrow’s schedule is updated. Tap Undo anytime to restore."
+                            } else {
+                                "Skipped · No problem. Pick up whenever you are ready."
+                            },
+                            style = HealthType.sub,
                             color = Brand.secondary,
                         )
-                        ColorBlindReadinessBadge(
-                            band = healthUi.readinessBand,
-                            testTag = "today.readinessBadge",
-                        )
-                        if (canShowWakeWhy) {
-                            val whyLabel = if (readinessScore != null) {
-                                "Why $readinessScore?"
+                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                            if (!healthUi.missedWorkoutMovedToTomorrow) {
+                                ActionChip(
+                                    text = "Move to tomorrow",
+                                    onClick = {
+                                        originalTomorrowBeforeMove = healthUi.tomorrowPreview
+                                        val opening = store.exercises.firstOrNull()?.title.orEmpty()
+                                        onUiChange(
+                                            healthUi.moveMissedWorkoutToTomorrow(
+                                                planTitle = planTitle,
+                                                durationMinutes = stats.minutes,
+                                                totalSets = stats.totalSets,
+                                                openingSummary = opening,
+                                            ),
+                                        )
+                                    },
+                                    style = ActionChipStyle.Secondary,
+                                    testTag = "today.moveToTomorrow",
+                                )
+                                ActionChip(
+                                    text = "Log anyway",
+                                    onClick = onStartWorkout,
+                                    style = ActionChipStyle.Outlined,
+                                    trailingIcon = Icons.Rounded.ChevronRight,
+                                    testTag = "today.logAnyway",
+                                )
                             } else {
-                                HealthV5Copy.whyTriggerLabel(hasScore = false)
+                                ActionChip(
+                                    text = "Undo",
+                                    onClick = {
+                                        onUiChange(healthUi.undoMoveMissedWorkout(originalTomorrowBeforeMove))
+                                    },
+                                    style = ActionChipStyle.Caution,
+                                    testTag = "today.undoMoveToTomorrow",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            (healthUi.dayPhase == DayPhase.Evening && healthUi.canonicalWorkouts.isNotEmpty()) ||
+                healthUi.edgeDayMode == EdgeDayMode.TwoWorkouts -> {
+                val primaryCompleted = healthUi.canonicalWorkouts.firstOrNull()
+                val completedTitle = primaryCompleted?.title ?: planTitle
+                val completedLoad = primaryCompleted?.load?.let(::formatOneDecimal) ?: "52.0"
+                val effort = primaryCompleted?.effort ?: 5
+                DayRailStop(
+                    timeLabel = "8:00\nAM",
+                    nodeColor = Brand.success,
+                ) {
+                    WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
+                        Text("Completed workout", style = HealthType.caption, color = Brand.secondary)
+                        Text("+$completedLoad load", style = HealthType.captionTabular, color = Brand.accent)
+                    }
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = Brand.surface,
+                        borderColor = Brand.separator,
+                        testTag = "today.completedWorkoutCard",
+                    ) {
+                        WrapRow(
+                            spacing = HealthLayout.space2,
+                            lineSpacing = HealthLayout.space1,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f, fill = false),
+                            ) {
+                                Text(completedTitle, style = HealthType.metricMd, color = Brand.text)
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Completed",
+                                    tint = Brand.success,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                             Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 32.dp)
-                                    .testTag("today.whyReadiness")
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .testTag("today.openPostWorkoutSummary")
                                     .clickable(role = Role.Button) {
-                                        onUiChange(healthUi.openWhy(WhyTopic.Readiness))
+                                        onUiChange(healthUi.openPostWorkoutSummary())
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = whyLabel,
-                                    style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    text = "Summary",
+                                    style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
                                     color = Brand.accent,
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,
                                     tint = Brand.accent,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = stats.statsLine,
+                            style = HealthType.subTabular,
+                            color = Brand.secondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = HealthLayout.minTouchTarget)
+                                .clickable(enabled = primaryCompleted != null, role = Role.Button) {
+                                    primaryCompleted?.let { onUiChange(healthUi.openEffortReview(it)) }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Workout effort rating: $effort/10 · How hard did it feel?",
+                                style = HealthType.sub.copy(fontWeight = FontWeight.Medium),
+                                color = Brand.accent,
+                            )
+                        }
+                    }
+                }
+
+                // Second workout stop (Two Workouts edge day)
+                healthUi.secondWorkout?.let { second ->
+                    val totalLoad = healthUi.core.metrics?.strain
+                    val secondWorkoutRecord = healthUi.canonicalWorkouts.getOrNull(1)
+                    DayRailStop(
+                        timeLabel = second.timeLabel.replace(" ", "\n"),
+                        nodeColor = Brand.success,
+                        accessibilityLabel = HealthV5Copy.secondWorkoutStopA11yLabel(
+                            title = second.title,
+                            durationMin = second.durationMinutes,
+                            distanceKm = second.distanceKm,
+                            combinedDailyLoad = totalLoad,
+                            timeLabel = second.timeLabel,
+                        ),
+                    ) {
+                        WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
+                            Text("Second workout", style = HealthType.caption, color = Brand.secondary)
+                            secondWorkoutRecord?.load?.let { load ->
+                                Text("+${formatOneDecimal(load)} load", style = HealthType.captionTabular, color = Brand.accent)
+                            }
+                        }
+                        ChamferedPlate(
+                            cut = HealthLayout.chamferMd,
+                            containerColor = Brand.surface,
+                            borderColor = Brand.separator,
+                            testTag = "today.secondWorkoutCard",
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(second.title, style = HealthType.metricMd, color = Brand.text)
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Completed",
+                                    tint = Brand.success,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            val distPart = second.distanceKm?.let {
+                                String.format(Locale.US, " · %.1f km", it)
+                            }.orEmpty()
+                            val sourcePart = secondWorkoutRecord?.primary?.source?.takeIf { it.isNotBlank() }
+                                ?.let { " · $it" }.orEmpty()
+                            Text(
+                                text = "${second.durationMinutes} min$distPart$sourcePart",
+                                style = HealthType.subTabular,
+                                color = Brand.secondary,
+                            )
+                            if (totalLoad != null) {
+                                Text(
+                                    text = "Combined daily activity load: ${formatOneDecimal(totalLoad)}",
+                                    style = HealthType.subTabular.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Brand.text,
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    val wakeFolded = healthUi.workoutExpanded || healthUi.dayPhase == DayPhase.Evening
+            else -> {
+                // Planned Workout Stop (Collapsed or Expanded 1-tap controls; also handles saved Cardio & Rest)
+                DayRailStop(
+                    timeLabel = if (effectiveIsRestDay) "Day\nOff" else "8:00\nAM",
+                    isActive = healthUi.workoutExpanded,
+                    nodeColor = if (healthUi.workoutExpanded) Brand.accent else colors.dayRail.node,
+                    accessibilityLabel = HealthV5Copy.workoutStopA11yLabel(
+                        planName = planTitle,
+                        mode = activeMode.label,
+                        durationMin = stats.minutes ?: 0,
+                        totalSets = stats.totalSets ?: 0,
+                        volumeText = stats.volumeText ?: "—",
+                        expanded = healthUi.workoutExpanded,
+                    ),
+                ) {
+                    WrapRow(
+                        spacing = HealthLayout.space2,
+                        lineSpacing = 2.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = when {
+                                isCardioDay -> "Cardio · Saved plan"
+                                effectiveIsRestDay -> "Scheduled day off"
+                                else -> "Workout · ${activeMode.label}"
+                            },
+                            style = HealthType.caption,
+                            color = Brand.secondary,
+                        )
+                        stats.totalSets?.let { totalSets ->
+                            Text(
+                                text = "0 of $totalSets sets",
+                                style = HealthType.captionTabular,
+                                color = Brand.secondary,
+                            )
+                        }
+                    }
+
                     ChamferedPlate(
                         cut = HealthLayout.chamferMd,
                         containerColor = Brand.surface,
-                        borderColor = Brand.separator,
+                        borderColor = if (healthUi.workoutExpanded) Brand.accent.copy(alpha = 0.45f) else Brand.separator,
                         contentPadding = PaddingValues(HealthLayout.space4),
-                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                        testTag = "today.wakeCard",
-                        onClick = if (wakeFolded) onOpenBodyDetails else null,
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
+                        testTag = "today.workoutCard",
                     ) {
-                        if (wakeFolded) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = effectiveWakeHeadline,
-                                        style = HealthType.sectionHeading,
-                                        color = Brand.text,
-                                        modifier = Modifier.testTag("today.wakeVerdict"),
-                                    )
-                                    Text(
-                                        text = "Readiness ${healthUi.readinessText} · $wakeRationale",
-                                        style = HealthType.caption,
-                                        color = Brand.secondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Icon(
-                                    imageVector = Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = Brand.secondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = effectiveWakeHeadline,
-                                style = HealthType.verdict,
-                                color = Brand.text,
-                                modifier = Modifier.testTag("today.wakeVerdict"),
-                            )
-                            Text(
-                                text = wakeRationale,
-                                style = HealthType.body,
-                                color = Brand.secondary,
-                            )
+                        // Polish #3: Responsive Workout Header — stack Customize/Full view cleanly BELOW stats on narrow phones (<=416dp) or large text!
+                        val stackActionsBelow = screenWidthDp <= 416.dp || fontScale >= 1.3f
 
-                            val firstWeek = healthUi.firstWeek
-                            if (firstWeek != null && readinessScore == null) {
-                                FirstWeekProgressBar(
-                                    recordedNights = firstWeek.recordedNights,
-                                    accessibilityLabel = HealthV5Copy.readinessGaugeA11yLabel(
-                                        score = null,
-                                        band = ReadinessBand.Building,
-                                        recordedNights = firstWeek.recordedNights,
-                                    ),
-                                    readyBannerText = if (firstWeek.nightSevenJustArrived) {
-                                        HealthV5Copy.FIRST_WEEK_BASELINE_READY
-                                    } else {
-                                        null
-                                    },
-                                    captionText = HealthV5Copy.FIRST_WEEK_WAIT_EXPLAINER,
-                                    modifier = Modifier.testTag("today.firstWeekProgress"),
-                                )
-                            } else {
-                                LabeledReadinessGauge(
-                                    score = readinessScore,
-                                    band = healthUi.readinessBand,
-                                    usualLow = healthUi.feedMeta?.usualReadinessLow,
-                                    usualHigh = healthUi.feedMeta?.usualReadinessHigh,
-                                    usualMidpoint = healthUi.feedMeta?.usualReadinessMidpoint,
-                                    accessibilityLabel = HealthV5Copy.readinessGaugeA11yLabel(
-                                        score = readinessScore,
-                                        band = healthUi.readinessBand,
-                                        usualLow = healthUi.feedMeta?.usualReadinessLow,
-                                        usualHigh = healthUi.feedMeta?.usualReadinessHigh,
-                                        recordedNights = healthUi.effectiveBaselineNights,
-                                    ),
-                                    emptyTrackMessage = healthUi.readinessMissingReason,
-                                    modifier = Modifier.testTag("today.readinessGauge"),
-                                )
-                                if (firstWeek?.nightSevenJustArrived == true) {
-                                    FirstWeekProgressBar(
-                                        recordedNights = 7,
-                                        accessibilityLabel = "7 of 7 nights recorded. Baseline ready.",
-                                        readyBannerText = HealthV5Copy.FIRST_WEEK_BASELINE_READY,
-                                    )
-                                }
-                            }
-
-                            WrapRow(
-                                spacing = HealthLayout.space3,
-                                lineSpacing = HealthLayout.space1,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                        val titleAndStats: @Composable () -> Unit = {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
-                                    text = "Readiness ${healthUi.readinessText} · Not medical advice",
-                                    style = HealthType.caption,
+                                    text = planTitle,
+                                    style = HealthType.metricMd,
+                                    color = Brand.text,
+                                )
+                                Text(
+                                    text = when {
+                                        isCardioDay -> "Record on watch or Peloton · merges automatically"
+                                        effectiveIsRestDay -> "Active recovery · Walk, stretch, or stay off your feet"
+                                        else -> stats.statsLine
+                                    },
+                                    style = HealthType.subTabular,
                                     color = Brand.secondary,
-                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                            }
+                        }
+
+                        val headerActions: @Composable () -> Unit = {
+                            WrapRow(
+                                spacing = HealthLayout.space2,
+                                lineSpacing = HealthLayout.space1,
+                            ) {
+                                ActionChip(
+                                    text = if (healthUi.workoutExpanded) "Done" else "Customize",
+                                    onClick = { onUiChange(healthUi.toggleWorkoutExpanded()) },
+                                    style = if (healthUi.workoutExpanded) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
+                                    leadingIcon = Icons.Rounded.Tune,
+                                    testTag = "today.customizeWorkout",
                                 )
                                 Row(
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .testTag("today.bodyDetails")
-                                        .clickable(role = Role.Button, onClick = onOpenBodyDetails)
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                        .defaultMinSize(minHeight = HealthLayout.minTouchTarget)
+                                        .testTag("today.fullView")
+                                        .clickable(role = Role.Button, onClick = onOpenFullWorkoutView)
+                                        .padding(horizontal = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Body details",
+                                        text = "Full view",
                                         style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
                                         color = Brand.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
@@ -558,1403 +1096,1036 @@ internal fun TodayDayRail(
                                 }
                             }
                         }
+
+                        if (stackActionsBelow) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                            ) {
+                                titleAndStats()
+                                headerActions()
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    titleAndStats()
+                                }
+                                headerActions()
+                            }
+                        }
+
+                        // Criterion 31: Low-readiness non-binding lighter plan opt-in & 1-tap Undo
+                        val showLighterCall =
+                            (healthUi.core.suggestLighterDay && readinessScore != null) || canUndoLighter
+                        if (showLighterCall) {
+                            TodayLighterPlanCallSection(
+                                readinessScore = readinessScore,
+                                canUseLighter = canUseLighter,
+                                canUndoLighter = canUndoLighter,
+                                previewExpanded = healthUi.core.lighterPreview && !canUndoLighter,
+                                plannedDayLabel = store.nextDay.shortTitle,
+                                lighterPreview = remember(snapshot.revision, gym, store.minutes, healthUi.core.lighterPreview) {
+                                    if (healthUi.core.lighterPreview && !canUndoLighter) {
+                                        TodayWorkoutControlsHelper.lighterPlanPreview(store, gym)
+                                    } else {
+                                        emptyList()
+                                    }
+                                },
+                                onUseLighterPlan = {
+                                    store.useLighterPlan(readinessScore, scoreDate)
+                                },
+                                onTogglePreview = {
+                                    if (healthUi.core.lighterPreview) {
+                                        onCoreChange { it.copy(lighterPreview = false) }
+                                    } else {
+                                        onCoreChange { it.previewLighter() }
+                                    }
+                                },
+                                onKeepPlanned = { onCoreChange { it.keepPlanned() } },
+                                onUndoLighterPlan = { store.undoLighterPlan() },
+                            )
+                        }
+
+                        // Collapsed quick actions + opening lift preview (preserving existing testTags!)
+                        if (!healthUi.workoutExpanded) {
+                            WrapRow(
+                                spacing = HealthLayout.space2,
+                                lineSpacing = HealthLayout.space2,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                MainActionButton(
+                                    onClick = {
+                                        if (isCardioDay) {
+                                            showCardioRecordDialog = true
+                                        } else {
+                                            onStartWorkout()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("today.startWorkout"),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            when {
+                                                isCardioDay -> "Start cardio"
+                                                store.needsWeights -> "Review weights"
+                                                else -> "+ Log a set"
+                                            },
+                                        )
+                                    }
+                                }
+                                if (!isCardioDay) {
+                                    ActionChip(
+                                        text = "Guide",
+                                        onClick = { onOpenGuide(null) },
+                                        style = ActionChipStyle.Secondary,
+                                        leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                        testTag = "today.guide",
+                                    )
+                                }
+                            }
+
+                            // Opening lift row with quick Pin/Swap so existing instrumented tests stay green
+                            if (!isCardioDay) store.exercises.firstOrNull()?.let { firstLift ->
+                                val isHeld = firstLift in snapshot.held
+                                val nextLine = TodayWorkoutControlsHelper.formatNextLiftSummary(store, gym)
+                                    ?: "Next: ${firstLift.title}"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("today.exercise.${firstLift.rawValue}")
+                                        .clickable(role = Role.Button) {
+                                            onOpenExerciseDetail(firstLift, false)
+                                        },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = nextLine,
+                                        style = HealthType.sub,
+                                        color = Brand.secondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("today.hold.${firstLift.rawValue}")
+                                                .semantics {
+                                                    contentDescription = if (isHeld) {
+                                                        "Release ${firstLift.title}"
+                                                    } else {
+                                                        "Hold ${firstLift.title}"
+                                                    }
+                                                    role = Role.Button
+                                                }
+                                                .clickable(role = Role.Button) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    store.toggleHold(firstLift)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isHeld) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                                contentDescription = null,
+                                                tint = if (isHeld) Brand.accent else Brand.secondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("today.swap.${firstLift.rawValue}")
+                                                .semantics {
+                                                    contentDescription = "Swap ${firstLift.title}"
+                                                    role = Role.Button
+                                                }
+                                                .clickable(role = Role.Button) {
+                                                    onOpenExerciseDetail(firstLift, true)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SwapHoriz,
+                                                contentDescription = null,
+                                                tint = Brand.secondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Expanded 1-tap Old-Today Controls (02-v5-today-workout-controls.png)
+                            Rule()
+
+                            // 1. Workout type (8 Split pills)
+                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
+                                Text(
+                                    text = "Workout type",
+                                    style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Brand.secondary,
+                                )
+                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                                    V5WorkoutSplitPill.entries.forEach { pill ->
+                                        val selected = pill == activeSplitPill
+                                        ActionChip(
+                                            text = pill.label,
+                                            onClick = {
+                                                TodayWorkoutControlsHelper.applySplitPill(pill, store)
+                                                if (pill != V5WorkoutSplitPill.Rest && healthUi.edgeDayMode == EdgeDayMode.RestDay) {
+                                                    onUiChange(healthUi.copy(edgeDayMode = EdgeDayMode.None))
+                                                }
+                                            },
+                                            style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
+                                            testTag = "today.split.${pill.name}",
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 2. Session pace & mix (Normal / Quick / Light + Mix unpinned lifts)
+                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
+                                Text(
+                                    text = "Session pace & mix",
+                                    style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Brand.secondary,
+                                )
+                                val canMix = TodayWorkoutControlsHelper.canMixUnpinned(store, snapshot.held)
+                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                                    V5WorkoutMode.entries.forEach { mode ->
+                                        val selected = mode == activeMode && snapshot.dayPlanOverride == null
+                                        ActionChip(
+                                            text = mode.label,
+                                            onClick = {
+                                                TodayWorkoutControlsHelper.applyMode(mode, store)
+                                            },
+                                            style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
+                                            testTag = "today.mode.${mode.name}",
+                                        )
+                                    }
+                                    ActionChip(
+                                        text = if (canMix) "Mix unpinned lifts" else "No exercises to mix",
+                                        onClick = { store.shuffle() },
+                                        style = ActionChipStyle.Secondary,
+                                        enabled = canMix,
+                                        leadingIcon = Icons.Rounded.Shuffle,
+                                        testTag = "today.mix",
+                                    )
+                                }
+                            }
+
+                            // Inline Undo banner inside expanded controls
+                            val undoLabel = when {
+                                canUndoLighter -> "Using lighter plan for today"
+                                store.lineupChangeLabel != null -> "Exercise changed"
+                                else -> null
+                            }
+                            if (undoLabel != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(PlateShape(HealthLayout.chamferSm))
+                                        .background(Brand.raised)
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = undoLabel,
+                                        style = HealthType.sub,
+                                        color = Brand.text,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            if (canUndoLighter) {
+                                                store.undoLighterPlan()
+                                            } else {
+                                                store.undoLineupChange()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("today.undoLineupChange"),
+                                    ) {
+                                        Text("Undo", color = Brand.accent, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+
+                            // 3. Per-exercise cards with Pin / Swap / Like-Avoid / Warm-up ramp
+                            when (snapshot.dayPlanOverride) {
+                                DayPlanKind.cardio -> {
+                                    ChamferedPlate(
+                                        cut = HealthLayout.chamferSm,
+                                        containerColor = Brand.raised,
+                                        borderColor = Brand.separator,
+                                        testTag = "today.cardioPlanCard",
+                                    ) {
+                                        Text("Cardio day saved", style = HealthType.sectionHeading, color = Brand.text)
+                                        Text(
+                                            text = "Record it on your watch or Peloton — it'll merge here.",
+                                            style = HealthType.sub,
+                                            color = Brand.secondary,
+                                        )
+                                    }
+                                }
+
+                                DayPlanKind.rest -> {
+                                    ChamferedPlate(
+                                        cut = HealthLayout.chamferSm,
+                                        containerColor = Brand.raised,
+                                        borderColor = Brand.separator,
+                                        testTag = "today.restPlanCard",
+                                    ) {
+                                        Text("Rest day saved", style = HealthType.sectionHeading, color = Brand.text)
+                                        Text(
+                                            text = "Active recovery · Walk, stretch, or stay off your feet.",
+                                            style = HealthType.sub,
+                                            color = Brand.secondary,
+                                        )
+                                    }
+                                }
+
+                                null -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
+                                        store.exercises.forEach { lift ->
+                                            val isHeld = lift in snapshot.held
+                                            val preview = store.preview(lift)
+                                            val warmupSplit = TodayWorkoutControlsHelper.warmupSplit(store, lift)
+                                            val preference = store.log.preferences[lift] ?: Preference.neutral
+                                            val isWarmupExpanded = warmupExpandedState.getOrPut(lift) {
+                                                warmupSplit.autoExpanded
+                                            }
+
+                                            ExpandedExerciseControlCard(
+                                                lift = lift,
+                                                gym = gym,
+                                                plannedSummary = TodayWorkoutControlsHelper.formatPlannedSetsSummary(preview, gym.unit),
+                                                held = isHeld,
+                                                preference = preference,
+                                                warmupSplit = warmupSplit,
+                                                warmupExpanded = isWarmupExpanded,
+                                                isWarmupChecked = { idx -> warmupCheckedState["${lift.rawValue}:$idx"] == true },
+                                                onToggleWarmupChecked = { idx ->
+                                                    val key = "${lift.rawValue}:$idx"
+                                                    warmupCheckedState[key] = !(warmupCheckedState[key] ?: false)
+                                                },
+                                                onToggleWarmupExpanded = {
+                                                    warmupExpandedState[lift] = !isWarmupExpanded
+                                                },
+                                                onOpenDetail = { onOpenExerciseDetail(lift, false) },
+                                                onTogglePin = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    store.toggleHold(lift)
+                                                },
+                                                onSwap = { swapSheetExercise = lift },
+                                                onPreference = { preferenceSheetExercise = lift },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Expanded bottom actions: Start workout / Start cardio, Guide, Weights, Equipment
+                            WrapRow(
+                                spacing = HealthLayout.space2,
+                                lineSpacing = HealthLayout.space2,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                MainActionButton(
+                                    onClick = {
+                                        if (isCardioDay) {
+                                            showCardioRecordDialog = true
+                                        } else {
+                                            onStartWorkout()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("today.startWorkout"),
+                                ) {
+                                    Text(
+                                        when {
+                                            isCardioDay -> "Start cardio"
+                                            store.needsWeights -> "Review weights"
+                                            else -> "+ Log a set"
+                                        },
+                                    )
+                                }
+                                if (!isCardioDay && !effectiveIsRestDay) {
+                                    ActionChip(
+                                        text = "Guide",
+                                        onClick = { onOpenGuide(null) },
+                                        style = ActionChipStyle.Secondary,
+                                        leadingIcon = Icons.Rounded.PlayCircleOutline,
+                                        testTag = "today.guide",
+                                    )
+                                    if (store.exercises.any { gym.range(it) != null }) {
+                                        ActionChip(
+                                            text = "Weights",
+                                            onClick = onOpenWeights,
+                                            style = ActionChipStyle.Secondary,
+                                        )
+                                    }
+                                    ActionChip(
+                                        text = "Equipment",
+                                        onClick = onOpenEquipment,
+                                        style = ActionChipStyle.Secondary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
 
-                // 2. Contextual Status & Permission Prompts (strictly below the Wake verdict; never modal)
-                if (!healthUi.syncError.isNullOrBlank()) {
-                    InfoBanner(
-                        title = "Vault sync paused",
-                        message = healthUi.syncError,
-                        tone = HealthTone.Danger,
-                        leadingIcon = Icons.Rounded.WarningAmber,
-                        chamfered = true,
-                        testTag = "today.banner.syncError",
+        // 5a. Not-linked / empty first-run Day Rail stop (strictly below verdict & Workout; never modal)
+        val isUnlinkedEmpty = healthUi.core.day == null &&
+            !healthUi.core.missingPermission &&
+            !healthUi.core.offline &&
+            healthUi.firstWeek == null &&
+            healthUi.core.route.workouts.isEmpty()
+        if (isUnlinkedEmpty) {
+            DayRailStop(
+                timeLabel = "Vault",
+                isMuted = true,
+                nodeColor = Brand.accent,
+                accessibilityLabel = "First run, Local Vault. No health data yet. Connect your local Vault or allow read-only Health Connect signals.",
+            ) {
+                ChamferedPlate(
+                    cut = HealthLayout.chamferMd,
+                    containerColor = colors.info.surface,
+                    borderColor = colors.info.border,
+                    contentPadding = PaddingValues(HealthLayout.space4),
+                    verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    testTag = "today.banner.empty",
+                ) {
+                    HealthIndexLabel(
+                        text = "First run · Local Vault",
+                        color = Brand.accent,
                     )
-                }
-
-                healthUi.travelNotice?.let { travel ->
-                    InfoBanner(
-                        title = "Time zone changed · ${travel.offsetLabel} · ${travel.city}",
-                        message = "Wake and bedtime are adjusting to your local clock. No data lost.",
-                        tone = HealthTone.Info,
-                        leadingIcon = Icons.Rounded.Public,
-                        testTag = "today.travelBanner",
-                        modifier = Modifier.semantics(mergeDescendants = true) {
-                            contentDescription = HealthV5Copy.travelBannerA11yLabel(travel.offsetHours, travel.city)
-                        },
+                    Text(
+                        text = "No health data yet",
+                        style = HealthType.sectionHeading,
+                        color = Brand.text,
                     )
-                }
-
-                if (healthUi.core.offline) {
-                    InfoBanner(
-                        title = "Vault offline${healthUi.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
-                        message = offlineCacheBannerMessage(),
-                        tone = HealthTone.Caution,
-                        leadingIcon = Icons.Rounded.CloudOff,
-                        chamfered = false,
-                        testTag = "today.banner.offline",
+                    Text(
+                        text = "Connect your local Vault or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
+                        style = HealthType.caption,
+                        color = Brand.secondary,
                     )
+                    WrapRow(
+                        spacing = HealthLayout.space2,
+                        lineSpacing = HealthLayout.space2,
+                        modifier = Modifier.padding(top = HealthLayout.space1),
+                    ) {
+                        if (!healthUi.vaultConnected) {
+                            ActionChip(
+                                text = "Sign in with Google",
+                                onClick = { actions.startGoogleSignIn() },
+                                style = ActionChipStyle.Primary,
+                                testTag = "today.banner.empty.signInGoogle",
+                            )
+                            ActionChip(
+                                text = "Vault & Account",
+                                onClick = { actions.openVaultAccount() },
+                                style = ActionChipStyle.Tonal,
+                                testTag = "today.banner.empty.vaultAccount",
+                            )
+                        }
+                        ActionChip(
+                            text = "Health Connect settings",
+                            onClick = { actions.openHealthSettings() },
+                            style = ActionChipStyle.Tonal,
+                            testTag = "today.banner.empty.action",
+                        )
+                    }
                 }
+            }
+        }
 
-                if (healthUi.core.missingPermission) {
+        // 5b. First-Morning Reminder Prompt (Tip — STRICTLY AFTER Planned Workout & morning-only! Polish #2!)
+        if (
+            healthUi.dayPhase == DayPhase.Morning &&
+            healthUi.reminderPrompt.visible &&
+            !healthUi.reminderPrompt.enabled
+        ) {
+            DayRailStop(
+                timeLabel = "Tip",
+                isMuted = true,
+                nodeColor = Brand.accent,
+                accessibilityLabel = HealthV5Copy.reminderPromptA11yLabel(healthUi.reminderPrompt.backupTime),
+            ) {
+                ChamferedPlate(
+                    cut = HealthLayout.chamferMd,
+                    containerColor = colors.info.surface,
+                    borderColor = colors.info.border,
+                    contentPadding = PaddingValues(HealthLayout.space4),
+                    verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    testTag = "today.reminderPrompt",
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsNone,
+                            contentDescription = null,
+                            tint = Brand.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Morning reminder",
+                            style = HealthType.indexLabel,
+                            color = Brand.accent,
+                        )
+                    }
+                    Text(
+                        text = HealthV5Copy.REMINDER_TITLE,
+                        style = HealthType.sectionHeading,
+                        color = Brand.text,
+                    )
+                    Text(
+                        text = "Fires once sleep and readiness arrive, or at your backup time. Lock screen shows only \"Your day is ready\" — never health numbers.",
+                        style = HealthType.sub,
+                        color = Brand.secondary,
+                    )
+                    Text(
+                        text = "Backup time",
+                        style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = Brand.secondary,
+                    )
+                    WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                        HealthV5Copy.REMINDER_BACKUP_TIMES.forEach { timeOption ->
+                            val selected = timeOption == healthUi.reminderPrompt.backupTime
+                            ActionChip(
+                                text = timeOption,
+                                onClick = { onUiChange(healthUi.selectReminderBackupTime(timeOption)) },
+                                style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
+                                testTag = "today.reminderTime.$timeOption",
+                            )
+                        }
+                    }
+                    WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
+                        ActionChip(
+                            text = HealthV5Copy.REMINDER_PRIMARY_CTA,
+                            onClick = {
+                                MorningReminderNotification.ensureChannel(context)
+                                val selectedTime = HealthV5ReminderTime.fromLabel(healthUi.reminderPrompt.backupTime)
+                                onEnableMorningReminder(selectedTime)
+                            },
+                            style = ActionChipStyle.Primary,
+                            testTag = "today.enableReminder",
+                        )
+                        ActionChip(
+                            text = HealthV5Copy.REMINDER_SECONDARY_CTA,
+                            onClick = onDismissMorningReminder,
+                            style = ActionChipStyle.Secondary,
+                            testTag = "today.dismissReminder",
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. PM Review / Alerts Stop (Collapsed >= 3 alerts with Polish #4 padded Review button, or 1–2 inline)
+        if (healthUi.totalOpenAlerts > 0) {
+            val isCollapsedGroup = healthUi.shouldCollapseAlerts
+            val a11y = if (isCollapsedGroup) {
+                HealthV5Copy.pmAlertsStopA11yLabel(healthUi.totalOpenAlerts, healthUi.alertsExpanded)
+            } else if (healthUi.hasAnyConflict) {
+                val firstVault = healthUi.vaultConflicts.firstOrNull()
+                val firstLocal = healthUi.core.conflicts.firstOrNull()
+                if (firstVault != null) {
+                    HealthV5Copy.pmConflictStopA11yLabel(
+                        title = "Offline sync conflict",
+                        firstDevice = firstVault.acceptedDevice,
+                        firstChoice = formatVaultConflictChoice(firstVault.accepted),
+                        secondDevice = firstVault.incomingDevice,
+                        secondChoice = formatVaultConflictChoice(firstVault.incoming),
+                    )
+                } else if (firstLocal != null) {
+                    val choices = firstLocal.conflict?.choices.orEmpty()
+                    HealthV5Copy.pmConflictStopA11yLabel(
+                        title = firstLocal.title,
+                        firstDevice = choices.getOrNull(0)?.device ?: "Device A",
+                        firstChoice = choices.getOrNull(0)?.let { firstLocal.choiceLabel(it) } ?: "Merge",
+                        secondDevice = choices.getOrNull(1)?.device ?: "Device B",
+                        secondChoice = choices.getOrNull(1)?.let { firstLocal.choiceLabel(it) } ?: "Keep separate",
+                    )
+                } else {
+                    HealthV5Copy.pmConflictStopA11yLabel("Offline conflict")
+                }
+            } else {
+                val firstDup = healthUi.reviewWorkouts.firstOrNull()?.title ?: "Workout"
+                HealthV5Copy.pmDuplicateStopA11yLabel(firstDup, healthUi.totalOpenAlerts)
+            }
+
+            DayRailStop(
+                timeLabel = "PM\nReview",
+                nodeColor = if (healthUi.hasAnyConflict) Brand.danger else Brand.caution,
+                accessibilityLabel = a11y,
+            ) {
+                if (isCollapsedGroup) {
+                    val alertSummary = buildList {
+                        healthUi.reviewWorkouts.firstOrNull()?.let { add("Duplicate ${it.title}") }
+                        if (healthUi.hasAnyConflict) add("Offline sync conflict")
+                        healthUi.staleAlerts.firstOrNull()?.let { add(it.title) }
+                    }.joinToString(" · ").ifBlank { "Tap Review to inspect open items" }
+
                     ChamferedPlate(
                         cut = HealthLayout.chamferMd,
                         containerColor = colors.cautionTone.surface,
                         borderColor = colors.cautionTone.border,
                         contentPadding = PaddingValues(HealthLayout.space4),
                         verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                        testTag = "today.banner.permission",
+                        testTag = "today.collapsedAlerts",
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = colors.cautionTone.foreground,
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(18.dp),
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
-                            ) {
-                                Text(
-                                    text = "Sleep & HRV read permission off",
-                                    style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.cautionTone.foreground,
-                                )
-                                Text(
-                                    text = "Grant read-only access in Health Connect. Hearth Fit reads signals only and never writes back.",
-                                    style = HealthType.caption,
-                                    color = Brand.text,
-                                )
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            ActionChip(
-                                text = "Grant read",
-                                onClick = { actions.openHealthSettings() },
-                                style = ActionChipStyle.Caution,
-                                testTag = "today.banner.permission.action",
-                            )
-                        }
-                    }
-                }
-
-                val hcDiagnostics = healthUi.healthConnectDiagnostics
-                val hcInlineReason = hcDiagnostics.inlineReason?.takeIf { it.isNotBlank() }
-                if (hcInlineReason != null && !healthUi.core.missingPermission) {
-                    val hcFailureKind = hcDiagnostics.failureKind
-                    val hcIsDanger = hcFailureKind == HealthConnectFailureKind.ReadError
-                    val hcTone = if (hcIsDanger) colors.dangerTone else colors.cautionTone
-                    val hcTitle = when (hcFailureKind) {
-                        HealthConnectFailureKind.NotInstalled -> "Health Connect not installed"
-                        HealthConnectFailureKind.UpdateRequired -> "Health Connect update required"
-                        HealthConnectFailureKind.PermissionMissing -> "Health Connect permissions missing"
-                        HealthConnectFailureKind.HistoryPermissionMissing -> "Health Connect 30-day history limit"
-                        HealthConnectFailureKind.ReadError -> "Health Connect read error"
-                        null -> "Health Connect"
-                    }
-                    val hcIcon = when (hcFailureKind) {
-                        HealthConnectFailureKind.UpdateRequired -> Icons.Rounded.SystemUpdate
-                        HealthConnectFailureKind.ReadError -> Icons.Rounded.WarningAmber
-                        else -> Icons.Rounded.Lock
-                    }
-                    val hcActionLabel = when (hcFailureKind) {
-                        HealthConnectFailureKind.UpdateRequired -> "Update Health Connect"
-                        HealthConnectFailureKind.PermissionMissing,
-                        HealthConnectFailureKind.HistoryPermissionMissing -> "Grant read"
-                        else -> "Health Connect settings"
-                    }
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferMd,
-                        containerColor = hcTone.surface,
-                        borderColor = hcTone.border,
-                        contentPadding = PaddingValues(HealthLayout.space4),
-                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                        testTag = "today.banner.healthConnect",
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                imageVector = hcIcon,
-                                contentDescription = null,
-                                tint = hcTone.foreground,
-                                modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(18.dp),
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space1),
-                            ) {
-                                Text(
-                                    text = hcTitle,
-                                    style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                    color = hcTone.foreground,
-                                )
-                                Text(
-                                    text = hcInlineReason,
-                                    style = HealthType.caption,
-                                    color = Brand.text,
-                                )
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            ActionChip(
-                                text = hcActionLabel,
-                                onClick = { actions.openHealthSettings() },
-                                style = ActionChipStyle.Caution,
-                                testTag = "today.banner.healthConnect.action",
-                            )
-                        }
-                    }
-                }
-
-                // 3. Morning NOW divider (between Wake and Workout)
-                if (healthUi.dayPhase != DayPhase.Evening) {
-                    NowTimeDivider(
-                        timeLabel = "7:45 AM",
-                        accessibilityLabel = HealthV5Copy.nowDividerA11yLabel("7:45 AM"),
-                        modifier = Modifier
-                            .padding(vertical = 4.dp)
-                            .testTag("today.nowDivider"),
-                    )
-                }
-
-                // 4. Workout Stop (Normal / Expanded / Rest / Missed / Completed + Two Workouts)
-                when {
-                    effectiveIsRestDay && !healthUi.workoutExpanded -> {
-                        DayRailStop(
-                            timeLabel = "Day\nOff",
-                            isMuted = true,
-                            accessibilityLabel = HealthV5Copy.restDayStopA11yLabel(),
-                        ) {
-                            WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
-                                Text("Scheduled day off", style = HealthType.caption, color = Brand.secondary)
-                                Text("· Active recovery", style = HealthType.caption, color = Brand.secondary)
-                            }
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = Brand.surface,
-                                borderColor = Brand.separator,
-                                testTag = "today.restDayCard",
-                            ) {
-                                Text("Rest Day", style = HealthType.metricMd, color = Brand.text)
-                                Text(
-                                    text = "Active recovery · Walk, stretch, or stay off your feet.",
-                                    style = HealthType.sub,
-                                    color = Brand.secondary,
-                                )
-                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                    ActionChip(
-                                        text = "Customize",
-                                        onClick = { onUiChange(healthUi.setWorkoutExpanded(true)) },
-                                        style = ActionChipStyle.Secondary,
-                                        leadingIcon = Icons.Rounded.Tune,
-                                        testTag = "today.customizeWorkout",
-                                    )
-                                    ActionChip(
-                                        text = "Log workout anyway",
-                                        onClick = {
-                                            store.clearDayPlanOverride()
-                                            onUiChange(
-                                                healthUi.copy(
-                                                    edgeDayMode = EdgeDayMode.None,
-                                                    workoutExpanded = true,
-                                                ),
-                                            )
-                                        },
-                                        style = ActionChipStyle.Outlined,
-                                        trailingIcon = Icons.Rounded.ChevronRight,
-                                        testTag = "today.logWorkoutAnyway",
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    healthUi.edgeDayMode == EdgeDayMode.MissedWorkout -> {
-                        DayRailStop(
-                            timeLabel = "8:00\nAM",
-                            isMuted = true,
-                            accessibilityLabel = HealthV5Copy.missedWorkoutStopA11yLabel(planTitle),
-                        ) {
-                            WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
-                                Text("Planned workout", style = HealthType.caption, color = Brand.secondary)
-                                Text("· Skipped · No problem", style = HealthType.caption, color = Brand.secondary)
-                            }
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = Brand.surface,
-                                borderColor = Brand.separator,
-                                testTag = "today.missedWorkoutCard",
-                            ) {
-                                Text(
-                                    text = if (healthUi.missedWorkoutMovedToTomorrow) {
-                                        "$planTitle · Moved to tomorrow"
-                                    } else {
-                                        "$planTitle · Skipped"
-                                    },
-                                    style = HealthType.metricMd,
-                                    color = Brand.text,
-                                )
-                                Text(
-                                    text = if (healthUi.missedWorkoutMovedToTomorrow) {
-                                        "Tomorrow’s schedule is updated. Tap Undo anytime to restore."
-                                    } else {
-                                        "Skipped · No problem. Pick up whenever you are ready."
-                                    },
-                                    style = HealthType.sub,
-                                    color = Brand.secondary,
-                                )
-                                WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                    if (!healthUi.missedWorkoutMovedToTomorrow) {
-                                        ActionChip(
-                                            text = "Move to tomorrow",
-                                            onClick = {
-                                                originalTomorrowBeforeMove = healthUi.tomorrowPreview
-                                                val opening = store.exercises.firstOrNull()?.title.orEmpty()
-                                                onUiChange(
-                                                    healthUi.moveMissedWorkoutToTomorrow(
-                                                        planTitle = planTitle,
-                                                        durationMinutes = stats.minutes,
-                                                        totalSets = stats.totalSets,
-                                                        openingSummary = opening,
-                                                    ),
-                                                )
-                                            },
-                                            style = ActionChipStyle.Secondary,
-                                            testTag = "today.moveToTomorrow",
-                                        )
-                                        ActionChip(
-                                            text = "Log anyway",
-                                            onClick = onStartWorkout,
-                                            style = ActionChipStyle.Outlined,
-                                            trailingIcon = Icons.Rounded.ChevronRight,
-                                            testTag = "today.logAnyway",
-                                        )
-                                    } else {
-                                        ActionChip(
-                                            text = "Undo",
-                                            onClick = {
-                                                onUiChange(healthUi.undoMoveMissedWorkout(originalTomorrowBeforeMove))
-                                            },
-                                            style = ActionChipStyle.Caution,
-                                            testTag = "today.undoMoveToTomorrow",
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    (healthUi.dayPhase == DayPhase.Evening && healthUi.canonicalWorkouts.isNotEmpty()) ||
-                        healthUi.edgeDayMode == EdgeDayMode.TwoWorkouts -> {
-                        val primaryCompleted = healthUi.canonicalWorkouts.firstOrNull()
-                        val completedTitle = primaryCompleted?.title ?: planTitle
-                        val completedLoad = primaryCompleted?.load?.let(::formatOneDecimal) ?: "52.0"
-                        val effort = primaryCompleted?.effort ?: 5
-                        DayRailStop(
-                            timeLabel = "8:00\nAM",
-                            nodeColor = Brand.success,
-                        ) {
-                            WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
-                                Text("Completed workout", style = HealthType.caption, color = Brand.secondary)
-                                Text("+$completedLoad load", style = HealthType.captionTabular, color = Brand.accent)
-                            }
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = Brand.surface,
-                                borderColor = Brand.separator,
-                                testTag = "today.completedWorkoutCard",
-                            ) {
-                                WrapRow(
-                                    spacing = HealthLayout.space2,
-                                    lineSpacing = HealthLayout.space1,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    ) {
-                                        Text(completedTitle, style = HealthType.metricMd, color = Brand.text)
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Completed",
-                                            tint = Brand.success,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 36.dp)
-                                            .testTag("today.openPostWorkoutSummary")
-                                            .clickable(role = Role.Button) {
-                                                onUiChange(healthUi.openPostWorkoutSummary())
-                                            }
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Summary",
-                                            style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Brand.accent,
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
-                                            tint = Brand.accent,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = stats.statsLine,
-                                    style = HealthType.subTabular,
-                                    color = Brand.secondary,
-                                )
+                        val stackButton = screenWidthDp <= 360.dp || fontScale >= 1.4f
+                        val headerInfo: @Composable () -> Unit = {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = HealthLayout.minTouchTarget)
-                                        .clickable(enabled = primaryCompleted != null, role = Role.Button) {
-                                            primaryCompleted?.let { onUiChange(healthUi.openEffortReview(it)) }
-                                        }
-                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = Brand.caution,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                     Text(
-                                        text = "Workout effort rating: $effort/10 · How hard did it feel?",
-                                        style = HealthType.sub.copy(fontWeight = FontWeight.Medium),
-                                        color = Brand.accent,
+                                        text = "${healthUi.totalOpenAlerts} things to review",
+                                        style = HealthType.sectionHeading,
+                                        color = Brand.caution,
                                     )
                                 }
-                            }
-                        }
-
-                        // Second workout stop (Two Workouts edge day)
-                        healthUi.secondWorkout?.let { second ->
-                            val totalLoad = healthUi.core.metrics?.strain
-                            val secondWorkoutRecord = healthUi.canonicalWorkouts.getOrNull(1)
-                            DayRailStop(
-                                timeLabel = second.timeLabel.replace(" ", "\n"),
-                                nodeColor = Brand.success,
-                                accessibilityLabel = HealthV5Copy.secondWorkoutStopA11yLabel(
-                                    title = second.title,
-                                    durationMin = second.durationMinutes,
-                                    distanceKm = second.distanceKm,
-                                    combinedDailyLoad = totalLoad,
-                                    timeLabel = second.timeLabel,
-                                ),
-                            ) {
-                                WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
-                                    Text("Second workout", style = HealthType.caption, color = Brand.secondary)
-                                    secondWorkoutRecord?.load?.let { load ->
-                                        Text("+${formatOneDecimal(load)} load", style = HealthType.captionTabular, color = Brand.accent)
-                                    }
-                                }
-                                ChamferedPlate(
-                                    cut = HealthLayout.chamferMd,
-                                    containerColor = Brand.surface,
-                                    borderColor = Brand.separator,
-                                    testTag = "today.secondWorkoutCard",
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(second.title, style = HealthType.metricMd, color = Brand.text)
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Completed",
-                                            tint = Brand.success,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
-                                    val distPart = second.distanceKm?.let {
-                                        String.format(Locale.US, " · %.1f km", it)
-                                    }.orEmpty()
-                                    val sourcePart = secondWorkoutRecord?.primary?.source?.takeIf { it.isNotBlank() }
-                                        ?.let { " · $it" }.orEmpty()
-                                    Text(
-                                        text = "${second.durationMinutes} min$distPart$sourcePart",
-                                        style = HealthType.subTabular,
-                                        color = Brand.secondary,
-                                    )
-                                    if (totalLoad != null) {
-                                        Text(
-                                            text = "Combined daily activity load: ${formatOneDecimal(totalLoad)}",
-                                            style = HealthType.subTabular.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Brand.text,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        // Planned Workout Stop (Collapsed or Expanded 1-tap controls; also handles saved Cardio & Rest)
-                        DayRailStop(
-                            timeLabel = if (effectiveIsRestDay) "Day\nOff" else "8:00\nAM",
-                            isActive = healthUi.workoutExpanded,
-                            nodeColor = if (healthUi.workoutExpanded) Brand.accent else colors.dayRail.node,
-                            accessibilityLabel = HealthV5Copy.workoutStopA11yLabel(
-                                planName = planTitle,
-                                mode = activeMode.label,
-                                durationMin = stats.minutes ?: 0,
-                                totalSets = stats.totalSets ?: 0,
-                                volumeText = stats.volumeText ?: "—",
-                                expanded = healthUi.workoutExpanded,
-                            ),
-                        ) {
-                            WrapRow(
-                                spacing = HealthLayout.space2,
-                                lineSpacing = 2.dp,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
                                 Text(
-                                    text = when {
-                                        isCardioDay -> "Cardio · Saved plan"
-                                        effectiveIsRestDay -> "Scheduled day off"
-                                        else -> "Workout · ${activeMode.label}"
-                                    },
+                                    text = alertSummary,
                                     style = HealthType.caption,
                                     color = Brand.secondary,
                                 )
-                                stats.totalSets?.let { totalSets ->
+                            }
+                        }
+
+                        // Polish #4: Generous >= 16dp horizontal padding, minHeight 48dp, single-line no-clip Review button
+                        val reviewButton: @Composable () -> Unit = {
+                            val btnShape = remember { PlateShape(HealthLayout.chamferSm) }
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 88.dp, minHeight = HealthLayout.minTouchTarget)
+                                    .testTag("today.alertsReviewButton")
+                                    .clickable(role = Role.Button) {
+                                        onUiChange(healthUi.toggleAlertsExpanded())
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(btnShape)
+                                        .background(Brand.caution, btnShape)
+                                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Text(
-                                        text = "0 of $totalSets sets",
-                                        style = HealthType.captionTabular,
-                                        color = Brand.secondary,
+                                        text = if (healthUi.alertsExpanded) "Hide" else "Review",
+                                        style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.onCaution,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
-                                }
-                            }
-
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = Brand.surface,
-                                borderColor = if (healthUi.workoutExpanded) Brand.accent.copy(alpha = 0.45f) else Brand.separator,
-                                contentPadding = PaddingValues(HealthLayout.space4),
-                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space3),
-                                testTag = "today.workoutCard",
-                            ) {
-                                // Polish #3: Responsive Workout Header — stack Customize/Full view cleanly BELOW stats on narrow phones (<=416dp) or large text!
-                                val stackActionsBelow = screenWidthDp <= 416.dp || fontScale >= 1.3f
-
-                                val titleAndStats: @Composable () -> Unit = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text(
-                                            text = planTitle,
-                                            style = HealthType.metricMd,
-                                            color = Brand.text,
-                                        )
-                                        Text(
-                                            text = when {
-                                                isCardioDay -> "Record on watch or Peloton · merges automatically"
-                                                effectiveIsRestDay -> "Active recovery · Walk, stretch, or stay off your feet"
-                                                else -> stats.statsLine
-                                            },
-                                            style = HealthType.subTabular,
-                                            color = Brand.secondary,
-                                        )
-                                    }
-                                }
-
-                                val headerActions: @Composable () -> Unit = {
-                                    WrapRow(
-                                        spacing = HealthLayout.space2,
-                                        lineSpacing = HealthLayout.space1,
-                                    ) {
-                                        ActionChip(
-                                            text = if (healthUi.workoutExpanded) "Done" else "Customize",
-                                            onClick = { onUiChange(healthUi.toggleWorkoutExpanded()) },
-                                            style = if (healthUi.workoutExpanded) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
-                                            leadingIcon = Icons.Rounded.Tune,
-                                            testTag = "today.customizeWorkout",
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = HealthLayout.minTouchTarget)
-                                                .testTag("today.fullView")
-                                                .clickable(role = Role.Button, onClick = onOpenFullWorkoutView)
-                                                .padding(horizontal = 6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = "Full view",
-                                                style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                                color = Brand.accent,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Rounded.ChevronRight,
-                                                contentDescription = null,
-                                                tint = Brand.accent,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (stackActionsBelow) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                                    ) {
-                                        titleAndStats()
-                                        headerActions()
-                                    }
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                            titleAndStats()
-                                        }
-                                        headerActions()
-                                    }
-                                }
-
-                                // Criterion 31: Low-readiness non-binding lighter plan opt-in & 1-tap Undo
-                                val showLighterCall =
-                                    (healthUi.core.suggestLighterDay && readinessScore != null) || canUndoLighter
-                                if (showLighterCall) {
-                                    TodayLighterPlanCallSection(
-                                        readinessScore = readinessScore,
-                                        canUseLighter = canUseLighter,
-                                        canUndoLighter = canUndoLighter,
-                                        previewExpanded = healthUi.core.lighterPreview && !canUndoLighter,
-                                        plannedDayLabel = store.nextDay.shortTitle,
-                                        lighterPreview = remember(snapshot.revision, gym, store.minutes, healthUi.core.lighterPreview) {
-                                            if (healthUi.core.lighterPreview && !canUndoLighter) {
-                                                TodayWorkoutControlsHelper.lighterPlanPreview(store, gym)
-                                            } else {
-                                                emptyList()
-                                            }
-                                        },
-                                        onUseLighterPlan = {
-                                            store.useLighterPlan(readinessScore, scoreDate)
-                                        },
-                                        onTogglePreview = {
-                                            if (healthUi.core.lighterPreview) {
-                                                onCoreChange { it.copy(lighterPreview = false) }
-                                            } else {
-                                                onCoreChange { it.previewLighter() }
-                                            }
-                                        },
-                                        onKeepPlanned = { onCoreChange { it.keepPlanned() } },
-                                        onUndoLighterPlan = { store.undoLighterPlan() },
-                                    )
-                                }
-
-                                // Collapsed quick actions + opening lift preview (preserving existing testTags!)
-                                if (!healthUi.workoutExpanded) {
-                                    WrapRow(
-                                        spacing = HealthLayout.space2,
-                                        lineSpacing = HealthLayout.space2,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        MainActionButton(
-                                            onClick = {
-                                                if (isCardioDay) {
-                                                    showCardioRecordDialog = true
-                                                } else {
-                                                    onStartWorkout()
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("today.startWorkout"),
-                                        ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PlayArrow,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Text(
-                                                    when {
-                                                        isCardioDay -> "Start cardio"
-                                                        store.needsWeights -> "Review weights"
-                                                        else -> "Start workout"
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        if (!isCardioDay) {
-                                            ActionChip(
-                                                text = "Guide",
-                                                onClick = { onOpenGuide(null) },
-                                                style = ActionChipStyle.Secondary,
-                                                leadingIcon = Icons.Rounded.PlayCircleOutline,
-                                                testTag = "today.guide",
-                                            )
-                                        }
-                                    }
-
-                                    // Opening lift row with quick Pin/Swap so existing instrumented tests stay green
-                                    if (!isCardioDay) store.exercises.firstOrNull()?.let { firstLift ->
-                                        val isHeld = firstLift in snapshot.held
-                                        val nextLine = TodayWorkoutControlsHelper.formatNextLiftSummary(store, gym)
-                                            ?: "Next: ${firstLift.title}"
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 44.dp)
-                                                .testTag("today.exercise.${firstLift.rawValue}")
-                                                .clickable(role = Role.Button) {
-                                                    onOpenExerciseDetail(firstLift, false)
-                                                },
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = nextLine,
-                                                style = HealthType.sub,
-                                                color = Brand.secondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .testTag("today.hold.${firstLift.rawValue}")
-                                                        .semantics {
-                                                            contentDescription = if (isHeld) {
-                                                                "Release ${firstLift.title}"
-                                                            } else {
-                                                                "Hold ${firstLift.title}"
-                                                            }
-                                                            role = Role.Button
-                                                        }
-                                                        .clickable(role = Role.Button) {
-                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            store.toggleHold(firstLift)
-                                                        },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isHeld) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                                        contentDescription = null,
-                                                        tint = if (isHeld) Brand.accent else Brand.secondary,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .testTag("today.swap.${firstLift.rawValue}")
-                                                        .semantics {
-                                                            contentDescription = "Swap ${firstLift.title}"
-                                                            role = Role.Button
-                                                        }
-                                                        .clickable(role = Role.Button) {
-                                                            onOpenExerciseDetail(firstLift, true)
-                                                        },
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.SwapHoriz,
-                                                        contentDescription = null,
-                                                        tint = Brand.secondary,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    // Expanded 1-tap Old-Today Controls (02-v5-today-workout-controls.png)
-                                    Rule()
-
-                                    // 1. Workout type (8 Split pills)
-                                    Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-                                        Text(
-                                            text = "Workout type",
-                                            style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Brand.secondary,
-                                        )
-                                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                            V5WorkoutSplitPill.entries.forEach { pill ->
-                                                val selected = pill == activeSplitPill
-                                                ActionChip(
-                                                    text = pill.label,
-                                                    onClick = {
-                                                        TodayWorkoutControlsHelper.applySplitPill(pill, store)
-                                                        if (pill != V5WorkoutSplitPill.Rest && healthUi.edgeDayMode == EdgeDayMode.RestDay) {
-                                                            onUiChange(healthUi.copy(edgeDayMode = EdgeDayMode.None))
-                                                        }
-                                                    },
-                                                    style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
-                                                    testTag = "today.split.${pill.name}",
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    // 2. Session pace & mix (Normal / Quick / Light + Mix unpinned lifts)
-                                    Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-                                        Text(
-                                            text = "Session pace & mix",
-                                            style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Brand.secondary,
-                                        )
-                                        val canMix = TodayWorkoutControlsHelper.canMixUnpinned(store, snapshot.held)
-                                        WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                            V5WorkoutMode.entries.forEach { mode ->
-                                                val selected = mode == activeMode && snapshot.dayPlanOverride == null
-                                                ActionChip(
-                                                    text = mode.label,
-                                                    onClick = {
-                                                        TodayWorkoutControlsHelper.applyMode(mode, store)
-                                                    },
-                                                    style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
-                                                    testTag = "today.mode.${mode.name}",
-                                                )
-                                            }
-                                            ActionChip(
-                                                text = if (canMix) "Mix unpinned lifts" else "No exercises to mix",
-                                                onClick = { store.shuffle() },
-                                                style = ActionChipStyle.Secondary,
-                                                enabled = canMix,
-                                                leadingIcon = Icons.Rounded.Shuffle,
-                                                testTag = "today.mix",
-                                            )
-                                        }
-                                    }
-
-                                    // Inline Undo banner inside expanded controls
-                                    val undoLabel = when {
-                                        canUndoLighter -> "Using lighter plan for today"
-                                        store.lineupChangeLabel != null -> "Exercise changed"
-                                        else -> null
-                                    }
-                                    if (undoLabel != null) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(PlateShape(HealthLayout.chamferSm))
-                                                .background(Brand.raised)
-                                                .padding(horizontal = 12.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = undoLabel,
-                                                style = HealthType.sub,
-                                                color = Brand.text,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            TextButton(
-                                                onClick = {
-                                                    if (canUndoLighter) {
-                                                        store.undoLighterPlan()
-                                                    } else {
-                                                        store.undoLineupChange()
-                                                    }
-                                                },
-                                                modifier = Modifier.testTag("today.undoLineupChange"),
-                                            ) {
-                                                Text("Undo", color = Brand.accent, fontWeight = FontWeight.SemiBold)
-                                            }
-                                        }
-                                    }
-
-                                    // 3. Per-exercise cards with Pin / Swap / Like-Avoid / Warm-up ramp
-                                    when (snapshot.dayPlanOverride) {
-                                        DayPlanKind.cardio -> {
-                                            ChamferedPlate(
-                                                cut = HealthLayout.chamferSm,
-                                                containerColor = Brand.raised,
-                                                borderColor = Brand.separator,
-                                                testTag = "today.cardioPlanCard",
-                                            ) {
-                                                Text("Cardio day saved", style = HealthType.sectionHeading, color = Brand.text)
-                                                Text(
-                                                    text = "Record it on your watch or Peloton — it'll merge here.",
-                                                    style = HealthType.sub,
-                                                    color = Brand.secondary,
-                                                )
-                                            }
-                                        }
-
-                                        DayPlanKind.rest -> {
-                                            ChamferedPlate(
-                                                cut = HealthLayout.chamferSm,
-                                                containerColor = Brand.raised,
-                                                borderColor = Brand.separator,
-                                                testTag = "today.restPlanCard",
-                                            ) {
-                                                Text("Rest day saved", style = HealthType.sectionHeading, color = Brand.text)
-                                                Text(
-                                                    text = "Active recovery · Walk, stretch, or stay off your feet.",
-                                                    style = HealthType.sub,
-                                                    color = Brand.secondary,
-                                                )
-                                            }
-                                        }
-
-                                        null -> {
-                                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-                                                store.exercises.forEach { lift ->
-                                                    val isHeld = lift in snapshot.held
-                                                    val preview = store.preview(lift)
-                                                    val warmupSplit = TodayWorkoutControlsHelper.warmupSplit(store, lift)
-                                                    val preference = store.log.preferences[lift] ?: Preference.neutral
-                                                    val isWarmupExpanded = warmupExpandedState.getOrPut(lift) {
-                                                        warmupSplit.autoExpanded
-                                                    }
-
-                                                    ExpandedExerciseControlCard(
-                                                        lift = lift,
-                                                        gym = gym,
-                                                        plannedSummary = TodayWorkoutControlsHelper.formatPlannedSetsSummary(preview, gym.unit),
-                                                        held = isHeld,
-                                                        preference = preference,
-                                                        warmupSplit = warmupSplit,
-                                                        warmupExpanded = isWarmupExpanded,
-                                                        isWarmupChecked = { idx -> warmupCheckedState["${lift.rawValue}:$idx"] == true },
-                                                        onToggleWarmupChecked = { idx ->
-                                                            val key = "${lift.rawValue}:$idx"
-                                                            warmupCheckedState[key] = !(warmupCheckedState[key] ?: false)
-                                                        },
-                                                        onToggleWarmupExpanded = {
-                                                            warmupExpandedState[lift] = !isWarmupExpanded
-                                                        },
-                                                        onOpenDetail = { onOpenExerciseDetail(lift, false) },
-                                                        onTogglePin = {
-                                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            store.toggleHold(lift)
-                                                        },
-                                                        onSwap = { swapSheetExercise = lift },
-                                                        onPreference = { preferenceSheetExercise = lift },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Expanded bottom actions: Start workout / Start cardio, Guide, Weights, Equipment
-                                    WrapRow(
-                                        spacing = HealthLayout.space2,
-                                        lineSpacing = HealthLayout.space2,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        MainActionButton(
-                                            onClick = {
-                                                if (isCardioDay) {
-                                                    showCardioRecordDialog = true
-                                                } else {
-                                                    onStartWorkout()
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("today.startWorkout"),
-                                        ) {
-                                            Text(
-                                                when {
-                                                    isCardioDay -> "Start cardio"
-                                                    store.needsWeights -> "Review weights"
-                                                    else -> "Start workout"
-                                                },
-                                            )
-                                        }
-                                        if (!isCardioDay && !effectiveIsRestDay) {
-                                            ActionChip(
-                                                text = "Guide",
-                                                onClick = { onOpenGuide(null) },
-                                                style = ActionChipStyle.Secondary,
-                                                leadingIcon = Icons.Rounded.PlayCircleOutline,
-                                                testTag = "today.guide",
-                                            )
-                                            if (store.exercises.any { gym.range(it) != null }) {
-                                                ActionChip(
-                                                    text = "Weights",
-                                                    onClick = onOpenWeights,
-                                                    style = ActionChipStyle.Secondary,
-                                                )
-                                            }
-                                            ActionChip(
-                                                text = "Equipment",
-                                                onClick = onOpenEquipment,
-                                                style = ActionChipStyle.Secondary,
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
-                    }
-                }
 
-                // 5a. Not-linked / empty first-run Day Rail stop (strictly below verdict & Workout; never modal)
-                val isUnlinkedEmpty = healthUi.core.day == null &&
-                    !healthUi.core.missingPermission &&
-                    !healthUi.core.offline &&
-                    healthUi.firstWeek == null &&
-                    healthUi.core.route.workouts.isEmpty()
-                if (isUnlinkedEmpty) {
-                    DayRailStop(
-                        timeLabel = "Vault",
-                        isMuted = true,
-                        nodeColor = Brand.accent,
-                        accessibilityLabel = "First run, Local Vault. No health data yet. Connect your local Vault or allow read-only Health Connect signals.",
-                    ) {
-                        ChamferedPlate(
-                            cut = HealthLayout.chamferMd,
-                            containerColor = colors.info.surface,
-                            borderColor = colors.info.border,
-                            contentPadding = PaddingValues(HealthLayout.space4),
-                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                            testTag = "today.banner.empty",
-                        ) {
-                            HealthIndexLabel(
-                                text = "First run · Local Vault",
-                                color = Brand.accent,
-                            )
-                            Text(
-                                text = "No health data yet",
-                                style = HealthType.sectionHeading,
-                                color = Brand.text,
-                            )
-                            Text(
-                                text = "Connect your local Vault or allow read-only Health Connect signals. Hearth Fit reads only and never writes back.",
-                                style = HealthType.caption,
-                                color = Brand.secondary,
-                            )
-                            WrapRow(
-                                spacing = HealthLayout.space2,
-                                lineSpacing = HealthLayout.space2,
-                                modifier = Modifier.padding(top = HealthLayout.space1),
-                            ) {
-                                if (!healthUi.vaultConnected) {
-                                    ActionChip(
-                                        text = "Sign in with Google",
-                                        onClick = { actions.startGoogleSignIn() },
-                                        style = ActionChipStyle.Primary,
-                                        testTag = "today.banner.empty.signInGoogle",
-                                    )
-                                    ActionChip(
-                                        text = "Vault & Account",
-                                        onClick = { actions.openVaultAccount() },
-                                        style = ActionChipStyle.Tonal,
-                                        testTag = "today.banner.empty.vaultAccount",
-                                    )
-                                }
-                                ActionChip(
-                                    text = "Health Connect settings",
-                                    onClick = { actions.openHealthSettings() },
-                                    style = ActionChipStyle.Tonal,
-                                    testTag = "today.banner.empty.action",
-                                )
+                        if (stackButton) {
+                            Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
+                                headerInfo()
+                                reviewButton()
                             }
-                        }
-                    }
-                }
-
-                // 5b. First-Morning Reminder Prompt (Tip — STRICTLY AFTER Planned Workout & morning-only! Polish #2!)
-                if (
-                    healthUi.dayPhase == DayPhase.Morning &&
-                    healthUi.reminderPrompt.visible &&
-                    !healthUi.reminderPrompt.enabled
-                ) {
-                    DayRailStop(
-                        timeLabel = "Tip",
-                        isMuted = true,
-                        nodeColor = Brand.accent,
-                        accessibilityLabel = HealthV5Copy.reminderPromptA11yLabel(healthUi.reminderPrompt.backupTime),
-                    ) {
-                        ChamferedPlate(
-                            cut = HealthLayout.chamferMd,
-                            containerColor = colors.info.surface,
-                            borderColor = colors.info.border,
-                            contentPadding = PaddingValues(HealthLayout.space4),
-                            verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                            testTag = "today.reminderPrompt",
-                        ) {
+                        } else {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.NotificationsNone,
-                                    contentDescription = null,
-                                    tint = Brand.accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "Morning reminder",
-                                    style = HealthType.indexLabel,
-                                    color = Brand.accent,
-                                )
-                            }
-                            Text(
-                                text = HealthV5Copy.REMINDER_TITLE,
-                                style = HealthType.sectionHeading,
-                                color = Brand.text,
-                            )
-                            Text(
-                                text = "Fires once sleep and readiness arrive, or at your backup time. Lock screen shows only \"Your day is ready\" — never health numbers.",
-                                style = HealthType.sub,
-                                color = Brand.secondary,
-                            )
-                            Text(
-                                text = "Backup time",
-                                style = HealthType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = Brand.secondary,
-                            )
-                            WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                HealthV5Copy.REMINDER_BACKUP_TIMES.forEach { timeOption ->
-                                    val selected = timeOption == healthUi.reminderPrompt.backupTime
-                                    ActionChip(
-                                        text = timeOption,
-                                        onClick = { onUiChange(healthUi.selectReminderBackupTime(timeOption)) },
-                                        style = if (selected) ActionChipStyle.Tonal else ActionChipStyle.Secondary,
-                                        testTag = "today.reminderTime.$timeOption",
-                                    )
+                                Box(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    headerInfo()
                                 }
-                            }
-                            WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
-                                ActionChip(
-                                    text = HealthV5Copy.REMINDER_PRIMARY_CTA,
-                                    onClick = {
-                                        MorningReminderNotification.ensureChannel(context)
-                                        val selectedTime = HealthV5ReminderTime.fromLabel(healthUi.reminderPrompt.backupTime)
-                                        onEnableMorningReminder(selectedTime)
-                                    },
-                                    style = ActionChipStyle.Primary,
-                                    testTag = "today.enableReminder",
-                                )
-                                ActionChip(
-                                    text = HealthV5Copy.REMINDER_SECONDARY_CTA,
-                                    onClick = onDismissMorningReminder,
-                                    style = ActionChipStyle.Secondary,
-                                    testTag = "today.dismissReminder",
-                                )
+                                reviewButton()
                             }
                         }
-                    }
-                }
 
-                // 6. PM Review / Alerts Stop (Collapsed >= 3 alerts with Polish #4 padded Review button, or 1–2 inline)
-                if (healthUi.totalOpenAlerts > 0) {
-                    val isCollapsedGroup = healthUi.shouldCollapseAlerts
-                    val a11y = if (isCollapsedGroup) {
-                        HealthV5Copy.pmAlertsStopA11yLabel(healthUi.totalOpenAlerts, healthUi.alertsExpanded)
-                    } else if (healthUi.hasAnyConflict) {
-                        val firstVault = healthUi.vaultConflicts.firstOrNull()
-                        val firstLocal = healthUi.core.conflicts.firstOrNull()
-                        if (firstVault != null) {
-                            HealthV5Copy.pmConflictStopA11yLabel(
-                                title = "Offline sync conflict",
-                                firstDevice = firstVault.acceptedDevice,
-                                firstChoice = formatVaultConflictChoice(firstVault.accepted),
-                                secondDevice = firstVault.incomingDevice,
-                                secondChoice = formatVaultConflictChoice(firstVault.incoming),
+                        if (healthUi.alertsExpanded) {
+                            Rule()
+                            InlineAlertsExpansionList(
+                                healthUi = healthUi,
+                                onUiChange = onUiChange,
+                                onCoreChange = onCoreChange,
+                                onResolveVaultConflict = onResolveVaultConflict,
+                                onTriageDecision = onTriageDecision,
                             )
-                        } else if (firstLocal != null) {
-                            val choices = firstLocal.conflict?.choices.orEmpty()
-                            HealthV5Copy.pmConflictStopA11yLabel(
-                                title = firstLocal.title,
-                                firstDevice = choices.getOrNull(0)?.device ?: "Device A",
-                                firstChoice = choices.getOrNull(0)?.let { firstLocal.choiceLabel(it) } ?: "Merge",
-                                secondDevice = choices.getOrNull(1)?.device ?: "Device B",
-                                secondChoice = choices.getOrNull(1)?.let { firstLocal.choiceLabel(it) } ?: "Keep separate",
-                            )
-                        } else {
-                            HealthV5Copy.pmConflictStopA11yLabel("Offline conflict")
                         }
-                    } else {
-                        val firstDup = healthUi.reviewWorkouts.firstOrNull()?.title ?: "Workout"
-                        HealthV5Copy.pmDuplicateStopA11yLabel(firstDup, healthUi.totalOpenAlerts)
                     }
-
-                    DayRailStop(
-                        timeLabel = "PM\nReview",
-                        nodeColor = if (healthUi.hasAnyConflict) Brand.danger else Brand.caution,
-                        accessibilityLabel = a11y,
+                } else {
+                    // 1–2 alerts shown inline with 1-tap resolution or jump to Review Queue
+                    ChamferedPlate(
+                        cut = HealthLayout.chamferMd,
+                        containerColor = if (healthUi.hasAnyConflict) colors.dangerTone.surface else colors.cautionTone.surface,
+                        borderColor = if (healthUi.hasAnyConflict) colors.dangerTone.border else colors.cautionTone.border,
+                        testTag = "today.conflictStop",
                     ) {
-                        if (isCollapsedGroup) {
-                            val alertSummary = buildList {
-                                healthUi.reviewWorkouts.firstOrNull()?.let { add("Duplicate ${it.title}") }
-                                if (healthUi.hasAnyConflict) add("Offline sync conflict")
-                                healthUi.staleAlerts.firstOrNull()?.let { add(it.title) }
-                            }.joinToString(" · ").ifBlank { "Tap Review to inspect open items" }
+                        InlineAlertsExpansionList(
+                            healthUi = healthUi,
+                            onUiChange = onUiChange,
+                            onCoreChange = onCoreChange,
+                            onResolveVaultConflict = onResolveVaultConflict,
+                            onTriageDecision = onTriageDecision,
+                        )
+                        ActionChip(
+                            text = "Open review queue",
+                            onClick = onOpenReviewQueue,
+                            style = ActionChipStyle.Secondary,
+                            trailingIcon = Icons.Rounded.ChevronRight,
+                        )
+                    }
+                }
+            }
+        }
 
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = colors.cautionTone.surface,
-                                borderColor = colors.cautionTone.border,
-                                contentPadding = PaddingValues(HealthLayout.space4),
-                                verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
-                                testTag = "today.collapsedAlerts",
-                            ) {
-                                val stackButton = screenWidthDp <= 360.dp || fontScale >= 1.4f
-                                val headerInfo: @Composable () -> Unit = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.WarningAmber,
-                                                contentDescription = null,
-                                                tint = Brand.caution,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Text(
-                                                text = "${healthUi.totalOpenAlerts} things to review",
-                                                style = HealthType.sectionHeading,
-                                                color = Brand.caution,
-                                            )
-                                        }
-                                        Text(
-                                            text = alertSummary,
-                                            style = HealthType.caption,
-                                            color = Brand.secondary,
-                                        )
-                                    }
-                                }
 
-                                // Polish #4: Generous >= 16dp horizontal padding, minHeight 48dp, single-line no-clip Review button
-                                val reviewButton: @Composable () -> Unit = {
-                                    val btnShape = remember { PlateShape(HealthLayout.chamferSm) }
-                                    Box(
-                                        modifier = Modifier
-                                            .defaultMinSize(minWidth = 88.dp, minHeight = HealthLayout.minTouchTarget)
-                                            .testTag("today.alertsReviewButton")
-                                            .clickable(role = Role.Button) {
-                                                onUiChange(healthUi.toggleAlertsExpanded())
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(btnShape)
-                                                .background(Brand.caution, btnShape)
-                                                .padding(horizontal = 20.dp, vertical = 10.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = if (healthUi.alertsExpanded) "Hide" else "Review",
-                                                style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                                color = colors.onCaution,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    }
-                                }
+        if (healthUi.dayPhase != DayPhase.Evening) eveningStops()
+    }
 
-                                if (stackButton) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space2)) {
-                                        headerInfo()
-                                        reviewButton()
-                                    }
-                                } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                            headerInfo()
-                                        }
-                                        reviewButton()
-                                    }
-                                }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Brand.canvas),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = if (responsiveLayout.isDualPane) HealthLayout.duoMaxWidth else 680.dp)
+                    .fillMaxWidth(),
+            ) {
+                topHeaderContent()
 
-                                if (healthUi.alertsExpanded) {
-                                    Rule()
-                                    InlineAlertsExpansionList(
-                                        healthUi = healthUi,
-                                        onUiChange = onUiChange,
-                                        onCoreChange = onCoreChange,
-                                        onResolveVaultConflict = onResolveVaultConflict,
-                                        onTriageDecision = onTriageDecision,
-                                    )
-                                }
-                            }
-                        } else {
-                            // 1–2 alerts shown inline with 1-tap resolution or jump to Review Queue
-                            ChamferedPlate(
-                                cut = HealthLayout.chamferMd,
-                                containerColor = if (healthUi.hasAnyConflict) colors.dangerTone.surface else colors.cautionTone.surface,
-                                borderColor = if (healthUi.hasAnyConflict) colors.dangerTone.border else colors.cautionTone.border,
-                                testTag = "today.conflictStop",
-                            ) {
-                                InlineAlertsExpansionList(
-                                    healthUi = healthUi,
-                                    onUiChange = onUiChange,
-                                    onCoreChange = onCoreChange,
-                                    onResolveVaultConflict = onResolveVaultConflict,
-                                    onTriageDecision = onTriageDecision,
-                                )
-                                ActionChip(
-                                    text = "Open review queue",
-                                    onClick = onOpenReviewQueue,
-                                    style = ActionChipStyle.Secondary,
-                                    trailingIcon = Icons.Rounded.ChevronRight,
-                                )
-                            }
-                        }
+                if (healthUi.core.offline) {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        InfoBanner(
+                            title = "Vault offline${healthUi.lastSyncedLabel?.let { " · Last synced $it" }.orEmpty()}",
+                            message = offlineCacheBannerMessage(),
+                            tone = HealthTone.Caution,
+                            leadingIcon = Icons.Rounded.CloudOff,
+                            chamfered = false,
+                            testTag = "today.banner.offline",
+                        )
                     }
                 }
 
-                // Evening NOW divider (between Completed Workout and Bedtime)
-                if (healthUi.dayPhase == DayPhase.Evening) {
-                    NowTimeDivider(
-                        timeLabel = "9:10 PM",
-                        accessibilityLabel = HealthV5Copy.nowDividerA11yLabel("9:10 PM"),
+                if (!responsiveLayout.isDualPane) {
+                    TodayScorecardHero(
+                        verdictHeadline = effectiveWakeHeadline,
+                        verdictTone = heroVerdictTone,
+                        reasonText = heroReasonText,
+                        baselineNights = healthUi.effectiveBaselineNights,
+                        showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                        showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
+                        primaryActionLabel = heroPrimaryLinkLabel,
+                        whyButtonLabel = if (canShowWakeWhy) {
+                            readinessScore?.let { "Why $it?" } ?: HealthV5Copy.whyTriggerLabel(hasScore = false)
+                        } else {
+                            null
+                        },
+                        presentation = timelinePresentation,
+                        layoutMode = responsiveLayout.heroMode,
+                        isCollapsed = collapseState.isCollapsed,
+                        onPrimaryAction = handleHeroPrimaryAction,
+                        onWhyAction = {
+                            if (canShowWakeWhy) {
+                                onUiChange(healthUi.openWhy(WhyTopic.Readiness))
+                            } else {
+                                selectedRingDetail = TodayRingKind.Recovery
+                            }
+                        },
+                        onSelectRing = { ring -> selectedCard = null; selectedRingDetail = ring },
+                        onJumpToNow = {
+                            coroutineScope.launch {
+                                scrollState.animateScrollTo(nowAnchorTopPx, tween(160))
+                                collapseState = TodayHeaderCollapseState(isCollapsed = false)
+                            }
+                        },
                         modifier = Modifier
-                            .padding(vertical = 4.dp)
-                            .testTag("today.nowDivider"),
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 8.dp),
                     )
                 }
+            }
 
-                // 7. Bedtime Stop
-                val bedtimeText = healthUi.resolvedBedtimeLabel ?: "—"
-                val bedtimeRailLabel = healthUi.resolvedBedtimeLabel?.uppercase(Locale.US)?.replace(" ", "\n")
-                    ?: "Tonight"
-                DayRailStop(
-                    timeLabel = bedtimeRailLabel,
-                    isActive = healthUi.dayPhase == DayPhase.Evening,
-                    nodeColor = colors.dayRail.bedtimeTokenFg,
-                    accessibilityLabel = HealthV5Copy.bedtimeStopA11yLabel(
-                        bedtimeText = healthUi.resolvedBedtimeLabel ?: "unavailable",
-                        surfaceSubtitle = healthUi.bedtimeSurfaceSubtitle,
-                        goalHoursLabel = healthUi.sleepGoalHoursLabel,
-                    ),
-                ) {
-                    WrapRow(
-                        spacing = HealthLayout.space2,
-                        lineSpacing = 2.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Bedtime · Tonight", style = HealthType.caption, color = Brand.secondary)
-                        Text("Goal ${healthUi.sleepGoalHoursLabel}", style = HealthType.captionTabular, color = Brand.secondary)
-                    }
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferMd,
-                        containerColor = Brand.surface,
-                        borderColor = Brand.separator,
-                        testTag = "today.bedtimeCard",
-                    ) {
-                        WrapRow(
-                            spacing = HealthLayout.space2,
-                            lineSpacing = HealthLayout.space1,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = "Aim for",
-                                style = HealthType.sectionHeading,
-                                color = Brand.text,
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                            )
-                            BedtimeTokenPill(
-                                timeText = bedtimeText,
-                                onClick = { onUiChange(healthUi.openBedtimeSheet()) },
-                                contentDescription = "Target bedtime $bedtimeText. Edit sleep goal.",
-                                testTag = "today.bedtimePill",
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 40.dp)
-                                .testTag("today.whyBedtime")
-                                .clickable(role = Role.Button) {
-                                    onUiChange(healthUi.openBedtimeSheet())
-                                }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Why this time?",
-                                style = HealthType.sub.copy(fontWeight = FontWeight.SemiBold),
-                                color = Brand.accent,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = Brand.accent,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                        Text(
-                            text = healthUi.bedtimeSurfaceSubtitle,
-                            style = HealthType.caption,
-                            color = Brand.secondary,
-                        )
-                    }
+            if (responsiveLayout.isDualPane) {
+                val leftScroll = rememberScrollState()
+                var leftCollapse by remember { mutableStateOf(TodayHeaderCollapseState()) }
+                LaunchedEffect(leftScroll.value, density.density) {
+                    val deltaDp = leftScroll.value / density.density.coerceAtLeast(1f)
+                    leftCollapse = leftCollapse.updated(deltaDp.toDouble())
                 }
 
-                // 8. Tomorrow Stop (0-tap visibility; never fabricates set counts)
-                DayRailStop(
-                    timeLabel = "${tomorrowPreview.dayLabel.take(3)}\nNext",
-                    isMuted = true,
-                    showBottomLine = false,
-                    accessibilityLabel = HealthV5Copy.tomorrowStopA11yLabel(
-                        dayName = tomorrowPreview.dayLabel,
-                        tomorrowName = tomorrowPreview.title,
-                        durationMin = tomorrowPreview.durationMinutes,
-                        totalSets = tomorrowPreview.totalSets,
-                        openingSummary = tomorrowPreview.openingSummary,
-                    ),
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(max = HealthLayout.duoMaxWidth)
+                        .fillMaxWidth()
+                        .testTag("duo.today.split"),
                 ) {
-                    val tomorrowStats = tomorrowPreview.statsLabel
-                    WrapRow(spacing = HealthLayout.space2, lineSpacing = 2.dp) {
-                        Text("Tomorrow", style = HealthType.caption, color = Brand.secondary)
-                        Text(
-                            text = tomorrowStats,
-                            style = HealthType.captionTabular,
-                            color = Brand.secondary,
-                        )
-                    }
-                    ChamferedPlate(
-                        cut = HealthLayout.chamferMd,
-                        containerColor = Brand.surface,
-                        borderColor = Brand.separator,
-                        testTag = "today.tomorrowCard",
+                    Column(
+                        modifier = Modifier
+                            .weight(0.46f)
+                            .fillMaxHeight()
+                            .testTag("duo.today.leading")
+                            .padding(horizontal = 12.dp),
                     ) {
-                        Text(
-                            text = if (tomorrowStats == "—") {
-                                tomorrowPreview.title
+                        TodayScorecardHero(
+                            verdictHeadline = effectiveWakeHeadline,
+                            verdictTone = heroVerdictTone,
+                            reasonText = heroReasonText,
+                            baselineNights = healthUi.effectiveBaselineNights,
+                            showBaselineDots = healthUi.readinessBand == ReadinessBand.Building && readinessScore == null,
+                            showBaselineReadyBar = healthUi.firstWeek?.nightSevenJustArrived == true,
+                            primaryActionLabel = heroPrimaryLinkLabel,
+                            whyButtonLabel = if (canShowWakeWhy) {
+                                readinessScore?.let { "Why $it?" } ?: HealthV5Copy.whyTriggerLabel(hasScore = false)
                             } else {
-                                "${tomorrowPreview.title} · $tomorrowStats"
+                                null
                             },
-                            style = HealthType.sectionHeading,
-                            color = Brand.text,
+                            presentation = timelinePresentation,
+                            layoutMode = TodayHeroLayoutMode.StackedRingsAboveVerdict,
+                            isCollapsed = leftCollapse.isCollapsed,
+                            onPrimaryAction = handleHeroPrimaryAction,
+                            onWhyAction = { selectedRingDetail = TodayRingKind.Recovery },
+                            onSelectRing = { ring -> selectedCard = null; selectedRingDetail = ring },
+                            onJumpToNow = {
+                                coroutineScope.launch {
+                                    leftScroll.animateScrollTo(0, tween(160))
+                                    leftCollapse = TodayHeaderCollapseState(isCollapsed = false)
+                                }
+                            },
+                            modifier = Modifier.padding(bottom = 8.dp),
                         )
-                        if (tomorrowPreview.openingSummary.isNotBlank()) {
-                            Text(
-                                text = tomorrowPreview.openingSummary,
-                                style = HealthType.sub,
-                                color = Brand.secondary,
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(leftScroll),
+                        ) {
+                            TodayPastTimelineSection(
+                                presentation = timelinePresentation,
+                                onSelectCard = { card ->
+                                    if (card.mergeStatus is TodayMergeStatus.PendingDuplicate) {
+                                        onOpenReviewQueue()
+                                    } else {
+                                        selectedCard = card; selectedRingDetail = card.detailTarget
+                                    }
+                                },
+                                onQuickMerge = mergeCard,
                             )
+                        }
+
+                        HorizontalDivider(color = Brand.separator)
+                        TodayNowAnchor(
+                            nowTimeText = nowTimeText,
+                            presentation = timelinePresentation,
+                            showLatestPastPeek = false,
+                            onTapNow = {
+                                coroutineScope.launch {
+                                    leftScroll.animateScrollTo(0, tween(160))
+                                    leftCollapse = TodayHeaderCollapseState(isCollapsed = false)
+                                }
+                            },
+                            onJumpToPast = {
+                                coroutineScope.launch { leftScroll.animateScrollTo(0, tween(160)) }
+                            },
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(HealthLayout.duoDividerWidth)
+                            .fillMaxHeight()
+                            .background(Brand.separator),
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.54f)
+                            .fillMaxHeight()
+                            .testTag("duo.today.trailing")
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    ) {
+                        val activeRing = selectedRingDetail
+                        if (activeRing != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .clip(CircleShape)
+                                        .background(Brand.raised)
+                                        .border(1.dp, Brand.separator, CircleShape)
+                                        .testTag("duo.today.backToDayRail")
+                                        .clickable(role = Role.Button) { selectedCard = null; selectedRingDetail = null }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = null,
+                                        tint = Brand.text,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Back to Day Rail",
+                                        style = HealthType.caption.copy(fontWeight = FontWeight.Bold),
+                                        color = Brand.text,
+                                    )
+                                }
+                                Text(
+                                    text = "ACTIVE DETAIL",
+                                    color = Brand.secondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            HorizontalDivider(color = Brand.separator)
+                            TodayRingDetailContent(
+                                detail = selectedCard?.let { timelinePresentation.detail(it) } ?: timelinePresentation.detail(activeRing),
+                                onOpenFullHealth = onOpenBodyDetails,
+                                onOpenSleepGoal = if (activeRing == TodayRingKind.Sleep) {
+                                    { onUiChange(healthUi.copy(showBedtimeSheet = true)) }
+                                } else {
+                                    null
+                                },
+                            )
+                        } else {
+                            futureRail()
                         }
                     }
                 }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(
+                                top = 2.dp,
+                                bottom = if (healthUi.toastMessage != null || healthUi.canUndo) {
+                                    HealthLayout.scrollBottomClearance + 76.dp
+                                } else {
+                                    HealthLayout.scrollBottomClearance
+                                },
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
+                    ) {
+                        TodayPastTimelineSection(
+                            presentation = timelinePresentation,
+                            onSelectCard = { card ->
+                                if (card.mergeStatus is TodayMergeStatus.PendingDuplicate) {
+                                    onOpenReviewQueue()
+                                } else {
+                                    selectedCard = card; selectedRingDetail = card.detailTarget
+                                }
+                            },
+                            onQuickMerge = mergeCard,
+                        )
+
+                        TodayNowAnchor(
+                            nowTimeText = nowTimeText,
+                            presentation = timelinePresentation,
+                            showLatestPastPeek = responsiveLayout.showLatestPastPeek,
+                            onTapNow = {
+                                coroutineScope.launch {
+                                    scrollState.animateScrollTo(nowAnchorTopPx, tween(160))
+                                    collapseState = TodayHeaderCollapseState(isCollapsed = false)
+                                }
+                            },
+                            onJumpToPast = {
+                                coroutineScope.launch { scrollState.animateScrollTo(0, tween(160)) }
+                            },
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                val y = coords.positionInParent().y.roundToInt()
+                                if (y >= 0) nowAnchorTopPx = y
+                            },
+                        )
+
+                        futureRail()
+                    }
+                }
+            }
+        }
+
+        // Floating Return-to-Now pill when scrolled far away from Now
+        val floatingLabel = if (!responsiveLayout.isDualPane) {
+            TodayHeaderCollapseState.floatingReturnLabel(scrollDeltaDp.toDouble())
+        } else {
+            null
+        }
+        if (floatingLabel != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 16.dp)
+                    .defaultMinSize(minHeight = 38.dp)
+                    .clip(CircleShape)
+                    .background(Brand.raised)
+                    .border(1.dp, colors.info.border, CircleShape)
+                    .testTag("today.jumpNowFab")
+                    .clickable(role = Role.Button) {
+                        coroutineScope.launch {
+                            scrollState.animateScrollTo(nowAnchorTopPx, tween(160))
+                            collapseState = TodayHeaderCollapseState(isCollapsed = false)
+                        }
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = floatingLabel,
+                    style = HealthType.caption.copy(fontWeight = FontWeight.Bold),
+                    color = Brand.accent,
+                )
             }
         }
 
@@ -2005,6 +2176,44 @@ internal fun TodayDayRail(
                             Text("OK", color = Brand.accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Ring latest completed reading bottom sheet (single-pane phones; Duo Unfolded uses right pane)
+    if (!responsiveLayout.isDualPane) {
+        selectedRingDetail?.let { ring ->
+            val ringSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { selectedCard = null; selectedRingDetail = null },
+                sheetState = ringSheetState,
+                containerColor = Brand.surface,
+                contentColor = Brand.text,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 12.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    TodayRingDetailContent(
+                        detail = selectedCard?.let { timelinePresentation.detail(it) } ?: timelinePresentation.detail(ring),
+                        onOpenFullHealth = {
+                            selectedCard = null; selectedRingDetail = null
+                            onOpenBodyDetails()
+                        },
+                        onOpenSleepGoal = if (ring == TodayRingKind.Sleep) {
+                            {
+                                selectedCard = null; selectedRingDetail = null
+                                onUiChange(healthUi.copy(showBedtimeSheet = true))
+                            }
+                        } else {
+                            null
+                        },
+                        onClose = { selectedCard = null; selectedRingDetail = null },
+                    )
                 }
             }
         }

@@ -73,6 +73,7 @@ struct TodayDayRailView: View {
 
     let gym: Gym
     var wide: Bool = false
+    var showTimelineFutureOnly: Bool = false
     var selectedInspector: TodayV5InspectorSelection? = nil
     var onSelectInspector: ((TodayV5InspectorSelection) -> Void)? = nil
     var onOpenWhy: ((HealthV5Metric) -> Void)? = nil
@@ -146,50 +147,75 @@ struct TodayDayRailView: View {
             let nowTime = healthV5.nowTimeText(at: liveDate)
 
             VStack(alignment: .leading, spacing: 14) {
-                todayHeader(at: liveDate)
+                if !showTimelineFutureOnly {
+                    todayHeader(at: liveDate)
+                }
 
                 DayRailSpineContainer {
-                    wakeStop(at: liveDate)
+                    if !showTimelineFutureOnly {
+                        wakeStop(at: liveDate)
+                    }
                     systemStatusBanners
 
-                    if morning {
+                    if !showTimelineFutureOnly && morning {
                         DayRailNowDivider(timeText: nowTime)
                             .accessibilityIdentifier("today.nowDivider.morning")
                     }
 
-                    workoutStop(isEvening: evening)
+                    if showTimelineFutureOnly && evening {
+                        // Evening mode elevates Bedtime & Tomorrow directly below Now for 0-tap visibility.
+                        bedtimeStop(isEvening: true)
 
-                    if let secondWorkout = snapshot.railWorkout?.secondWorkout {
-                        secondWorkoutStop(secondWorkout)
-                    }
+                        if let tomorrow = effectiveTomorrowPlan {
+                            tomorrowStop(tomorrow)
+                        } else {
+                            emptyTomorrowStop
+                        }
 
-                    // Polish #2 & Above-the-Fold Rule:
-                    // First-Morning Reminder Prompt MUST render strictly AFTER the Planned Workout stop
-                    // and ONLY during morning mode (never at night).
-                    if healthV5.shouldShowMorningReminderPrompt(at: liveDate) {
-                        morningReminderPromptStop
-                    }
+                        if !snapshot.alerts.isEmpty {
+                            pmAlertsStop
+                        }
 
-                    if !snapshot.alerts.isEmpty {
-                        pmAlertsStop
-                    }
+                        workoutStop(isEvening: true)
 
-                    if evening {
-                        DayRailNowDivider(timeText: nowTime)
-                            .accessibilityIdentifier("today.nowDivider.evening")
-                    }
-
-                    bedtimeStop(isEvening: evening)
-
-                    if let tomorrow = effectiveTomorrowPlan {
-                        tomorrowStop(tomorrow)
+                        if let secondWorkout = snapshot.railWorkout?.secondWorkout {
+                            secondWorkoutStop(secondWorkout)
+                        }
                     } else {
-                        emptyTomorrowStop
+                        workoutStop(isEvening: evening)
+
+                        if let secondWorkout = snapshot.railWorkout?.secondWorkout {
+                            secondWorkoutStop(secondWorkout)
+                        }
+
+                        // Polish #2 & Above-the-Fold Rule:
+                        // First-Morning Reminder Prompt MUST render strictly AFTER the Planned Workout stop
+                        // and ONLY during morning mode (never at night).
+                        if healthV5.shouldShowMorningReminderPrompt(at: liveDate) {
+                            morningReminderPromptStop
+                        }
+
+                        if !snapshot.alerts.isEmpty {
+                            pmAlertsStop
+                        }
+
+                        if !showTimelineFutureOnly && evening {
+                            DayRailNowDivider(timeText: nowTime)
+                                .accessibilityIdentifier("today.nowDivider.evening")
+                        }
+
+                        bedtimeStop(isEvening: evening)
+
+                        if let tomorrow = effectiveTomorrowPlan {
+                            tomorrowStop(tomorrow)
+                        } else {
+                            emptyTomorrowStop
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
+            .padding(.horizontal, showTimelineFutureOnly && wide ? 0 : 16)
+            .padding(.top, showTimelineFutureOnly ? 4 : 10)
             .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -265,7 +291,7 @@ struct TodayDayRailView: View {
             .accessibilityIdentifier("today.banner.syncError")
         }
 
-        if snapshot.connection == .offline {
+        if !showTimelineFutureOnly && snapshot.connection == .offline {
             HealthV5ChamferCard(
                 cut: 8,
                 borderColor: HealthV5Colors.cautionBorder,
@@ -1140,9 +1166,9 @@ struct TodayDayRailView: View {
                         if !rail.isRestDay {
                             WrapLayout(spacing: 10, lineSpacing: 8) {
                                 HealthV5CompactActionButton(
-                                    title: primaryWorkoutButtonTitle,
-                                    emphasis: .secondary,
-                                    minHeight: 40
+                                    title: isCardio ? "Start cardio" : (store.needsWeights ? "Review weights" : "+ Log a set"),
+                                    emphasis: .primary,
+                                    minHeight: 44
                                 ) {
                                     if isCardio {
                                         showingCardioRecordNotice = true
@@ -1241,12 +1267,6 @@ struct TodayDayRailView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("today.workout.fullView")
-    }
-
-    private var primaryWorkoutButtonTitle: String {
-        if store.log.active != nil { return "Resume workout" }
-        if store.completedSummarySession != nil { return "View log" }
-        return "Start workout"
     }
 
     private func nextExercisePreviewLine(for rail: HealthV5RailWorkoutSummary) -> String? {

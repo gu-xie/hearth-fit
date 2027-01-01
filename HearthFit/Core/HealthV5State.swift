@@ -2834,6 +2834,8 @@ enum HealthV5DebugFixtures {
             snap.sleepUnavailableReason = nil
         } else {
             snap.sleepSessions = []
+            snap.activityLoad = .empty
+            snap.canonicalWorkouts = []
             snap.sleepUnavailableReason = HealthV5Copy.waitingForFirstNight
             snap.wakeTimeText = nil
         }
