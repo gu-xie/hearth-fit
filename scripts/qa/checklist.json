@@ -77,6 +77,27 @@
       "name": "Appearance setting (System/Light/Dark) overrides OS appearance",
       "platforms": "iPhone 18 Pro, iPhone Duo, Android, Mac Test Vault, Web",
       "description": "In-app Appearance setting (System / Light / Dark) overrides the OS theme on every platform (Dark while OS is Light, Light while OS is Dark, System following OS) and persists across relaunch."
+    },
+    {
+      "id": "rc-perm-103-backfill-idempotence",
+      "source": "#103 (merged ccb8103c)",
+      "name": "Cardio backfill idempotence (2x sync) & Android upgrade Fitbit ~615 kcal Total",
+      "platforms": "iPhone 18 Pro, Android (Pixel API 36)",
+      "description": "Run the #103 cardio workout backfill twice on both the Android emulator and iPhone 18 Pro (relaunch or force the next sync). The second run must change nothing (same workout records, calories, source, HR zones 1-5, same vault state, and user edits intact; verified with scripts/qa/verify-cardio-backfill-idempotence.py). Plus, on the Android emulator after an update install over the previous build, a synthetic Fitbit-origin run (50 min, 2.01 mi, ~615 kcal total, small active slice) reads within 5% of 615 kcal, labeled Total, source 'Fitbit', with HR zones 1-5."
+    },
+    {
+      "id": "rc-perm-android-release-hygiene",
+      "source": "Release hygiene (#107 follow-up)",
+      "name": "Android release APK excludes staging URL & debug account-URL override",
+      "platforms": "Android (Release APK)",
+      "description": "Build the Android RELEASE variant (:app:assembleRelease, even with -Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app and -Phearth.debugGeminiEndpoint=ws://127.0.0.1:18999/ws) and inspect the APK via apkanalyzer dex / strings (scripts/qa/verify-android-release-hygiene.py). Fails if staging URL, override keys, or loopback ws:// appear anywhere in the APK, and verifies release BuildConfig points only at https://app.hearthfit.app with debuggable=false."
+    },
+    {
+      "id": "rc-perm-96-ai-provider-keys-vault-cache",
+      "source": "#96 / #90 (merged b95ffad7)",
+      "name": "AI provider keys in Mac Vault (last4 only), dual-phone Live Coach via mock endpoint, relay/web metadata-only, 7-day cache expiry",
+      "platforms": "Mac Test Vault, Android (Pixel API 36), iPhone 18 Pro, Web, Relay",
+      "description": "Phone A (Android emulator) saves a synthetic fake Gemini key (e.g. AIza...TEST; never a real key and never written to reports) and links to the isolated Mac Test Vault. The test Mac Vault exposes ONLY the key's last 4 characters. Live Coach starts on Phone A (Android) and on Phone B (iPhone 18 Pro) pointed at the debug-only local mock Gemini Live endpoint (scripts/qa/mock-gemini-live-server.py) without re-typing the key. Assert relay and web dashboard see only metadata (zero key material) via scripts/qa/verify-ai-provider-keys.py, and verify 7-day device cache expiry with an injected clock."
     }
   ],
   "regression_flows": [

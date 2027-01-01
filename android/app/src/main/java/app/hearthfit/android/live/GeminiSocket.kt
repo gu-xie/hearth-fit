@@ -1,5 +1,6 @@
 package app.hearthfit.android.live
 
+import app.hearthfit.android.BuildConfig
 import app.hearthfit.core.GeminiLiveProtocol
 import app.hearthfit.core.LiveError
 import app.hearthfit.core.LiveException
@@ -32,7 +33,7 @@ import kotlin.coroutines.coroutineContext
  */
 class GeminiSocket(
     private val access: LiveAccess,
-    private val endpoint: String = GeminiLiveProtocol.endpoint,
+    private val endpoint: String = defaultEndpoint(),
 ) : LiveSocketClient {
 
     private val client: OkHttpClient
@@ -44,14 +45,19 @@ class GeminiSocket(
     private var webSocket: WebSocket? = null
 
     init {
-        validateEndpoint(endpoint)
+        val isDebugLoopback = validateEndpoint(endpoint)
+        val specs = if (isDebugLoopback) {
+            listOf(ConnectionSpec.CLEARTEXT)
+        } else {
+            listOf(ConnectionSpec.MODERN_TLS)
+        }
         client = OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .cache(null)
             .cookieJar(CookieJar.NO_COOKIES)
-            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .connectionSpecs(specs)
             .connectTimeout(100, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -209,21 +215,29 @@ class GeminiSocket(
         private const val INCOMING_CAPACITY = 64
         private const val NORMAL_CLOSURE_CODE = 1000
 
-        private fun validateEndpoint(raw: String) {
+        private fun defaultEndpoint(): String {
+            if (BuildConfig.DEBUG && BuildConfig.DEBUG_GEMINI_LIVE_ENDPOINT.isNotBlank()) {
+                return BuildConfig.DEBUG_GEMINI_LIVE_ENDPOINT
+            }
+            return GeminiLiveProtocol.endpoint
+        }
+
+        private fun validateEndpoint(raw: String): Boolean {
             val uri = try {
                 URI(raw)
             } catch (_: Throwable) {
                 throw LiveException(LiveError.connection)
             }
-            if (uri.scheme != "wss" ||
-                uri.host != ALLOWED_HOST ||
-                uri.port != -1 ||
-                uri.rawQuery != null ||
-                uri.rawFragment != null ||
-                uri.rawUserInfo != null
-            ) {
+            if (uri.rawQuery != null || uri.rawFragment != null || uri.rawUserInfo != null) {
                 throw LiveException(LiveError.connection)
             }
+            if (uri.scheme == "wss" && uri.host == ALLOWED_HOST && uri.port == -1) {
+                return false
+            }
+            if (BuildConfig.DEBUG && uri.scheme == "ws" && (uri.host == "127.0.0.1" || uri.host == "localhost")) {
+                return true
+            }
+            throw LiveException(LiveError.connection)
         }
     }
 }

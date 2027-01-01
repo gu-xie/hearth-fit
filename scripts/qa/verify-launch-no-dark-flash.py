@@ -188,10 +188,13 @@ def analyze_png_frame(
     crop_top_frac: float = DEFAULT_CROP_TOP_FRAC,
 ) -> dict[str, Any]:
     """Compute mean sRGB luminance and dark-pixel ratio for a single PNG frame."""
-    try:
-        width, height, rgb = _decode_png_rgb_pure(path)
-    except ValueError:
+    if path.stat().st_size > 65_536 and shutil.which("ffmpeg"):
         width, height, rgb = _decode_png_rgb_ffmpeg(path)
+    else:
+        try:
+            width, height, rgb = _decode_png_rgb_pure(path)
+        except ValueError:
+            width, height, rgb = _decode_png_rgb_ffmpeg(path)
 
     start_row = min(height - 1, max(0, int(height * crop_top_frac)))
     # Sample every Nth pixel on large frames so 4K/Retina PNGs finish in milliseconds.

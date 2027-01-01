@@ -16,8 +16,10 @@ final class GeminiSocket: CoachSocket {
     private let socket: URLSessionWebSocketTask
 
     init(access: LiveAccess) throws {
-        guard let url = URL(string: GeminiLiveProtocol.endpoint), url.scheme == "wss",
-              url.host == "generativelanguage.googleapis.com", url.query == nil else { throw LiveError.connection }
+        let rawEndpoint = Self.resolvedEndpoint()
+        guard let url = URL(string: rawEndpoint), Self.isAllowedEndpoint(url) else {
+            throw LiveError.connection
+        }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -32,6 +34,37 @@ final class GeminiSocket: CoachSocket {
         self.session = session
         socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 1_048_576
+    }
+
+    private static func resolvedEndpoint() -> String {
+        #if DEBUG
+        if let env = ProcessInfo.processInfo.environment["HEARTH_DEBUG_GEMINI_ENDPOINT"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !env.isEmpty {
+            return env
+        }
+        if let pref = UserDefaults.standard.string(forKey: "HEARTH_DEBUG_GEMINI_ENDPOINT")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !pref.isEmpty {
+            return pref
+        }
+        #endif
+        return GeminiLiveProtocol.endpoint
+    }
+
+    private static func isAllowedEndpoint(_ url: URL) -> Bool {
+        guard url.query == nil, url.fragment == nil, url.user == nil, url.password == nil else {
+            return false
+        }
+        if url.scheme == "wss" && url.host == "generativelanguage.googleapis.com" {
+            return true
+        }
+        #if DEBUG
+        if url.scheme == "ws", let host = url.host, host == "127.0.0.1" || host == "localhost" {
+            return true
+        }
+        #endif
+        return false
     }
 
     func open() async throws {
