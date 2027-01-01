@@ -142,6 +142,18 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
   assert.match(privacyText, /over TLS through Cloudflare and the Hearth relay\. Both can read the summaries in transit/i);
   assert.match(privacyHtml, /Mac Vault/i);
   assert.match(privacyHtml, /zero health values/i);
+  const accountRow = privacyText.split("<tr>").find(row => row.includes("Account sign-in and device linking"));
+  assert.ok(accountRow);
+  assert.match(accountRow, /history sync progress for each linked phone/i);
+  assert.match(accountRow, /completed and total counts .*records on iOS, days on Android.*whether sync has finished/i);
+  assert.match(accountRow, /over TLS .*account page/i);
+  assert.match(accountRow, /shares these counts with your linked Mac and dashboard/i);
+  assert.match(accountRow, /import phase, the percentage of time windows completed and the estimated seconds remaining/i);
+  assert.match(accountRow, /no individual readings, health values, sample types or sample dates/i);
+  assert.match(privacyText, /compress a batch before encryption.*checks the sender before decompressing/i);
+  assert.match(privacyText, /saves records in batches.*activity reports from its encrypted database/i);
+  assert.match(privacyText, /daily totals for steps.*up to 90 days.*ignores them after 24 hours.*next preview update/i);
+  assert.match(privacyText, /HealthKit can wake the app.*Routes still require a separate action in the foreground/i);
   assert.match(privacyHtml, /openid/i);
   assert.match(privacyHtml, /SHA-256/i);
 
