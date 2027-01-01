@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VaultWelcome } from "../views/VaultWelcome";
 import { App } from "../App";
 
-function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean }) {
+function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean; withHistory?: boolean }) {
   let unpaired = overrides?.unpaired ?? false;
   let triageResolved = overrides?.triageResolved ?? false;
   let policyVersion = 2;
@@ -47,7 +47,10 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean })
           },
           policy: { version: policyVersion, primary_watch_id: primaryWatch },
           counts: { pending_gps: 1, needs_review: triageResolved ? 0 : 1, active_pairs: unpaired ? 0 : 1 },
-          workouts: [],
+          workouts: overrides?.withHistory ? ["16", "12"].map(hour => ({
+            id: hour, title: "Ride " + hour, ecosystem: "ios", active_duration_sec: 900,
+            start_time: `2026-12-30T${hour}:00:00Z`, end_time: `2026-12-30T${hour}:15:00Z`,
+          })) : [],
         });
       }
       if (url.includes("/api/v1/triage/decision") && method === "POST") {
@@ -175,7 +178,10 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean })
       }
       if (url.includes("/api/v1/audit")) {
         return json({
-          intervals: [],
+          intervals: overrides?.withHistory ? [
+            { export_ios: "none", export_android: "gap_fill" },
+            { export_ios: "none", export_android: "none" },
+          ] : [],
           raw_dual_minutes: [
             { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
             { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
@@ -206,6 +212,32 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean })
 }
 
 describe("PulseBridge Web Dashboard", () => {
+  it("orders recorded workouts and counts export decisions by destination", async () => {
+    mockFetch({ withHistory: true });
+    const { container } = render(<App />);
+    await screen.findByTestId("unified-steps");
+    const timeline = container.querySelector(".timeline-track");
+    expect(timeline).toHaveTextContent(/06:00–06:15Ride 12.*10:00–10:15Ride 16/);
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByTestId("audit-apple-lane-status")).toHaveTextContent("none · 2");
+    expect(screen.getByTestId("audit-hc-lane-status")).toHaveTextContent("gap fill · 1, none · 1");
+  });
+
+  it("does not invent workouts, unpair actions or exports for empty history", async () => {
+    mockFetch({ unpaired: true, triageResolved: true });
+    render(<App />);
+    expect(await screen.findByText("No workouts recorded for this day.")).toBeInTheDocument();
+    expect(screen.getByText("No active workout pairs.")).toBeInTheDocument();
+    expect(screen.queryByText(/Sprint Intervals/)).toBeNull();
+
+    fireEvent.click(screen.getByTestId("nav-compare"));
+    expect(screen.getByText(/No active dual-recorded/)).toBeInTheDocument();
+    expect(screen.queryByTestId("unpaired-studio-banner")).toBeNull();
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getAllByText("No interval decisions recorded.")).toHaveLength(2);
+    expect(screen.queryByText(/Canonical winner|written cleanly|Suppressed \(native/)).toBeNull();
+  });
+
   it("renders unified totals, comparison studio unpair/undo consistency, and triage resolution", async () => {
     mockFetch();
     render(<App />);
@@ -253,6 +285,24 @@ describe("PulseBridge Web Dashboard", () => {
     await waitFor(() => {
       expect(screen.getByTestId("triage-needs-review-count")).toHaveTextContent("1 needs review");
     });
+  });
+
+  it.each([
+    ["2027-01-01T05:59:59Z", "2026-12-31"],
+    ["2027-01-01T06:00:00Z", "2027-01-01"],
+    ["2028-03-01T03:00:00Z", "2028-02-29"],
+  ])("requests the reporting day at %s and labels the returned date", async (now, expected) => {
+    mockFetch();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
+    try {
+      render(<App />);
+      expect(await screen.findByText("Wed, Dec 30, 2026")).toHaveAttribute("datetime", "2026-12-30");
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/overview?date=${expected}`, expect.anything());
+      fireEvent.click(screen.getByTestId("nav-triage"));
+      expect(screen.queryByText("Wed, Dec 30, 2026")).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("displays AI provider key metadata only (never the raw key) and supports save/rotate/remove", async () => {

@@ -38,8 +38,7 @@ export function OverviewView({
       {overview.counts.pending_gps > 0 && (
         <div className="banner attention" role="status">
           <span>
-            <strong>{overview.counts.pending_gps} GPS route awaiting approval on Google Pixel</strong>{" "}
-            — Lunch Neighborhood Walk synced to Apple Health; attach route in the Android app to preserve the existing Hearth Fit workout UUID.
+            <strong>GPS routes awaiting approval · {overview.counts.pending_gps}</strong>
           </span>
           <button type="button" className="btn sm" onClick={onOpenVaultDrawer}>
             Device Status
@@ -50,8 +49,7 @@ export function OverviewView({
       {overview.counts.needs_review > 0 && (
         <div className="banner" role="status">
           <span>
-            <strong>{overview.counts.needs_review} workout pair held for triage</strong> — Evening
-            Cooldown Walk overlapped Evening Endurance Run without matching duration.
+            <strong>Workout pairs awaiting review · {overview.counts.needs_review}</strong>
           </span>
           <button type="button" className="btn sm primary" onClick={() => onNavigate("triage")}>
             Review Triage
@@ -95,7 +93,7 @@ export function OverviewView({
           <div>
             <h2 className="card-title">Watch-First Day Timeline · {overview.date}</h2>
             <p className="card-subtitle">
-              Dual-wear intervals suppress cross-ecosystem writes automatically; midday handoff gap-fills cleanly.
+              Recorded workouts in start time order (CST).
             </p>
           </div>
           <button type="button" className="btn sm" onClick={() => onNavigate("audit")}>
@@ -103,28 +101,19 @@ export function OverviewView({
           </button>
         </div>
 
-        <div className="timeline-track">
-          <div className="timeline-seg dual" style={{ gridColumn: "span 4" }}>
-            <div style={{ fontWeight: 600 }}>07:12–07:54 · Sprint Intervals</div>
-            <div className="card-subtitle" data-testid="overview-sprint-status">
-              {sprintUnpaired
-                ? "Unpaired · Cross-sync queued to both stores"
-                : "Paired · 6,140 Apple steps · Dual-wear suppressed"}
-            </div>
+        {sprintUnpaired && <p data-testid="overview-sprint-status">Unpaired · Cross-sync queued</p>}
+        {overview.workouts.length === 0 ? (
+          <p className="card-subtitle">No workouts recorded for this day.</p>
+        ) : (
+          <div className="timeline-track">
+            {overview.workouts.slice().sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time)).map(w => (
+              <div className={`timeline-seg ${w.ecosystem === "ios" ? "apple" : "fitbit"}`} key={w.id}>
+                <strong>{formatTimeUtcToCst(w.start_time)}–{formatTimeUtcToCst(w.end_time)}</strong>
+                <div>{w.title}</div>
+              </div>
+            ))}
           </div>
-          <div className="timeline-seg apple" style={{ gridColumn: "span 2" }}>
-            <div style={{ fontWeight: 600 }}>07:55–10:15</div>
-            <div className="card-subtitle">Apple Watch · +240 steps → Health Connect</div>
-          </div>
-          <div className="timeline-seg dual" style={{ gridColumn: "span 2" }}>
-            <div style={{ fontWeight: 600 }}>10:15–10:30</div>
-            <div className="card-subtitle">Dual Walk · 1,420 Apple vs 1,386 Fitbit</div>
-          </div>
-          <div className="timeline-seg fitbit" style={{ gridColumn: "span 4" }}>
-            <div style={{ fontWeight: 600 }}>12:15–14:35 · Pixel + Fitbit Handoff</div>
-            <div className="card-subtitle">Fitbit Air · +3,460 steps + Lunch Walk → Apple Health</div>
-          </div>
-        </div>
+        )}
       </section>
 
       <section className="grid-2">
@@ -176,7 +165,7 @@ export function OverviewView({
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Active Dual-Recorded Comparison</h2>
+              <h2 className="card-title">Dual-Recorded Comparisons</h2>
               <p className="card-subtitle">
                 Verify 1 Hz heart-rate lag, GPS drift, and split pace side-by-side.
               </p>
@@ -186,8 +175,9 @@ export function OverviewView({
             </button>
           </div>
           <p style={{ margin: 0, color: "var(--text-secondary)" }}>
-            Morning Sprint Intervals was recorded simultaneously on Apple Watch Ultra 3 and Fitbit Air.
-            PulseBridge automatically deduplicates both native stores while preserving full 1 Hz telemetry for side-by-side audit.
+            {overview.counts.active_pairs
+              ? `Active workout pairs · ${overview.counts.active_pairs}`
+              : "No active workout pairs."}
           </p>
         </div>
       </section>
@@ -197,7 +187,7 @@ export function OverviewView({
           <div>
             <h2 className="card-title">Unified Workouts Ledger</h2>
             <p className="card-subtitle">
-              All workouts across Scenarios 1 (Pixel → Apple), 2 (Apple → Google), and 3 (Dual-Wear)
+              Workouts recorded on {overview.date}
             </p>
           </div>
         </div>
@@ -238,9 +228,9 @@ export function OverviewView({
                     ) : w.pair_status === "needs_review" ? (
                       <span className="pill attention">Needs Review</span>
                     ) : w.route_status === "pending_foreground_consent" ? (
-                      <span className="pill attention">Synced · GPS Pending</span>
+                      <span className="pill attention">GPS Pending</span>
                     ) : (
-                      <span className="pill">Cross-Synced</span>
+                      <span className="pill">Unpaired</span>
                     )}
                   </td>
                 </tr>

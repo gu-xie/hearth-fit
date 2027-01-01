@@ -114,3 +114,17 @@ export const isSleepTrends = record({
   ...overview, sleep_goal_minutes: goal,
   sleep_trends: v => Array.isArray(v) && v.length === 90 && v.every(row => schedule(row) || noNight(row)),
 });
+
+// 0.2.1 included sleep labels (also mixed into readiness) and a sleep
+// baseline. Drop those fields before applying today's closed allowlist.
+export function projectLegacyOverview(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object") return;
+  const report = value as Record<string, unknown>;
+  const sources = report.sources as Record<string, unknown> | undefined;
+  const baselines = report.baselines as Record<string, unknown> | undefined;
+  if (!sources || !baselines || !labels(sources.sleep) || !labels(sources.readiness) || !baseline(baselines.sleep)) return;
+  const { sleep: _labels, ...safeSources } = sources;
+  const { sleep: _baseline, ...safeBaselines } = baselines;
+  const safe = { ...report, sources: { ...safeSources, readiness: [] }, baselines: safeBaselines };
+  return isDashboardReport(safe) ? safe : undefined;
+}

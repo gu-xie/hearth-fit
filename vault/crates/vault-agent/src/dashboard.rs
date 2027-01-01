@@ -173,6 +173,94 @@ pub(crate) fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool
         if current.vault_id == cfg.vault_id && current.link_token == cfg.link_token)
 }
 
+const PING: Wait = Wait::from_secs(25);
+const DEADLINE: Wait = Wait::from_secs(75);
+const IO_TIMEOUT: Wait = Wait::from_secs(10);
+
+fn read_report(state: &AppState, request: Read) -> Result<Value> {
+    if state.is_paused() {
+        return Ok(Value::Null);
+    }
+    let db = state
+        .dashboard_db
+        .try_lock()
+        .map_err(|_| anyhow::anyhow!("reader busy"))?;
+    // Pin the WAL snapshot for the entire projection, including fallback dates.
+    // Dropping the deferred transaction releases it even on an early return.
+    let _snapshot = db.conn().unchecked_transaction()?;
+    summary(
+        &db,
+        date_from_timestamp_ms(Utc::now().timestamp_millis(), request.offset),
+        request.offset,
+        request.night.as_deref(),
+    )
+}
+
+async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut ws: tokio_tungstenite::WebSocketStream<S>,
+    active: impl Fn() -> bool,
+    paused: impl Fn() -> bool,
+    project: impl Fn(Read) -> Result<Value> + Clone + Send + 'static,
+) -> Result<()> {
+    use tokio::time::{interval, sleep_until, timeout, Instant, MissedTickBehavior};
+    let mut heartbeat = interval(PING);
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut deadline = Instant::now() + DEADLINE;
+    let mut jobs = tokio::task::JoinSet::new();
+    loop {
+        let reply = tokio::select! {
+            biased;
+            _ = sleep_until(deadline) => {
+                tracing::warn!("dashboard pong deadline exceeded");
+                anyhow::bail!("dashboard pong timeout");
+            }
+            _ = heartbeat.tick() => {
+                if !active() { break; }
+                timeout(IO_TIMEOUT,ws.send(Message::Ping(Vec::new().into()))).await??;
+                continue;
+            }
+            done = jobs.join_next(), if !jobs.is_empty() => {
+                let (id, report): (String,Result<Value>) = done.expect("nonempty report set")?;
+                if !active() { break; }
+                match report {
+                    _ if paused() => json!({"id":id,"state":"paused"}),
+                    Ok(Value::Null) => json!({"id":id,"state":"paused"}),
+                    Ok(report) => json!({"id":id,"state":"online","report":report}),
+                    Err(_) => json!({"id":id,"state":"offline"}),
+                }
+            }
+            data = ws.next() => {
+                let Some(message) = data else { break };
+                match message? {
+                    Message::Pong(_) => { deadline = Instant::now() + DEADLINE; continue; }
+                    Message::Close(frame) => {
+                        tracing::info!(code = ?frame.map(|f| u16::from(f.code)), "dashboard socket closed");
+                        let _ = timeout(IO_TIMEOUT,ws.flush()).await;
+                        break;
+                    }
+                    Message::Text(text) => {
+                        ensure!(text.len() < 128);
+                        let read: Read = serde_json::from_str(&text)?;
+                        ensure!(read.id.len() == 36 && (-720..=840).contains(&read.offset));
+                        if !active() { break; }
+                        if jobs.is_empty() {
+                            let project = project.clone();
+                            jobs.spawn_blocking(move || (read.id.clone(), project(read)));
+                            continue;
+                        }
+                        // Never queue another expensive projection behind an
+                        // expired browser request. The relay coalesces duplicates.
+                        json!({"id":read.id,"state":"offline"})
+                    }
+                    _ => continue,
+                }
+            }
+        };
+        timeout(IO_TIMEOUT, ws.send(Message::Text(reply.to_string().into()))).await??;
+    }
+    Ok(())
+}
+
 async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> {
     let client = state.account.client();
     let Some(host) = client.base_url().strip_prefix("https://") else {
@@ -183,81 +271,54 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
         host.trim_end_matches('/')
     )
     .into_client_request()?;
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", cfg.link_token.as_str()).parse()?,
-    );
-    let (mut ws, _) = connect_async(request).await?;
-    let mut interval = tokio::time::interval(Wait::from_secs(25));
-    let mut last_frame = tokio::time::Instant::now();
-    loop {
-        let message = tokio::select! {
-            _ = interval.tick() => {
-                if !linked(state, &cfg) || last_frame.elapsed() > Wait::from_secs(75) {
-                    return Ok(());
-                }
-                ws.send(Message::Ping(Vec::new().into())).await?;
-                continue;
-            },
-            data = ws.next() => match data { Some(msg) => msg?, None => break },
-        };
-        last_frame = tokio::time::Instant::now();
-        if message.is_close() {
-            break;
-        }
-        let Message::Text(text) = message else {
-            continue;
-        };
-        ensure!(text.len() < 128);
-        let Read { id, offset, night } = serde_json::from_str(&text)?;
-        ensure!(id.len() == 36 && (-720..=840).contains(&offset));
-        if !linked(state, &cfg) {
-            break;
-        }
-        let report = if state.is_paused() {
-            Value::Null
-        } else {
-            let db = state.db.clone();
-            tokio::task::spawn_blocking(move || {
-                let db = db
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("vault unavailable"))?;
-                summary(
-                    &db,
-                    date_from_timestamp_ms(Utc::now().timestamp_millis(), offset),
-                    offset,
-                    night.as_deref(),
-                )
-            })
-            .await??
-        };
-        if !linked(state, &cfg) {
-            break;
-        }
-        let reply = if report.is_null() || state.is_paused() {
-            json!({"id":id,"state":"paused"})
-        } else {
-            json!({"id":id,"state":"online","report":report})
-        };
-        ws.send(Message::Text(reply.to_string().into())).await?;
+    let mut auth = http::HeaderValue::from_str(&format!("Bearer {}", cfg.link_token.as_str()))?;
+    auth.set_sensitive(true);
+    request.headers_mut().insert("authorization", auth);
+    let (ws, _) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    let reader = state.clone();
+    session(
+        ws,
+        || linked(state, &cfg),
+        || state.is_paused(),
+        move |r| read_report(&reader, r),
+    )
+    .await
+}
+
+fn retry_delay(previous: u64, elapsed: Wait) -> u64 {
+    if elapsed >= DEADLINE {
+        1
+    } else {
+        (previous * 2).clamp(1, 15)
     }
-    Ok(())
 }
 
 pub async fn run(state: &AppState) {
     let mut signal = state.account.subscribe_tunnel_signal();
+    let mut delay = 0;
     loop {
-        if let Ok(Some(cfg)) = state.account.desired_tunnel_config() {
-            tokio::select! {
-                _ = serve(state,cfg) => {},
-                _ = signal.changed() => continue,
+        match state.account.desired_tunnel_config() {
+            Ok(Some(cfg)) => {
+                let start = tokio::time::Instant::now();
+                tokio::select! {
+                    _ = serve(state,cfg) => {},
+                    _ = signal.changed() => { delay = 0; continue; },
+                }
+                delay = retry_delay(delay, start.elapsed());
             }
-            tokio::select! {
-                _ = tokio::time::sleep(Wait::from_secs(5)) => {},
-                _ = signal.changed() => {},
+            Ok(None) => {
+                if signal.changed().await.is_err() {
+                    return;
+                }
+                delay = 0;
+                continue;
             }
-        } else if signal.changed().await.is_err() {
-            return;
+            Err(_) => delay = retry_delay(delay, Wait::ZERO),
+        }
+        tracing::info!(retry_seconds = delay, "dashboard reconnect scheduled");
+        tokio::select! {
+            _ = tokio::time::sleep(Wait::from_secs(delay)) => {},
+            _ = signal.changed() => delay = 0,
         }
     }
 }
@@ -266,6 +327,147 @@ pub async fn run(state: &AppState) {
 mod tests {
     use super::*;
     use pulsebridge_core::db::MasterKey;
+
+    #[test]
+    fn file_vault_serves_a_committed_report_and_status_during_an_open_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let key = MasterKey::from_bytes([81; 32]);
+        let db = Database::open_file(&path, &key).unwrap();
+        let state = AppState::new(db, &key, Some(path), None, false).unwrap();
+        let writer_db = state.db.clone();
+        let writer = writer_db.lock().unwrap();
+        let mode: String = writer
+            .conn()
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let tx = writer.conn().unchecked_transaction().unwrap();
+        tx.execute("UPDATE dedupe_engine_state SET canonical_revision=9999", [])
+            .unwrap();
+        // A separate OS thread holds the writer mutex and transaction for the
+        // entire read. Neither a lock wait nor an uncommitted value is acceptable.
+        let (tx_done, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let status = state.account.status().is_ok();
+            let read = Read {
+                id: String::new(),
+                offset: 0,
+                night: None,
+            };
+            let report = read_report(&state, read).unwrap();
+            let reader = state.dashboard_db.lock().unwrap();
+            let readonly = reader
+                .conn()
+                .execute("DELETE FROM dedupe_engine_state", [])
+                .is_err();
+            tx_done.send((status, report, readonly)).unwrap();
+        });
+        let (status, report, readonly) = rx.recv_timeout(Wait::from_secs(4)).unwrap();
+        assert!(status && readonly);
+        assert_ne!(report["vault_revision"], 9999);
+        assert_eq!(report["days"].as_array().unwrap().len(), 90);
+        tx.rollback().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_peer_times_out_and_a_new_connection_answers() {
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let mut delay = 0;
+        for expected in [1, 2, 4, 8, 15, 15] {
+            delay = retry_delay(delay, Wait::ZERO);
+            assert_eq!(delay, expected);
+        }
+        assert_eq!(retry_delay(delay, DEADLINE), 1);
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let task = tokio::spawn(session(ws, || true, || false, |_| Ok(Value::Null)));
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        // Deliberately never flush tungstenite's automatic pong.
+        tokio::time::advance(DEADLINE - Wait::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        tokio::time::advance(Wait::from_secs(1)).await;
+        assert_eq!(
+            task.await.unwrap().unwrap_err().to_string(),
+            "dashboard pong timeout"
+        );
+
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let task = tokio::spawn(session(ws, || true, || false, |_| Ok(json!({}))));
+        for _ in 0..6 {
+            assert!(peer.next().await.unwrap().unwrap().is_ping());
+            peer.flush().await.unwrap();
+        }
+        tokio::time::resume();
+        let request = json!({"id":"00000000-0000-0000-0000-000000000001","offset":0});
+        peer.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        let response = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap()["state"],
+            "online"
+        );
+        peer.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn report_generation_does_not_block_the_heartbeat_or_bypass_pause() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let paused = Arc::new(AtomicBool::new(false));
+        let flag = paused.clone();
+        let (tx, mut started) = tokio::sync::mpsc::channel(1);
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Arc::new(std::sync::Mutex::new(wait));
+        let task = tokio::spawn(session(
+            ws,
+            || true,
+            move || flag.load(Ordering::SeqCst),
+            move |_| {
+                tx.blocking_send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Wait::from_secs(5))
+                    .unwrap();
+                Ok(json!({}))
+            },
+        ));
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        let request = json!({"id":"00000000-0000-0000-0000-000000000001","offset":0});
+        peer.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        started.recv().await.unwrap();
+        tokio::time::pause();
+        for _ in 0..5 {
+            tokio::time::advance(PING).await;
+            assert!(peer.next().await.unwrap().unwrap().is_ping());
+            peer.flush().await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        tokio::time::resume();
+        paused.store(true, Ordering::SeqCst);
+        release.send(()).unwrap();
+        let response = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({"id":request["id"],"state":"paused"})
+        );
+        peer.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
 
     #[test]
     fn snapshot_is_read_only_and_never_dispatches_browser_commands() {
