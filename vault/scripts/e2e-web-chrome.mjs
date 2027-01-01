@@ -159,6 +159,11 @@ async function main() {
       mobile: false,
     });
 
+    // Use the seeded reporting day in this isolated demo browser.
+    await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: 'Date.now = () => Date.parse("2026-12-30T18:00:00Z")',
+    });
+
     // Verify unauthenticated page load hits Owner Auth gate first
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${VAULT_PORT}/` });
     await waitUntil(

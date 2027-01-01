@@ -552,7 +552,28 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
     }
 
     private static func decodeObject(_ data: Data) -> [String: Any]? {
-        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        // Project only the display copy. Mismatch detection and resolution use
+        // the original payload and key, even when the differences are private.
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        return displayFields(object) as? [String: Any]
+    }
+
+    private static func displayFields(_ value: Any) -> Any {
+        if let array = value as? [Any] { return array.map(displayFields) }
+        if let object = value as? [String: Any] {
+            let gymSelection = object["pref_key"] as? String == "default_gym_id"
+            return object.filter { key, _ in
+                key != "id" && !key.hasSuffix("_id") && !key.hasSuffix("ID")
+                    && key != "pref_key" && !(gymSelection && key == "value")
+            }.mapValues(displayFields)
+        }
+        if let text = value as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if UUID(uuidString: trimmed) != nil || trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+                return "Private value"
+            }
+        }
+        return value
     }
 
     private static func canonicalJSONString(_ value: Any?) -> String {
@@ -670,10 +691,10 @@ struct ReplicaSnapshot: Codable, Equatable, Sendable {
             return formatValue(number)
         }
         if let array = value as? [Any] {
-            return array.isEmpty ? "[]" : "[\(formatValue(array))]"
+            return "List: \(formatValue(array))"
         }
         if let object = value as? [String: Any] {
-            return object.isEmpty ? "{}" : "{\(formatObject(object))}"
+            return "Details: \(formatObject(object))"
         }
         return String(describing: value)
     }

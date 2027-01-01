@@ -179,7 +179,7 @@ describe("automatic enrollment, device relay and hub", () => {
   });
 
   it("reports only aggregate progress for the current enrollment", async () => {
-    const {env,approve,credential,headers} = await setup();
+    const {env,approve,credential,headers,mac} = await setup();
     expect((await approve()).status).toBe(200);
     const {mf} = fixture;
     const cookie = (await signInWeb(app,env)).sessionCookieHeader!;
@@ -199,6 +199,12 @@ describe("automatic enrollment, device relay and hub", () => {
     }
     expect((await post(counts)).status).toBe(204);
     expect((await read()).devices[0].history).toEqual(counts);
+    const dashboard = async () => (await mf.dispatchFetch(api+"vaults/dashboard", {
+      headers:{cookie,"X-Dashboard-Offset":"0"},
+    })).json();
+    expect(await dashboard()).toMatchObject({state:"offline",progress:counts});
+    const heartbeat = await mf.dispatchFetch(api+"vaults/self/heartbeat", {method:"POST",headers:mac,body:"{}"});
+    expect(await heartbeat.json()).toMatchObject({progress:counts});
     const estimate = {...counts, phase:"samples",percent:42,etaSeconds:180};
     expect((await post(estimate)).status).toBe(204);
     expect((await read()).devices[0].history).toEqual(estimate);
@@ -206,10 +212,12 @@ describe("automatic enrollment, device relay and hub", () => {
         {...estimate,etaSeconds:-1}, {...estimate,etaSeconds:0.5}, {...estimate,extra:"no"}]) {
       expect((await post(bad)).status).toBe(400);
     }
+    expect(await dashboard()).toMatchObject({state:"offline",progress:estimate});
     const done = {...counts,completed:51,finished:true};
     expect((await post(done)).status).toBe(204);
     const {devices} = await read();
     expect(devices[0].history).toEqual(done);
+    expect(await dashboard()).not.toHaveProperty("progress");
     expect((await mf.dispatchFetch(hub + "/devices/" + devices[0].id + "/revoke",
       {method:"POST",headers:{cookie,origin}})).status).toBe(200);
     expect((await post(counts)).status).toBe(403);

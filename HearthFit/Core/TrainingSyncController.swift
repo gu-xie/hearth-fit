@@ -44,6 +44,7 @@ final class TrainingSyncCoordinator {
     /// Invoked immediately whenever a queue persistence failure puts the coordinator into failed-closed state.
     var onQueueFailure: ((TrainingSyncQueueError) -> Void)?
 
+    var lastSyncedAt: Date? { state.lastSyncedAt }
     var lastPulledRevision: Int64 { state.lastPulledRevision }
     var hasCompletedInitialSync: Bool { state.hasCompletedInitialSync }
     var entityRevisions: [String: Int64] { state.entityRevisions }
@@ -87,6 +88,7 @@ final class TrainingSyncCoordinator {
             } else if let priorFingerprint = state.pairedVaultFingerprint, priorFingerprint != vaultFingerprint {
                 // Re-paired to a different vault or device identity: reset cursor and reseed all local data.
                 state.lastPulledRevision = 0
+                state.lastSyncedAt = nil
                 state.entityRevisions = [:]
                 state.inFlightBatch = nil
                 state.hasCompletedInitialSync = false
@@ -141,15 +143,13 @@ final class TrainingSyncCoordinator {
         guard queueFailure == nil else { return }
         let ops = TrainingLogSyncMapper.diff(before: before, after: after)
         guard !ops.isEmpty else { return }
-        for op in ops {
-            state.enqueue(op)
-        }
+        state.enqueueChanges(ops, previous: TrainingLogSyncMapper.diff(before: after, after: before), at: now())
         persistState()
     }
 
     func enqueue(_ op: TrainingMutationOp, baseRevision: Int64? = nil, hasUserEdit: Bool = true) {
         guard queueFailure == nil else { return }
-        state.enqueue(op, baseRevision: baseRevision, hasUserEdit: hasUserEdit)
+        state.enqueue(op, baseRevision: baseRevision, hasUserEdit: hasUserEdit, editedAt: now())
         persistState()
     }
 
@@ -298,6 +298,7 @@ final class TrainingSyncCoordinator {
         for (key, rev) in updatedRevisions {
             state.entityRevisions[key] = max(state.entityRevisions[key] ?? 0, rev)
         }
+        state.lastSyncedAt = now()
         state.lastPulledRevision = payload.currentRevision
         state.hasCompletedInitialSync = true
         state.hasUnpairedLocalEdits = false
@@ -377,6 +378,10 @@ final class TrainingSyncController {
     private var needsReconnectSync = false
     private var inFlightTask: Task<Void, Never>?
     private var pendingFollowUpTrigger: TrainingSyncTrigger?
+    private var retryTask: Task<Void, Never>?
+    private var retryAttempt = 0
+    private var blockedSince: Date?
+    private var pendingChoices: [String: VaultChoice] = [:]
     private var localDebounceTask: Task<Void, Never>?
     private var trendsRefreshTask: Task<Bool, Never>?
     private var pendingTrendsRefresh = false
@@ -577,9 +582,7 @@ final class TrainingSyncController {
             return
         }
 
-        for op in ops {
-            diskState.enqueue(op)
-        }
+        diskState.enqueueChanges(ops, previous: TrainingLogSyncMapper.diff(before: after, after: before), at: now())
         diskState.hasUnpairedLocalEdits = true
         do {
             try queueStore.save(diskState)
@@ -730,7 +733,7 @@ final class TrainingSyncController {
                 iosWorkoutId: entry.iosWorkoutId,
                 androidWorkoutId: entry.androidWorkoutId,
                 decision: entry.decision.rawValue
-            )))
+            )), editedAt: now())
             diskState.hasUnpairedLocalEdits = true
             do {
                 try queueStore.save(diskState)
@@ -813,6 +816,9 @@ final class TrainingSyncController {
     }
 
     func stop() {
+        clearRetry()
+        pendingChoices.removeAll()
+        blockedSince = nil
         localDebounceTask?.cancel()
         localDebounceTask = nil
         inFlightTask?.cancel()
@@ -935,7 +941,12 @@ final class TrainingSyncController {
             else {
                 return false
             }
-            healthV5.markVaultTrendsFailed(error.localizedDescription)
+            if Self.transient(error) {
+                if healthV5.trendsLoadState == .loading { healthV5.trendsLoadState = .idle }
+                scheduleRetry()
+            } else {
+                healthV5.markVaultTrendsFailed(error.localizedDescription)
+            }
             return false
         }
     }
@@ -992,9 +1003,39 @@ final class TrainingSyncController {
             _ = await syncNow(trigger: .conflictResolved)
             return true
         } catch {
-            lastSyncError = error.localizedDescription
-            healthV5?.applyTrainingSyncError(error.localizedDescription)
+            if Self.transient(error) { pendingChoices[conflict.id] = choice }
+            scheduleRetry()
             return false
+        }
+    }
+
+    static func transient(_ error: Error) -> Bool {
+        switch error {
+        case is URLError, ReplicaError.unavailable, SyncClientError.vaultOffline, VaultTrendsError.vaultPaused:
+            return true
+        case SyncClientError.httpError(let code), VaultTrendsError.httpStatus(let code),
+             VaultConflictInbox.Failure.rejected(let code):
+            return code == 408 || code == 429 || code >= 500
+        default:
+            return false
+        }
+    }
+
+    private func clearRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryAttempt = 0
+    }
+
+    private func scheduleRetry() {
+        guard isConfigured, retryTask == nil else { return }
+        let cap = min(300, 10 << min(retryAttempt, 5))
+        retryAttempt += 1
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Int.random(in: (cap / 2)...cap)))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            self.triggerSync(.reconnect)
         }
     }
 
@@ -1044,18 +1085,34 @@ final class TrainingSyncController {
             healthV5?.applyTrainingSyncError(nil)
             syncPassCount += 1
 
+            blockedSince = nil
+            var needsRetry = false
             if let conflictInbox {
-                if let liveConflicts = try? await conflictInbox.refreshAllOpen() {
-                    healthV5?.applyVaultSyncConflicts(liveConflicts)
-                } else {
-                    // Preserve conflicts already surfaced by pull payload
-                    let cached = healthV5?.snapshot.vaultSyncConflicts ?? []
-                    await conflictInbox.updateCachedConflicts(cached)
+                do {
+                    let open = try await conflictInbox.refreshAllOpen()
+                    pendingChoices = pendingChoices.filter { id, _ in open.contains { $0.id == id } }
+                    healthV5?.applyVaultSyncConflicts(open)
+                    for item in open {
+                        // Legacy vaults lack field edit times. Keep the accepted
+                        // value or tombstone and preserve both values in history.
+                        let review = item.entityType == "triage_decision"
+                        if review && pendingChoices[item.id] == nil { continue }
+                        _ = try await conflictInbox.resolve(item, choice: pendingChoices[item.id] ?? .keepAccepted)
+                        pendingChoices[item.id] = nil
+                        if review { pendingFollowUpTrigger = .conflictResolved }
+                    }
+                    healthV5?.applyVaultSyncConflicts(await conflictInbox.conflicts)
+                } catch {
+                    needsRetry = true
+                    await conflictInbox.updateCachedConflicts(healthV5?.snapshot.vaultSyncConflicts ?? [])
                 }
             }
-            if let healthV5, healthV5.snapshot.connection == .notLinked || healthV5.snapshot.connection == .offline {
-                healthV5.snapshot.connection = .linked
-                healthV5.snapshot.statusLabel = "Synced"
+            if needsRetry { scheduleRetry() } else { clearRetry() }
+            if let healthV5 {
+                if healthV5.snapshot.connection == .notLinked || healthV5.snapshot.connection == .offline {
+                    healthV5.snapshot.connection = .linked
+                }
+                if healthV5.snapshot.connection == .linked { healthV5.snapshot.statusLabel = "Synced" }
             }
             if Self.shouldRefreshTrends(for: trigger) {
                 _ = await refreshTrendsNow()
@@ -1081,15 +1138,26 @@ final class TrainingSyncController {
             unpair()
             onDeviceRevoked?()
         } catch {
-            lastSyncError = error.localizedDescription
-            healthV5?.applyTrainingSyncError(error.localizedDescription)
-            if let healthV5, healthV5.snapshot.connection == .linked || healthV5.snapshot.connection == .notLinked {
-                healthV5.snapshot.connection = .offline
-                healthV5.snapshot.statusLabel = "Offline"
+            guard !Task.isCancelled else { return }
+            let current = now()
+            lastSyncError = "Vault sync pending"
+            blockedSince = Self.transient(error) ? nil : (blockedSince ?? current)
+            var message: String?
+            if let blockedSince, current.timeIntervalSince(blockedSince) >= 900 {
+                if case SyncClientError.httpError(let code) = error {
+                    message = "Vault request failed (HTTP \(code)). Retrying automatically."
+                } else {
+                    message = "Vault response validation failed. Retrying automatically."
+                }
             }
-            if Self.shouldRefreshTrends(for: trigger) {
-                _ = await refreshTrendsNow()
+            healthV5?.applyTrainingSyncError(message)
+            if let last = coordinator.lastSyncedAt {
+                let minutes = Int(current.timeIntervalSince(last) / 60)
+                if minutes >= 15 {
+                    healthV5?.snapshot.statusLabel = "Last synced \(minutes)m ago"
+                }
             }
+            scheduleRetry()
         }
     }
 

@@ -41,6 +41,8 @@ pub struct AppState {
     pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
     pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
+    pub dashboard_db: Arc<Mutex<Database>>,
+    pub(crate) ingest_gate: Arc<tokio::sync::Semaphore>,
     pub vault: Arc<EncryptedSqlVault>,
     pub e2ee: E2eeKeypair,
     pub account: AccountLinkService,
@@ -112,6 +114,19 @@ impl AppState {
             .index_writer(master_key)?
             .map(|writer| Arc::new(Mutex::new(writer)));
         let db_arc = Arc::new(Mutex::new(db));
+        // File databases already use WAL. Separate, strictly read-only
+        // connections let status and dashboard queries see committed data
+        // while a phone holds the writer. In-memory demos have no second handle.
+        let reader = || -> Result<Arc<Mutex<Database>>> {
+            match db_path.as_deref() {
+                Some(path) => Ok(Arc::new(Mutex::new(Database::open_file_readonly(
+                    path, master_key,
+                )?))),
+                None => Ok(db_arc.clone()),
+            }
+        };
+        let dashboard_db = reader()?;
+        let account_db = reader()?;
         let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);
 
         // Load or create persistent X25519 identity keypair in SQLCipher secret vault.
@@ -145,7 +160,8 @@ impl AppState {
             vault_name,
             lan_only,
             version.clone(),
-        );
+        )
+        .with_reader(account_db);
 
         let debug_health_inventory_enabled = match std::env::var("PULSEBRIDGE_DEBUG_HEALTH_VIEW") {
             Ok(raw) => matches!(
@@ -162,6 +178,8 @@ impl AppState {
             index_writer,
             indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
+            dashboard_db,
+            ingest_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             vault,
             e2ee,
             account,

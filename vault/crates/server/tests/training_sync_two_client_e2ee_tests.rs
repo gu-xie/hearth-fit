@@ -1534,122 +1534,28 @@ async fn two_client_e2ee_offline_edits_kill_replay_conflicts_and_every_tombstone
             },
         )
         .await;
-    assert_eq!(and_conf_push.conflicts.len(), 8);
-    assert!(and_conf_push
-        .conflicts
-        .iter()
-        .all(|c| c.conflict_kind == ConflictKind::ConcurrentFieldEdit));
-
-    // Both clients pull AND list conflicts -> BOTH observe all 8 identical open conflicts!
-    ios.pull_and_apply(&app).await;
-    android.pull_and_apply(&app).await;
-    assert_eq!(ios.open_conflicts.len(), 8);
-    assert_eq!(android.open_conflicts.len(), 8);
-    assert_eq!(
-        ios.open_conflicts.keys().collect::<Vec<_>>(),
-        android.open_conflicts.keys().collect::<Vec<_>>()
-    );
-
-    let ios_clist = ios.list_conflicts(&app, "open").await;
-    let and_clist = android.list_conflicts(&app, "open").await;
-    assert_eq!(ios_clist.open_count, 8);
-    assert_eq!(and_clist.open_count, 8);
-
-    // Resolve conflicts from BOTH clients using KeepAccepted, ApplyIncoming, and Custom!
-    let find_cid = |etype: &str| -> String {
-        ios_clist
-            .conflicts
-            .iter()
-            .find(|c| c.entity_type == etype)
-            .unwrap()
-            .conflict_id
-            .clone()
-    };
-
-    // iOS resolves gym (KeepAccepted), routine (ApplyIncoming), workout (Custom), set (Custom).
-    let r_gym = ios
-        .resolve_conflict(
-            &app,
-            &find_cid("gym"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::KeepAccepted,
-                custom_value: None,
-            },
-        )
-        .await;
-    assert_eq!(r_gym.conflict.status, ConflictStatus::ResolvedKeepAccepted);
-
-    let r_routine = ios
-        .resolve_conflict(
-            &app,
-            &find_cid("routine"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::ApplyIncoming,
-                custom_value: None,
-            },
-        )
-        .await;
-    assert_eq!(
-        r_routine.conflict.status,
-        ConflictStatus::ResolvedApplyIncoming
-    );
-
-    let r_workout = ios
-        .resolve_conflict(
-            &app,
-            &find_cid("workout"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::Custom,
-                custom_value: Some(json!("Full Upper")),
-            },
-        )
-        .await;
-    assert_eq!(r_workout.conflict.status, ConflictStatus::ResolvedCustom);
-
-    let r_set = ios
-        .resolve_conflict(
-            &app,
-            &find_cid("set"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::Custom,
-                custom_value: Some(json!(207.5)),
-            },
-        )
-        .await;
-    assert_eq!(r_set.conflict.status, ConflictStatus::ResolvedCustom);
-
-    // Android resolves review (ApplyIncoming), preference (Custom), triage_decision (ApplyIncoming), day_plan_override (KeepAccepted).
-    let r_review = android
-        .resolve_conflict(
-            &app,
-            &find_cid("review"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::ApplyIncoming,
-                custom_value: None,
-            },
-        )
-        .await;
-    assert_eq!(
-        r_review.conflict.status,
-        ConflictStatus::ResolvedApplyIncoming
-    );
-
-    let r_pref = android
-        .resolve_conflict(
-            &app,
-            &find_cid("preference"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::Custom,
-                custom_value: Some(json!(165)),
-            },
-        )
-        .await;
-    assert_eq!(r_pref.conflict.status, ConflictStatus::ResolvedCustom);
+    // Legacy batches have no field clocks. Keep the accepted value for
+    // every field, publish both proposals in history, and review only the match.
+    assert_eq!(and_conf_push.conflicts.len(), 1);
+    let triage = &and_conf_push.conflicts[0];
+    assert_eq!(triage.entity_type, "triage_decision");
+    for phone in [&mut ios, &mut android] {
+        let delta = phone.pull_and_apply(&app).await;
+        assert_eq!(delta.resolved_conflicts.len(), 7);
+        for entry in delta.resolved_conflicts {
+            assert_eq!(entry.status, ConflictStatus::ResolvedKeepAccepted);
+            assert_eq!(entry.resolved_value.as_ref(), Some(&entry.accepted_value));
+            assert_ne!(entry.accepted_value, entry.incoming_value);
+        }
+        assert_eq!(phone.open_conflicts.len(), 1);
+        assert!(phone.open_conflicts.contains_key(&triage.conflict_id));
+        assert_eq!(phone.list_conflicts(&app, "open").await.open_count, 1);
+    }
 
     let r_triage = android
         .resolve_conflict(
             &app,
-            &find_cid("triage_decision"),
+            &triage.conflict_id,
             &ResolveConflictRequest {
                 choice: ConflictResolutionChoice::ApplyIncoming,
                 custom_value: None,
@@ -1661,37 +1567,25 @@ async fn two_client_e2ee_offline_edits_kill_replay_conflicts_and_every_tombstone
         ConflictStatus::ResolvedApplyIncoming
     );
 
-    let r_dpo = android
-        .resolve_conflict(
-            &app,
-            &find_cid("day_plan_override"),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::KeepAccepted,
-                custom_value: None,
-            },
-        )
-        .await;
-    assert_eq!(r_dpo.conflict.status, ConflictStatus::ResolvedKeepAccepted);
-
     // Both clients pull and confirm 0 open conflicts and exact resolved convergence!
     let ios_res_delta = ios.pull_and_apply(&app).await;
     let and_res_delta = android.pull_and_apply(&app).await;
     assert!(ios_res_delta.open_conflicts.is_empty());
     assert!(and_res_delta.open_conflicts.is_empty());
-    assert_eq!(ios_res_delta.resolved_conflicts.len(), 8);
-    assert_eq!(and_res_delta.resolved_conflicts.len(), 8);
+    assert_eq!(ios_res_delta.resolved_conflicts.len(), 1);
+    assert_eq!(and_res_delta.resolved_conflicts.len(), 1);
     assert_eq!(ios.list_conflicts(&app, "open").await.open_count, 0);
     assert_eq!(android.list_conflicts(&app, "open").await.open_count, 0);
     assert_eq!(ios.canonical_snapshot(), android.canonical_snapshot());
 
     assert_eq!(android.gyms["gym-shared"].name, "iOS Gym Name");
-    assert_eq!(android.routines["routine-shared"].minutes, 70);
-    assert_eq!(android.workouts["workout-shared"].split, "Full Upper");
-    assert_eq!(android.sets["set-shared"].load, 207.5);
-    assert_eq!(android.reviews["review-shared"].notes, "Android conflict notes");
+    assert_eq!(android.routines["routine-shared"].minutes, 60);
+    assert_eq!(android.workouts["workout-shared"].split, "Upper Push");
+    assert_eq!(android.sets["set-shared"].load, 200.0);
+    assert_eq!(android.reviews["review-shared"].notes, "iOS conflict notes");
     assert_eq!(
         android.preferences[&preference_entity_id("global", "rest_timer_sec")].value,
-        json!(165)
+        json!(150)
     );
     assert_eq!(
         android.triage_decisions[&triage_pair_key(&seeded_triage_ios, &seeded_triage_and)]
@@ -2041,13 +1935,13 @@ async fn two_client_e2ee_offline_edits_kill_replay_conflicts_and_every_tombstone
         ],
     };
     let stale_edit_resp = android.push(&app, &stale_edit_batch).await;
-    assert_eq!(stale_edit_resp.conflicts.len(), 7);
+    assert_eq!(stale_edit_resp.conflicts.len(), 6);
     assert!(stale_edit_resp
         .conflicts
         .iter()
         .all(|c| c.conflict_kind == ConflictKind::StaleUpdateOnDeletedEntity));
 
-    // Resolve all 7 tombstone conflicts with KeepAccepted (keep deleted).
+    // Resolve all 6 tombstone conflicts with KeepAccepted (keep deleted).
     for c in &stale_edit_resp.conflicts {
         let res = ios
             .resolve_conflict(
@@ -2110,4 +2004,60 @@ async fn two_client_e2ee_offline_edits_kill_replay_conflicts_and_every_tombstone
         .map(|t| t.entity_type.as_str())
         .collect();
     assert_eq!(persisted_tomb_types, expected_tomb_types);
+}
+
+#[tokio::test]
+async fn offline_field_edits_survive_clock_skew_and_replay_without_review() {
+    let key = MasterKey::from_bytes([0x54; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner = state.owner_token.clone();
+    let app = build_router(state);
+    let ios = SimulatedPhoneClient::pair(&app, &owner, "ios-a", "ios", "iPhone Duo", false).await;
+    let pixel =
+        SimulatedPhoneClient::pair(&app, &owner, "android-b", "android", "Pixel", true).await;
+    let path = "/api/v1/sync/training/push";
+    // Both changes precede sync. The faster phone clock is six hours ahead, but
+    // that phone edited the name earlier and the setting later. Delivery order
+    // cannot decide either field.
+    for (phone, id, sample, gym_edit, setting_edit) in [
+        (
+            &ios,
+            "a",
+            "2026-06-15T12:00:00Z",
+            "2026-06-15T11:59:00Z",
+            "2026-06-15T11:40:00Z",
+        ),
+        (
+            &pixel,
+            "b",
+            "2026-06-15T18:00:00Z",
+            "2026-06-15T17:45:00Z",
+            "2026-06-15T17:58:00Z",
+        ),
+    ] {
+        let batch = json!({
+            "batch_id":id, "client_clock":sample,
+            "field_edits":{"gym":{"name":gym_edit}, "pref":{"value":setting_edit}},
+            "mutations":[
+                {"mutation_id":"gym","base_revision":0,"op":{"kind":"upsert_gym","id":"shared",
+                 "name":id,"unit":"lb","equipment":[],"bar_range":{},"dumbbell_range":{}}},
+                {"mutation_id":"pref","base_revision":0,"op":{"kind":"upsert_preference",
+                 "scope":"strength_profile","pref_key":"default","value":{"fixture":id}}}
+            ]
+        });
+        for replay in [false, true] {
+            let response: TrainingSyncPushResponse = phone.post_e2ee(&app, path, &batch).await;
+            assert_eq!(response.idempotent_replay, replay);
+            assert!(response.conflicts.is_empty());
+        }
+    }
+    for phone in [&ios, &pixel] {
+        let delta = phone.pull_raw(&app, 1).await;
+        assert_eq!(delta.gyms[0].name, "a");
+        assert_eq!(delta.preferences[0].value["fixture"], "b");
+        assert!(delta.open_conflicts.is_empty());
+        assert_eq!(delta.resolved_conflicts.len(), 2);
+        assert_eq!(phone.list_conflicts(&app, "open").await.open_count, 0);
+    }
 }
