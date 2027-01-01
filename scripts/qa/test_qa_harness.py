@@ -200,6 +200,7 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-86-light-no-dark-flash", perm_ids)
         self.assertIn("rc-perm-86-appearance-override", perm_ids)
         self.assertIn("rc-perm-103-backfill-idempotence", perm_ids)
+        self.assertIn("rc-perm-sleep-v2-ios-native", perm_ids)
         self.assertIn("rc-perm-android-release-hygiene", perm_ids)
         self.assertIn("rc-perm-96-ai-provider-keys-vault-cache", perm_ids)
         self.assertIn("rc-perm-115-workout-detail-no-recovery-hours", perm_ids)

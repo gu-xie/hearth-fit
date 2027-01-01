@@ -23,6 +23,9 @@ final class SleepReportUITests: XCTestCase {
         image.name = "sleep-" + name + ".png"
         image.lifetime = .keepAlways
         add(image)
+        if ProcessInfo.processInfo.environment["HEARTH_DUO_CAPTURE"] == "1" {
+            Thread.sleep(forTimeInterval: 4)
+        }
     }
 
     private func tap(_ element: XCUIElement, in app: XCUIApplication) {
@@ -82,6 +85,83 @@ final class SleepReportUITests: XCTestCase {
         tap(past, in: app)
         XCTAssertEqual(app.staticTexts["sleep.goal"].label, "100")
         XCTAssertTrue(app.staticTexts["sleep.date"].label.contains("13"))
+    }
+
+    func testOvernightVitals() {
+        let rows = [
+            ("sdnn", "HRV · SDNN", "62 ms"),
+            ("rmssd", "HRV · RMSSD", "41 ms"),
+            ("respiratory_rate", "Respiratory rate", "14.2 br/min"),
+            ("oxygen_saturation", "SpO₂", "97%"),
+            ("skin_temperature", "Wrist temperature", "+0.1 °C")
+        ]
+        for scenario in ["normal", "rmssd-only", "both-hrv", "missing-vitals", "6"] {
+            let app = launch(scenario)
+            for (key, label, measurement) in rows {
+                let row = app.buttons["sleep.vital.\(key)"]
+                XCTAssertTrue(row.waitForExistence(timeout: 5), label)
+                XCTAssertEqual(row.label, label)
+                let absent = scenario == "missing-vitals"
+                    || (key == "sdnn" && scenario == "rmssd-only")
+                    || (key == "rmssd" && ["normal", "6"].contains(scenario))
+                let expected: String
+                if scenario == "6" && key == "skin_temperature" {
+                    expected = "— · Fewer than 7 wrist temperature nights"
+                } else if absent {
+                    expected = "— · No recorded samples during sleep"
+                } else {
+                    expected = "\(measurement) · Apple Watch"
+                }
+                XCTAssertEqual(row.value as? String, expected, "\(scenario) · \(key)")
+            }
+            // Scroll in short steps so the first and last rows fit in one capture when possible.
+            let last = app.buttons["sleep.vital.skin_temperature"]
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            for _ in 0..<12 where !last.isHittable {
+                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertTrue(last.isHittable)
+            capture("vitals-" + scenario)
+            app.terminate()
+        }
+    }
+
+    // The native gate changes the real Duo pose through its bound driver while this app stays open.
+    func testDuoFoldContinuity() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["HEARTH_SLEEP_FOLD"] == "1",
+                          "Requires the Duo driver in run-sleep-ios-native.sh")
+        let app = launch()
+        XCTAssertTrue(app.isWideWindow)
+        app.buttons["Previous night"].tap()
+        let date = app.staticTexts["sleep.date"].label
+        XCTAssertTrue(date.contains("14"))
+        let cursor = app.sliders["sleep.cursor"]
+        let initial = try XCTUnwrap(cursor.value as? String)
+        cursor.adjust(toNormalizedSliderPosition: 0.35)
+        let inspected = try XCTUnwrap(cursor.value as? String)
+        XCTAssertNotEqual(initial, inspected)
+        capture("hinge-start")
+        for pose in ["closed", "open"] {
+            tap(app.buttons["30-day average"], in: app)
+            XCTAssertTrue(app.staticTexts["sleep.count"].waitForExistence(timeout: 4))
+            print("Sleep hinge ready \(pose)")
+            let window = app.windows.firstMatch
+            for _ in 0..<90 {
+                let width = window.frame.width
+                if width > 0 && (width >= 720) == (pose == "open") { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            XCTAssertGreaterThan(window.frame.width, 0)
+            XCTAssertEqual(window.frame.width >= 720, pose == "open")
+            XCTAssertEqual(app.staticTexts["sleep.date"].label, date)
+            XCTAssertTrue(app.staticTexts["sleep.count"].exists)
+            capture("hinge-\(pose)-average")
+            tap(app.buttons["Timeline"], in: app)
+            XCTAssertTrue(cursor.waitForExistence(timeout: 4))
+            XCTAssertEqual(cursor.value as? String, inspected)
+            capture("hinge-\(pose)-cursor")
+        }
     }
 
     func testEntryPoints() {

@@ -34,11 +34,15 @@ enum SleepFixture {
                     record(.sleepAnalysis, start, stop, .sleep(stage))
                 }
                 record(.sleepAnalysis, 4, 425, .sleep("asleep"), device: "phone")
+                if scenario == "missing-vitals" { continue }
                 for t in stride(from: 0, to: 490, by: 5) where !(190..<210).contains(t) {
                     let bpm = (300..<340).contains(t) ? 66 : 55 + 6 * sin(Double(t) / 49)
                     record(.heartRate, t, t, .quantity(bpm))
                 }
-                record(.heartRateVariabilitySDNN, 130, 130, .quantity(62))
+                if scenario != "rmssd-only" { record(.heartRateVariabilitySDNN, 130, 130, .quantity(62)) }
+                if scenario == "both-hrv" || scenario == "rmssd-only" {
+                    record(.heartRateVariabilityRMSSD, 160, 160, .quantity(41))
+                }
                 record(.respiratoryRate, 250, 250, .quantity(14.2))
                 record(.oxygenSaturation, 120, 120, .quantity(97))
             } else {
