@@ -1468,17 +1468,6 @@ class HealthConnectIncrementalReader(
         else -> "unknown"
     }
 
-    private fun mapSleepStage(stage: Int): String = when (stage) {
-        SleepSessionRecord.STAGE_TYPE_AWAKE -> "awake"
-        SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> "awake_in_bed"
-        SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> "out_of_bed"
-        SleepSessionRecord.STAGE_TYPE_SLEEPING -> "sleeping"
-        SleepSessionRecord.STAGE_TYPE_LIGHT -> "light"
-        SleepSessionRecord.STAGE_TYPE_DEEP -> "deep"
-        SleepSessionRecord.STAGE_TYPE_REM -> "rem"
-        else -> "unknown"
-    }
-
     private fun mapSkinTempLocation(location: Int): String = when (location) {
         SkinTemperatureRecord.MEASUREMENT_LOCATION_FINGER -> "finger"
         SkinTemperatureRecord.MEASUREMENT_LOCATION_TOE -> "toe"
@@ -1555,4 +1544,15 @@ class HealthConnectBackgroundSyncWorker(
             }
         }
     }
+}
+
+internal fun mapSleepStage(stage: Int): String = when (stage) {
+    SleepSessionRecord.STAGE_TYPE_AWAKE -> "awake"
+    SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED -> "awake_in_bed"
+    SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> "out_of_bed"
+    SleepSessionRecord.STAGE_TYPE_SLEEPING -> "sleeping"
+    SleepSessionRecord.STAGE_TYPE_LIGHT -> "light"
+    SleepSessionRecord.STAGE_TYPE_DEEP -> "deep"
+    SleepSessionRecord.STAGE_TYPE_REM -> "rem"
+    else -> "unknown"
 }

@@ -197,6 +197,10 @@ pub struct ExportRawHrSample {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRawSleepSession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_offset_supplied: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_offset_supplied: Option<bool>,
     pub id: String,
     pub ecosystem: String,
     pub origin_record_id: String,
@@ -1294,6 +1298,11 @@ fn query_raw_sleep_sessions(conn: &Connection) -> Result<Vec<ExportRawSleepSessi
     if !table_exists(conn, "raw_sleep_sessions")? {
         return Ok(Vec::new());
     }
+    let flags = if column_exists(conn, "raw_sleep_sessions", "start_offset_supplied")? {
+        "start_offset_supplied, end_offset_supplied"
+    } else {
+        "NULL, NULL"
+    };
     let start_zone_expr = if column_exists(conn, "raw_sleep_sessions", "start_zone_offset_sec")? {
         "start_zone_offset_sec"
     } else {
@@ -1313,13 +1322,15 @@ fn query_raw_sleep_sessions(conn: &Connection) -> Result<Vec<ExportRawSleepSessi
         "SELECT id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                 start_ms, end_ms, {start_zone_expr}, {end_zone_expr}, {tz_expr},
                 asleep_duration_ms, in_bed_duration_ms, stages_json,
-                source_revision, is_deleted, updated_at
+                source_revision, is_deleted, updated_at, {flags}
          FROM raw_sleep_sessions
          ORDER BY start_ms ASC, id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |r| {
         Ok(ExportRawSleepSession {
+            start_offset_supplied: r.get(17)?,
+            end_offset_supplied: r.get(18)?,
             id: r.get(0)?,
             ecosystem: r.get(1)?,
             origin_record_id: r.get(2)?,

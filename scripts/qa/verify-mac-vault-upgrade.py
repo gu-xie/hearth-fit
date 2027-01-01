@@ -139,9 +139,16 @@ def compare_upgrade_snapshots(
     old_snap: dict[str, Any],
     rc1_snap: dict[str, Any],
     rc2_snap: dict[str, Any],
+    via_snap: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare baseline (vault-m5-2), upgrade launch #1 (RC), and relaunch #2 (RC idempotence)."""
+    """Compare baseline, optional same-schema build, upgrade and idempotent relaunch."""
     errors: list[str] = []
+
+    changed_fields = set()
+    if via_snap is not None:
+        changed_fields = {key for key in old_snap if old_snap[key] != via_snap.get(key)}
+        for key in sorted(changed_fields):
+            errors.append(f"Same-schema intermediate build changed baseline field {key!r}")
 
     old_pub = old_snap.get("vault_pubkey_x25519")
     rc1_pub = rc1_snap.get("vault_pubkey_x25519")
@@ -222,15 +229,25 @@ def compare_upgrade_snapshots(
             f"RC relaunch #2 was not idempotent (export core_sha256 differed in tables: {changed})"
         )
 
+    schema = {"old": old_ver, "rc1": rc1_ver, "rc2": rc2_ver, "idempotent": rc1_ver == rc2_ver}
+    if via_snap is not None:
+        schema["via"] = via_snap["export"]["schema_version"]
     return {
         "check_id": "rc-perm-vault-upgrade-m5-2",
         "passed": len(errors) == 0,
-        "schema_migration": {"old": old_ver, "rc1": rc1_ver, "rc2": rc2_ver, "idempotent": rc1_ver == rc2_ver},
-        "pairing_preserved": bool(old_pub and old_pub == rc1_pub == rc2_pub),
-        "devices_preserved": bool(old_devs and old_devs == rc1_devs == rc2_devs),
-        "account_link_preserved": bool(old_acc.get("phase") == "active" and old_acc == rc1_acc == rc2_acc),
+        "schema_migration": schema,
+        "pairing_preserved": bool(
+            "vault_pubkey_x25519" not in changed_fields and old_pub and old_pub == rc1_pub == rc2_pub
+        ),
+        "devices_preserved": bool(
+            changed_fields.isdisjoint({"devices", "paired_device_auth_ok"}) and old_devs and old_devs == rc1_devs == rc2_devs
+        ),
+        "account_link_preserved": bool(
+            "account" not in changed_fields and old_acc.get("phase") == "active" and old_acc == rc1_acc == rc2_acc
+        ),
         "data_preserved_and_idempotent": bool(
-            rc1_exp.get("core_sha256") == rc2_exp.get("core_sha256")
+            "export" not in changed_fields
+            and rc1_exp.get("core_sha256") == rc2_exp.get("core_sha256")
             and not any("Data loss" in e or "mutated" in e for e in errors)
         ),
         "errors": errors,
@@ -446,6 +463,7 @@ def run_upgrade_check(
     old_bin: Path,
     new_bin: Path,
     data_dir: Path,
+    same_schema_bin: Path | None = None,
 ) -> dict[str, Any]:
     resolved_dir = data_dir.expanduser().resolve()
     if _GEN_MOD.is_forbidden_vault_data_dir(resolved_dir):
@@ -493,7 +511,7 @@ def run_upgrade_check(
     device_tokens: list[str] = []
 
     try:
-        # Phase 1: Baseline vault-m5-2 (0.2.0 (2))
+        # Seed and pair on the baseline before launching any newer binary.
         proc_old = _start_vault(old_bin, resolved_dir, vault_port, owner_token, mock_url, demo=True)
         try:
             for dev_id, eco, name, pk in (
@@ -519,7 +537,7 @@ def run_upgrade_check(
                     raise RuntimeError(f"pair/complete returned no device token for {dev_id}")
                 device_tokens.append(tok)
 
-            # Complete synthetic Google account link on baseline vault-m5-2
+            # Complete synthetic Google account link on the baseline
             _api(base_url, "POST", "/api/v1/account/link/init", owner_token, {})
             _api(base_url, "POST", "/api/v1/account/link/poll", owner_token, {})
             _api(
@@ -545,60 +563,49 @@ def run_upgrade_check(
             "export": summarize_export(_export_vault(old_bin, resolved_dir)),
         }
 
-        # Phase 2: Upgrade launch #1 with RC vault binary on same --data-dir
-        proc_rc1 = _start_vault(new_bin, resolved_dir, vault_port, owner_token, mock_url, demo=False)
-        try:
-            _, rc1_healthz = _api(base_url, "GET", "/api/v1/healthz")
-            _, rc1_devices = _api(base_url, "GET", "/api/v1/devices", owner_token)
-            _, rc1_account = _api(base_url, "GET", "/api/v1/account/status", owner_token)
-            rc1_auth_ok = _check_paired_tokens(base_url, device_tokens)
-        finally:
-            _stop_vault(proc_rc1)
+        def restart(binary: Path) -> dict[str, Any]:
+            proc = _start_vault(binary, resolved_dir, vault_port, owner_token, mock_url, demo=False)
+            try:
+                _, healthz = _api(base_url, "GET", "/api/v1/healthz")
+                _, devices = _api(base_url, "GET", "/api/v1/devices", owner_token)
+                _, account = _api(base_url, "GET", "/api/v1/account/status", owner_token)
+                auth_ok = _check_paired_tokens(base_url, device_tokens)
+            finally:
+                _stop_vault(proc)
 
-        rc1_snap = {
-            "vault_pubkey_x25519": rc1_healthz.get("vault_pubkey_x25519"),
-            "devices": normalize_devices(rc1_devices),
-            "paired_device_auth_ok": rc1_auth_ok,
-            "account": normalize_account(rc1_account),
-            "export": summarize_export(_export_vault(new_bin, resolved_dir)),
-        }
+            return {
+                "vault_pubkey_x25519": healthz.get("vault_pubkey_x25519"),
+                "devices": normalize_devices(devices),
+                "paired_device_auth_ok": auth_ok,
+                "account": normalize_account(account),
+                "export": summarize_export(_export_vault(binary, resolved_dir)),
+            }
 
-        # Phase 3: Idempotence relaunch #2 with RC vault binary on same --data-dir
-        proc_rc2 = _start_vault(new_bin, resolved_dir, vault_port, owner_token, mock_url, demo=False)
-        try:
-            _, rc2_healthz = _api(base_url, "GET", "/api/v1/healthz")
-            _, rc2_devices = _api(base_url, "GET", "/api/v1/devices", owner_token)
-            _, rc2_account = _api(base_url, "GET", "/api/v1/account/status", owner_token)
-            rc2_auth_ok = _check_paired_tokens(base_url, device_tokens)
-        finally:
-            _stop_vault(proc_rc2)
-
-        rc2_snap = {
-            "vault_pubkey_x25519": rc2_healthz.get("vault_pubkey_x25519"),
-            "devices": normalize_devices(rc2_devices),
-            "paired_device_auth_ok": rc2_auth_ok,
-            "account": normalize_account(rc2_account),
-            "export": summarize_export(_export_vault(new_bin, resolved_dir)),
-        }
+        via_snap = restart(same_schema_bin) if same_schema_bin else None
+        rc1_snap = restart(new_bin)
+        rc2_snap = restart(new_bin)
     finally:
         mock_server.shutdown()
         mock_server.server_close()
 
-    comparison = compare_upgrade_snapshots(old_snap, rc1_snap, rc2_snap)
+    comparison = compare_upgrade_snapshots(old_snap, rc1_snap, rc2_snap, via_snap)
     comparison["snapshots"] = {"old": old_snap, "rc1": rc1_snap, "rc2": rc2_snap}
+    if via_snap is not None:
+        comparison["snapshots"]["via"] = via_snap
     return comparison
 
 
 def render_markdown(result: dict[str, Any], old_ref: str, candidate: str) -> str:
     status = "PASS" if result["passed"] else "FAIL"
     sm = result["schema_migration"]
+    via = f" -> intermediate `v{sm['via']}`" if "via" in sm else ""
     snaps = result.get("snapshots", {})
     rc1_tables = ((snaps.get("rc1") or {}).get("export") or {}).get("tables") or {}
     lines = [
         f"# Mac Vault Upgrade Verification — `{old_ref}` -> `{candidate}`",
         "",
         f"- **Result:** **{status}**",
-        f"- **Schema migration:** `v{sm.get('old')}` -> `v{sm.get('rc1')}` -> relaunch `v{sm.get('rc2')}` (`idempotent={sm.get('idempotent')}`)",
+        f"- **Schema migration:** `v{sm.get('old')}`{via} -> `v{sm.get('rc1')}` -> relaunch `v{sm.get('rc2')}` (`idempotent={sm.get('idempotent')}`)",
         f"- **Pairing identity preserved:** `{result['pairing_preserved']}`",
         f"- **Devices & bearer tokens preserved:** `{result['devices_preserved']}`",
         f"- **Account link preserved:** `{result['account_link_preserved']}`",
@@ -627,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--old-ref", default="vault-m5-2", help="Baseline git tag/commit (default: vault-m5-2)")
     parser.add_argument("--old-bin", type=Path, default=None, help="Optional prebuilt baseline pulsebridge-vault binary")
+    parser.add_argument("--same-schema-bin", type=Path, help="Also verify a build with the baseline schema before RC")
     parser.add_argument("--new-bin", type=Path, default=None, help="Optional prebuilt RC pulsebridge-vault binary")
     parser.add_argument(
         "--data-dir",
@@ -654,7 +662,8 @@ def main(argv: list[str] | None = None) -> int:
 
     new_bin = args.new_bin.expanduser().resolve() if args.new_bin else _resolve_cargo_bin(repo_root / "vault")
 
-    result = run_upgrade_check(old_bin=old_bin, new_bin=new_bin, data_dir=data_dir)
+    via_bin = args.same_schema_bin.expanduser().resolve() if args.same_schema_bin else None
+    result = run_upgrade_check(old_bin=old_bin, new_bin=new_bin, data_dir=data_dir, same_schema_bin=via_bin)
     payload = json.dumps(result, indent=2)
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)

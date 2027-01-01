@@ -15,7 +15,6 @@ import app.hearthfit.android.platform.RawSleepSessionDto
 import app.hearthfit.android.platform.RawVitalSampleDto
 import app.hearthfit.android.platform.RawWorkoutDto
 import java.io.IOException
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -180,6 +179,9 @@ internal data class CanonicalSleepSessionDetail(
     @SerialName("end_zone_offset_sec") val endZoneOffsetSec: Int = 0,
     @SerialName("tz_name") val tzName: String? = null,
     val sources: List<String> = emptyList(),
+    @SerialName("start_offset_supplied") val startOffsetSupplied: Boolean? = null,
+    @SerialName("end_offset_supplied") val endOffsetSupplied: Boolean? = null,
+    val report: SleepReport? = null,
 )
 
 @Serializable
@@ -187,6 +189,7 @@ internal data class CanonicalSleepDayDetail(
     val date: String,
     @SerialName("main_sleep") val mainSleep: CanonicalSleepSessionDetail? = null,
     val naps: List<CanonicalSleepSessionDetail> = emptyList(),
+    val headline: String? = null,
 )
 
 @Serializable
@@ -200,6 +203,8 @@ internal data class CanonicalHealthSleepResponse(
     @SerialName("is_estimate") val isEstimate: Boolean = true,
     val baseline: CanonicalSleepBaseline = CanonicalSleepBaseline(),
     val days: List<CanonicalSleepDayDetail> = emptyList(),
+    @SerialName("latest_completed") val latestCompleted: String? = null,
+    val schedule: SleepSchedule? = null,
     val sources: List<String> = emptyList(),
 )
 
@@ -311,6 +316,7 @@ internal fun parseCanonicalHealthRhrResponse(payloadJson: String): CanonicalHeal
 
 @Serializable
 private data class CanonicalSleepStageWire(
+    val unknown: Boolean? = null,
     @SerialName("start_ms") val startMs: Long,
     @SerialName("end_ms") val endMs: Long,
     val stage: String,
@@ -819,6 +825,7 @@ internal class VaultHealthUploadClient(
         from: LocalDate,
         through: LocalDate,
         sleepGoalMinutes: Int = DEFAULT_SLEEP_GOAL,
+        cache: ((String) -> Unit)? = null,
     ): Result<CanonicalHealthSleepResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val goalMinutes = sleepGoalMinutes.takeIf { validGoal(it) } ?: DEFAULT_SLEEP_GOAL
@@ -829,7 +836,7 @@ internal class VaultHealthUploadClient(
                 through = through,
                 sleepGoalHours = goalMinutes / 60.0,
             )
-            parseCanonicalHealthSleepResponse(decrypted)
+            parseCanonicalHealthSleepResponse(decrypted).also { cache?.invoke(decrypted) }
         }
     }
 
@@ -998,16 +1005,17 @@ private fun RawSleepSessionDto.toCanonicalWire(): CanonicalSleepIngestWire? {
     if (!endInstant.isAfter(startInstant)) return null
     val startMs = startInstant.toEpochMilli()
     val endMs = endInstant.toEpochMilli()
-    val inBedMs = Duration.between(startInstant, endInstant).toMillis().coerceAtLeast(0L)
-    val asleepMs = asleepMinutes?.takeIf { it > 0 }?.toLong()?.times(60_000L) ?: inBedMs
+    val asleepMs = asleepMinutes?.takeIf { it > 0 }?.toLong()?.times(60_000L) ?: (endMs - startMs)
     val canonicalStages = stages.mapNotNull { st ->
         val s = parseInstantOrNull(st.startTimeIso)?.toEpochMilli() ?: return@mapNotNull null
         val e = parseInstantOrNull(st.endTimeIso)?.toEpochMilli() ?: return@mapNotNull null
         if (e <= s) return@mapNotNull null
+        val normalized = normalizeSleepStageForVault(st.stage)
         CanonicalSleepStageWire(
             startMs = s,
             endMs = e,
-            stage = normalizeSleepStageForVault(st.stage),
+            stage = normalized ?: "unspecified",
+            unknown = true.takeIf { normalized == null },
         )
     }
     return CanonicalSleepIngestWire(
@@ -1020,7 +1028,8 @@ private fun RawSleepSessionDto.toCanonicalWire(): CanonicalSleepIngestWire? {
         startZoneOffsetSec = parseZoneOffsetSeconds(startZoneOffset),
         endZoneOffsetSec = parseZoneOffsetSeconds(endZoneOffset),
         asleepDurationMs = asleepMs,
-        inBedDurationMs = inBedMs.takeIf { it > 0L },
+        // Health Connect gives a session window, not measured in-bed time.
+        inBedDurationMs = null,
         stages = canonicalStages,
         sourceRevision = sourceRevision.takeIf { it > 0L },
         isDeleted = false,
@@ -1360,12 +1369,13 @@ private fun localDateForInstant(instant: Instant, zoneOffsetStr: String?, defaul
     return instant.atZone(zone).toLocalDate()
 }
 
-private fun normalizeSleepStageForVault(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {
+internal fun normalizeSleepStageForVault(raw: String): String? = when (raw.trim().lowercase(Locale.ROOT)) {
     "awake", "awake_in_bed", "out_of_bed" -> "awake"
     "rem" -> "rem"
     "deep" -> "deep"
     "light", "core" -> "core"
-    else -> "unspecified"
+    "sleeping", "unspecified" -> "unspecified"
+    else -> null
 }
 
 private fun formatSleepGoalHours(hours: Double): String {

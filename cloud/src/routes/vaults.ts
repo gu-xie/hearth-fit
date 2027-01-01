@@ -177,12 +177,22 @@ export function createVaultsRouter() {
       if (!/^-?\d{1,3}$/.test(offset) || +offset < -720 || +offset > 840) {
         return c.json({ code: "invalid_offset" }, 400);
       }
+      const night = c.req.header("X-Dashboard-Night");
+      if (night !== undefined && night !== "latest") {
+        const date = Date.parse(night);
+        const today = Math.floor((c.get("now")() + Number(offset) * 60000) / 86400000);
+        const age = today - date / 86400000;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(night) || !Number.isFinite(date)
+            || new Date(date).toISOString().slice(0,10) !== night || age < 0 || age >= 90) {
+          return c.json({ code: "invalid_night" }, 400);
+        }
+      }
       const offline = () => c.json({ state: "offline", name: vault.device_name });
       const ns = c.env.WEB_RELAY;
       if (!ns) return offline();
       try {
         const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
-          headers: { "X-Dashboard-Offset": offset },
+          headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}) },
         });
         const data = await response.json<{ state: string; report?: unknown }>();
         // A sign-out, unlink or replacement can race a slow Mac.

@@ -2,6 +2,83 @@
   "schema_version": 1,
   "permanent_checks": [
     {
+      "id": "rc-perm-sleep-v2-01",
+      "source": "#130",
+      "name": "Sleep data — Full night",
+      "platforms": "Mac vault, iOS, Duo, Android",
+      "description": "Check the shared 490-minute window, 440 asleep, 50 awake, one awakening, 90% continuity, 80% efficiency, goal 92 and morning headline."
+    },
+    {
+      "id": "rc-perm-sleep-v2-02",
+      "source": "#130",
+      "name": "Sleep data — Latest and historical nights",
+      "platforms": "Mac vault",
+      "description": "Check an empty range, older main sleep after deletion, historical stages and a newer nap."
+    },
+    {
+      "id": "rc-perm-sleep-v2-03",
+      "source": "#130",
+      "name": "Sleep data — Personal comparisons",
+      "platforms": "Mac vault",
+      "description": "Check 6, 7 and 30 eligible nights, quartiles, excluded naps and day 31, gaps and circular schedule variation."
+    },
+    {
+      "id": "rc-perm-sleep-v2-04",
+      "source": "#130",
+      "name": "Sleep data — Missing and overlapping stages",
+      "platforms": "Mac vault, iOS, Duo, Android",
+      "description": "Distinguish unknown, unspecified, in-bed only, estimated duration, clipped intervals, gaps and conflicts."
+    },
+    {
+      "id": "rc-perm-sleep-v2-05",
+      "source": "#130",
+      "name": "Sleep data — Overlapping sources",
+      "platforms": "Mac vault",
+      "description": "Import in both orders, switch stage availability and check one winner with suppressed durations and correct offsets."
+    },
+    {
+      "id": "rc-perm-sleep-v2-06",
+      "source": "#130",
+      "name": "Sleep data — Naps and split sleep",
+      "platforms": "Mac vault",
+      "description": "Keep the 60-minute split gap, separate afternoon nap and unchanged goal."
+    },
+    {
+      "id": "rc-perm-sleep-v2-07",
+      "source": "#130",
+      "name": "Sleep data — Time zones",
+      "platforms": "Mac vault, iOS, Duo, Android",
+      "description": "Check elapsed spring and fall nights, zero and absent offsets, and corrections to offset provenance alone."
+    },
+    {
+      "id": "rc-perm-sleep-v2-08",
+      "source": "#130",
+      "name": "Sleep data — Overnight vitals",
+      "platforms": "Mac vault, iOS, Duo, Android",
+      "description": "Check device and HRV method isolation, gaps, interval boundaries, both temperature formats and missing metrics."
+    },
+    {
+      "id": "rc-perm-sleep-v2-09",
+      "source": "#130",
+      "name": "Sleep data — Corrections",
+      "platforms": "Mac vault",
+      "description": "Replay, revise and delete sleep, then check refreshed averages and latest night."
+    },
+    {
+      "id": "rc-perm-sleep-v2-10",
+      "source": "#130",
+      "name": "Sleep data — Offline and upgrade",
+      "platforms": "Mac vault, iOS, Duo, Android",
+      "description": "Check both phone caches and legacy responses, then migrate fresh and v9 vaults twice and verify preserved data and pairing."
+    },
+    {
+      "id": "rc-perm-sleep-v2-12",
+      "source": "#130",
+      "name": "Sleep data — Web privacy and read-only access",
+      "platforms": "Mac vault, web",
+      "description": "Enforce the read set, read-only queries and rejection of extra fields in the selected night and every stage."
+    },
+    {
       "id": "rc-perm-pr94-recompute",
       "source": "PR #94 (#87)",
       "name": "Upgrade calorie & source recomputation (Fitbit 50m / 2.01 mi / ~615 kcal Total)",

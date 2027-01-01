@@ -290,3 +290,11 @@ of the selected day. Clients use it to page the existing trends and sleep
 reads in windows up to 90 days, newest first. Use canonical workouts once
 across the whole timeline. Refresh a mixed-revision snapshot on the next
 read. The phone retains encrypted summaries for offline browsing.
+
+### Sleep reports
+
+The encrypted canonical sleep response adds `latest_completed` within the requested range, `schedule`, a daily `headline` and an optional session `report`. See [the synthetic example](../contracts/sleep-v2-night.json). Use `report.timeline` for the clipped display partition. Durations are elapsed milliseconds, percentages are on a 0–100 scale and absent stage keys mean unrecorded. Awake time is outside the asleep percentage denominator. Missing reports indicate an older vault. The existing duration and raw stage fields remain available.
+
+The 30-day comparisons exclude the selected date and other sleep. Each metric has an independent count and needs seven observations for its mean and interpolated quartiles. The existing readiness baseline stays separate. The main report includes private overnight vital readings by metric with source, fallback status, and reasons for missing rows. Heart-rate bins use the same absolute axis as stages. A split period carries `split_gap_ms` on the corresponding other session.
+
+The authenticated, read-only web dashboard GET accepts an optional `X-Dashboard-Night` header with `latest` or a date in the dashboard's 90-day range. Keep the selector out of URLs. Only a selected read can return `sleep_night`. Its entire allowlist is `start_ms`, `end_ms`, nullable `start_zone_offset_sec` and `end_zone_offset_sec`, and `stages` containing only `stage`, `start_ms` and `end_ms`. Stages are awake, REM, core, deep, unspecified or unknown in lowercase. A missing night is null. Daily duration trends remain available. No sleep sources, comparisons, headline, naps, continuity, identifiers or overnight vitals are included. Both the Mac projection and the relay must be upgraded together.

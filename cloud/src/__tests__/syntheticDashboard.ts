@@ -26,9 +26,9 @@ export function syntheticDashboard() {
     }));
   return {state:"online",name:"Mac vault",report:{
     days,workouts,vault_revision:51,selected:0,
-    sources:{readiness:["Apple Watch"],sleep:["Apple Watch"],resting:["Apple Watch"],steps:["Health Connect"],strain:["Apple Watch","Health Connect"]},
+    sources:{readiness:["Apple Watch"],resting:["Apple Watch"],steps:["Health Connect"],strain:["Apple Watch","Health Connect"]},
     baselines:{
-      readiness:baseline(77),sleep:baseline(456),resting:baseline(56),steps:baseline(8100),strain:baseline(61),
+      readiness:baseline(77),resting:baseline(56),steps:baseline(8100),strain:baseline(61),
       hrv:[{series:0,days_needed:0,median:53},{series:1,days_needed:0,median:68}],
     },
   }};

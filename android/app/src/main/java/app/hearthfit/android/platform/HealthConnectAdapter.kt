@@ -131,6 +131,9 @@ data class HealthConnectSleepSample(
     val endTime: Instant,
     val asleepMinutes: Int,
     val stageCount: Int,
+    val stages: List<RawSleepStageDto> = emptyList(),
+    val startOffsetSec: Int? = null,
+    val endOffsetSec: Int? = null,
 )
 
 data class HealthConnectHrvRmssdSample(
@@ -622,6 +625,11 @@ class HealthConnectAdapter(
                     endTime = record.endTime,
                     asleepMinutes = asleepMinutes,
                     stageCount = record.stages.size,
+                    stages = record.stages.map {
+                        RawSleepStageDto(it.startTime.toString(), it.endTime.toString(), mapSleepStage(it.stage))
+                    },
+                    startOffsetSec = record.startZoneOffset?.totalSeconds,
+                    endOffsetSec = record.endZoneOffset?.totalSeconds,
                 )
             }
         } else {
