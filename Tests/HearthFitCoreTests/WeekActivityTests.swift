@@ -120,10 +120,10 @@ struct WeekActivityTests {
     @Test func hikePaceDoesNotAffectOtherLegActivities() {
         var hike = workout(.legs, -1)
         hike.title = "Hiking"
-        for distance: Double? in [nil, 3_000, 5_000, 6_000] {
-            hike.distanceMeters = distance // 50 minutes, with 5 km exactly at 6 km/h.
+        for distance: Double? in [nil, 3_000, 6_000, 6_001] {
+            hike.distanceMeters = distance // 50 minutes, with 6 km exactly at 2 m/s.
             let day = recordedDay([hike])
-            let expected: WeekDayKind = distance == 6_000 ? .cardio : .rest
+            let expected: WeekDayKind = distance == 6_001 ? .cardio : .rest
             #expect(day.kind == expected)
             #expect(TodayTimelinePresentationBuilder.build(from: day.timeline).dayKind == expected)
         }

@@ -43,7 +43,7 @@ private extension HealthWorkout {
     var isWalkingPaceHike: Bool {
         guard activity == .legs, ["hiking", "hike"].contains(title.lowercased()) else { return false }
         guard let distanceMeters, distanceMeters.isFinite, duration > 0 else { return true }
-        return distanceMeters / duration <= 6_000.0 / 3_600.0
+        return distanceMeters / duration <= WeekClassifier.walkingPaceMaxMetersPerSecond
     }
 }
 
@@ -85,7 +85,10 @@ struct WeekActivityDay: Identifiable {
     var target: Double { TodayScorecardConfig.strainTarget(forRecovery: readings.recovery) }
     var active: Bool { minutes > 0 || sets > 0 || total > 0 }
     var strengthActivity: WeekActivity? { sessions.first { $0.activity.isStrength }?.activity }
-    var cardioActivity: WeekActivity? { cardio > 0 ? (sessions.contains { $0.activity == .cardio } ? .cardio : .rest) : nil }
+    var cardioActivity: WeekActivity? {
+        guard cardio > 0 else { return nil }
+        return kind == .cardio || kind == .mixed ? .cardio : .rest
+    }
 
     var activity: WeekActivity? {
         if kind == .rest { return .rest }
@@ -119,6 +122,7 @@ struct WeekActivityDay: Identifiable {
 }
 
 enum WeekClassifier {
+    static let walkingPaceMaxMetersPerSecond = 2.0
     static let recoveryFloor = 40
     static let historyDays = 14
 
