@@ -4091,6 +4091,13 @@ async fn health_read_set_extended_ingest_idempotency_tombstones_deferred_rejecti
     assert_eq!(resp_and.accepted_body, 1);
     assert_eq!(resp_and.accepted_activity, 2);
 
+    // A corrected timestamp must update a pre-upgrade activity row in
+    // place even though new primary keys include the sample minute.
+    state.db.lock().unwrap().conn().execute(
+        "UPDATE raw_activity_samples SET id='act:ios:hk-rs-steps-0',
+         start_time='2026-12-29T09:00:00Z' WHERE origin_record_id='hk-rs-steps-0'",
+        [],
+    ).unwrap();
     // 2. Idempotent replay produces ZERO duplicate rows!
     let (st_rep, _): (StatusCode, CanonicalHealthIngestResponse) = e2ee_post(
         &app,
@@ -4103,6 +4110,13 @@ async fn health_read_set_extended_ingest_idempotency_tombstones_deferred_rejecti
     assert_eq!(st_rep, StatusCode::OK);
     {
         let db = state.db.lock().unwrap();
+        let corrected: i64 = db.conn().query_row(
+            "SELECT COUNT(*) FROM raw_activity_samples WHERE id='act:ios:hk-rs-steps-0'
+             AND start_time='2026-12-30T09:00:00Z'",
+            [],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(corrected, 1);
         let vitals_cnt: i64 = db
             .conn()
             .query_row("SELECT COUNT(*) FROM raw_vital_samples WHERE is_deleted = 0", [], |r| r.get(0))

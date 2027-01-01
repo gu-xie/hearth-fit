@@ -747,8 +747,9 @@ async fn canonical_health_post(
     else {
         return busy();
     };
-    // Leave a scheduling gap for interactive requests between transactions.
-    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    // Reports and authentication now use separate WAL readers. Yield to
+    // ready tasks without making every queued page pay a fixed delay.
+    tokio::task::yield_now().await;
     tokio::task::spawn_blocking(move || {
         let _permits = (slot, permit);
         ingest_health(state, headers, device, peer, req)

@@ -4,7 +4,7 @@ Install the first updater-enabled, signed `Hearth Fit Vault.app` manually. The m
 
 ### Moving from 0.2.3
 
-The installed 0.2.3 checks automatically and waits for confirmation. With sync idle, select **Check for Updates**, then **Install update 0.2.4 and restart** from the Mac menu. Alternatively confirm **Update vault** on the authenticated account page. Acknowledgement means the request was sent. Verify the new version and heartbeat after restart.
+Use the 0.2.4 DMG for this last manual install. Quit Hearth Fit Vault, replace the app in Applications, and reopen it. Leave the data directory untouched. Skip both update buttons in 0.2.3. Its launcher can exchange the bundle before the supervisor has started, leaving Vault offline. Automatic installation starts with the next signed release after 0.2.4.
 
 The Mac sends its channel, installed version and available version over a separate outbound `/api/v1/vaults/self/updates` socket while the link is active. It accepts only `{"type":"trigger_update"}`. Changing the offer during the install check requires another click. Unlinking invalidates an outstanding web request.
 
