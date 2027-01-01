@@ -794,11 +794,42 @@ async fn canonical_health_post(
             "Vault sync is paused",
         );
     }
+    // Reject requests without transport credentials before reserving capacity.
+    // Verify the actual device and its current revocation state after admission.
+    if let Err(response) = reject_dashboard_or_owner_access(&state, &headers) {
+        return response;
+    }
+    if !headers.contains_key(header::AUTHORIZATION) {
+        return json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required");
+    }
+    // Admit one batch at a time. Bound waiting, yield a short
+    // gap between batches and keep SQLCipher/CPU work off the async executor.
+    // The permit follows the actual write even if the caller times out.
+    let Ok(Ok(permit)) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        state.ingest_gate.clone().acquire_owned(),
+    )
+    .await
+    else {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_busy", "Retry sync shortly");
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        ingest_health(state, headers, body)
+    })
+    .await
+    .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "ingest_failed", "Unable to sync batch"))
+}
+
+fn ingest_health(state: AppState, headers: HeaderMap, body: Bytes) -> Response {
+    if state.is_paused() {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
+    }
     let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-
     let path = "/api/v1/sync/canonical/health";
     let req: CanonicalHealthIngestRequest =
         match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", path, &body) {
