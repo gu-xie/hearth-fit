@@ -443,7 +443,7 @@ fn concurrent_same_field_edits_across_all_entity_types_keep_first_and_retain_bot
     .unwrap();
 
     assert_eq!(phone_b.vault_revision, 3);
-    assert_eq!(phone_b.conflicts.len(), 6);
+    assert_eq!(phone_b.conflicts.len(), 1);
     assert!(phone_b
         .outcomes
         .iter()
@@ -458,12 +458,12 @@ fn concurrent_same_field_edits_across_all_entity_types_keep_first_and_retain_bot
     assert_eq!(pull.preferences[0].value, json!("Pull"));
     assert_eq!(pull.reviews[0].notes, "Strong top set on iOS");
     assert_eq!(pull.triage_decisions[0].decision, "pair");
-    assert_eq!(pull.open_conflicts.len(), 6);
-    assert_eq!(pull.resolved_conflicts.len(), 1);
-    assert_eq!(pull.resolved_conflicts[0].entity_type, "preference");
+    assert_eq!(pull.open_conflicts.len(), 1);
+    assert_eq!(pull.resolved_conflicts.len(), 6);
+    assert!(pull.resolved_conflicts.iter().all(|c| c.status == ConflictStatus::ResolvedKeepAccepted));
 
     let set_conflict = pull
-        .open_conflicts
+        .resolved_conflicts
         .iter()
         .find(|c| c.entity_type == "set")
         .unwrap();
@@ -475,7 +475,7 @@ fn concurrent_same_field_edits_across_all_entity_types_keep_first_and_retain_bot
     assert_eq!(set_conflict.accepted_by_device_id, "ios-phone-1");
     assert_eq!(set_conflict.incoming_value, json!(205.0));
     assert_eq!(set_conflict.incoming_by_device_id, "android-phone-1");
-    assert_eq!(set_conflict.status, ConflictStatus::Open);
+    assert_eq!(set_conflict.status, ConflictStatus::ResolvedKeepAccepted);
 
     let triage_conflict = pull
         .open_conflicts
@@ -655,8 +655,10 @@ fn distinct_field_concurrent_edits_merge_cleanly_and_mixed_edits_produce_partial
     .unwrap();
     assert_eq!(mixed.outcomes[0].status, MutationOutcomeStatus::PartialConflict);
     assert_eq!(mixed.outcomes[0].applied_fields, vec!["is_warmup".to_string()]);
-    assert_eq!(mixed.conflicts.len(), 1);
-    assert_eq!(mixed.conflicts[0].field_name, "load");
+    assert!(mixed.conflicts.is_empty());
+    let delta = pull_training_delta(&db, 0).unwrap();
+    assert!(delta.open_conflicts.is_empty());
+    assert_eq!(delta.resolved_conflicts[0].field_name, "load");
 
     let pull = pull_training_delta(&db, 0).unwrap();
     assert_eq!(pull.sets[0].load, 200.0);
@@ -953,7 +955,14 @@ fn batch_idempotency_conflict_resolution_and_triage_revisioning_work_end_to_end(
         },
     )
     .unwrap();
-    let cid = conf_resp.conflicts[0].conflict_id.clone();
+    assert!(conf_resp.conflicts.is_empty());
+    let cid = conf_resp.outcomes[0].conflict_ids[0].clone();
+    // Recreate a legacy open row to exercise the manual resolution API.
+    db.conn().execute(
+        "UPDATE sync_conflicts SET status='open', resolved_value_json=NULL,
+         resolved_revision=NULL, resolved_by_device_id=NULL, resolved_at=NULL WHERE conflict_id=?1",
+        [&cid],
+    ).unwrap();
 
     let resolved = resolve_conflict(
         &mut db,
@@ -1283,9 +1292,9 @@ fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
     .unwrap();
     assert_eq!(seed.vault_revision, 1);
 
-    // Concurrent offline edit: iOS sets 2026-06-20 = rest at rev 2, then Android (stale base_revision = 0)
+    // Concurrent offline edit: iOS sets 2026-06-20 = rest at rev 2, then Android (stale base_revision = 1)
     // tries to set 2026-06-20 = cardio -> ConcurrentFieldEdit conflict on field "kind".
-    let ios_edit = push_training_batch(
+    let ios_edit = pulsebridge_core::sync_conflicts::push_training_batch_with_edits(
         &mut db,
         "ios-phone-1",
         "ios",
@@ -1303,11 +1312,16 @@ fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
                 }),
             }],
         },
+        &std::collections::BTreeMap::from([(
+            "dpo-conf-m1".into(),
+            std::collections::BTreeMap::from([("*".into(), "2026-06-20T12:01:00Z".into())]),
+        )]),
+        None,
     )
     .unwrap();
     assert_eq!(ios_edit.vault_revision, 2);
 
-    let and_edit = push_training_batch(
+    let and_edit = pulsebridge_core::sync_conflicts::push_training_batch_with_edits(
         &mut db,
         "android-phone-1",
         "android",
@@ -1325,11 +1339,18 @@ fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
                 }),
             }],
         },
+        &std::collections::BTreeMap::from([(
+            "dpo-conf-m2".into(),
+            std::collections::BTreeMap::from([("*".into(), "2026-06-20T12:02:00Z".into())]),
+        )]),
+        None,
     )
     .unwrap();
-    assert_eq!(and_edit.outcomes[0].status, MutationOutcomeStatus::Conflicted);
-    assert_eq!(and_edit.conflicts.len(), 1);
-    let conf = &and_edit.conflicts[0];
+    assert_eq!(and_edit.outcomes[0].status, MutationOutcomeStatus::Applied);
+    assert!(and_edit.conflicts.is_empty());
+    let after_res = pull_training_delta(&db, 0).unwrap();
+    let conf = &after_res.resolved_conflicts[0];
+    assert_eq!(conf.status, ConflictStatus::ResolvedApplyIncoming);
     assert_eq!(conf.entity_type, "day_plan_override");
     assert_eq!(conf.entity_id, "2026-06-20");
     assert_eq!(conf.field_name, "kind");
@@ -1337,20 +1358,6 @@ fn day_plan_override_concurrent_edit_and_stale_tombstone_conflicts() {
     assert_eq!(conf.accepted_value, json!("rest"));
     assert_eq!(conf.incoming_value, json!("cardio"));
 
-    // Resolve with ApplyIncoming -> updates 2026-06-20 to cardio cleanly.
-    let res = resolve_conflict(
-        &mut db,
-        &conf.conflict_id,
-        "android-phone-1",
-        "android",
-        &ResolveConflictRequest {
-            choice: ConflictResolutionChoice::ApplyIncoming,
-            custom_value: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(res.conflict.status, ConflictStatus::ResolvedApplyIncoming);
-    let after_res = pull_training_delta(&db, 0).unwrap();
     assert_eq!(after_res.day_plan_overrides[0].kind, "cardio");
     assert!(after_res.open_conflicts.is_empty());
 
@@ -1503,13 +1510,14 @@ fn pull_and_push_reconcile_prefixed_legacy_rows_exceeding_vault_revision_state()
         stale_push.outcomes[0].status,
         MutationOutcomeStatus::Conflicted
     );
-    assert_eq!(stale_push.conflicts.len(), 1);
-    assert_eq!(
-        stale_push.conflicts[0].conflict_kind,
-        ConflictKind::ConcurrentFieldEdit
-    );
-    assert_eq!(stale_push.conflicts[0].accepted_value, json!("cardio"));
-    assert_eq!(stale_push.conflicts[0].incoming_value, json!("rest"));
+    assert!(stale_push.conflicts.is_empty());
+    let delta = pull_training_delta(&db, 1).unwrap();
+    assert!(delta.open_conflicts.is_empty());
+    assert_eq!(delta.day_plan_overrides[0].kind, "cardio");
+    let history = &delta.resolved_conflicts[0];
+    assert_eq!(history.conflict_kind, ConflictKind::ConcurrentFieldEdit);
+    assert_eq!(history.accepted_value, json!("cardio"));
+    assert_eq!(history.incoming_value, json!("rest"));
 }
 
 #[test]

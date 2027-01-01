@@ -1460,11 +1460,11 @@ fn merge_entity_fields(
             let comparison = batch_rev.compare_edit(
                 tx, entity_type.as_str(), entity_id, &field, device_id, &mutation.mutation_id,
             )?;
-            // A new phone can also meet an unclocked value from before v11.
-            // Preserve that winner without opening a new review item.
+            // Queued edits from before v11 can arrive after migration. Without
+            // both clocks, preserve the accepted field and archive both values.
+            // An ambiguous recording match still needs a human decision.
             if let Some(wins) = comparison.or_else(|| {
-                (batch_rev.edit(&field).is_some() && entity_type != TrainingEntityType::TriageDecision)
-                    .then_some(false)
+                (entity_type != TrainingEntityType::TriageDecision).then_some(false)
             }) {
                 close_history(tx, &conflict.conflict_id, wins,
                     if wins { &incoming_val } else { &current_val }, rev, now)?;
@@ -1480,8 +1480,6 @@ fn merge_entity_fields(
                     conflict_ids.push(conflict.conflict_id);
                 }
             } else {
-                // Legacy edits have no reliable order. The existing accepted field
-                // remains live and ambiguous duplicate decisions remain reviewable.
                 conflict_ids.push(conflict.conflict_id.clone());
                 created_conflicts.push(conflict);
             }
