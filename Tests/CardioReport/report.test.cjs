@@ -120,7 +120,7 @@ test('Cardio report', async t => {
   await action('open-menu');
   await action('delete-workout');
   assert.equal(await page.evaluate(()=>window.lastAction),'delete');
-  // Real host payloads have neither fixture landmarks nor a precomputed suggestion.
+  // A missing Week prediction never becomes a local suggestion, even over target.
   await page.evaluate(() => {
     const data = {
       id:'offline', title:'Outdoor run', source:'Test <watch>', dateShort:'Thu', dateFull:'Thu, Oct 15', timeRange:'7–8',
@@ -133,11 +133,31 @@ test('Cardio report', async t => {
   assert.equal(await count('.zone-row'),5);
   assert.equal(await count('.hr-svg,.route-svg,watch'),0);
   assert.doesNotMatch(await page.$eval('main',e=>e.innerText),/NaN|undefined|No HR/);
+  await t.test('Tomorrow renders only the Week activity directly below strain', async () => {
+    for (const weekSuggestion of [null,'Push','Pull','Legs','Upper','Lower','Full body','Cardio','Rest']) {
+      for (const beforeStrain of [0, 300]) {
+        await page.evaluate((weekSuggestion, beforeStrain) => {
+          window.showReport({...window.testReport, weekSuggestion, beforeStrain});
+        }, weekSuggestion, beforeStrain);
+        const row = '.strain-strip + .tomorrow-call .tomorrow-line';
+        assert.equal(await count(row), 1);
+        if (!weekSuggestion) {
+          assert.match(await page.$eval(row,e=>e.textContent), /No suggestion yet/);
+          assert.equal(await count('.tomorrow-type,.tomorrow-reason,[data-action=open-today]'), 0);
+          continue;
+        }
+        const activity = selector => page.$eval(selector + ' .tomorrow-type',e=>e.lastChild.textContent);
+        assert.equal(await activity(row), weekSuggestion);
+        assert.equal(await activity('.tomorrow-reason'), weekSuggestion);
+        await action('open-today');
+        assert.equal(await activity('.sheet'), weekSuggestion);
+        await action('close-sheet');
+      }
+    }
+  });
   await page.evaluate(() => window.showReport({...window.testReport, id:'workout',
     points:[[0,0,0],[1350,0.001,0.002],[2700,0.002,0.001]],
-    weekSuggestion:'strength', distanceMi:2, splits:{mi:[{sec:1350,duration:1350},{sec:1350,duration:1350}]}}));
-  assert.match(await page.$eval('.tomorrow-line',e=>e.textContent),/Strength/);
-  assert.match(await page.$eval('.tomorrow-reason',e=>e.textContent),/recent training pattern/);
+    distanceMi:2, splits:{mi:[{sec:1350,duration:1350},{sec:1350,duration:1350}]}}));
   await click('[data-split="2"]');
   assert.match(await page.$eval('.route-svg path[stroke="var(--hf-route-highlight)"]',e=>e.getAttribute('d')),/^M[^L]+L[^L]+$/);
   assert.deepEqual(errors,[]);

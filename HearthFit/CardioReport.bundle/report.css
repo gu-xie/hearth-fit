@@ -943,37 +943,6 @@
     color: var(--hf-secondary);
     margin-top: 1px;
   }
-  .verdict-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: var(--radius-pill);
-    font-size: calc(12.5px * var(--font-scale));
-    font-weight: 700;
-    white-space: nowrap;
-  }
-  .verdict-glyph {
-    font-size: 13px;
-    line-height: 1;
-    display: inline-block;
-    font-family: -apple-system, BlinkMacSystemFont, 'Apple Symbols', 'Segoe UI Symbol', sans-serif;
-  }
-  .verdict-badge--high {
-    background: var(--hf-readiness-high-bg);
-    border: 1px solid var(--hf-readiness-high-border);
-    color: var(--hf-readiness-high);
-  }
-  .verdict-badge--moderate {
-    background: var(--hf-readiness-moderate-bg);
-    border: 1px solid var(--hf-readiness-moderate-border);
-    color: var(--hf-readiness-moderate);
-  }
-  .verdict-badge--low {
-    background: var(--hf-readiness-low-bg);
-    border: 1px solid var(--hf-readiness-low-border);
-    color: var(--hf-readiness-low);
-  }
   .row-right {
     display: inline-flex;
     align-items: center;
@@ -1215,12 +1184,6 @@
     font-size: calc(11px * var(--font-scale));
     letter-spacing: -0.01em;
   }
-  .tomorrow-badge {
-    padding: 2px 5px;
-    gap: 3px;
-    font-size: calc(11px * var(--font-scale));
-    flex: none;
-  }
   .tomorrow-line > svg { color: var(--hf-secondary); flex: none; }
   .device[data-device="duo-folded"] .tomorrow-line,
   .device[data-device="duo-unfolded"] .tomorrow-line {
@@ -1238,16 +1201,7 @@
     padding-bottom: 8px;
   }
   .device[data-scale="200"] .tomorrow-note { margin-left: 0; }
-  .device[data-device="duo-unfolded"] .tomorrow-verdict-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
   .tomorrow-line > * { flex-shrink: 0; }
-  .device[data-device="duo-unfolded"] .tomorrow-verdict-label { flex-shrink: 0; }
   .tomorrow-reason { padding: 12px 14px; }
   .tomorrow-reason p { margin-top: 6px; font-size: calc(13px * var(--font-scale)); line-height: 1.4; color: var(--hf-text); }
   .tomorrow-reason p.action-row-sub { font-size: calc(11.5px * var(--font-scale)); color: var(--hf-secondary); }
@@ -1278,7 +1232,7 @@
   .sheet { max-height: 95%; overflow-y: auto; }
   @media (max-width: 370px) {
     .tomorrow-line { padding-inline: 5px; gap: 3px; font-size: 11px; }
-    .tomorrow-note, .tomorrow-badge { font-size: calc(10.5px * var(--font-scale)); }
+    .tomorrow-note { font-size: calc(10.5px * var(--font-scale)); }
   }
 
   .device[data-scale="100"] .tomorrow-line { flex-wrap: nowrap; }

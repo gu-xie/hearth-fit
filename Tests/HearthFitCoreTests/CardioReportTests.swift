@@ -26,8 +26,8 @@ struct CardioReportTests {
         }
         let result = CardioReport(w, data: data, settings: HealthSettings(), profile: nil,
             timeline: TodayTimelineBuilder.build(now: w.endedAt), duplicate: state == "duplicate" ? workout("Peloton") : nil,
-            choice: nil, offline: state == "offline" ? w.endedAt : nil, suggestion: state == "indoor" ? .legs : .cardio)
-        #expect(result.weekSuggestion == (state == "indoor" ? "strength" : "cardio"))
+            choice: nil, offline: state == "offline" ? w.endedAt : nil, week:
+                WeekActivitySummary(at: start, now: w.endedAt, sessions: [], imports: [w], nextSplit: .legs))
         let json = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         #expect(!json.contains(w.id.uuidString))
         #expect(result.defaultRpe == nil)
@@ -42,6 +42,32 @@ struct CardioReportTests {
         #expect((result.duplicateSource == "Peloton") == (state == "duplicate"))
         #expect(result.calories?.value == (state == "calories-fallback" ? 615 : nil))
         if state == "calories-fallback" { #expect(result.calories?.fallbackApplied == true) }
+    }
+
+    @Test func tomorrowMatchesWeekForTheSameHistoryAndReadings() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+        let w = workout("Fitbit")
+        let today = calendar.startOfDay(for: start)
+        let previous = today.addingTimeInterval(-86400)
+        let earlier = today.addingTimeInterval(-172800)
+        // Keep the workout and its load fixed while Week changes its prediction.
+        let scenarios: [([Date: WeekDayReadings], WeekActivity?)] = [
+            ([:], nil),
+            ([today: .init(recovery: 39)], .rest),
+            ([earlier: .init(steps: 5000), previous: .init(steps: 5000)], .cardio),
+            ([earlier: .init(steps: 0), previous: .init(steps: 0)], .legs)
+        ]
+        for (readings, expected) in scenarios {
+            let week = WeekActivitySummary(at: today, now: w.endedAt, sessions: [], imports: [w],
+                                           readings: readings, nextSplit: .legs, calendar: calendar)
+            #expect(week.suggestion == expected)
+            let detail = CardioReport(w, data: .init(), settings: .init(), profile: nil,
+                timeline: TodayTimelineBuilder.build(now: w.endedAt), duplicate: nil, choice: nil,
+                offline: nil, week: week)
+            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(detail)) as? [String: Any]
+            #expect(json?["weekSuggestion"] as? String == week.suggestion?.rawValue)
+        }
     }
 
     @MainActor @Test func choicesAndDeleteAreReversible() throws {

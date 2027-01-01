@@ -81,6 +81,8 @@ struct CardioHost: ViewModifier {
 
 private struct CardioScreen: View {
     @Environment(WorkoutStore.self) private var store
+    @Environment(HealthV5Store.self) private var health
+    @Environment(\.calendar) private var calendar
     let workout: HealthWorkout
     let navigation: CardioNavigation
     @State private var data: CardioWorkoutSamples?
@@ -90,16 +92,38 @@ private struct CardioScreen: View {
     @State private var report: Data?
     @State private var revision = 0
 
+    // Tomorrow belongs to the current week, even when viewing an older workout.
+    private func currentWeek() -> WeekActivitySummary {
+        let now = health.resolvedLiveDate(timelineDate: .now)
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.date(byAdding: .day, value: -WeekClassifier.historyDays, to: today) ?? today
+        let repository = health.trendsRepository as? VaultBackedHealthV5TrendsRepository
+        let records = (try? repository?.dailyReadings(from: start, through: today)) ?? [:]
+        var readings = records.mapValues {
+            WeekDayReadings(steps: $0.steps, sleepMinutes: $0.sleepMinutes, recovery: $0.readiness)
+        }
+        let state = health.snapshot
+        readings[today] = WeekDayReadings(
+            steps: records[today]?.steps ?? state.activityLoad.steps,
+            sleepMinutes: state.primarySleepSelection?.primary.asleepMinutes ?? records[today]?.sleepMinutes,
+            recovery: records[today]?.readiness ?? state.readiness.effectiveScore
+        )
+        let rotation = store.upcomingDays
+        return WeekActivitySummary(at: now, now: now, sessions: store.log.history, active: store.log.active,
+                                   imports: store.health.workouts, readings: readings,
+                                   nextSplit: rotation.dropFirst().first ?? rotation.first ?? .full,
+                                   calendar: calendar)
+    }
+
     private func update() {
         guard let data, let settings = store.log.health, settings.importWorkouts else { return }
         let w = store.health.workouts.first { $0.id == workout.id } ?? workout
         let pair = store.health.reportPair(w, store: store)
         let timeline = TodayTimelineBuilder.build(now: w.endedAt, sessions: store.log.history, importedWorkouts: store.health.workouts)
-        let week = WeekActivitySummary(at: w.startedAt, now: w.endedAt, sessions: store.log.history,
-                                       imports: store.health.workouts, nextSplit: store.nextDay)
+        let week = currentWeek()
         let snapshot = CardioReport(w, data: data, settings: settings, profile: store.log.strengthProfile,
                                     timeline: timeline, duplicate: pair.0, choice: pair.1, offline: offline,
-                                    suggestion: week.suggestion)
+                                    week: week)
         report = try? JSONEncoder().encode(snapshot)
         revision += 1
     }

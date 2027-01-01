@@ -28,6 +28,7 @@ import androidx.health.connect.client.records.ExerciseRoute
 import androidx.health.connect.client.records.ExerciseRouteResult
 import app.hearthfit.android.BuildConfig
 import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.core.*
 import kotlinx.coroutines.CancellationException
@@ -72,14 +73,15 @@ internal fun CardioEntries(date: LocalDate, origin: String) {
 }
 
 @Composable
-internal fun CardioHost(store: WorkoutStore, fixture: String? = null, content: @Composable () -> Unit) {
+internal fun CardioFixture(fixture: String) {
+    if (BuildConfig.DEBUG) ReportDocument(null, "today", fixture, 0) { _, _ -> }
+}
+
+@Composable
+internal fun CardioHost(store: WorkoutStore, healthUi: HealthV5UiState, content: @Composable () -> Unit) {
     val nav = remember(store) { CardioNavigation() }
     val easing = CubicBezierEasing(.2f, 0f, 0f, 1f)
     Box(Modifier.fillMaxSize()) {
-        if (BuildConfig.DEBUG && fixture != null) {
-            ReportDocument(null, "today", fixture, 0) { _, _ -> }
-            return@Box
-        }
         CompositionLocalProvider(LocalCardio provides nav) {
             Box(if (nav.selection != null) Modifier.clearAndSetSemantics {} else Modifier) { content() }
         }
@@ -87,7 +89,7 @@ internal fun CardioHost(store: WorkoutStore, fixture: String? = null, content: @
             if (targetState != null) slideInHorizontally(tween(180, easing = easing)) { it } togetherWith ExitTransition.None
             else EnterTransition.None togetherWith slideOutHorizontally(tween(160, easing = easing)) { it }
         }, label = "Cardio detail") { workout ->
-            if (workout != null) CardioScreen(workout, store, nav)
+            if (workout != null) CardioScreen(workout, store, nav, healthUi)
         }
         AnimatedVisibility(nav.deleted != null, modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(tween(150)), exit = fadeOut(tween(120))) {
@@ -104,7 +106,7 @@ internal fun CardioHost(store: WorkoutStore, fixture: String? = null, content: @
 }
 
 @Composable
-private fun CardioScreen(workout: HealthWorkout, store: WorkoutStore, nav: CardioNavigation) {
+private fun CardioScreen(workout: HealthWorkout, store: WorkoutStore, nav: CardioNavigation, healthUi: HealthV5UiState) {
     val health = store.health
     val context = LocalContext.current
     val adapter = (context.applicationContext as HearthFitApplication).healthConnectAdapter
@@ -147,15 +149,15 @@ private fun CardioScreen(workout: HealthWorkout, store: WorkoutStore, nav: Cardi
             if (data == null) data = CardioWorkoutSamples()
         }
     }
-    val report = remember(data, offline, revision) {
+    val imports by health.state.collectAsState()
+    val report = remember(data, offline, revision, healthUi, imports) {
         data?.let { samples ->
             val w = health.workouts.firstOrNull { it.id == workout.id } ?: workout
             val (peer, choice) = health.reportPair(w, store)
             val timeline = TodayTimelineBuilder.build(w.endedAt, store.log.history, health.workouts)
-            val week = WeekActivitySummary(w.startedAt.atZone(ZoneId.systemDefault()).toLocalDate(),
-                w.endedAt, store.log.history, imports = health.workouts, nextSplit = store.nextDay)
+            val week = currentWeek(store, healthUi)
             cardioReport(w, samples, store.log.health ?: HealthSettings(), store.log.strengthProfile,
-                timeline, peer, choice, offline, week.suggestion).toString()
+                timeline, peer, choice, offline, week).toString()
         }
     }
     ReportDocument(report, nav.origin, null, error, revision) { action, value ->
@@ -187,6 +189,26 @@ private fun CardioScreen(workout: HealthWorkout, store: WorkoutStore, nav: Cardi
         }
         if (ok) revision++ else error++
     }
+}
+
+// Tomorrow belongs to the current week, even when viewing an older workout.
+private fun currentWeek(store: WorkoutStore, healthUi: HealthV5UiState): WeekActivitySummary {
+    val now = Instant.now()
+    val zone = ZoneId.systemDefault()
+    val today = now.atZone(zone).toLocalDate()
+    val readings = healthUi.trendPoints.associateTo(mutableMapOf()) {
+        it.date to WeekDayReadings(steps = it.day?.steps, sleepMinutes = it.day?.sleepMinutes, recovery = it.day?.readiness)
+    }
+    if (today == healthUi.scoreDate) {
+        readings[today] = WeekDayReadings(
+            steps = healthUi.core.day?.steps ?: readings[today]?.steps,
+            sleepMinutes = healthUi.core.day?.mainSleep?.asleepMinutes ?: readings[today]?.sleepMinutes,
+            recovery = healthUi.readinessScore ?: readings[today]?.recovery,
+        )
+    }
+    val rotation = store.upcomingDays
+    return WeekActivitySummary(today, now, store.log.history, store.log.active, store.health.workouts,
+        readings, rotation.getOrNull(1) ?: rotation.firstOrNull() ?: Split.full, zone)
 }
 
 private class ReportBridge(val callback: (String, String) -> Unit) {

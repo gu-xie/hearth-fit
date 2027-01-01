@@ -721,30 +721,38 @@
     });
   }
 
-  const TOMORROW_TYPES = {
-    strength: { label: 'Strength', detail: 'Upper strength', glyph: '◇', color: 'var(--hf-activity-upper)' },
-    cardio:   { label: 'Cardio',   detail: 'Cardio',         glyph: '♥', color: 'var(--hf-activity-cardio)' },
-    rest:     { label: 'Rest',     detail: 'Rest',           glyph: '☾', color: 'var(--hf-activity-rest)' }
-  };
+  // Presentation only. Only WeekActivitySummary.suggestion supplies the activity.
+  const WEEK_STYLES = new Map([
+    ['Push', ['↑', 'push']], ['Pull', ['↙', 'pull']], ['Legs', ['▲', 'legs']],
+    ['Upper', ['◇', 'upper']], ['Lower', ['▽', 'lower']], ['Full body', ['✦', 'full-body']],
+    ['Cardio', ['♥', 'cardio']], ['Rest', ['☾', 'rest']]
+  ]);
 
-  function renderTomorrowCall(w) {
-    const v = w.tomorrowVerdict;
-    const t = TOMORROW_TYPES[v.type];
-    const badgeCls = v.level === 'high' ? 'verdict-badge--high' : v.level === 'low' ? 'verdict-badge--low' : 'verdict-badge--moderate';
+  function weekActivity(activity) {
+    const [glyph, token] = WEEK_STYLES.get(activity);
+    return `<span class="tomorrow-type" style="color:var(--hf-activity-${token})"><span class="activity-glyph" aria-hidden="true">${glyph}</span>${activity}</span>`;
+  }
+
+  function renderTomorrowCall({weekSuggestion}) {
+    if (!WEEK_STYLES.has(weekSuggestion)) {
+      return `<div class="card tomorrow-call block"><div class="tomorrow-line">
+        <span class="tomorrow-when">Tomorrow</span><span class="tomorrow-note">No suggestion yet</span>
+      </div></div>`;
+    }
     return `
       <div class="card tomorrow-call block">
-        <button class="tomorrow-line" data-action="open-today" aria-label="Tomorrow's call: ${t.detail}. Non-binding suggestion. ${v.label}. Opens Today verdict preview.">
+        <button class="tomorrow-line" data-action="open-today" aria-label="Tomorrow's call: ${weekSuggestion}. Non-binding suggestion. Opens Today verdict preview.">
           <span class="tomorrow-when">Tomorrow</span>
-          <span class="tomorrow-type" style="color:${t.color}"><span class="activity-glyph" aria-hidden="true">${t.glyph}</span>${t.label}</span>
+          ${weekActivity(weekSuggestion)}
           <span class="tomorrow-note">Non-binding suggestion</span>
-          <span class="verdict-badge tomorrow-badge ${badgeCls}"><span class="verdict-glyph" aria-hidden="true">${v.glyph}</span><span class="tomorrow-verdict-label">${v.label}</span></span>
+          ${icon('next', 15)}
         </button>
       </div>`;
   }
 
-  function renderTomorrowAndEffort(w, strain) {
-    const v = w.tomorrowVerdict;
-    const t = TOMORROW_TYPES[v.type];
+  const weekExplanation = 'Week uses your recent training pattern, upcoming split and available recovery readings. This suggestion does not change your plan.';
+
+  function renderTomorrowAndEffort({weekSuggestion}, strain) {
     const rateRow = strain.isDefault ? `
       <section class="card tomorrow-card block" aria-label="Workout effort">
         <button class="action-row" data-action="open-rpe" aria-label="Classify and rate effort, currently default 5 of 10">
@@ -756,12 +764,12 @@
         </button>
       </section>` : '';
 
+    if (!WEEK_STYLES.has(weekSuggestion)) return rateRow;
     return `${rateRow}
       <section class="card tomorrow-reason block" aria-label="Why tomorrow's suggestion">
-        <h3 class="section-title">Why tomorrow:&nbsp;<span class="tomorrow-type" style="color:${t.color}"><span class="activity-glyph" aria-hidden="true">${t.glyph}</span>${t.detail}</span></h3>
-        <p>${v.desc}</p>
-        <p><span class="verdict-badge verdict-badge--${v.level}"><span class="verdict-glyph" aria-hidden="true">${v.glyph}</span> ${v.label}</span></p>
-        <p class="action-row-sub">Non-binding suggestion. Tonight’s sleep and morning HRV may update tomorrow’s call.</p>
+        <h3 class="section-title">Why tomorrow:&nbsp;${weekActivity(weekSuggestion)}</h3>
+        <p>${weekExplanation}</p>
+        <p class="action-row-sub">Non-binding suggestion</p>
       </section>`;
   }
 
@@ -826,7 +834,6 @@
     const strain = computeStrain(w);
     const splits = computeSplits(w);
     if (w.points?.length > 1) w.route = projectRoute(w.points, splits, w.elapsed);
-    w.tomorrowVerdict = suggestionProvider.suggest(w, strain);
 
     const leftColumn =
       renderTitleBlock(w) +
@@ -881,16 +888,11 @@
         <p class="sheet-note" id="delete-note">Deletes from Hearth Fit only. Your original stays in Apple Health / Health Connect.</p>
         <button class="sheet-btn sheet-btn--ghost" data-action="close-sheet">Cancel</button>`;
     } else if (app.sheet === 'today') {
-      const v = w.tomorrowVerdict;
-      const badgeCls = v.level === 'high' ? 'verdict-badge--high' : v.level === 'low' ? 'verdict-badge--low' : 'verdict-badge--moderate';
       body = `
         <span class="index-label">Today verdict preview</span>
-        <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
-          <span class="tomorrow-type" style="font-size:16px;color:${TOMORROW_TYPES[v.type].color}"><span class="activity-glyph" aria-hidden="true">${TOMORROW_TYPES[v.type].glyph}</span>${TOMORROW_TYPES[v.type].detail}</span>
-          <span class="verdict-badge ${badgeCls}" style="font-size:14px;padding:6px 12px"><span class="verdict-glyph" aria-hidden="true">${v.glyph}</span> ${v.label} tomorrow</span>
-        </div>
-        <p class="sheet-sub" style="margin-top:10px;color:var(--hf-text)">${v.desc}</p>
-        <p class="sheet-sub">Non-medical, non-binding suggestion. Tonight’s sleep and morning HRV may update tomorrow’s call.</p>
+        <h3>Tomorrow · ${weekActivity(w.weekSuggestion)}</h3>
+        <p class="sheet-sub">${weekExplanation}</p>
+        <p class="sheet-sub">Non-binding suggestion</p>
         <button class="sheet-btn sheet-btn--accent" data-action="close-sheet">Back to workout</button>`;
     } else if (app.sheet === 'rpe') {
       const previewAdded = Math.round((w.durationSec / 60 * app.draftRpe) / 5);
@@ -1106,23 +1108,6 @@
     const units = {mi:'miles', km:'kilometers', '/mi':'per mile', '/km':'per kilometer', bpm:'beats per minute'};
     return `${name}, ${c.val} ${units[c.unit] || c.unit.replace('kcal ·', 'kilocalories,')}`;
   }
-
-  // Week provides activity, while the badge reflects raw strain. No plan is written.
-  const suggestionProvider = {
-    suggest(w, strain) {
-      if (w.suggestion) return w.suggestion;
-      const { before, total, target } = strain;
-      const reason = `This workout brought strain from ${before} to ${total} of ${target}. `;
-      const badge = total > target ? { glyph: '▼', level: 'low', label: 'Low' }
-        : total < target / 2 ? { glyph: '▲', level: 'high', label: 'High' }
-        : { glyph: '◆', level: 'moderate', label: 'Moderate' };
-      // Week returns no prediction until three days have been recorded.
-      const type = w.weekSuggestion || ({low:'rest', high:'strength', moderate:'cardio'})[badge.level];
-      const activity = {rest:'a rest day', strength:'upper strength training', cardio:'light cardio'}[type];
-      const basis = w.weekSuggestion ? 'Your recent training pattern suggests' : 'Based on this load alone, consider';
-      return {type, ...badge, desc: reason + basis + ' ' + activity + ' tomorrow.'};
-    }
-  };
 
   // Fit a timestamped route into the local SVG. Never send locations to a map service.
   function projectRoute(points, splits, elapsed) {

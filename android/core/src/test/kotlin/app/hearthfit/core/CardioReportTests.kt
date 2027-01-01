@@ -6,6 +6,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
 
 class CardioReportTests {
@@ -30,8 +31,8 @@ class CardioReportTests {
             )
             val result = cardioReport(w, data, HealthSettings(), null, TodayTimelineBuilder.build(w.endedAt),
                 if (state == "duplicate") workout("Peloton") else null, null, w.endedAt.takeIf { state == "offline" },
-                if (state == "indoor") WeekActivity.Legs else WeekActivity.Cardio)
-            assertEquals(if (state == "indoor") "strength" else "cardio", result.getValue("weekSuggestion").jsonPrimitive.content)
+                WeekActivitySummary(start.atZone(ZoneOffset.UTC).toLocalDate(), w.endedAt, emptyList(),
+                    imports = listOf(w), nextSplit = Split.legs, zone = ZoneOffset.UTC))
             assertFalse(result.toString().contains(w.id.toString()))
             assertEquals(JsonNull, result["defaultRpe"])
             assertEquals(state == "indoor", result.getValue("isIndoor").jsonPrimitive.boolean)
@@ -49,6 +50,28 @@ class CardioReportTests {
                 assertEquals(JsonPrimitive(615), calories["value"])
                 assertEquals(JsonPrimitive(true), calories["fallbackApplied"])
             } else assertNull(result["calories"])
+        }
+    }
+
+    @Test fun tomorrowMatchesWeekForTheSameHistoryAndReadings() {
+        val w = workout("Fitbit")
+        val today = start.atZone(ZoneOffset.UTC).toLocalDate()
+        val previous = today.minusDays(1)
+        val earlier = today.minusDays(2)
+        // Keep the workout and its load fixed while Week changes its prediction.
+        val scenarios = listOf(
+            emptyMap<java.time.LocalDate, WeekDayReadings>() to null,
+            mapOf(today to WeekDayReadings(recovery = 39)) to WeekActivity.Rest,
+            mapOf(earlier to WeekDayReadings(steps = 5000), previous to WeekDayReadings(steps = 5000)) to WeekActivity.Cardio,
+            mapOf(earlier to WeekDayReadings(steps = 0), previous to WeekDayReadings(steps = 0)) to WeekActivity.Legs,
+        )
+        for ((readings, expected) in scenarios) {
+            val week = WeekActivitySummary(today, w.endedAt, emptyList(), imports = listOf(w),
+                readings = readings, nextSplit = Split.legs, zone = ZoneOffset.UTC)
+            assertEquals(expected, week.suggestion)
+            val detail = cardioReport(w, CardioWorkoutSamples(), HealthSettings(), null,
+                TodayTimelineBuilder.build(w.endedAt), null, null, null, week)
+            assertEquals(week.suggestion?.title, detail.getValue("weekSuggestion").jsonPrimitive.contentOrNull)
         }
     }
 

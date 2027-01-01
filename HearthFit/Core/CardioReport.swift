@@ -71,8 +71,8 @@ struct CardioReport: Encodable {
     init(_ w: HealthWorkout, data: CardioWorkoutSamples, settings: HealthSettings,
          profile: StrengthProfile?, timeline: TodayTimelineSnapshot,
          duplicate: HealthWorkout?, choice: ImportDecision.Choice?, offline: Date?,
-         suggestion: WeekActivity? = nil) {
-        weekSuggestion = suggestion.map { $0.isStrength ? "strength" : $0.rawValue.lowercased() }
+         week: WeekActivitySummary) {
+        weekSuggestion = week.suggestion?.rawValue
         id = offline == nil ? "workout" : "offline"
         offlineSavedAt = offline?.formatted(date: .omitted, time: .shortened)
         let maxRate = ResolvedMaxHeartRate.resolve(healthSettings: settings, strengthProfile: profile)

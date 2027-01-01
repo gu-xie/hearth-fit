@@ -1197,11 +1197,7 @@ internal fun RootView(
         LocalPrivacyConcealed provides shouldConcealDetails,
         LocalOnboardingV2Store provides onboardingStore,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brand.canvas),
-        ) {
+        val mainContent: @Composable () -> Unit = {
             val gym = store.log.gym
             when {
                 store.loadFailed -> {
@@ -1414,6 +1410,13 @@ internal fun RootView(
                     }
                 }
             }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brand.canvas),
+        ) {
+            CardioHost(store, healthUi, mainContent)
 
             // Layered full-screen modal sheets so Settings can open Health/Live settings,
             // Live Coach can open Guide previews, and PrivacyShieldOverlay covers everything.

@@ -40,7 +40,12 @@
   --hf-danger: #FF92A1;
   --hf-pull: #BCA6FF;
 
+  --hf-activity-push: #69CEFF;
+  --hf-activity-pull: #BCA6FF;
+  --hf-activity-legs: #FFB47E;
   --hf-activity-upper: #72DDB6;
+  --hf-activity-lower: #FF9DC6;
+  --hf-activity-full-body: #F6D675;
   --hf-activity-cardio: #FF92A1;
   --hf-activity-rest: #AAB9CD;
 
@@ -129,7 +134,12 @@
   --hf-danger: #A8243A;
   --hf-pull: #5E46B0;
 
+  --hf-activity-push: #0858A8;
+  --hf-activity-pull: #5E46B0;
+  --hf-activity-legs: #984B14;
   --hf-activity-upper: #07654B;
+  --hf-activity-lower: #972458;
+  --hf-activity-full-body: #795000;
   --hf-activity-cardio: #A8243A;
   --hf-activity-rest: #45576B;
 

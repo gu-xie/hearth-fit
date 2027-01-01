@@ -2,6 +2,8 @@
 
 Run the Swift and Kotlin core tests for the native data adapters and local decisions. The renderer tests run against the bundled document using a local Chromium binary. No server or network connection is needed during the tests.
 
+Both native suites compare the report payload with `WeekActivitySummary.suggestion` for the same history and readings. The renderer checks all eight Week activities under different strain values. An absent suggestion displays “No suggestion yet” directly under the strain strip, with no preview or inferred readiness badge.
+
 ```sh
 npm install --prefix /tmp/cardio-tests puppeteer-core@26.3.0
 NODE_PATH=/tmp/cardio-tests/node_modules CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node --test Tests/CardioReport/report.test.cjs

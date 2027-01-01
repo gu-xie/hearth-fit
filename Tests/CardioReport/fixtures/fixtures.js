@@ -74,7 +74,7 @@
       routeMode: 'map',
       routeName: 'Alder Park Loop',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: 'This run brought today’s strain from 28 to 64 of 80. An easy walk or light cardio fits tomorrow.' }
+      weekSuggestion: 'Cardio'
     },
     indoor: {
       id: 'indoor',
@@ -104,7 +104,7 @@
       routeMode: 'indoor',
       routeName: null,
       routeStart: null,
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'strength', desc: 'Today’s indoor ride lifted strain from 24 to 59 of 80 (using default effort 5). Upper-body strength gives your legs a break after riding. Rate your effort to refine this suggestion.' }
+      weekSuggestion: 'Upper'
     },
     'missing-hr': {
       id: 'missing-hr',
@@ -134,7 +134,7 @@
       routeMode: 'map',
       routeName: 'Alder Park Loop',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'high', glyph: '▲', label: 'High', type: 'strength', desc: 'Even pace across 5 miles kept today’s strain at 55 of 80. An upper-body strength session fits tomorrow if you feel ready.' }
+      weekSuggestion: 'Upper'
     },
     duplicate: {
       id: 'duplicate',
@@ -164,7 +164,7 @@
       routeMode: 'map',
       routeName: 'Alder Park Loop',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: 'Only Apple Health is counted toward today’s 64 of 80 strain while you decide how to handle the Peloton import. Easy cardio fits tomorrow. Resolving the duplicate may change today’s total.' }
+      weekSuggestion: 'Cardio'
     },
     long: {
       id: 'long',
@@ -193,7 +193,7 @@
       routeMode: 'map',
       routeName: 'Riverfront Marathon Course',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'low', glyph: '▼', label: 'Low', type: 'rest', desc: 'A 26.2-mile effort pushed strain well above your 80 target (+230 over). A rest day, or light movement if you want it, fits tomorrow.' }
+      weekSuggestion: 'Rest'
     },
     loading: {
       id: 'loading',
@@ -217,7 +217,7 @@
       samples: RUN_SAMPLES,
       splitsSec: [563, 547, 536, 518, 536],
       routeMode: 'map',
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: '' }
+      weekSuggestion: 'Cardio'
     },
     offline: {
       id: 'offline',
@@ -247,7 +247,7 @@
       routeMode: 'offline',
       routeName: 'Alder Park Loop',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: 'Using cached workout data from 7:58 AM. Today’s strain is 64 of 80, so easy cardio fits tomorrow.' }
+      weekSuggestion: 'Cardio'
     },
     'calories-fallback': {
       id: 'calories-fallback',
@@ -276,7 +276,7 @@
       routeMode: 'map',
       routeName: 'Alder Park Loop',
       routeStart: 'West Gate',
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: 'This Pixel Watch run raised today’s strain from 28 to 73 of 80. Easy cardio fits tomorrow.' }
+      weekSuggestion: 'Cardio'
     },
     'route-off': {
       id: 'route-off',
@@ -305,7 +305,7 @@
       routeMode: 'route-off',
       routeName: null,
       routeStart: null,
-      tomorrowVerdict: { level: 'moderate', glyph: '◆', label: 'Moderate', type: 'cardio', desc: 'This run brought today’s strain from 28 to 64 of 80. An easy walk or light cardio fits tomorrow.' }
+      weekSuggestion: 'Cardio'
     }
   };
   window.syntheticReports = WORKOUTS;
@@ -365,7 +365,7 @@
     window.showReport(w, options);
   }
   window.syntheticAction = (action, value) => {
-    if (action === 'rate') { report.defaultRpe = value; report.suggestion = null; }
+    if (action === 'rate') report.defaultRpe = value;
     if (action === 'max') report.maxHr = value || 190;
     if (action === 'resolve') report.resolution = value === 'undo' ? null : value;
     if (action === 'retry') { report.id = 'outdoor'; report.routeMode = 'map'; }
@@ -380,7 +380,6 @@
     options = opts;
     report = JSON.parse(JSON.stringify(window.syntheticReports[opts.state || 'outdoor']));
     window.showReport({id:'loading'}, opts);
-    report.suggestion = report.tomorrowVerdict;
     report.unit = opts.unit || 'mi';
     update();
   };

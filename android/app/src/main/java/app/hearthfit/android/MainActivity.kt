@@ -284,7 +284,9 @@ class MainActivity : ComponentActivity() {
                             debugTrendRepository = debugHealthBundle?.trendRepository,
                             vaultTrendRepository = resolvedSyncController.trendRepository,
                         )
-                        app.hearthfit.android.ui.CardioHost(activeStore, fixture) {
+                        if (fixture != null && BuildConfig.DEBUG) {
+                            app.hearthfit.android.ui.CardioFixture(fixture)
+                        } else {
                             RootView(
                                 store = activeStore,
                                 liveAccess = activeLiveAccess,
