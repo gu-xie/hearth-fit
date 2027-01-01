@@ -35,7 +35,7 @@
       <article class="legal-article plate-surface">
         <p class="section-kicker mono">PRIVACY POLICY</p>
         <h1>How Hearth Fit handles your data.</h1>
-        <p class="legal-meta mono">Effective December 31, 2026 · Applies to hearthfit.app, app.hearthfit.app, the Hearth Fit Mac Vault, and the iOS / Android apps</p>
+        <p class="legal-meta mono">Effective January 1, 2027 · Applies to hearthfit.app, app.hearthfit.app, the Hearth Fit Mac Vault, and the iOS / Android apps</p>
 
         <section class="legal-section">
           <h2>1. The short version</h2>
@@ -104,8 +104,17 @@
               naps, recording source labels, overlapping recording durations and 30-day comparisons.
               Sleep Trends shares up to 90 days of local bed and wake times, offset changes, recording
               source labels, headlines and total nap time. Overnight vital readings and sleep record
-              identifiers stay off the dashboard. If your browser loses its connection, the open
-              sleep summary can remain visible in memory until you leave or reload the page.
+              identifiers stay off the dashboard.
+            </li>
+            <li>
+              <strong>Offline dashboard.</strong> This browser keeps the last successful report in
+              IndexedDB, including any sleep details in that report. It can remain visible while the
+              Mac is paused, importing or offline. After a reload, the account service must confirm
+              the same session and vault before the browser shows it. The saved copy contains no
+              credentials and never leaves this browser. The relay stores no reports.
+              Signing out clears the copy, even if the browser is offline. The browser also clears it
+              when it detects an expired session, account change, revoked link or unlinked vault.
+              On a shared computer, sign out or clear site data before leaving.
             </li>
           </ul>
         </section>

@@ -39,7 +39,7 @@ describe("web entry (#84, criterion 30)", () => {
     };
     const timer = window.setTimeout.bind(window);
     window.setTimeout = ((fn: () => void, ms: number) => {
-      if (ms === 5000) { retry = fn; return 0; }
+      if (ms === 5000 || ms === 1000) { retry = fn; return 0; }
       return timer(fn, ms);
     }) as typeof window.setTimeout;
     for (const script of window.document.querySelectorAll("script[src]")) {
@@ -115,7 +115,7 @@ describe("web entry (#84, criterion 30)", () => {
     const vault = await linkPrimaryVault(app, env, web.sessionCookieValue!);
     now += VAULT_ONLINE_WINDOW_MS + 1;
     poll();
-    await vi.waitFor(() => expect(root.textContent).toContain("Can’t reach your Mac vault"));
+    await vi.waitFor(() => expect(root.textContent).toContain("Connecting to your Mac vault"));
     expect(root.textContent).not.toContain("Read-only");
     const heartbeat = await app.request(origin + "/api/v1/vaults/self/heartbeat", {
       method: "POST", headers: { authorization: "Bearer " + vault.vaultToken }, body: "{}",
