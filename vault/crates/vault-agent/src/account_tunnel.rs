@@ -12,15 +12,15 @@
 //!   account-linked phones while preserving manually paired phones and all local health data.
 
 use crate::dispatch::dispatch_tunnel_request;
-use crate::protocol::{TunnelHttpRequestFrame, TunnelSseEventFrame};
+use crate::protocol::TunnelHttpRequestFrame;
 use anyhow::Result;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use pulsebridge_server::account::{AccountTunnelDesiredConfig, IncomingEnrollmentRequest};
-use pulsebridge_server::state::{AppState, SseEvent};
+use pulsebridge_server::state::AppState;
 use serde::Deserialize;
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -79,8 +79,15 @@ struct WsDeviceSignOutFrame {
 pub async fn run_account_tunnel_with_shutdown(
     router: Router,
     state: AppState,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
 ) {
+    tokio::select! {
+        _ = crate::dashboard::run(&state) => {},
+        _ = control_loop(router, state.clone(), shutdown_rx) => {},
+    }
+}
+
+async fn control_loop(router: Router, state: AppState, mut shutdown_rx: watch::Receiver<bool>) {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut signal_rx = state.account.subscribe_tunnel_signal();
@@ -124,7 +131,6 @@ pub async fn run_account_tunnel_with_shutdown(
                 &cfg,
                 router.clone(),
                 &state,
-                state.events_tx.subscribe(),
                 &mut signal_rx,
                 &mut shutdown_rx,
             )
@@ -222,7 +228,6 @@ async fn run_single_ws_connection(
     cfg: &AccountTunnelDesiredConfig,
     router: Router,
     state: &AppState,
-    mut events_rx: broadcast::Receiver<SseEvent>,
     signal_rx: &mut watch::Receiver<u64>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<ConnectionOutcome> {
@@ -266,30 +271,16 @@ async fn run_single_ws_connection(
     tokio::spawn(async move {
         if let Ok(delivered) = drain_state.account.drain_pending_revocations().await {
             if delivered > 0 {
-                tracing::info!(delivered, "flushed offline-queued device revocations to control plane");
+                tracing::info!(
+                    delivered,
+                    "flushed offline-queued device revocations to control plane"
+                );
             }
         }
     });
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
-
-    let sse_out = out_tx.clone();
-    let sse_task = tokio::spawn(async move {
-        while let Ok(evt) = events_rx.recv().await {
-            let frame = TunnelSseEventFrame {
-                kind: "sse_event".to_string(),
-                event: evt.event,
-                data: evt.data,
-                timestamp: evt.timestamp,
-            };
-            if let Ok(text) = serde_json::to_string(&frame) {
-                if sse_out.send(Message::Text(text.into())).is_err() {
-                    break;
-                }
-            }
-        }
-    });
 
     let ping_out = out_tx.clone();
     let ping_task = tokio::spawn(async move {
@@ -399,10 +390,10 @@ async fn run_single_ws_connection(
                     }
                     "enrollment_fetch_result" => {
                         if let Ok(frame) = serde_json::from_str::<WsEnrollmentFetchFrame>(raw) {
-                            let resp = match state
-                                .account
-                                .fetch_enrollment_result(&frame.request_id, &frame.device_pubkey_x25519)
-                            {
+                            let resp = match state.account.fetch_enrollment_result(
+                                &frame.request_id,
+                                &frame.device_pubkey_x25519,
+                            ) {
                                 Ok(lookup) => serde_json::json!({
                                     "type": "enrollment_result",
                                     "frame_id": frame.frame_id,
@@ -475,7 +466,6 @@ async fn run_single_ws_connection(
         }
     }
 
-    sse_task.abort();
     ping_task.abort();
     write_task.abort();
     Ok(outcome)

@@ -4,10 +4,9 @@ import { VaultRelayDO } from "./vaultRelay";
 export { VaultRelayDO };
 
 export interface Env {
-  ASSETS: Fetcher;
   VAULT_RELAY: DurableObjectNamespace;
   VAULT_RELAY_TOKEN?: string;
-  /** Optional edge-level owner bearer secret for remote dashboard access (Vault also independently enforces its own owner token). */
+  /** Retain the previous token only to deny its use on the canonical phone path. */
   DASHBOARD_ACCESS_TOKEN?: string;
 }
 
@@ -194,39 +193,7 @@ export default {
       return withSecurityHeaders(await stub.fetch(request));
     }
 
-    // 4. Owner dashboard & admin API routes: fail closed unless DASHBOARD_ACCESS_TOKEN is configured and matched (C1)
-    if (url.pathname.startsWith("/api/")) {
-      const expectedEdgeToken = env.DASHBOARD_ACCESS_TOKEN;
-      if (!expectedEdgeToken) {
-        return withSecurityHeaders(
-          new Response(
-            JSON.stringify({
-              error: "DASHBOARD_ACCESS_TOKEN not configured on relay worker",
-              code: "misconfigured",
-            }),
-            { status: 503, headers: { "content-type": "application/json", "cache-control": "no-store" } },
-          ),
-        );
-      }
-
-      const presented = extractBearer(request.headers.get("authorization"));
-      const ownerHeader = request.headers.get("x-pulsebridge-owner-token");
-      const edgeMatch =
-        (presented !== null && constantTimeEqual(presented, expectedEdgeToken)) ||
-        (ownerHeader !== null && constantTimeEqual(ownerHeader, expectedEdgeToken));
-      if (!edgeMatch) {
-        return withSecurityHeaders(
-          new Response(
-            JSON.stringify({ error: "Owner authentication required", code: "owner_auth_required" }),
-            { status: 401, headers: { "content-type": "application/json", "cache-control": "no-store" } },
-          ),
-        );
-      }
-
-      return withSecurityHeaders(await stub.fetch(request));
-    }
-
-    // 5. Static React 19 Dashboard SPA served from Cloudflare Static Assets
-    return withSecurityHeaders(await env.ASSETS.fetch(request));
+    // The owner dashboard is LAN/Tailscale only. No remote SPA or API fallback.
+    return jsonError(403, "dashboard_path_forbidden", "Remote owner access is disabled");
   },
 };

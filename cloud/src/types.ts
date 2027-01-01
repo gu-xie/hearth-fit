@@ -129,6 +129,7 @@ export interface AccountDeviceRecord {
 }
 
 export interface Env {
+  WEB_RELAY?: DurableObjectNamespace;
   DB?: D1Database;
   ASSETS?: Fetcher;
   PUBLIC_URL?: string;

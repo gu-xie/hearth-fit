@@ -1,13 +1,13 @@
 //! Outbound persistent TLS WebSocket tunnel to Cloudflare `VaultRelayDO`.
 
 use crate::dispatch::dispatch_tunnel_request;
-use crate::protocol::{TunnelHttpRequestFrame, TunnelSseEventFrame};
+use crate::protocol::TunnelHttpRequestFrame;
 use anyhow::Result;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
-use pulsebridge_server::state::{AppState, SseEvent};
+use pulsebridge_server::state::AppState;
 use std::time::{Duration, Instant};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -36,7 +36,6 @@ pub async fn run_tunnel_with_shutdown(
             &relay_token,
             router.clone(),
             &state,
-            state.events_tx.subscribe(),
             &mut shutdown_rx,
         )
         .await
@@ -78,7 +77,6 @@ async fn run_single_connection(
     relay_token: &str,
     router: Router,
     state: &AppState,
-    mut events_rx: broadcast::Receiver<SseEvent>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let mut req = tunnel_url.into_client_request()?;
@@ -99,27 +97,13 @@ async fn run_single_connection(
     };
     let connect_ms = t0.elapsed().as_millis() as u64;
     set_relay_mode(state, "connected", Some(tunnel_url), Some(connect_ms));
-    tracing::info!(latency_ms = connect_ms, "connected to PulseBridge VaultRelayDO");
+    tracing::info!(
+        latency_ms = connect_ms,
+        "connected to PulseBridge VaultRelayDO"
+    );
 
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
-
-    let sse_out = out_tx.clone();
-    let sse_task = tokio::spawn(async move {
-        while let Ok(evt) = events_rx.recv().await {
-            let frame = TunnelSseEventFrame {
-                kind: "sse_event".to_string(),
-                event: evt.event,
-                data: evt.data,
-                timestamp: evt.timestamp,
-            };
-            if let Ok(text) = serde_json::to_string(&frame) {
-                if sse_out.send(Message::Text(text.into())).is_err() {
-                    break;
-                }
-            }
-        }
-    });
 
     let ping_out = out_tx.clone();
     let ping_task = tokio::spawn(async move {
@@ -174,7 +158,6 @@ async fn run_single_connection(
         }
     }
 
-    sse_task.abort();
     ping_task.abort();
     write_task.abort();
     Ok(())

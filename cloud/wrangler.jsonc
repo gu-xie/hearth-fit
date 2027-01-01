@@ -19,6 +19,7 @@
     "PUBLIC_URL": "https://app.hearthfit.app",
     "SESSION_TTL_DAYS": "14"
   },
+  "durable_objects": { "bindings": [{ "name": "WEB_RELAY", "class_name": "DashboardRelay" }] },
   "d1_databases": [
     {
       "binding": "DB",
@@ -27,6 +28,7 @@
       "migrations_dir": "migrations"
     }
   ],
+  "migrations": [{ "tag": "dashboard-v1", "new_sqlite_classes": ["DashboardRelay"] }],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 0.1
@@ -45,6 +47,7 @@
         "PUBLIC_URL": "https://staging-app.hearthfit.app",
         "SESSION_TTL_DAYS": "14"
       },
+      "durable_objects": { "bindings": [{ "name": "WEB_RELAY", "class_name": "DashboardRelay" }] },
       "d1_databases": [
         {
           "binding": "DB",
@@ -66,6 +69,7 @@
         "PUBLIC_URL": "https://app.hearthfit.app",
         "SESSION_TTL_DAYS": "14"
       },
+      "durable_objects": { "bindings": [{ "name": "WEB_RELAY", "class_name": "DashboardRelay" }] },
       "d1_databases": [
         {
           "binding": "DB",

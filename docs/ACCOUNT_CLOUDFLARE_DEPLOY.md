@@ -80,7 +80,7 @@ Copy the returned `database_id` UUID from Wrangler's output and replace the plac
 
 ## Step 4: Apply D1 Migrations
 
-Apply `cloud/migrations/0001_account_control_plane.sql` to the remote D1 database:
+Apply both account migrations, including `0002_oauth_states.sql` for single-use OAuth state, before updating the Worker. The `dashboard-v1` Durable Object migration registers the live relay class. It stores no health data.
 
 ```bash
 cd cloud

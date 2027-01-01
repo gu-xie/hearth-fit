@@ -34,6 +34,13 @@ export function createApp(options: CreateAppOptions = {}) {
   const nowFn: ClockFn = options.now ?? (() => Date.now());
 
   app.use("*", securityHeadersMiddleware);
+  app.use("*", async (c, next) => {
+    if (c.env?.PUBLIC_URL?.startsWith("https://") && !c.req.url.startsWith("https://")) {
+      c.header("Cache-Control", "no-store");
+      return c.json({ code: "https_required" }, 403);
+    }
+    return next();
+  });
   app.use("/api/v1/*", noStoreApiMiddleware);
   app.use("/api/v1/*", csrfOriginMiddleware);
 

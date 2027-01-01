@@ -84,6 +84,7 @@ export const securityHeadersMiddleware: MiddlewareHandler<{ Bindings: Env }> = a
   next,
 ) => {
   await next();
+  if (c.res.status === 101) return;
   c.header("Content-Security-Policy", STRICT_CSP);
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
@@ -92,6 +93,7 @@ export const securityHeadersMiddleware: MiddlewareHandler<{ Bindings: Env }> = a
 
 export const noStoreApiMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   await next();
+  if (c.res.status === 101) return;
   if (c.req.path !== "/api/v1/meta") {
     c.header("Cache-Control", "no-store");
   }
@@ -146,11 +148,10 @@ export const csrfOriginMiddleware: MiddlewareHandler<{ Bindings: Env }> = async 
     return next();
   }
 
-  // Defense in depth: if a browser sends a cookie without Origin (e.g. legacy form post),
-  // reject explicit cross-site fetch metadata.
+  // Native bearer clients can omit Origin. Browser mutations must supply it.
   const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
   const hasBearer = Boolean(c.req.header("authorization"));
-  if (!hasBearer && secFetchSite === "cross-site") {
+  if (c.req.header("cookie") || (!hasBearer && secFetchSite === "cross-site")) {
     return c.json(
       {
         error: "cross-site cookie request rejected by CSRF protection",

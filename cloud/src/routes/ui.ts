@@ -1,3 +1,4 @@
+import { HEALTH_CSS } from "./healthStyles";
 import { DASHBOARD_JS } from "./dashboard";
 import { Hono } from "hono";
 import type { AppEnv } from "./auth";
@@ -120,6 +121,7 @@ footer a { color: var(--accent); text-decoration: none; }
   background: var(--accent);
   color: var(--on-accent);
 }
+${HEALTH_CSS}
 `.trim();
 
 const ACCOUNT_UI_JS = `
@@ -302,10 +304,11 @@ const ACCOUNT_UI_JS = `
       return;
     }
 
+    root.appendChild(el("a", {href:"/", className:"btn"}, "Back to Health"));
     root.appendChild(el("p", null, "Signed in as " + auth.data.current_user.email));
     const [primaryRes, devicesRes] = await Promise.all([
       api("/api/v1/vaults/primary"),
-      api("/api/v1/devices"),
+      api("/api/v1/vaults/dashboard"),
     ]);
 
     root.appendChild(el("h2", null, "Linked Mac Vault"));
@@ -318,7 +321,7 @@ const ACCOUNT_UI_JS = `
       unlinkBtn.addEventListener("click", async () => {
         if (!window.confirm("Unlink this vault? Account-linked phones will stop syncing and need to pair again.")) return;
         await api("/api/v1/vaults/" + encodeURIComponent(v.id), { method: "DELETE" });
-        window.location.reload();
+        window.location.assign("/");
       });
       const act = el("div", { className: "actions" });
       act.appendChild(unlinkBtn);
@@ -330,12 +333,12 @@ const ACCOUNT_UI_JS = `
 
     root.appendChild(el("h2", null, "Account-linked devices"));
     const devCard = el("div", { className: "card" });
-    const devices = (devicesRes.ok && devicesRes.data.devices) || [];
+    const devices = (devicesRes.ok && devicesRes.data.phones) || [];
     if (devices.length === 0) {
-      devCard.appendChild(el("div", null, "No account-linked phones."));
+      devCard.appendChild(el("div", null, devicesRes.data.state === "offline" ? "Connect your Mac to see phones." : "No account-linked phones."));
     } else {
       for (const dev of devices) {
-        devCard.appendChild(el("div", null, dev.display_name + " (" + dev.ecosystem + ") — " + dev.status));
+        devCard.appendChild(el("div", null, dev.name + " (" + dev.platform + ")"));
       }
     }
     root.appendChild(devCard);
@@ -346,18 +349,7 @@ const ACCOUNT_UI_JS = `
       await api("/api/v1/auth/logout", { method: "POST" });
       window.location.reload();
     });
-    const signOutAllBtn = el("button", { type: "button", className: "btn btn-danger" }, "Sign out everywhere");
-    signOutAllBtn.addEventListener("click", async () => {
-      if (!window.confirm("Sign out all browsers and mark all account-linked phones for revocation?")) return;
-      await api("/api/v1/auth/logout-everywhere", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirm: true }),
-      });
-      window.location.reload();
-    });
     actions.appendChild(signOutBtn);
-    actions.appendChild(signOutAllBtn);
     root.appendChild(actions);
   }
 

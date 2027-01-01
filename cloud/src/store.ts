@@ -179,6 +179,8 @@ export async function toAccountDeviceView(device: AccountDeviceRecord): Promise<
 }
 
 export interface AccountControlPlaneStore {
+  registerOAuthState(digest: string, now: number, expires: number): Promise<void>;
+  consumeOAuthState(digest: string, now: number): Promise<boolean>;
   probe(): Promise<void>;
 
   // Users (keyed by Google `sub`)
@@ -345,6 +347,19 @@ export interface AccountControlPlaneStore {
 
 export class D1AccountStore implements AccountControlPlaneStore {
   constructor(private readonly db: D1Database) {}
+
+  async registerOAuthState(digest: string, now: number, expires: number): Promise<void> {
+    await this.db.batch([
+      this.db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now),
+      this.db.prepare("INSERT INTO oauth_states (digest, expires_at) VALUES (?, ?)").bind(digest, expires),
+    ]);
+  }
+
+  async consumeOAuthState(digest: string, now: number): Promise<boolean> {
+    const result = await this.db.prepare("DELETE FROM oauth_states WHERE digest = ? AND expires_at > ?")
+      .bind(digest, now).run();
+    return result.meta.changes === 1;
+  }
 
   async probe(): Promise<void> {
     await this.db.prepare("SELECT 1 AS ok").first();

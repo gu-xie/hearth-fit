@@ -15,7 +15,10 @@ function parseEcosystem(raw: unknown): PhoneEcosystem | null {
 export function createDevicesRouter() {
   const router = new Hono<AppEnv>();
 
-  router.use("*", requireSession);
+  router.use("*", requireSession, async (c, next) => {
+    if (c.get("session")!.session.kind === "web") return c.json({ code: "read_only" }, 403);
+    return next();
+  });
 
   // Create a pending phone approval request for the user's active primary vault.
   // Returns NO device token and NO health data.

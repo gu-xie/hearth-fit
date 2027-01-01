@@ -174,7 +174,12 @@ export async function resolveSessionFromRequest(
   if (!extracted) return null;
   const tokenHash = await sha256Hex(extracted.token);
   const nowIso = new Date(c.get("now")()).toISOString();
-  return c.get("store").findSessionByTokenHash(tokenHash, nowIso);
+  const result = await c.get("store").findSessionByTokenHash(tokenHash, nowIso);
+  if (result?.session.kind === "web" && (extracted.via !== "cookie" ||
+      normalizeEmail(result.user.email) !== parseSingleAllowedEmail(c.env.ALLOWED_ACCOUNT_EMAIL))) {
+    return null;
+  }
+  return result;
 }
 
 export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -273,6 +278,9 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
   router.delete("/sessions/:id", requireSession, async (c) => {
     const session = c.get("session")!;
     const targetId = c.req.param("id");
+    if (session.session.kind === "web" && targetId !== session.session.id) {
+      return c.json({ code: "read_only" }, 403);
+    }
     const deleted = await c.get("store").deleteSessionById(session.user.id, targetId);
     if (!deleted) {
       return c.json({ error: "session not found", code: "session_not_found" }, 404);
@@ -297,6 +305,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
 
   router.post("/logout-everywhere", async (c) => {
     const session = await resolveSessionFromRequest(c);
+    if (session?.session.kind === "web") return c.json({ code: "read_only" }, 403);
     const vaultAuth = session ? null : await authenticateVaultBearer(c);
     const userId = session?.user.id ?? vaultAuth?.user.id ?? null;
     if (!userId) {
@@ -370,6 +379,8 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
       next: nextPath,
     };
     const encodedCookie = base64UrlEncode(new TextEncoder().encode(JSON.stringify(cookiePayload)));
+    const issued = c.get("now")();
+    await c.get("store").registerOAuthState(await sha256Hex(encodedCookie), issued, issued + OAUTH_STATE_TTL_SECONDS * 1000);
 
     const authUrl = new URL(GOOGLE_AUTH_URL);
     authUrl.searchParams.set("client_id", clientId);
@@ -464,6 +475,8 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
       device_name: deviceName,
     };
     const encodedCookie = base64UrlEncode(new TextEncoder().encode(JSON.stringify(cookiePayload)));
+    const issued = c.get("now")();
+    await c.get("store").registerOAuthState(await sha256Hex(encodedCookie), issued, issued + OAUTH_STATE_TTL_SECONDS * 1000);
 
     const authUrl = new URL(GOOGLE_AUTH_URL);
     authUrl.searchParams.set("client_id", clientId);
@@ -504,7 +517,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     clearStateCookie();
 
     let parsedState: OAuthStatePayload | null = null;
-    if (rawStateCookie) {
+    if (rawStateCookie && await c.get("store").consumeOAuthState(await sha256Hex(rawStateCookie), c.get("now")())) {
       try {
         parsedState = JSON.parse(
           new TextDecoder().decode(base64UrlDecode(rawStateCookie)),
