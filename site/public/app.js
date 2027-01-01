@@ -199,6 +199,17 @@
     populate(rightEl);
   }
 
+  function setPressed(button, pressed, activeClass = "is-active") {
+    button.classList.toggle(activeClass, pressed);
+    button.setAttribute("aria-pressed", String(pressed));
+  }
+
+  // Expose the initial choices even while the demo and equipment data load.
+  const previewChoices = "[data-angle], [data-speed], [data-ramp-lift], [data-unit], [data-preset], [data-group-filter]";
+  document.querySelectorAll(previewChoices).forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.classList.contains("is-active")));
+  });
+
   /* Hero Sleeve Choreography */
   const heroSleeveLeft = document.getElementById("heroSleeveLeft");
   const heroSleeveRight = document.getElementById("heroSleeveRight");
@@ -211,7 +222,7 @@
       heroBarLabel.textContent = `${weight} lb · ${summarizePlates(plates, "lb")}`;
     }
     document.querySelectorAll("[data-hero-weight]").forEach((btn) => {
-      btn.classList.toggle("is-active", Number(btn.dataset.heroWeight) === weight);
+      setPressed(btn, Number(btn.dataset.heroWeight) === weight);
     });
   }
   setHeroBar(185);
@@ -347,7 +358,7 @@
     const unit = rampState.unit;
 
     document.querySelectorAll(".ramp-col").forEach((el, i) => {
-      el.classList.toggle("is-selected", i === idx);
+      setPressed(el, i === idx, "is-selected");
       el.classList.toggle("is-done", i < idx);
       const shell = el.querySelector(".ramp-bar-shell");
       if (shell) shell.textContent = i < idx ? "✓" : i === idx ? "●" : "";
@@ -457,7 +468,7 @@
   document.querySelectorAll("[data-ramp-lift]").forEach((btn) => {
     btn.addEventListener("click", () => {
       rampState.lift = btn.dataset.rampLift;
-      document.querySelectorAll("[data-ramp-lift]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      document.querySelectorAll("[data-ramp-lift]").forEach((b) => setPressed(b, b === btn));
       const presets = {
         lb: { "Bench press": 200, "Back squat": 245, Deadlift: 295, "Overhead press": 135 },
         kg: { "Bench press": 90, "Back squat": 110, Deadlift: 135, "Overhead press": 60 },
@@ -484,7 +495,7 @@
       if (nextUnit === rampState.unit) return;
       const converted = convertTopLoad(rampState.top, rampState.unit, nextUnit);
       rampState.unit = nextUnit;
-      document.querySelectorAll("[data-unit]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      document.querySelectorAll("[data-unit]").forEach((b) => setPressed(b, b === btn));
       const range = loadRange(nextUnit);
       if (rampSlider) {
         rampSlider.min = String(range.min);
@@ -522,7 +533,7 @@
     try {
       const [showcaseRes, catalogRes] = await Promise.all([
         fetch("assets/data/showcase.json?v=6"),
-        fetch("assets/data/catalog.json?v=12"),
+        fetch("assets/data/catalog.json?v=13"),
       ]);
       const showcase = await showcaseRes.json();
       const catalog = await catalogRes.json();
@@ -681,8 +692,8 @@
       }
       if (angleBtn0) angleBtn0.textContent = ex.angles[0];
       if (angleBtn1) angleBtn1.textContent = ex.angles[1];
-      if (angleBtn0) angleBtn0.classList.toggle("is-active", state.angle === 0);
-      if (angleBtn1) angleBtn1.classList.toggle("is-active", state.angle === 1);
+      if (angleBtn0) setPressed(angleBtn0, state.angle === 0);
+      if (angleBtn1) setPressed(angleBtn1, state.angle === 1);
       if (angleBadge) angleBadge.textContent = ex.angles[state.angle];
       if (phaseStart) phaseStart.textContent = ex.phase[0];
       if (phaseEnd) phaseEnd.textContent = ex.phase[1];
@@ -751,7 +762,7 @@
       btn.addEventListener("click", () => {
         state.speed = Number(btn.dataset.speed);
         if (video) video.playbackRate = state.speed;
-        document.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-speed]").forEach((b) => setPressed(b, b === btn));
       });
     });
 
@@ -808,12 +819,15 @@
     const countEl = document.getElementById("eligibleCount");
     const singleDbBtn = document.getElementById("singleDbToggle");
     const singleDbNote = document.getElementById("singleDbNote");
-    const barPush = document.getElementById("barPush");
-    const barPull = document.getElementById("barPull");
-    const barLegs = document.getElementById("barLegs");
-    const countPush = document.getElementById("countPush");
-    const countPull = document.getElementById("countPull");
-    const countLegs = document.getElementById("countLegs");
+    const groups = ["Push", "Pull", "Legs", "Core"].map((name) => {
+      const key = name.toLowerCase();
+      return {
+        key,
+        total: catalog.exercises.filter((ex) => ex.group === key).length,
+        count: document.getElementById("count" + name),
+        bar: document.getElementById("bar" + name),
+      };
+    });
 
     const allEquipIds = catalog.equipment.map((e) => e.id);
     const activeEquip = new Set(allEquipIds);
@@ -856,7 +870,7 @@
     }
 
     function clearPresetHighlight() {
-      document.querySelectorAll("[data-preset]").forEach((b) => b.classList.remove("is-active"));
+      document.querySelectorAll("[data-preset]").forEach((b) => setPressed(b, false));
     }
 
     document.querySelectorAll("[data-preset]").forEach((btn) => {
@@ -874,7 +888,7 @@
         } else if (preset === "bands-cables") {
           ["resistanceBand", "lowCable", "highCable"].forEach((id) => activeEquip.add(id));
         }
-        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-preset]").forEach((b) => setPressed(b, b === btn));
         updateFilter();
       });
     });
@@ -893,7 +907,7 @@
     document.querySelectorAll("[data-group-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         groupFilter = btn.dataset.groupFilter;
-        document.querySelectorAll("[data-group-filter]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-group-filter]").forEach((b) => setPressed(b, b === btn));
         updateFilter();
       });
     });
@@ -929,18 +943,12 @@
       }
 
       const eligible = catalog.exercises.filter(supports);
-      const counts = { push: 0, pull: 0, legs: 0 };
-      const totals = { push: 0, pull: 0, legs: 0 };
-      for (const ex of catalog.exercises) totals[ex.group]++;
-      for (const ex of eligible) counts[ex.group]++;
-
       if (countEl) countEl.textContent = String(eligible.length);
-      if (countPush) countPush.textContent = String(counts.push);
-      if (countPull) countPull.textContent = String(counts.pull);
-      if (countLegs) countLegs.textContent = String(counts.legs);
-      if (barPush) barPush.style.width = `${Math.round((counts.push / totals.push) * 100)}%`;
-      if (barPull) barPull.style.width = `${Math.round((counts.pull / totals.pull) * 100)}%`;
-      if (barLegs) barLegs.style.width = `${Math.round((counts.legs / totals.legs) * 100)}%`;
+      for (const { key, total, count, bar } of groups) {
+        const n = eligible.filter((ex) => ex.group === key).length;
+        if (count) count.textContent = String(n);
+        if (bar) bar.style.width = (total ? Math.round(n / total * 100) : 0) + "%";
+      }
 
       const shown = groupFilter === "all" ? eligible : eligible.filter((ex) => ex.group === groupFilter);
       if (listEl) {

@@ -205,7 +205,8 @@ ul { padding: 0; list-style: none; }
 }
 .brand-link { display: flex; align-items: center; flex-shrink: 0; }
 .brand-logo { height: 28px; width: auto; }
-[data-theme="dark"] .logo-light { display: none; }
+[data-theme="dark"] .logo-light,
+[data-theme="system"] .logo-light { display: none; }
 [data-theme="light"] .logo-dark { display: none; }
 
 .main-nav {
@@ -1209,6 +1210,7 @@ ul { padding: 0; list-style: none; }
 .g-label.push { color: var(--push); }
 .g-label.pull { color: var(--pull); }
 .g-label.legs { color: var(--legs); }
+.g-label.core { color: var(--success); }
 .g-track {
   height: 7px;
   background: var(--surface);
@@ -1222,10 +1224,12 @@ ul { padding: 0; list-style: none; }
 .g-fill.push { background: var(--push); }
 .g-fill.pull { background: var(--pull); }
 .g-fill.legs { background: var(--legs); }
+.g-fill.core { background: var(--success); }
 .g-num { font-size: 12px; text-align: right; color: var(--text); }
 
 .group-filter-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -1267,6 +1271,7 @@ ul { padding: 0; list-style: none; }
 .ex-item.push { border-left-color: var(--push); }
 .ex-item.pull { border-left-color: var(--pull); }
 .ex-item.legs { border-left-color: var(--legs); }
+.ex-item.core { border-left-color: var(--success); }
 .ex-item-title { font-size: 12.8px; font-weight: 600; color: var(--text); line-height: 1.2; }
 .ex-item-sub { font-size: 11px; color: var(--secondary); }
 @keyframes exPopIn {
@@ -1451,7 +1456,8 @@ ul { padding: 0; list-style: none; }
 }
 .footer-left strong { color: var(--text); }
 .footer-mark { color: var(--accent); filter: invert(0); }
-[data-theme="dark"] .footer-mark { filter: invert(79%) sepia(32%) saturate(2200%) hue-rotate(174deg) brightness(102%); }
+[data-theme="dark"] .footer-mark,
+[data-theme="system"] .footer-mark { filter: invert(79%) sepia(32%) saturate(2200%) hue-rotate(174deg) brightness(102%); }
 [data-theme="light"] .footer-mark { filter: invert(24%) sepia(90%) saturate(2400%) hue-rotate(196deg) brightness(88%); }
 .footer-links {
   display: flex;
@@ -1492,6 +1498,28 @@ ul { padding: 0; list-style: none; }
 .not-found-card p { color: var(--secondary); }
 
 /* Legal pages (/privacy and /terms) */
+/* Script-free pages follow the browser. Explicit homepage choices win. */
+@media (prefers-color-scheme: light) {
+  [data-theme="system"] {
+    color-scheme: light;
+    --canvas: #F0F4F8;
+    --canvas-alt: #E6EDF4;
+    --surface: #FFFFFF;
+    --surface-glass: rgba(240, 244, 248, 0.86);
+    --raised: #E4EDF7;
+    --text: #101925;
+    --secondary: #4E6073;
+    --separator: #D1DCE7;
+    --accent: #0964BB;
+    --accent-soft: rgba(9, 100, 187, 0.10);
+    --on-accent: #FFFFFF;
+    --shadow-elev: 0 18px 44px rgba(16, 25, 37, 0.12), 0 0 0 1px rgba(16, 25, 37, 0.06);
+  }
+  [data-theme="system"] .logo-dark { display: none; }
+  [data-theme="system"] .logo-light { display: block; }
+  [data-theme="system"] .footer-mark { filter: invert(24%) sepia(90%) saturate(2400%) hue-rotate(196deg) brightness(88%); }
+}
+
 .legal-page {
   padding: clamp(32px, 5vw, 64px) 0 48px;
 }

@@ -191,28 +191,7 @@ def parse_equipment() -> list[dict]:
 
 def parse_exercises() -> list[dict]:
     src = (ROOT / "HearthFit/Core/Exercises.swift").read_text(encoding="utf-8")
-    muscle_to_group = {
-        "chest": "push",
-        "shoulders": "push",
-        "triceps": "push",
-        "back": "pull",
-        "biceps": "pull",
-        "quads": "legs",
-        "glutes": "legs",
-        "hamstrings": "legs",
-        "calves": "legs",
-    }
-    muscle_labels = {
-        "chest": "Chest",
-        "shoulders": "Shoulders",
-        "triceps": "Triceps",
-        "back": "Back",
-        "biceps": "Biceps",
-        "quads": "Quads",
-        "glutes": "Glutes",
-        "hamstrings": "Hamstrings",
-        "calves": "Calves",
-    }
+    muscle_to_group = parse_switch_map(parse_case_block(src, "Muscle"), "group")
     body = parse_case_block(src, "Exercise")
     ids: list[str] = []
     for line in body.splitlines():
@@ -254,7 +233,7 @@ def parse_exercises() -> list[dict]:
     exercises = []
     for eid in ids:
         g_list = gears.get(eid, [])
-        m_id = muscles.get(eid, "chest")
+        m_id = muscles[eid]
         heavy = "barbell" in g_list
         per_hand = ("dumbbells" in g_list) and (eid not in single_db_ok)
         if heavy:
@@ -281,8 +260,8 @@ def parse_exercises() -> list[dict]:
         exercises.append({
             "id": eid,
             "title": titles.get(eid, eid).strip('"'),
-            "muscle": muscle_labels.get(m_id, m_id.title()),
-            "group": muscle_to_group.get(m_id, "push"),
+            "muscle": m_id.title(),
+            "group": muscle_to_group[m_id].lstrip("."),
             "gear": g_list,
             "heavy": heavy,
             "perHand": per_hand,

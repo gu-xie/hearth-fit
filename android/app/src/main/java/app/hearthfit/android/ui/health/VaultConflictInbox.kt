@@ -115,6 +115,10 @@ internal class VaultConflictInbox(
         }
     }
 
+    suspend fun replaceFromPull(open: List<VaultConflict>) = lock.withLock {
+        pending.value = open
+    }
+
     suspend fun refresh() = lock.withLock {
         val url = endpoint.newBuilder().addQueryParameter("status", "open")
             .addQueryParameter("entity_type", "triage_decision").build()

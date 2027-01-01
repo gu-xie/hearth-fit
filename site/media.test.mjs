@@ -1,3 +1,4 @@
+import "./selections.test.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
@@ -36,6 +37,13 @@ test("the shipped videos are bounded before deployment", async () => {
   }
 });
 
+test("the homepage distinguishes offline logging from linked features", async () => {
+  const html = await readFile(new URL("./public/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /Hearth accounts or ad trackers/i);
+  assert.match(html, />0<\/strong>\s*<span>Accounts needed for offline logging/i);
+  assert.match(html, /Sign in with Google for optional Mac sync and the web dashboard/i);
+});
+
 test("Safari probe, seek, suffix, open and clipped byte ranges", async () => {
   const length = media.length;
   for (const [range, start, end] of [
@@ -70,6 +78,30 @@ test("invalid positions, missing media, stale validators and regular requests", 
   assert.equal((await get("bytes=0-1", { validator: '"old"' })).status, 200);
   assert.equal((await get("bytes=0-1", { name: "missing.mp4" })).status, 404);
   assert.equal((await get(null, { method: "HEAD" })).status, 200);
+});
+
+test("the catalog and equipment filters match all four Swift training groups", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const generated = execFileSync("python3", ["-B", "-c", `
+import json, runpy
+sync = runpy.run_path("sync-assets.py")
+print(json.dumps(sync["parse_exercises"]()))
+`], { cwd: new URL(".", import.meta.url), encoding: "utf8" });
+  const { exercises } = JSON.parse(await readFile(new URL("public/assets/data/catalog.json", import.meta.url), "utf8"));
+  assert.deepEqual(exercises, JSON.parse(generated));
+
+  const html = await readFile(new URL("public/index.html", import.meta.url), "utf8");
+  for (const [group, total] of Object.entries({ Push: 29, Pull: 28, Legs: 29, Core: 14 })) {
+    const key = group.toLowerCase();
+    assert.equal(exercises.filter(e => e.group === key).length, total, group);
+    assert.ok(html.includes(`data-group-filter="${key}"`));
+    assert.ok(html.includes(`id="bar${group}"`));
+    assert.ok(html.includes(`id="count${group}">${total}</span>`));
+  }
+  const core = exercises.filter(e => e.group === "core");
+  assert.ok(core.every(e => e.muscle === "Core"));
+  assert.equal(core.filter(e => !e.gear.length).length, 12);
+  assert.deepEqual(core.flatMap(e => e.gear).sort(), ["pullUpBar", "resistanceBand"]);
 });
 
 test("dip bar unlocks the two Push dips and each preview matches the offline guide", async () => {
@@ -135,6 +167,19 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
     assert.ok(!/<script\b/i.test(html), name + " must not embed inline scripts");
     assert.ok(!/<style\b/i.test(html), name + " must not embed inline styles");
     assert.ok(!/\sstyle="/i.test(html), name + " must not use inline style attributes");
+  }
+
+  const css = await readFile(new URL("styles.css", root), "utf8");
+  for (const html of [privacyHtml, termsHtml]) {
+    assert.match(html, /<html [^>]*data-theme="system"/);
+  }
+  const systemLight = css.split("@media (prefers-color-scheme: light) {")[1];
+  assert.ok(systemLight);
+  const palette = css.split('[data-theme="light"] {')[1].split("}")[0];
+  const legalPalette = systemLight.split('[data-theme="system"] {')[1].split("}")[0];
+  for (const token of ["--canvas", "--surface", "--text", "--secondary", "--accent"]) {
+    const line = palette.split("\n").find(row => row.trim().startsWith(token + ":"));
+    assert.ok(line && legalPalette.includes(line.trim()), token);
   }
 
   const privacyText = privacyHtml.replace(/\s+/g, " ");
