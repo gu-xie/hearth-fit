@@ -179,6 +179,10 @@ internal class HealthColors(val brand: HearthColors) {
     )
 
     // ---- Sleep Stages ----
+    val sleepUnspecified = tone(0xFF8AA6C8, Color(0xFF4A6380))
+    val sleepHatch = tone(0xFF6D8199, Color(0xFF5A7088))
+    val sleepTemperature = tone(0xFFFFB47E, Color(0xFF984B14))
+    val sleepHeart = tone(0xFFFF92A1, Color(0xFFA8243A))
     val sleep = SleepColors(
         deep = tone(0xFF5B8EF4, lightHealth.sleepDeep),
         rem = tone(0xFFA592E0, lightHealth.sleepRem),

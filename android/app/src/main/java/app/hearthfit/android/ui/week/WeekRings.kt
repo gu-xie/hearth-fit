@@ -231,10 +231,11 @@ internal fun WeekSuggestion(activity: WeekActivity?, today: WeekActivityDay?, da
 @Composable
 internal fun WeekTimeline(model: WeekRingModel, health: HealthV5UiState, zone: ZoneId, locale: Locale) {
     val day = model.day
+    val openSleep = app.hearthfit.android.ui.health.LocalOpenSleep.current
     val feed = TodayTimelinePresentationBuilder.build(
         snapshot = day.timeline, zone = zone, sleepGoalMinutes = health.core.goalMinutes,
         historicalSleep = day.readings.sleepMinutes?.let { TodayHistoricalSleep(it, "Overnight", "Health") },
-        sleepStages = if (day.date == health.scoreDate) AndroidTodayTimelineAdapter.buildSleepSegments(health) else emptyList(),
+        sleepStages = AndroidTodayTimelineAdapter.buildSleepSegments(health, day.date),
         dayWorkouts = day.workouts, includeOvernightSummary = true,
     )
     var detail by remember(day.date) { mutableStateOf<TodayLatestReadingDetail?>(null) }
@@ -256,7 +257,11 @@ internal fun WeekTimeline(model: WeekRingModel, health: HealthV5UiState, zone: Z
             else -> "No activities recorded."
         }, color = Brand.secondary)
     } else {
-        TodayPastTimelineSection(feed, { detail = feed.detail(it) }, {}, heading = "DAY TIMELINE")
+        TodayPastTimelineSection(feed, {
+            if (it.detailTarget == TodayRingKind.Sleep && openSleep != null) {
+                openSleep(day.date.takeIf { date -> date < health.scoreDate })
+            } else detail = feed.detail(it)
+        }, {}, heading = "DAY TIMELINE")
     }
     detail?.let { reading ->
         Dialog(onDismissRequest = { detail = null }) {

@@ -21,7 +21,7 @@ ACCOUNT_URL="${HEARTH_QA_ACCOUNT_URL:-https://staging-app.hearthfit.app}"
 VAULT_DATA_DIR="${HEARTH_QA_VAULT_DATA_DIR:-${HOME}/Library/Caches/HearthFitQA/test-vault}"
 VAULT_PORT="${HEARTH_QA_VAULT_PORT:-18787}"
 ANDROID_AVD="${HEARTH_QA_ANDROID_AVD:-medium_phone}"
-ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116,131,137"
+ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116,130,131,137"
 
 RUN_GUARD=1
 RUN_CLOUD=1
@@ -403,6 +403,7 @@ if [[ "${RUN_ANDROID}" -eq 1 ]]; then
               sleep 2
             done
             adb install -r '${REPO_ROOT}/android/app/build/outputs/apk/debug/app-debug.apk'
+            bash '${SCRIPT_DIR}/verify-android-sleep.sh' '${REPORT_DIR}/screenshots/android-sleep'
             if [[ '${RECORD_VIDEO}' -eq 1 ]]; then
               adb shell screenrecord --time-limit 20 /sdcard/qa-android-smoke.mp4 &
               RPID=\$!

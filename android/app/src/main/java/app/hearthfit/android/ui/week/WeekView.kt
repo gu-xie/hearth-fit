@@ -107,7 +107,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun WeekView(healthUi: HealthV5UiState, retry: () -> Unit) {
+internal fun WeekView(healthUi: HealthV5UiState, time: java.time.Clock, retry: () -> Unit) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     val rev = rememberStoreRevision(store)
@@ -117,12 +117,12 @@ internal fun WeekView(healthUi: HealthV5UiState, retry: () -> Unit) {
     var choosingMethod by remember { mutableStateOf(false) }
     var offset by remember { mutableIntStateOf(0) }
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
-    var clock by remember { mutableStateOf(Instant.now()) }
+    var clock by remember { mutableStateOf(Instant.now(time)) }
 
     LaunchedEffect(Unit) {
         while (true) {
             delay(60_000L)
-            clock = Instant.now()
+            clock = Instant.now(time)
         }
     }
 
@@ -149,6 +149,11 @@ internal fun WeekView(healthUi: HealthV5UiState, retry: () -> Unit) {
                 sleepMinutes = healthUi.core.day?.mainSleep?.asleepMinutes ?: readings[today]?.sleepMinutes,
                 recovery = healthUi.readinessScore ?: readings[today]?.recovery,
             )
+        }
+        healthUi.sleepNights?.let { book ->
+            for (date in readings.keys + book.dates) {
+                readings[date] = (readings[date] ?: WeekDayReadings()).copy(sleepMinutes = book.nights[date]?.minutes)
+            }
         }
         store.log.dayPlanOverride?.takeIf { it.kind == DayPlanKind.cardio && it.isValid }?.let { plan ->
             val plannedDate = LocalDate.parse(plan.date)

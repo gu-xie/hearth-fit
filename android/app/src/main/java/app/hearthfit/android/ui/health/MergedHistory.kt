@@ -52,6 +52,7 @@ internal data class MergedHistory(
     val goal: Int = 0,
     val zone: String = "",
     val nextThrough: String? = null,
+    val syncedAtMs: Long? = null,
     val days: List<MergedDay> = emptyList(),
 )
 
@@ -69,7 +70,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
         Instant.ofEpochMilli(it.startMs).atZone(zone).toLocalDate()
     }
     val first = listOfNotNull(feed.earliest?.let(LocalDate::parse), workouts.keys.minOrNull(), today).min()
-    val same = cached.revision == feed.revision && cached.through == today.toString() &&
+    val same = cached.syncedAtMs != null && cached.revision == feed.revision && cached.through == today.toString() &&
         cached.goal == goal && cached.zone == zone.id
     if (same && cached.nextThrough == null) return
     var through = if (same) LocalDate.parse(cached.nextThrough) else today
@@ -96,6 +97,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
         through = from.minusDays(1)
         save(MergedHistory(
             revision = feed.revision,
+            syncedAtMs = System.currentTimeMillis(),
             through = today.toString(),
             goal = goal,
             zone = zone.id,

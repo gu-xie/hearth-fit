@@ -1074,10 +1074,10 @@ internal fun SleepStagesBar(
     val safeAwake = awakeMinutes.coerceAtLeast(0)
     val total = safeDeep + safeCore + safeRem + safeAwake
 
-    val resolvedDeep = deepLabel ?: "Deep ${formatDurationMinutes(safeDeep)}"
-    val resolvedCore = coreLabel ?: "Core ${formatDurationMinutes(safeCore)}"
-    val resolvedRem = remLabel ?: "REM ${formatDurationMinutes(safeRem)}"
-    val resolvedAwake = awakeLabel ?: "Awake ${formatDurationMinutes(safeAwake)}"
+    val resolvedDeep = deepLabel ?: "Deep ${safeDeep.takeIf { it > 0 }?.let(::formatDurationMinutes) ?: "—"}"
+    val resolvedCore = coreLabel ?: "Core / Light ${safeCore.takeIf { it > 0 }?.let(::formatDurationMinutes) ?: "—"}"
+    val resolvedRem = remLabel ?: "REM ${safeRem.takeIf { it > 0 }?.let(::formatDurationMinutes) ?: "—"}"
+    val resolvedAwake = awakeLabel ?: "Awake ${safeAwake.takeIf { it > 0 }?.let(::formatDurationMinutes) ?: "—"}"
 
     Column(
         modifier = modifier

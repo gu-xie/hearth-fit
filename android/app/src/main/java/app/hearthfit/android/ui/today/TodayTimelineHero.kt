@@ -52,6 +52,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hearthfit.android.ui.health.FirstWeekProgressBar
+import app.hearthfit.android.ui.health.sleepDuration
+import app.hearthfit.android.ui.health.SLEEP_MINUTE
+import java.time.LocalDate
 import app.hearthfit.android.ui.health.HealthColors
 import app.hearthfit.android.ui.health.HealthMotion
 import app.hearthfit.android.ui.health.HealthType
@@ -136,22 +139,26 @@ internal object AndroidTodayTimelineAdapter {
         val cards = mutableListOf<TodayPastFeedCardModel>()
 
         // 1. Last night's primary sleep (always item #1 when available).
-        val sleepStages = buildSleepSegments(healthUi)
-        val mainSleep = if (needsPerm || healthUi.scoreDate != now.atZone(zone).toLocalDate()) null else healthUi.core.day?.mainSleep
-        if (mainSleep != null && mainSleep.asleepMinutes > 0) {
-            val pct = (mainSleep.asleepMinutes.toDouble() / goalMinutes.coerceAtLeast(1) * 100.0).roundToInt()
+        val night = healthUi.sleepNights?.latest
+        val sleepStages = buildSleepSegments(healthUi, night?.date ?: healthUi.scoreDate)
+        val mainSleep = if (healthUi.scoreDate != now.atZone(zone).toLocalDate()) null
+            else if (healthUi.sleepNights != null) night?.takeIf { it.date == healthUi.scoreDate }?.minutes
+            else if (!needsPerm) healthUi.core.day?.mainSleep?.asleepMinutes else null
+        val cardMinutes = night?.minutes ?: mainSleep
+        if (cardMinutes != null && cardMinutes > 0) {
+            val pct = (cardMinutes * 100.0 / goalMinutes.coerceAtLeast(1)).roundToInt().coerceAtMost(100)
             val goalShort = TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes)
-            val sleepDur = TodayTimelinePresentationBuilder.formatSleepSpaced(mainSleep.asleepMinutes)
+            val sleepDur = TodayTimelinePresentationBuilder.formatSleepSpaced(cardMinutes)
             cards.add(
                 TodayPastFeedCardModel(
                     id = "sleep:main",
                     kind = TodayPastFeedCardModel.Kind.Sleep,
-                    timestampLabel = if (isOffline) "Yesterday · Cached" else (healthUi.wakeTimeLabel ?: "Last night"),
-                    sourceLabel = if (isOffline) "Cached" else "Last night",
+                    timestampLabel = night?.let { HealthV5Copy.readingDateLabel(it.date, healthUi.scoreDate) } ?: if (isOffline) "Yesterday · Cached" else (healthUi.wakeTimeLabel ?: "Last night"),
+                    sourceLabel = night?.source ?: if (isOffline) "Cached" else "Last night",
                     title = "Sleep · $sleepDur",
                     metricSummary = "$pct% of $goalShort",
                     strainPoints = 0.0,
-                    takeaway = healthUi.sleepPrimarySelectionNote,
+                    takeaway = night?.report?.headline ?: healthUi.sleepPrimarySelectionNote,
                     segments = sleepStages,
                     detailTarget = TodayRingKind.Sleep,
                 ),
@@ -312,25 +319,25 @@ internal object AndroidTodayTimelineAdapter {
             null
         }
 
-        val sleepState: TodayRingState = if (mainSleep != null && mainSleep.asleepMinutes > 0) {
+        val sleepState: TodayRingState = if (mainSleep != null && mainSleep > 0) {
             TodayRingState.Available(
-                value = mainSleep.asleepMinutes.toDouble(),
+                value = mainSleep.toDouble(),
                 target = goalMinutes.toDouble(),
-                progress = (mainSleep.asleepMinutes.toDouble() / goalMinutes.coerceAtLeast(1)).coerceIn(0.0, 1.0),
-                displayValue = TodayTimelinePresentationBuilder.formatSleepSpaced(mainSleep.asleepMinutes),
+                progress = (mainSleep.toDouble() / goalMinutes.coerceAtLeast(1)).coerceIn(0.0, 1.0),
+                displayValue = TodayTimelinePresentationBuilder.formatSleepSpaced(mainSleep),
                 subtitle = "Goal ${TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes)}",
             )
         } else {
             TodayRingState.Missing(cause = healthUi.emptySleepReason())
         }
 
-        val historicalSleep = if (mainSleep == null && !needsPerm) {
+        val historicalSleep = if (mainSleep == null && (!needsPerm || night != null)) {
             healthUi.latestSleepReading()?.let { reading ->
                 val dateLbl = HealthV5Copy.readingDateLabel(reading.date, healthUi.scoreDate)
                 TodayHistoricalSleep(
                     asleepMinutes = reading.value,
                     dateLabel = if (isOffline) "$dateLbl · Cached" else "$dateLbl · Latest reading",
-                    source = healthUi.sleepSourceLabel() ?: "Overnight sleep",
+                    source = night?.source ?: healthUi.sleepSourceLabel() ?: "Overnight sleep",
                 )
             }
         } else {
@@ -401,26 +408,26 @@ internal object AndroidTodayTimelineAdapter {
         )
     }
 
-    fun buildSleepSegments(healthUi: HealthV5UiState): List<TodayPastFeedSegment> {
-        val stages = healthUi.feedMeta?.sleepStages ?: return emptyList()
-        val deep = stages.deepMinutes.coerceAtLeast(0).toDouble()
-        val core = stages.coreMinutes.coerceAtLeast(0).toDouble()
-        val rem = stages.remMinutes.coerceAtLeast(0).toDouble()
-        val awake = stages.awakeMinutes.coerceAtLeast(0).toDouble()
-        val total = deep + core + rem + awake
-        if (total <= 0.0) return emptyList()
+    fun buildSleepSegments(healthUi: HealthV5UiState, date: LocalDate = healthUi.scoreDate): List<TodayPastFeedSegment> {
+        val night = healthUi.sleepNights?.nights?.get(date)
+        val totals = night?.report?.totalsMs ?: run {
+            if (healthUi.sleepNights != null || date != healthUi.scoreDate) return emptyList()
+            val stages = healthUi.feedMeta?.sleepStages ?: return emptyList()
+            mapOf("awake" to stages.awakeMinutes, "rem" to stages.remMinutes, "core" to stages.coreMinutes,
+                "deep" to stages.deepMinutes).mapValues { it.value * SLEEP_MINUTE }
+        }
+        val asleep = totals.filterKeys { it != "awake" && it != "unknown" }.values.sum()
+        val total = asleep + (totals["awake"] ?: 0L)
         return listOf(
-            Triple("Deep", deep / total, TodayPastFeedSegment.Tone.SleepDeep),
-            Triple("Core", core / total, TodayPastFeedSegment.Tone.SleepCore),
-            Triple("REM", rem / total, TodayPastFeedSegment.Tone.SleepRem),
-            Triple("Awake", awake / total, TodayPastFeedSegment.Tone.SleepAwake),
-        ).mapNotNull { (name, frac, tone) ->
-            if (frac <= 0.0) null else TodayPastFeedSegment(
-                id = name.lowercase(Locale.US),
-                label = "$name ${(frac * 100.0).roundToInt()}%",
-                fraction = frac,
-                tone = tone,
-            )
+            Triple("awake", "Awake", TodayPastFeedSegment.Tone.SleepAwake),
+            Triple("rem", "REM", TodayPastFeedSegment.Tone.SleepRem),
+            Triple("core", "Core / Light", TodayPastFeedSegment.Tone.SleepCore),
+            Triple("deep", "Deep", TodayPastFeedSegment.Tone.SleepDeep),
+            Triple("unspecified", "Asleep (unspecified)", TodayPastFeedSegment.Tone.SleepCore),
+        ).mapNotNull { (key, name, tone) ->
+            val ms = totals[key]?.takeIf { it > 0 } ?: return@mapNotNull null
+            val value = if (key == "awake") sleepDuration(ms) else "${(ms * 100.0 / asleep).roundToInt()}%"
+            TodayPastFeedSegment(id = key, label = "$name $value", fraction = ms.toDouble() / total, tone = tone)
         }
     }
 }

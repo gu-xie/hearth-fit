@@ -17,7 +17,8 @@ Foreground screens and regular dialogs allow screenshots, including when Health 
 - **Health tab (Body & Recovery Drill-Down):** Dedicated inspection views without duplicating Today's workout controls:
   - **Latest completed reading:** Readiness, Sleep, HRV, and RHR detail screens open on the latest completed reading labeled with its date (`"Today"` for today's Readiness, `"Last night"` for today's Sleep/HRV/RHR, `"Yesterday"`, or a formatted date)—never on an empty `"today"`—while still showing `"—"` plus a reason when zero completed readings exist.
   - **Readiness & First Week onboarding:** Displays `—` with honest 7-night progress (`N of 7 nights`) and an immediate night-7 ready transition; local `Why?` / `Why no score yet?` sheets explain real inputs and stay hidden when data is absent.
-  - **Sleep, Heart, and Daily Activity Load:** Sleep pairs plain-language primary source selection with separate daytime naps; Heartbeat spacing (HRV) keeps SDNN and RMSSD on strictly separate baselines alongside Resting HR; Daily Activity Load uses an unrescaled additive formula with 1–10 effort review (`Effort 5/10 (default) · Add review`) and Undo.
+  - **Sleep:** Today and Health open the latest completed night. Week opens the selected past night. Tap or drag the stage chart to inspect the same instant on the heart-rate chart. Sleep goal measures duration only. The comparison uses up to 30 prior days and requires seven recorded nights per measure. The encrypted vault history supplies paired reports. Local Health Connect records support unpaired use.
+  - **Heart and Daily Activity Load:** Heartbeat spacing (HRV) keeps SDNN and RMSSD on strictly separate baselines alongside Resting HR; Daily Activity Load uses an unrescaled additive formula with 1–10 effort review (`Effort 5/10 (default) · Add review`) and Undo.
   - **7D / 30D / 90D Trends:** Vault-backed multi-window charts with explicit empty states in release builds until the live vault feed connects (all synthetic preview scenarios stay strictly in `src/debug/`).
   - **Review queue & Recorded sources:** Synced with Today's alerts; unified workouts show plain-language primary reasons with a collapsed **Why this source?** disclosure, while offline conflicts preserve both device decisions so newest never wins silently.
 - **Edge Days and local morning reminder:** Dedicated handling for Rest days, Two-workout days, Missed workouts, Travel timezone shifts, and 3+ alerts. The optional morning notification uses a real local AlarmManager schedule (rescheduling automatically on app launch and device reboot) and displays only `"Your day is ready"`—never health numbers on the lock screen.
@@ -37,6 +38,10 @@ cd android
 ```
 
 The debug APK is in `android/app/build/outputs/apk/debug/`. Live Coach users can supply their own key in app settings.
+
+### Sleep report QA
+
+Run `scripts/qa/verify-sleep-v2.sh android` from the repository root for the read-set and synthetic unit checks. The release gate also runs `scripts/qa/verify-android-sleep.sh <output-directory>` after installing the debug app on a synthetic emulator. The script installs the test APK, exercises navigation, chart inspection and missing-data states, then saves six PNGs outside the app. Keep captures outside the checkout.
 
 ## Signed releases
 

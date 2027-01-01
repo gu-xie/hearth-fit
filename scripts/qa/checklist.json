@@ -86,6 +86,13 @@
       "description": "Check both phone caches and legacy responses, then migrate fresh and v9 vaults twice and verify preserved data and pairing."
     },
     {
+      "id": "rc-perm-sleep-v2-11-android",
+      "source": "#130",
+      "name": "Android Sleep — Report, comparisons, vitals and entry cards",
+      "platforms": "Android",
+      "description": "Run verify-android-sleep.sh on the synthetic emulator. Verify Today ring, timeline, Health and historical Week navigation, synchronized stage and heart cursors, source sheet, 30-day lens and 7/30/90-day Trends. Inspect light, dark and 200% text captures."
+    },
+    {
       "id": "rc-perm-sleep-v2-11-web",
       "source": "#130",
       "name": "Sleep report — Web layouts, navigation and keyboard inspection",

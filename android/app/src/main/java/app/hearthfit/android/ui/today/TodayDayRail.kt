@@ -259,7 +259,23 @@ internal fun TodayDayRail(
         hasPastItems = timelinePresentation.pastFeedItems.isNotEmpty(),
     )
     var selectedCard by remember { mutableStateOf<app.hearthfit.core.TodayPastFeedCardModel?>(null) }
+    val openSleep = app.hearthfit.android.ui.health.LocalOpenSleep.current
     var selectedRingDetail by remember { mutableStateOf<TodayRingKind?>(null) }
+    val selectRing: (TodayRingKind) -> Unit = { ring ->
+        selectedCard = null
+        if (ring == TodayRingKind.Sleep && openSleep != null) openSleep(null)
+        else selectedRingDetail = ring
+    }
+    val selectCard: (app.hearthfit.core.TodayPastFeedCardModel) -> Unit = { card ->
+        when {
+            card.detailTarget == TodayRingKind.Sleep && openSleep != null -> openSleep(null)
+            card.mergeStatus is TodayMergeStatus.PendingDuplicate -> onOpenReviewQueue()
+            else -> {
+                selectedCard = card
+                selectedRingDetail = card.detailTarget
+            }
+        }
+    }
     var collapseState by remember { mutableStateOf(TodayHeaderCollapseState()) }
     var nowAnchorTopPx by remember { mutableIntStateOf(0) }
     var hasAnchoredToNow by remember { mutableStateOf(false) }
@@ -1860,7 +1876,7 @@ internal fun TodayDayRail(
                                 selectedRingDetail = TodayRingKind.Recovery
                             }
                         },
-                        onSelectRing = { ring -> selectedCard = null; selectedRingDetail = ring },
+                        onSelectRing = selectRing,
                         onJumpToNow = {
                             coroutineScope.launch {
                                 scrollState.animateScrollTo(nowAnchorTopPx, tween(160))
@@ -1914,7 +1930,7 @@ internal fun TodayDayRail(
                             isCollapsed = leftCollapse.isCollapsed,
                             onPrimaryAction = handleHeroPrimaryAction,
                             onWhyAction = { selectedRingDetail = TodayRingKind.Recovery },
-                            onSelectRing = { ring -> selectedCard = null; selectedRingDetail = ring },
+                            onSelectRing = selectRing,
                             onJumpToNow = {
                                 coroutineScope.launch {
                                     leftScroll.animateScrollTo(0, tween(160))
@@ -1931,13 +1947,7 @@ internal fun TodayDayRail(
                         ) {
                             TodayPastTimelineSection(
                                 presentation = timelinePresentation,
-                                onSelectCard = { card ->
-                                    if (card.mergeStatus is TodayMergeStatus.PendingDuplicate) {
-                                        onOpenReviewQueue()
-                                    } else {
-                                        selectedCard = card; selectedRingDetail = card.detailTarget
-                                    }
-                                },
+                                onSelectCard = selectCard,
                                 onQuickMerge = mergeCard,
                             )
                         }
@@ -2054,13 +2064,7 @@ internal fun TodayDayRail(
                     ) {
                         TodayPastTimelineSection(
                             presentation = timelinePresentation,
-                            onSelectCard = { card ->
-                                if (card.mergeStatus is TodayMergeStatus.PendingDuplicate) {
-                                    onOpenReviewQueue()
-                                } else {
-                                    selectedCard = card; selectedRingDetail = card.detailTarget
-                                }
-                            },
+                            onSelectCard = selectCard,
                             onQuickMerge = mergeCard,
                         )
 

@@ -105,6 +105,7 @@ android {
         buildConfig = true
     }
 
+    sourceSets["androidTest"].assets.srcDir("../../vault/contracts")
     sourceSets["main"].assets.srcDir("../../HearthFit/CardioReport.bundle")
     if (project.hasProperty("cardioFixtures")) {
         sourceSets["debug"].assets.srcDir("../../Tests/CardioReport/fixtures")

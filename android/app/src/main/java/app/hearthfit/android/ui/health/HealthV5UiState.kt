@@ -243,6 +243,8 @@ internal data class HealthV5UiState(
     val toastMessage: String? = null,
     val vaultConnected: Boolean = false,
     val lastSyncedLabel: String? = null,
+    val sleepNights: SleepNights? = null,
+    val skinTemperatureSupported: Boolean = true,
     val healthConnectDiagnostics: HealthConnectDiagnostics = HealthConnectDiagnostics(),
 ) {
     val isVaultUnreachable: Boolean
@@ -628,6 +630,9 @@ internal data class HealthV5UiState(
     }
 
     fun latestSleepReading(): ResolvedReading<Int>? {
+        sleepNights?.let { book ->
+            return book.latest?.let { ResolvedReading(it.minutes, it.date, it.date < scoreDate) }
+        }
         if (core.missingPermission) return null
         core.day?.mainSleep?.asleepMinutes?.takeIf { it > 0 }?.let { minutes ->
             return ResolvedReading(value = minutes, date = scoreDate, isFallback = false)
@@ -753,7 +758,8 @@ internal data class HealthV5UiState(
         get() = HealthV5Copy.sleepPrimarySelectionNote(mainSleepEntry)
 
     fun sleepSourceLabel(): String? =
-        if (core.missingPermission) null
+        if (sleepNights != null) sleepNights.latest?.source
+        else if (core.missingPermission) null
         else core.day?.mainSleep?.source?.takeIf { it.isNotBlank() }
             ?: feedMeta?.sleepSources?.firstOrNull()?.takeIf { it.isNotBlank() }
 
@@ -996,7 +1002,8 @@ internal data class HealthV5UiState(
             val resolved = latestSleepReading()
             val dateLabel = resolved?.let { HealthV5Copy.readingDateLabel(it.date, scoreDate) }
             val isFallback = resolved?.isFallback == true
-            val main = if (core.missingPermission || isFallback) null else core.day?.mainSleep
+            val night = sleepNights?.latest
+            val main = if (night != null || core.missingPermission || isFallback) null else core.day?.mainSleep
             val mainText = resolved?.value?.let(::formatDurationMinutes) ?: "—"
             val timeline = if (core.missingPermission || isFallback) emptyList() else core.day?.sleepTimeline.orEmpty()
             val naps = timeline.filter { it != mainSleepEntry }
@@ -1007,6 +1014,7 @@ internal data class HealthV5UiState(
                     label = if (dateLabel != null) "Main sleep ($dateLabel)" else "Main sleep",
                     value = mainText,
                     detail = when {
+                        night != null -> night.report.headline.orEmpty()
                         core.missingPermission -> "Health Connect permission required"
                         resolved == null -> emptySleepReason()
                         isFallback && dateLabel != null -> HealthV5Copy.latestCompletedReadingNote(dateLabel)
@@ -1030,14 +1038,17 @@ internal data class HealthV5UiState(
                         else -> "—"
                     },
                     detail = when {
+                        night != null -> "Only the selected recording counts toward your goal"
                         main != null -> sleepPrimarySelectionNote ?: "No overnight sleep synced"
                         isFallback && dateLabel != null -> HealthV5Copy.latestCompletedReadingNote(dateLabel)
                         else -> "No overnight sleep synced"
                     },
                 ),
                 HealthV5WhyRow(
-                    label = "Daytime naps",
-                    value = if (naps.isEmpty()) "—" else naps.joinToString(", ") { formatDurationMinutes(it.primary.asleepMinutes) },
+                    label = "Other sleep",
+                    value = if (night != null) sleepNights.other[night.date].orEmpty()
+                        .joinToString(", ") { sleepDuration(it.asleepDurationMs) }.ifEmpty { "—" }
+                    else if (naps.isEmpty()) "—" else naps.joinToString(", ") { formatDurationMinutes(it.primary.asleepMinutes) },
                     detail = "Naps stay separate from main overnight sleep",
                 ),
             )
