@@ -5,6 +5,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import app.hearthfit.android.live.LiveAccess
+import app.hearthfit.android.ui.onboarding.OnboardingV2Store
 import app.hearthfit.core.Exercise
 import app.hearthfit.core.MovementGuide
 import app.hearthfit.core.MovementPlaybackState
@@ -47,6 +48,7 @@ interface AppActions {
     fun openHealthSettings()
     fun openLiveSettings()
     fun openVaultAccount() {}
+    fun openCustomizeTraining() {}
     fun startGoogleSignIn() {}
     fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit)
     fun requestNotificationPermission(onResult: (Boolean) -> Unit)
@@ -68,6 +70,8 @@ val LocalLiveAccess = staticCompositionLocalOf<LiveAccess> {
 val LocalAppActions = staticCompositionLocalOf<AppActions> {
     error("LocalAppActions not provided")
 }
+
+val LocalOnboardingV2Store = staticCompositionLocalOf<OnboardingV2Store?> { null }
 
 @Composable
 fun rememberStoreRevision(store: WorkoutStore = LocalWorkoutStore.current): Long {

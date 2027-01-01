@@ -43,12 +43,15 @@ struct AccountVaultView: View {
     @Environment(AccountVaultController.self) private var account
     @Environment(TrainingSyncController.self) private var trainingSync
     @Environment(LiveAccess.self) private var liveAccess
+    @Environment(OnboardingV2Store.self) private var onboarding
+    @Environment(AppleHealthImport.self) private var healthImport
 
     var expandManualFallbackInitially: Bool = false
     var autoStartSignIn: Bool = false
 
     @State private var didAutoStartSignIn = false
     @State private var showManualPairing: Bool
+    @State private var alsoSyncOfflineHealth = false
     @State private var confirmSignOut = false
     @State private var confirmSignOutEverywhere = false
     @State private var confirmUnlinkVault = false
@@ -128,7 +131,10 @@ struct AccountVaultView: View {
             titleVisibility: .visible
         ) {
             Button("Sign out", role: .destructive) {
-                Task { await account.signOut() }
+                Task {
+                    await account.signOut()
+                    onboarding.enterOfflineModeAfterSignOut()
+                }
             }
             .accessibilityIdentifier("account.confirmSignOut")
             Button("Cancel", role: .cancel) {}
@@ -255,8 +261,38 @@ struct AccountVaultView: View {
                     .accessibilityIdentifier("account.signOutEverywhere")
                 }
             } else {
+                if onboarding.chosenPath == .offline {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Your workouts and settings on this phone will sync, end-to-end encrypted, to your Mac vault.")
+                            .font(.footnote)
+                            .foregroundStyle(Brand.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("account.offlineLinkNotice")
+                        if healthImport.localReadAuthorized {
+                            Toggle("Also sync the health data you’ve allowed.", isOn: $alsoSyncOfflineHealth)
+                                .font(.footnote)
+                                .foregroundStyle(Brand.text)
+                                .accessibilityIdentifier("account.alsoSyncOfflineHealth")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 Button {
-                    Task { _ = await account.signInWithGoogle() }
+                    Task {
+                        let signedIn = await account.signInWithGoogle()
+                        if signedIn && alsoSyncOfflineHealth && healthImport.localReadAuthorized {
+                            let pubkeyHex = account.primaryVault.flatMap {
+                                try? AccountKeyMatching.canonicalHexPublicKey($0.vaultPubkeyX25519)
+                            }
+                            if let pubkeyHex, account.isPaired {
+                                await healthImport.grantVaultUploadConsent(forVaultPubkeyHex: pubkeyHex)
+                                await healthImport.flushLocalHealthToVaultIfConsented()
+                            } else {
+                                healthImport.setPendingAccountVaultUploadConsent(expectedVaultPubkeyHex: pubkeyHex)
+                            }
+                        }
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "person.badge.key.fill")

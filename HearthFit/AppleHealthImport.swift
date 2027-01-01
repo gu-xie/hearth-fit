@@ -22,6 +22,15 @@ final class AppleHealthImport {
     private var running: [AppleReadType: Task<Void, Never>] = [:]
     private(set) var enabled = false
     private(set) var localReadEnabled = false
+    var localReadAuthorized: Bool { localReadEnabled || localHealthStore.consent.localReadEnabled }
+
+    func setPendingAccountVaultUploadConsent(expectedVaultPubkeyHex: String?) {
+        guard localHealthStore.consent.localReadEnabled else { return }
+        localHealthStore.consent.vaultUpload = .pendingAccountVault(
+            expectedVaultPubkeyHex: expectedVaultPubkeyHex?.lowercased()
+        )
+        try? localPersistence.save(localHealthStore)
+    }
     private(set) var failed = Set<AppleReadType>()
     private(set) var denied = Set<AppleReadType>()
     private(set) var message: String?

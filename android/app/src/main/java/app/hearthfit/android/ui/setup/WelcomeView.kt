@@ -94,7 +94,7 @@ private enum class SetupStep(val title: String) {
 }
 
 @Composable
-fun WelcomeView() {
+fun WelcomeView(onFinished: () -> Unit = {}) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     rememberStoreRevision(store)
@@ -161,7 +161,7 @@ fun WelcomeView() {
         if (nextStep != null) {
             step = nextStep
         } else {
-            store.finishSetup(setup)
+            if (store.finishSetup(setup)) onFinished()
         }
     }
 

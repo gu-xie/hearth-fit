@@ -5,12 +5,14 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(AppleHealthImport.self) private var healthImport
     @Environment(AccountVaultController.self) private var accountVault
+    @Environment(OnboardingV2Store.self) private var onboarding
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
     @State private var openAccountVault = false
+    @State private var showCustomizeTraining = false
     @State private var pendingDays: Int?
     @State private var importing = false
     @State private var pendingImport: PendingImport?
@@ -281,12 +283,12 @@ struct SettingsView: View {
                 }
                 Section {
                     Button {
-                        if store.replayOnboarding() { dismiss() }
+                        showCustomizeTraining = true
                     } label: {
-                        Label("Replay setup", systemImage: "arrow.counterclockwise")
+                        Label("Customize training", systemImage: "slider.horizontal.3")
                     }
                     .disabled(store.log.active != nil)
-                    .accessibilityIdentifier("replayOnboarding")
+                    .accessibilityIdentifier("customizeTraining")
                     Button(role: .destructive) {
                         confirmResetAll = true
                     } label: {
@@ -296,11 +298,21 @@ struct SettingsView: View {
                     .disabled(store.log.active != nil)
                     .accessibilityIdentifier("resetAllData")
                 } header: {
-                    Text("Onboarding & reset").foregroundStyle(Brand.secondary)
+                    Text("Training setup & reset").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text("Replay setup keeps your workouts, routines and gyms. Resetting erases all local data on this iPhone.")
+                    Text("Customize training edits your profile, schedule, gym, and strength benchmarks while keeping your workouts and account state. Resetting erases all local data on this iPhone.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .sheet(isPresented: $showCustomizeTraining) {
+                NavigationStack {
+                    WelcomeView(log: store.log) { showCustomizeTraining = false }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showCustomizeTraining = false }
+                            }
+                        }
                 }
             }
             .confirmationDialog("Reset app & clear local data?", isPresented: $confirmResetAll, titleVisibility: .visible) {
@@ -312,6 +324,7 @@ struct SettingsView: View {
                     if store.resetAllLocalData() {
                         healthImport.resetLocalData()
                         accountVault.clearLocalCredentialsForAppReset()
+                        onboarding.resetForAppReset()
                         dismiss()
                     }
                 }

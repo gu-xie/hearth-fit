@@ -22,6 +22,7 @@ import app.hearthfit.android.ui.health.VaultHealthUploadAck
 import app.hearthfit.android.ui.health.VaultHealthUploadClient
 import app.hearthfit.android.ui.health.VaultSyncCredentials
 import app.hearthfit.android.ui.health.VaultSyncCredentialsStore
+import app.hearthfit.android.ui.onboarding.OnboardingV2Store
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
@@ -61,6 +62,10 @@ class HearthFitApplication : Application() {
 
     internal val appearanceStore by lazy {
         AppAppearanceStore(this)
+    }
+
+    internal val onboardingStore by lazy {
+        OnboardingV2Store.create(this)
     }
 
     internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -201,6 +206,18 @@ class HearthFitApplication : Application() {
         )
         val initialCreds = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
             ?: vaultCredentialsStore.loadOrNull()
+        val hasExistingTraining = store.log.gym != null ||
+            store.log.selectedGymID != null ||
+            store.log.setupGymID != null ||
+            store.log.history.isNotEmpty() ||
+            store.log.active != null
+        val savedSession = runCatching { accountSessionStore.loadSessionOrNull() }.getOrNull()
+        onboardingStore.reconcileLaunchState(
+            hasExistingTrainingData = hasExistingTraining,
+            isPaired = initialCreds != null && initialCreds.isValid,
+            isAccountLinked = !savedSession?.linkedVaultId.isNullOrBlank(),
+            isSignedIn = savedSession != null,
+        )
         wireTrainingSync(
             credentials = initialCreds,
             queueFile = defaultSyncQueueFile(),

@@ -99,6 +99,7 @@ import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.live.LiveAccess
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalLiveAccess
+import app.hearthfit.android.ui.LocalOnboardingV2Store
 import app.hearthfit.android.ui.LocalWorkoutStore
 import app.hearthfit.android.ui.components.EquipmentGlyph
 import app.hearthfit.android.ui.components.RatingControls
@@ -147,6 +148,7 @@ fun SettingsSheet(
     val store = LocalWorkoutStore.current
     val liveAccess = LocalLiveAccess.current
     val actions = LocalAppActions.current
+    val onboardingStore = LocalOnboardingV2Store.current
     val context = LocalContext.current
     rememberStoreRevision(store)
 
@@ -759,18 +761,19 @@ fun SettingsSheet(
                     )
                 }
 
-                // Section 6: Onboarding & reset
+                // Section 6: Training setup & reset
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IndexLabel("Onboarding & reset")
+                    IndexLabel("Training setup & reset")
                     Panel(padding = 0.dp) {
                         SettingsActionRow(
                             icon = Icons.Rounded.Replay,
-                            title = "Replay setup",
+                            title = "Customize training",
                             tint = Brand.accent,
                             enabled = !hasActive,
-                            tag = "settings.replaySetup",
+                            tag = "settings.customizeTraining",
                             onClick = {
-                                if (store.replayOnboarding()) onDismiss()
+                                onDismiss()
+                                actions.openCustomizeTraining()
                             },
                         )
                         Rule()
@@ -784,7 +787,7 @@ fun SettingsSheet(
                         )
                     }
                     Text(
-                        text = "Replay setup keeps your workouts, routines and gyms. Resetting erases all local data on this device.",
+                        text = "Customize training edits your profile, schedule, gym, and strength benchmarks while keeping your workouts and account state. Resetting erases all local data on this device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Brand.secondary,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -905,6 +908,7 @@ fun SettingsSheet(
                             return@TextButton
                         }
                         if (store.resetAllLocalData()) {
+                            onboardingStore?.resetForAppReset()
                             onDismiss()
                         }
                     },

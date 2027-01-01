@@ -11,6 +11,7 @@ struct HearthFitApp: App {
     @State private var trainingSync: TrainingSyncController
     @State private var accountVault: AccountVaultController
     @State private var appearanceStore: AppAppearanceStore
+    @State private var onboarding: OnboardingV2Store
 
     init() {
         Self.configureOpaqueTabBar()
@@ -95,6 +96,18 @@ struct HearthFitApp: App {
         trainingSync.onSyncSucceeded = { [weak liveAccess] creds in
             await liveAccess?.syncIfPaired(credentials: creds)
         }
+        let onboarding = OnboardingV2Store(defaults: Self.healthV5Defaults)
+        let hasExistingTrainingData = store.log.gym != nil
+            || store.log.selectedGymID != nil
+            || store.log.setupGymID != nil
+            || !store.log.history.isEmpty
+            || store.log.active != nil
+        onboarding.reconcileLaunchState(
+            hasExistingTrainingData: hasExistingTrainingData,
+            isPaired: accountVault.isPaired,
+            isAccountLinked: accountVault.session?.isAccountLinkedPairing == true,
+            isSignedIn: accountVault.isSignedIn
+        )
         _store = State(initialValue: store)
         _liveAccess = State(initialValue: liveAccess)
         _healthV5 = State(initialValue: healthV5)
@@ -102,6 +115,7 @@ struct HearthFitApp: App {
         _trainingSync = State(initialValue: trainingSync)
         _accountVault = State(initialValue: accountVault)
         _appearanceStore = State(initialValue: appearanceStore)
+        _onboarding = State(initialValue: onboarding)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -284,6 +298,7 @@ struct HearthFitApp: App {
             .onChange(of: activeAppearance) { _, next in
                 Self.applyWindowAppearance(next)
             }
+            .environment(onboarding)
         }
     }
 }
@@ -388,6 +403,7 @@ struct RootView: View {
     @Environment(TrainingSyncController.self) private var trainingSync
     @Environment(AccountVaultController.self) private var accountVault
     @Environment(AppAppearanceStore.self) private var appearanceStore
+    @Environment(OnboardingV2Store.self) private var onboarding
     @Environment(\.scenePhase) private var scene
 
     private func tabBadge(for destination: Tab) -> DuoTabBadge {
@@ -411,6 +427,8 @@ struct RootView: View {
                 } actions: {
                     Button("Try again") { store.reload() }
                 }
+            } else if onboarding.shouldPresentOnboarding {
+                OnboardingV2FlowView()
             } else if let gym = store.log.gym {
                 DuoAdaptiveTabShell(
                     selection: $tab,
@@ -465,6 +483,20 @@ struct RootView: View {
                 await trainingSync.refreshTrendsNow()
                 await liveAccess.syncIfPaired()
             }
+        }
+        .onChange(of: accountVault.phase, initial: true) {
+            let pendingId: String? = {
+                if case .awaitingApproval(let pending) = accountVault.phase {
+                    return pending.requestId
+                }
+                return nil
+            }()
+            onboarding.updateConnectionState(
+                isPaired: accountVault.isPaired,
+                isAccountLinked: accountVault.session?.isAccountLinkedPairing == true,
+                isSignedIn: accountVault.isSignedIn,
+                pendingRequestId: pendingId
+            )
         }
         .onChange(of: scene, initial: true) {
             privacyShield.updateAppearance(appearanceStore.appearance)

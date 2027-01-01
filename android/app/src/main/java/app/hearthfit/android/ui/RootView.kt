@@ -92,6 +92,10 @@ import app.hearthfit.android.ui.health.HealthV5Copy
 import app.hearthfit.android.ui.health.HealthV5FeedMeta
 import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.onboarding.OnboardingV2FlowView
+import app.hearthfit.android.ui.onboarding.OnboardingV2Path
+import app.hearthfit.android.ui.onboarding.OnboardingV2Store
+import app.hearthfit.android.ui.onboarding.OnboardingV2UiState
 import app.hearthfit.android.ui.health.HealthViewState
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.UnifiedWorkout
@@ -449,6 +453,38 @@ internal fun RootView(
     }
 
     val morningScheduler = remember(context) { MorningNotificationScheduler.create(context) }
+    val appInstance = context.applicationContext as? HearthFitApplication
+    val onboardingStore = remember(appInstance, context) {
+        appInstance?.onboardingStore ?: OnboardingV2Store.create(context)
+    }
+    val onboardingState by onboardingStore.state.collectAsState()
+    val accountState by (appInstance?.accountConnectionManager?.state
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(app.hearthfit.android.account.AccountConnectionUiState()) })
+        .collectAsState()
+    var showCustomizeTraining by rememberSaveable { mutableStateOf(false) }
+    var isRequestingOnboardingHealth by remember { mutableStateOf(false) }
+
+    LaunchedEffect(onboardingStore, store.log.gym, store.log.history.size, store.log.active, accountState) {
+        val hasExisting = store.log.gym != null ||
+            store.log.selectedGymID != null ||
+            store.log.setupGymID != null ||
+            store.log.history.isNotEmpty() ||
+            store.log.active != null
+        onboardingStore.reconcileLaunchState(
+            hasExistingTrainingData = hasExisting,
+            isPaired = accountState.isPaired,
+            isAccountLinked = accountState.pairedVault?.accountLinked == true,
+            isSignedIn = accountState.isSignedIn,
+        )
+        val pendingReqId = (accountState.phase as? app.hearthfit.android.account.AccountPairingPhase.AwaitingApproval)?.requestId
+        onboardingStore.updateConnectionState(
+            isPaired = accountState.isPaired,
+            isAccountLinked = accountState.pairedVault?.accountLinked == true,
+            isSignedIn = accountState.isSignedIn,
+            pendingRequestId = pendingReqId,
+            errorMessage = accountState.errorMessage,
+        )
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf(launchTab) }
     var healthUi by remember {
@@ -1117,6 +1153,10 @@ internal fun RootView(
                 showVaultAccount = true
             }
 
+            override fun openCustomizeTraining() {
+                showCustomizeTraining = true
+            }
+
             override fun startGoogleSignIn() {
                 onStartGoogleSignIn()
             }
@@ -1155,6 +1195,7 @@ internal fun RootView(
         LocalLiveAccess provides liveAccess,
         LocalAppActions provides actions,
         LocalPrivacyConcealed provides shouldConcealDetails,
+        LocalOnboardingV2Store provides onboardingStore,
     ) {
         Box(
             modifier = Modifier
@@ -1165,6 +1206,68 @@ internal fun RootView(
             when {
                 store.loadFailed -> {
                     LoadFailureScreen(onRetry = { store.reload() })
+                }
+
+                onboardingState.shouldPresentOnboarding -> {
+                    OnboardingV2FlowView(
+                        state = onboardingState,
+                        accountState = accountState,
+                        healthAvailability = store.health.availability,
+                        isRequestingHealth = isRequestingOnboardingHealth,
+                        onContinueWithGoogle = {
+                            onboardingStore.prepareForGoogleSignIn()
+                            onStartGoogleSignIn()
+                        },
+                        onUseOffline = {
+                            onboardingStore.chooseOffline()
+                        },
+                        onBack = {
+                            onboardingStore.goBack()
+                        },
+                        onContinueFromVault = {
+                            onboardingStore.advanceFromVaultConnection()
+                        },
+                        onOpenManualPairing = {
+                            showVaultAccount = true
+                        },
+                        onContinueHealth = {
+                            if (!isRequestingOnboardingHealth) {
+                                isRequestingOnboardingHealth = true
+                                val isGoogle = onboardingState.chosenPath == OnboardingV2Path.Google
+                                val expectedPubkey = accountState.discoveredVault?.vaultPubkeyX25519?.let {
+                                    runCatching { app.hearthfit.android.account.AccountCrypto.normalizeX25519PubkeyHex(it) }.getOrNull()
+                                }
+                                onRequestHealthPermissions(true) { granted ->
+                                    isRequestingOnboardingHealth = false
+                                    if (granted) {
+                                        appInstance?.localHealthStore?.let { localStore ->
+                                            if (isGoogle) {
+                                                localStore.grantPendingAccountVaultUploadConsent(expectedPubkey)
+                                            } else {
+                                                localStore.grantLocalReadOnlyOfflineConsent()
+                                            }
+                                        }
+                                    }
+                                    store.applyFreshInstallDefaults()
+                                    selectedTab = AppTab.Today
+                                    onboardingStore.completeOnboarding()
+                                    refreshHealthIfEnabled()
+                                }
+                            }
+                        },
+                        onSkipHealth = {
+                            store.applyFreshInstallDefaults()
+                            selectedTab = AppTab.Today
+                            onboardingStore.completeOnboarding()
+                        },
+                        onInstallOrUpdateHealthConnect = {
+                            val playIntent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("market://details?id=com.google.android.apps.healthdata"),
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(playIntent) }
+                        },
+                    )
                 }
 
                 gym == null -> {
@@ -1317,6 +1420,19 @@ internal fun RootView(
             if (showSettings) {
                 FullScreenSheetContainer(onDismiss = { showSettings = false }) {
                     SettingsSheet(onDismiss = { showSettings = false })
+                }
+            }
+
+            if (showCustomizeTraining) {
+                FullScreenSheetContainer(onDismiss = { showCustomizeTraining = false }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brand.canvas)
+                            .systemBarsPadding(),
+                    ) {
+                        WelcomeView(onFinished = { showCustomizeTraining = false })
+                    }
                 }
             }
 
