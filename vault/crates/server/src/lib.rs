@@ -374,7 +374,7 @@ mod tests {
         let aud = read_json(
             app.oneshot(
                 Request::builder()
-                    .uri("/api/v1/audit")
+                    .uri("/api/v1/audit?date=2026-12-30")
                     .header("authorization", format!("Bearer {owner_tok}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -384,5 +384,57 @@ mod tests {
         )
         .await;
         assert_eq!(aud["raw_dual_minutes"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn audit_selects_minute_readings_for_the_requested_reporting_day() {
+        let key = MasterKey::from_bytes([0x55u8; 32]);
+        let db = Database::open_in_memory(&key).unwrap();
+        let insert = |id: &str, start: &str, minutes: i64, deleted: bool| {
+            let end = chrono::DateTime::parse_from_rfc3339(start).unwrap()
+                + chrono::Duration::minutes(minutes);
+            db.conn()
+                .execute(
+                    "INSERT INTO raw_activity_samples (
+                        id, ecosystem, origin_record_id, device_id, device_tier, metric_type,
+                        start_time, end_time, start_zone_offset_sec, end_zone_offset_sec,
+                        int_value, recording_method, source_revision, is_deleted, ingested_at
+                     ) VALUES (?1,'ios',?1,'watch','watch','steps',?2,?3,-21600,-21600,
+                               42,'automatically_recorded',1,?4,?3)",
+                    rusqlite::params![id, start, end.to_rfc3339(), deleted],
+                )
+                .unwrap();
+        };
+        insert("before", "2027-01-01T05:59:00Z", 1, false);
+        insert("first", "2027-01-01T00:00:00-06:00", 1, false);
+        insert("aggregate", "2027-01-01T07:00:00Z", 120, false);
+        insert("deleted", "2027-01-01T08:00:00Z", 1, true);
+        insert("last", "2027-01-02T05:59:00+00:00", 1, false);
+        insert("after", "2027-01-02T06:00:00Z", 1, false);
+        let state = AppState::new(db, &key, None, None, false).unwrap();
+        let owner = state.owner_token.clone();
+        let app = build_router(state);
+        let audit = |date: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/audit?date={date}"))
+                    .header("authorization", format!("Bearer {owner}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let result = read_json(audit("2027-01-01").await.unwrap()).await;
+        let rows = result["raw_dual_minutes"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["start_time"], "2027-01-01T00:00:00-06:00");
+        assert_eq!(rows[1]["start_time"], "2027-01-02T05:59:00+00:00");
+        assert_eq!(result["date"], "2027-01-01");
+        let empty = read_json(audit("2027-01-03").await.unwrap()).await;
+        assert_eq!(empty["date"], "2027-01-03");
+        assert_eq!(empty["raw_dual_minutes"], serde_json::json!([]));
+        assert_eq!(
+            audit("2027-02-30").await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 }
