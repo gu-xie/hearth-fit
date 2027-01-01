@@ -42,6 +42,27 @@
       "name": "Verdict stays above the fold on iPhone 18 Pro and Duo (folded & unfolded)",
       "platforms": "iPhone 18 Pro, iPhone Duo (folded & unfolded), Android",
       "description": "At initial launch/opening position with zero scrolling, the three-ring scorecard and 'Now' verdict stay completely above the fold on iPhone 18 Pro and iPhone Duo (both folded and unfolded)."
+    },
+    {
+      "id": "rc-perm-84-preapproval-populated-vault",
+      "source": "#84 / #95 (merged 076642af)",
+      "name": "Fresh phone pre-approval quick set syncs to populated vault with zero gym/settings overwrite",
+      "platforms": "iPhone 18 Pro, Android (Pixel API 36)",
+      "description": "A fresh phone with app data cleared logs a quick set BEFORE vault approval/pairing, then links to a POPULATED test vault. Pass means the vault's gyms and settings are byte-for-byte unchanged, the pre-approval set is uploaded to the vault, and no phantom starter or default gyms appear."
+    },
+    {
+      "id": "rc-perm-92-week-grayscale-distinct",
+      "source": "#92 (Week — active once #92 lands)",
+      "name": "Week 8 day types are distinguishable in grayscale",
+      "platforms": "iPhone 18 Pro, iPhone Duo (folded/unfolded), Android (Pixel API 36)",
+      "description": "Desaturate a Week view screenshot to grayscale and verify all 8 day types are clearly distinguishable by shape, icon/pattern, or text label (never color alone) in both themes."
+    },
+    {
+      "id": "rc-perm-92-week-duo-today-preselected",
+      "source": "#92 (Week — active once #92 lands)",
+      "name": "Duo unfolded Week view preselects today in the right pane",
+      "platforms": "iPhone Duo (unfolded)",
+      "description": "On the unfolded iPhone Duo Week split view, today is automatically preselected and shown in the right detail pane with zero extra taps."
     }
   ],
   "regression_flows": [

@@ -21,6 +21,12 @@ assert READSET_SPEC is not None and READSET_SPEC.loader is not None
 qa_readset = importlib.util.module_from_spec(READSET_SPEC)
 READSET_SPEC.loader.exec_module(qa_readset)
 
+PREAPPROVAL_PATH = Path(__file__).resolve().parent / "verify-preapproval-populated-vault.py"
+PREAPPROVAL_SPEC = importlib.util.spec_from_file_location("qa_verify_preapproval", PREAPPROVAL_PATH)
+assert PREAPPROVAL_SPEC is not None and PREAPPROVAL_SPEC.loader is not None
+qa_preapproval = importlib.util.module_from_spec(PREAPPROVAL_SPEC)
+PREAPPROVAL_SPEC.loader.exec_module(qa_preapproval)
+
 
 class QaHarnessSafetyAndReportTests(unittest.TestCase):
     def test_blocks_production_vault_directory_and_children(self) -> None:
@@ -124,6 +130,49 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-91-ring-drilldown", perm_ids)
         self.assertIn("rc-perm-91-header-collapse", perm_ids)
         self.assertIn("rc-perm-91-verdict-fold", perm_ids)
+        self.assertIn("rc-perm-84-preapproval-populated-vault", perm_ids)
+        self.assertIn("rc-perm-92-week-grayscale-distinct", perm_ids)
+        self.assertIn("rc-perm-92-week-duo-today-preselected", perm_ids)
+
+    def test_preapproval_populated_vault_comparator(self) -> None:
+        base_export = {
+            "training_gyms": [{"id": "g1", "name": "QA Populated Garage Gym", "unit": "kg", "is_deleted": False}],
+            "training_preferences": [{"scope": "setting", "pref_key": "minutes", "value": 45}],
+            "training_workouts": [{"id": "w1", "is_deleted": False}],
+            "training_sets": [{"id": "s1", "workout_id": "w1", "is_deleted": False}],
+            "training_conflicts": [],
+        }
+        before = qa_preapproval.extract_training_snapshot(base_export)
+
+        # Pass case: byte-identical gyms & preferences, new set uploaded, no phantom gyms.
+        after_pass = qa_preapproval.extract_training_snapshot(
+            {
+                **base_export,
+                "training_workouts": [*base_export["training_workouts"], {"id": "w2", "is_deleted": False}],
+                "training_sets": [*base_export["training_sets"], {"id": "s2", "workout_id": "w2", "is_deleted": False}],
+            }
+        )
+        res_pass = qa_preapproval.compare_snapshots(before, after_pass)
+        self.assertTrue(res_pass["passed"])
+        self.assertEqual(res_pass["new_set_ids"], ["s2"])
+
+        # Fail case: phantom "Full gym" inserted & preferences changed.
+        after_fail = qa_preapproval.extract_training_snapshot(
+            {
+                **base_export,
+                "training_gyms": [
+                    *base_export["training_gyms"],
+                    {"id": "g-phantom", "name": "Full gym", "unit": "lb", "is_deleted": False},
+                ],
+                "training_preferences": [{"scope": "setting", "pref_key": "minutes", "value": 30}],
+                "training_sets": [*base_export["training_sets"], {"id": "s2", "workout_id": "w2", "is_deleted": False}],
+            }
+        )
+        res_fail = qa_preapproval.compare_snapshots(before, after_fail)
+        self.assertFalse(res_fail["passed"])
+        self.assertFalse(res_fail["gyms_byte_identical"])
+        self.assertFalse(res_fail["preferences_byte_identical"])
+        self.assertEqual(res_fail["phantom_gyms"], ["Full gym"])
 
 
 if __name__ == "__main__":

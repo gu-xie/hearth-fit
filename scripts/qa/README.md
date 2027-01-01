@@ -58,6 +58,10 @@ One-time setup steps for real Google sign-in on staging:
   - Tapping a ring opens the latest completed reading.
   - The header collapses at 42 px of scroll.
   - The verdict stays above the fold on iPhone 18 Pro and iPhone Duo (folded and unfolded).
+- **Pre-approval quick set to populated vault (#84 / #95, merged `076642af`):** `scripts/qa/verify-preapproval-populated-vault.py` seeds an isolated populated test Mac vault, snapshots its gyms and preferences byte-for-byte, and verifies after a fresh phone (app data cleared) logs a quick set BEFORE vault approval/pairing and links to the vault that: (1) vault gyms and settings are byte-for-byte unchanged, (2) the pre-approval set is uploaded to the vault, and (3) no phantom starter or default gyms appear. Run on both Android and iPhone 18 Pro.
+- **Week activity classification & Duo split (#92, active once #92 lands):**
+  - All 8 day types are distinguishable in grayscale (desaturate a screenshot and verify distinction by shape/icon/pattern or text label, never color alone).
+  - On the iPhone Duo unfolded view, today is preselected in the right pane.
 
 ## Self-Tests
 
