@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -112,7 +113,11 @@ class OfflineReplayDeviceTest {
                 Result.success(VaultHealthUploadAck(acceptedActivity = it.rawActivitySamples.size))
             }.getOrThrow()
             assertEquals(1, outcome.uploadedRecordCount)
-            assertEquals(0, health.buildPendingUploadBatch(vaultKey, now).totalRecordCount)
+            val nextSync = health.syncPendingToVault(vaultKey, now) {
+                error("An acknowledged record was queued for upload again")
+            }.getOrThrow()
+            assertFalse(nextSync.skippedDueToConsent)
+            assertEquals(0, nextSync.uploadedRecordCount)
         } finally {
             replay.close()
         }

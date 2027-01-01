@@ -22,6 +22,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [34], application = android.app.Application::class)
 class SleepReportTest {
     @Test fun sharedFullNightOfflineAndOldVault() {
         val fixture = File("../../vault/contracts/sleep-v2-night.json").readText()

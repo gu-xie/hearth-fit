@@ -1,5 +1,8 @@
 package app.hearthfit.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +43,7 @@ class WorkoutStore(
     healthClient: WorkoutHealthClient? = null,
     restActivityClient: RestActivityClient? = null,
     restAlertClient: RestAlertClient? = null,
+    private val syncWrites: CoroutineScope? = null,
     private val now: () -> Instant = { Instant.now() },
 ) {
     private data class PriorGymState(
@@ -71,9 +75,9 @@ class WorkoutStore(
     val logURL: File get() = file.file
     val logFile: File get() = file.file
 
-    var log: TrainingLog = TrainingLog()
+    @Volatile var log: TrainingLog = TrainingLog()
         private set
-    var loadFailed: Boolean = false
+    @Volatile var loadFailed: Boolean = false
         private set
     var split: Split = Split.full
         private set
@@ -87,7 +91,7 @@ class WorkoutStore(
     private var routineUnconfirmed: MutableSet<Exercise> = LinkedHashSet()
     var draftSupersets: Map<Exercise, UUID> = emptyMap()
         private set
-    var completedSummarySessionID: UUID? = null
+    @Volatile var completedSummarySessionID: UUID? = null
         private set
     var minutes: Int = 30
         private set
@@ -107,13 +111,22 @@ class WorkoutStore(
     private var previousLineup: LineupChange? = null
 
     private var _message: String? = null
-    private var isApplyingRemoteSync: Boolean = false
     private var isApplyingFreshInstallDefaults: Boolean = false
     /**
      * Callback invoked whenever a local user action commits a new [TrainingLog] snapshot to disk.
      * Not invoked while applying remote synced payloads to prevent echo loops.
      */
-    var onLogCommitted: ((TrainingLog, TrainingLog) -> Unit)? = null
+    @Volatile var onLogCommitted: ((TrainingLog, TrainingLog) -> Unit)? = null
+    private var lastSyncWrite: Job? = null
+
+    /** The Android writer is serial. Capture both under the commit lock, then suspend
+     * outside it so a pull cannot race a newly saved but not yet queued local mutation. */
+    internal suspend fun snapshotForSync(): TrainingLog {
+        val (snapshot, write) = synchronized(this) { log to lastSyncWrite }
+        write?.join()
+        return snapshot
+    }
+
     /**
      * Inline error message for an automatic rest expiration write failure so launch/background
      * rest expiry never triggers the global error dialog.
@@ -191,6 +204,7 @@ class WorkoutStore(
         bumpRevision()
     }
 
+    @Synchronized
     fun reload() {
         try {
             log = file.load()
@@ -385,6 +399,7 @@ class WorkoutStore(
         }
     }
 
+    @Synchronized
     private fun commit(
         update: (TrainingLog) -> TrainingLog,
         onFailure: (String) -> Unit,
@@ -394,7 +409,7 @@ class WorkoutStore(
             val previous = log
             val next = file.commit(previous) { current ->
                 val updated = update(current)
-                if (!isApplyingRemoteSync && !isApplyingFreshInstallDefaults &&
+                if (!isApplyingFreshInstallDefaults &&
                     previous.hasUntouchedDefaults && updated.hasUntouchedDefaults &&
                     updated.didCustomizeTrainingSettings(previous)
                 ) {
@@ -409,8 +424,15 @@ class WorkoutStore(
             }
             syncRestActivity()
             bumpRevision()
-            if (!isApplyingRemoteSync && !isApplyingFreshInstallDefaults) {
-                onLogCommitted?.invoke(previous, next)
+            if (!isApplyingFreshInstallDefaults) {
+                onLogCommitted?.let { committed ->
+                    if (syncWrites == null) committed(previous, next)
+                    else lastSyncWrite = syncWrites.launch {
+                        // Pairing can replace the queue before this write runs. A detached
+                        // controller must never write its old snapshot into the new queue.
+                        if (onLogCommitted === committed) committed(previous, next)
+                    }
+                }
             }
             true
         } catch (e: Exception) {
@@ -432,6 +454,7 @@ class WorkoutStore(
      * Expiration can run during launch, so a failed automatic save stays inline instead of
      * setting [message] for the global error dialog.
      */
+    @Synchronized
     fun expireRestIfNeeded(): Boolean {
         val deadline = log.active?.restUntil ?: return false
         if (deadline.isAfter(now())) return false
@@ -962,6 +985,22 @@ class WorkoutStore(
         knownDateRevisions: Map<String, Long> = emptyMap(),
         skipDates: Set<String> = emptySet(),
     ): Map<String, Long> {
+        val before = log
+        val (revisions, next) = resolveDayPlan(before, payload, knownDateRevisions, skipDates)
+        if (!loadFailed && next !== before) {
+            installPull(before, next)
+            if (next.dayPlanOverride != null) lighterSwap = null
+            bumpRevision()
+        }
+        return revisions
+    }
+
+    private fun resolveDayPlan(
+        before: TrainingLog,
+        payload: TrainingSyncPullPayload,
+        knownDateRevisions: Map<String, Long>,
+        skipDates: Set<String>,
+    ): Pair<Map<String, Long>, TrainingLog> {
         require(payload.currentRevision >= payload.sinceRevision) {
             "Invalid pull payload: current_revision=${payload.currentRevision} < since_revision=${payload.sinceRevision}"
         }
@@ -1000,43 +1039,31 @@ class WorkoutStore(
         }
 
         val todayKey = today().toString()
-        if (!loadFailed) {
-            val wasApplying = isApplyingRemoteSync
-            isApplyingRemoteSync = true
-            try {
-                if (todayKey in resolvedRevision && todayKey !in skipDates) {
-                    val rev = resolvedRevision.getValue(todayKey)
-                    val knownRev = knownDateRevisions[todayKey] ?: 0L
-                    if (rev >= knownRev) {
-                        val kind = resolvedKind[todayKey]
-                        if (kind != null) {
-                            val incoming = DayPlanOverride(date = todayKey, kind = kind)
-                            if (log.dayPlanOverride != incoming) {
-                                save { it.copy(dayPlanOverride = incoming) }
-                            }
-                            lighterSwap = null
-                        } else if (log.dayPlanOverride?.date == todayKey) {
-                            save { it.copy(dayPlanOverride = null) }
-                        }
-                    }
-                } else {
-                    val existingDate = log.dayPlanOverride?.date
-                    if (existingDate != null &&
-                        existingDate != todayKey &&
-                        existingDate !in skipDates &&
-                        existingDate in resolvedRevision &&
-                        resolvedKind[existingDate] == null &&
-                        resolvedRevision.getValue(existingDate) >= (knownDateRevisions[existingDate] ?: 0L)
-                    ) {
-                        save { it.copy(dayPlanOverride = null) }
-                    }
-                }
-            } finally {
-                isApplyingRemoteSync = wasApplying
+        val existingDate = before.dayPlanOverride?.date
+        val date = when {
+            todayKey in resolvedRevision && todayKey !in skipDates -> todayKey
+            existingDate != null && existingDate in resolvedRevision &&
+                existingDate !in skipDates && resolvedKind[existingDate] == null -> existingDate
+            else -> return resolvedRevision to before
+        }
+        if (resolvedRevision.getValue(date) < (knownDateRevisions[date] ?: 0L)) return resolvedRevision to before
+        val incoming = resolvedKind[date]?.let { DayPlanOverride(date, it) }
+        if (incoming == before.dayPlanOverride || (incoming == null && existingDate != date)) {
+            return resolvedRevision to before
+        }
+        return resolvedRevision to before.copy(dayPlanOverride = incoming)
+    }
+
+    /** A local edit during a pull invalidates the merge. Leave the cursor untouched so the
+     * next pass sees the new pending keys. A failed rename never publishes a new snapshot. */
+    internal fun installPull(before: TrainingLog, next: TrainingLog) {
+        file.stage(next) { install ->
+            synchronized(this) {
+                check(!loadFailed && log === before) { "Training changed during pull" }
+                install()
+                log = next
             }
         }
-
-        return resolvedRevision
     }
 
     fun applySyncedDayPlanPullJson(rawJson: String): Long {
@@ -1054,6 +1081,16 @@ class WorkoutStore(
         payload: FullTrainingSyncPullPayload,
         knownEntityRevisions: Map<String, Long> = emptyMap(),
         skipEntityKeys: Set<String> = emptySet(),
+    ): Map<String, Long> {
+        return mergeTrainingPull(log, payload, knownEntityRevisions, skipEntityKeys) { it() }
+    }
+
+    internal fun mergeTrainingPull(
+        before: TrainingLog,
+        payload: FullTrainingSyncPullPayload,
+        knownEntityRevisions: Map<String, Long>,
+        skipEntityKeys: Set<String>,
+        publish: (() -> Unit) -> Unit,
     ): Map<String, Long> {
         require(payload.currentRevision >= payload.sinceRevision) {
             "Invalid pull payload: current_revision=${payload.currentRevision} < since_revision=${payload.sinceRevision}"
@@ -1100,7 +1137,8 @@ class WorkoutStore(
             .filter { it.startsWith("day_plan_override:") }
             .map { it.removePrefix("day_plan_override:") }
             .toSet()
-        val dayPlanRevs = applySyncedDayPlanPull(
+        val (dayPlanRevs, planned) = resolveDayPlan(
+            before = before,
             payload = TrainingSyncPullPayload(
                 currentRevision = payload.currentRevision,
                 sinceRevision = payload.sinceRevision,
@@ -1117,7 +1155,8 @@ class WorkoutStore(
         if (loadFailed) return updatedRevisions
 
         // 2. Apply gyms, routines, workouts, sets, reviews, preferences, and triage decisions atomically
-        var candidate = log
+        val summaryId = completedSummarySessionID
+        var candidate = planned
         var changed = false
 
         // --- Gyms (upserts first; gym tombstones applied after workouts & preferences so selectedGymID/active updates take effect first) ---
@@ -1319,7 +1358,7 @@ class WorkoutStore(
                 activeSession = null
                 workoutsChanged = true
             }
-            if (completedSummarySessionID != null && TrainingLogSyncMapper.normalizeId(completedSummarySessionID!!) == workoutId) {
+            if (summaryId != null && TrainingLogSyncMapper.normalizeId(summaryId) == workoutId) {
                 summarySessionDeleted = true
             }
         }
@@ -1615,23 +1654,16 @@ class WorkoutStore(
             changed = true
         }
 
-        if (changed && candidate != log && candidate.isValid) {
-            val wasApplying = isApplyingRemoteSync
-            isApplyingRemoteSync = true
-            try {
-                if (save { candidate }) {
-                    if (summarySessionDeleted) {
-                        completedSummarySessionID = null
-                    }
-                    if (log.active == null && !hasCustomizedDraft) {
-                        resetDraft()
-                    }
-                }
-            } finally {
-                isApplyingRemoteSync = wasApplying
+        val reset = changed && candidate != planned && candidate.isValid
+        val next = if (reset) candidate else planned
+        if (next !== before) installPull(before, next)
+        if (next !== before || summarySessionDeleted) publish {
+            if (summarySessionDeleted && completedSummarySessionID == summaryId) completedSummarySessionID = null
+            if (log === next) {
+                if (planned !== before && planned.dayPlanOverride != null) lighterSwap = null
+                syncRestActivity()
+                if (reset && log.active == null && !hasCustomizedDraft) resetDraft()
             }
-        } else if (summarySessionDeleted) {
-            completedSummarySessionID = null
             bumpRevision()
         }
 
