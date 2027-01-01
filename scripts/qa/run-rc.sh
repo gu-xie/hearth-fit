@@ -349,9 +349,9 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
             record_artifact "iOS Regression (${SIM_NAME})" "iOS" "recordings/ios-${SLUG}.mp4"
           fi
         fi
-        if [[ "${SIM_NAME}" == "iPhone 18 Pro" && "${HEARTH_QA_AUTOLINK:-0}" == 1 ]]; then
-          run_step "iPhone staging auto-link A–E and upgrade" ios-autolink \
-            bash "${SCRIPT_DIR}/run-autolink.sh" ios || OVERALL_FAIL=1
+        if [[ "${HEARTH_QA_AUTOLINK:-0}" == 1 ]]; then
+          run_step "${SIM_NAME} staging auto-link A–E and upgrade" "ios-autolink-${SLUG}" \
+            env HEARTH_QA_SIMULATOR="${SIM_NAME}" bash "${SCRIPT_DIR}/run-autolink.sh" ios || OVERALL_FAIL=1
         fi
         if [[ "${KEEP_RUNNING}" -eq 0 ]]; then
           xcrun simctl shutdown "${SIM_UDID}" >/dev/null 2>&1 || true

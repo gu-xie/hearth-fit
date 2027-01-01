@@ -1,5 +1,5 @@
 import { buildSync } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import { sha256Hex } from "../crypto";
 import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, makeSealedEnrollment,
@@ -50,6 +50,57 @@ describe("automatic enrollment, device relay and hub", () => {
     expect(await list()).toEqual({requests:[]});
     expect((await approve()).status).toBe(404);
     expect(await fixture.db.prepare("SELECT COUNT(*) AS n FROM account_devices").first("n")).toBe(0);
+  });
+
+  it("delivers one bare update trigger only for the live owner's current offer", async () => {
+    const {env,mac,headers} = await setup();
+    const {mf} = fixture;
+    const cookie = (await signInWeb(app,env)).sessionCookieHeader!;
+    const owner = {cookie, origin};
+    const hub = async () => (await (await mf.dispatchFetch(api+"vaults/hub",{headers:{cookie}})).json() as
+      import("../contract").VaultHubResponse).vault!;
+    const initial = await hub();
+    expect(initial.update).toBeNull();
+    expect(initial.capabilities.start_update).toBe(false);
+    const target = api+"vaults/"+initial.id+"/update";
+    const post = (auth: Record<string,string>, body?:string, url=target) =>
+      mf.dispatchFetch(url,{method:"POST",headers:auth,body});
+    expect((await post({origin})).status).toBe(401);
+    expect((await post({...headers,origin})).status).toBe(403);
+    expect((await post({cookie})).status).toBe(403);
+    expect((await post({...owner,origin:"https://other.invalid"})).status).toBe(403);
+    expect((await post(owner,undefined,api+"vaults/other/update")).status).toBe(404);
+    expect((await post(owner)).status).toBe(503);
+    const connect = api+"vaults/self/updates";
+    expect((await mf.dispatchFetch(connect,{headers:{...owner,Upgrade:"websocket"}})).status).toBe(401);
+    expect((await mf.dispatchFetch(connect,{headers:{...mac,origin,Upgrade:"websocket"}})).status).toBe(403);
+    const socket = (await mf.dispatchFetch(connect,{headers:{...mac,Upgrade:"websocket"}})).webSocket!;
+    socket.accept();
+    const seen:string[] = [];
+    socket.addEventListener("message", e => seen.push(String(e.data)));
+    const offer = {type:"update_status",current_version:"0.2.9",available_version:"0.2.10",channel:"pre-release"};
+    try {
+      for (const bad of [{...offer,url:"https://example.invalid"}, {...offer,channel:"dev"},
+                         {...offer,available_version:"0.2.8"}, {...offer,available_version:"0.2.9"}]) {
+        socket.send(JSON.stringify(bad));
+        expect((await hub()).capabilities.start_update).toBe(false);
+      }
+      socket.send(JSON.stringify(offer));
+      // Socket delivery and the browser request are separate events.
+      await vi.waitFor(async () => expect((await hub()).capabilities.start_update).toBe(true));
+      const live = await hub();
+      expect(live.update).toMatchObject({channel:"pre-release",available_version:"0.2.10"});
+      expect(live.capabilities.start_update).toBe(true);
+      const trigger = {...owner,"If-Match":live.update!.offer!};
+      expect((await post(trigger,'{"version":"1.0.0"}')).status).toBe(400);
+      expect((await post(trigger,undefined,target+"?url=bad")).status).toBe(400);
+      expect((await post({...owner,"If-Match":"stale"})).status).toBe(409);
+      expect(seen).toHaveLength(0);
+      expect((await post(trigger)).status).toBe(202);
+      expect((await post(trigger)).status).toBe(409);
+      expect((await hub()).capabilities.start_update).toBe(false);
+      await vi.waitFor(() => expect(seen).toEqual(['{"type":"trigger_update"}']));
+    } finally { socket.close(); }
   });
 
   it("limits enrollment attempts", async () => {

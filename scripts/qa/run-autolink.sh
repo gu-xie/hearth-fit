@@ -3,7 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 case "${1:-}" in
-  ios) ;;
+  ios)
+    simulator="${HEARTH_QA_SIMULATOR:-iPhone 18 Pro}"
+    [[ "$simulator" == 'iPhone 18 Pro' || "$simulator" == 'iPhone Duo' ]] || exit 2
+    ;;
   android)
     serial="$(adb get-serialno)"
     [[ "$serial" =~ ^emulator-[0-9]+$ ]] || exit 1
@@ -43,7 +46,7 @@ if [[ "$1" == ios ]]; then
   suite=HearthFitUITests/AccountSignInUITests
   ios_test() {
     TEST_RUNNER_HEARTH_STAGING_AUTOLINK=1 xcodebuild -project HearthFit.xcodeproj -scheme HearthFit \
-      -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -parallel-testing-enabled NO \
+      -destination "platform=iOS Simulator,name=$simulator" -parallel-testing-enabled NO \
       -jobs 2 "$@" test | tee "$tmp/result"
     grep -Eq "Executed [1-9][0-9]* tests?, with 0 failures" "$tmp/result"
     ! grep -E 'testStaging.*skipped' "$tmp/result" || exit 1

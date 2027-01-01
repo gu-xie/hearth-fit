@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-compare"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "pulsebridge-core",
  "serde",
@@ -2398,7 +2398,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-core"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2421,7 +2421,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-reconcile"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-server"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge-vault"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2487,9 +2487,11 @@ dependencies = [
  "hyper-util",
  "image",
  "keyring",
+ "libc",
  "pulsebridge-core",
  "pulsebridge-server",
  "rand 0.8.8",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",

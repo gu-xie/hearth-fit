@@ -192,7 +192,7 @@ fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) ->
     Ok(report)
 }
 
-fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool {
+pub(crate) fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool {
     matches!(state.account.desired_tunnel_config(), Ok(Some(current))
         if current.vault_id == cfg.vault_id && current.link_token == cfg.link_token)
 }
