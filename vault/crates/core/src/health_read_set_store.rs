@@ -578,12 +578,13 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         }
 
         let existing: Option<(i64, bool)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT source_revision, is_deleted FROM raw_hr_samples
                  WHERE ecosystem = ?1 AND origin_record_id = ?2 AND sample_time = ?3",
-                params![ecosystem, origin, sample_time],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
-            )
+            )?
+            .query_row(params![ecosystem, origin, sample_time], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0))
+            })
             .optional()?;
 
         if record_tomb.is_some() || point_tomb.is_some() || existing.is_some_and(|(_, d)| d) {
@@ -612,7 +613,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let meta_json = serialize_metadata_json(&item.metadata)?;
         let row_id = format!("hr:{ecosystem}:{origin}:{sample_time}");
 
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO raw_hr_samples (
                 id, ecosystem, origin_record_id, workout_origin_id, device_id, device_kind,
                 originating_app, sample_time, bpm, zone_offset_sec, tz_name, metadata_json,
@@ -630,23 +631,23 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
                 updated_at = excluded.updated_at",
-            params![
-                row_id,
-                ecosystem,
-                origin,
-                item.workout_origin_id,
-                dev_id,
-                dev_kind,
-                item.originating_app,
-                sample_time,
-                item.bpm,
-                item.zone_offset_sec.unwrap_or(0),
-                item.tz_name,
-                meta_json,
-                incoming_rev,
-                now,
-            ],
-        )?;
+        )?
+        .execute(params![
+            row_id,
+            ecosystem,
+            origin,
+            item.workout_origin_id,
+            dev_id,
+            dev_kind,
+            item.originating_app,
+            sample_time,
+            item.bpm,
+            item.zone_offset_sec.unwrap_or(0),
+            item.tz_name,
+            meta_json,
+            incoming_rev,
+            now,
+        ])?;
         counts.accepted_heart_rate += 1;
     }
 
@@ -741,10 +742,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             continue;
         }
 
-        let existing: Option<(i64, bool)> = tx
-            .query_row(
-                "SELECT source_revision, is_deleted FROM raw_vital_samples
-                 WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4",
+        let existing: Option<(i64, bool)> = tx.prepare_cached("SELECT source_revision, is_deleted FROM raw_vital_samples
+                 WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4")?.query_row(
                 params![ecosystem, metric, value_kind, origin],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
             )
@@ -792,8 +791,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let meta_json = serialize_metadata_json(&item.metadata)?;
         let row_id = format!("vital:{ecosystem}:{metric}:{value_kind}:{origin}");
 
-        tx.execute(
-            "INSERT INTO raw_vital_samples (
+        tx.prepare_cached("INSERT INTO raw_vital_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                 metric_type, value_kind, value, secondary_value, unit, recorded_date,
                 recorded_at_ms, end_at_ms, zone_offset_sec, tz_name, recording_method,
@@ -817,8 +815,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at",
-            params![
+                updated_at = excluded.updated_at")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,
@@ -935,10 +932,8 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             continue;
         }
 
-        let existing: Option<(i64, bool)> = tx
-            .query_row(
-                "SELECT source_revision, is_deleted FROM raw_body_samples
-                 WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4",
+        let existing: Option<(i64, bool)> = tx.prepare_cached("SELECT source_revision, is_deleted FROM raw_body_samples
+                 WHERE ecosystem = ?1 AND metric_type = ?2 AND value_kind = ?3 AND origin_record_id = ?4")?.query_row(
                 params![ecosystem, metric, value_kind, origin],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
             )
@@ -986,8 +981,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let meta_json = serialize_metadata_json(&item.metadata)?;
         let row_id = format!("body:{ecosystem}:{metric}:{value_kind}:{origin}");
 
-        tx.execute(
-            "INSERT INTO raw_body_samples (
+        tx.prepare_cached("INSERT INTO raw_body_samples (
                 id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                 metric_type, value_kind, value, secondary_value, unit, recorded_date,
                 recorded_at_ms, zone_offset_sec, tz_name, recording_method,
@@ -1010,8 +1004,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at",
-            params![
+                updated_at = excluded.updated_at")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,
@@ -1046,12 +1039,13 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             query_health_sample_tombstone_rev(tx, ecosystem, "activity", &metric_origin_key)?;
         let tomb_rev = query_health_sample_tombstone_rev(tx, ecosystem, "activity", origin)?;
         let existing: Option<(i64, bool)> = tx
-            .query_row(
+            .prepare_cached(
                 "SELECT source_revision, is_deleted FROM raw_activity_samples
                  WHERE ecosystem = ?1 AND origin_record_id = ?2",
-                params![ecosystem, origin],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)),
-            )
+            )?
+            .query_row(params![ecosystem, origin], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0))
+            })
             .optional()?;
 
         if item.is_deleted {
@@ -1121,8 +1115,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
         let meta_json = serialize_metadata_json(&item.metadata)?;
         let row_id = format!("act:{ecosystem}:{origin}");
 
-        tx.execute(
-            "INSERT INTO raw_activity_samples (
+        tx.prepare_cached("INSERT INTO raw_activity_samples (
                 id, ecosystem, origin_record_id, device_id, device_tier, device_kind,
                 originating_app, metric_type, start_time, end_time, start_zone_offset_sec,
                 end_zone_offset_sec, tz_name, int_value, real_value, unit, recording_method,
@@ -1148,8 +1141,7 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
                 metadata_json = excluded.metadata_json,
                 source_revision = excluded.source_revision,
                 is_deleted = 0,
-                updated_at = excluded.updated_at",
-            params![
+                updated_at = excluded.updated_at")?.execute(params![
                 row_id,
                 ecosystem,
                 origin,

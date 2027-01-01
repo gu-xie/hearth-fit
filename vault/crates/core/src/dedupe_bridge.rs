@@ -32,7 +32,6 @@ pub struct DedupeSyncSummary {
     pub state_changed: bool,
     pub canonical_workout_count: usize,
     pub unresolved_triage_count: usize,
-    pub reconciled_passive_count: usize,
     pub reconciled_sleep_count: usize,
 }
 
@@ -454,13 +453,13 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
             state_changed: false,
             canonical_workout_count: 0,
             unresolved_triage_count: 0,
-            reconciled_passive_count: 0,
             reconciled_sleep_count: 0,
         });
     }
 
     let initial_snapshot = load_dedupe_snapshot(db)?;
     let mut working_snapshot = initial_snapshot.clone();
+    working_snapshot.passive_samples.clear();
 
     // 1. Sync policy_versions into DevicePriorityPolicy (preserving append-only history).
     {
@@ -1087,165 +1086,8 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         }
     }
 
-    // 8. Sync `raw_activity_samples` + `raw_hr_samples` (passive interval samples).
-    {
-        // Also tombstone any soft-deleted activity samples so deleted records are purged from engine state.
-        let mut dstmt = db.conn().prepare(
-            "SELECT ecosystem, origin_record_id, ingested_at
-             FROM raw_activity_samples
-             WHERE is_deleted = 1",
-        )?;
-        let drows = dstmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        for drow in drows {
-            let (eco_s, origin_id, ts_str) = drow?;
-            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
-                continue;
-            };
-            let ts_ms = parse_rfc3339_ms(&ts_str).unwrap_or(0);
-            let _ = engine.delete_passive_by_prefix(eco, origin_id, ts_ms);
-        }
-    }
-    {
-        let mut stmt = db.conn().prepare(
-            "SELECT ecosystem, origin_record_id, device_id, device_tier, metric_type,
-                    start_time, end_time, int_value, real_value
-             FROM raw_activity_samples
-             WHERE is_deleted = 0
-             ORDER BY start_time ASC, ecosystem ASC, origin_record_id ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, Option<i64>>(7)?,
-                r.get::<_, Option<f64>>(8)?,
-            ))
-        })?;
-        for row in rows {
-            let (
-                eco_s,
-                origin_id,
-                device_id,
-                device_tier,
-                metric_type,
-                start_time,
-                end_time,
-                int_val,
-                real_val,
-            ) = row?;
-            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
-                continue;
-            };
-            let Some(metric) = map_passive_metric(&metric_type) else {
-                continue;
-            };
-            let Ok(start_ms) = parse_rfc3339_ms(&start_time) else {
-                continue;
-            };
-            let Ok(end_ms) = parse_rfc3339_ms(&end_time) else {
-                continue;
-            };
-            if end_ms < start_ms || (!metric.is_intensive() && end_ms == start_ms) {
-                continue;
-            }
-            let value = if metric.is_integer_metric() {
-                match int_val.or_else(|| real_val.map(|v| v.round() as i64)) {
-                    Some(v) if v > 0 => PassiveSampleValue::Integer(v),
-                    _ => continue,
-                }
-            } else {
-                match real_val.or_else(|| int_val.map(|v| v as f64)) {
-                    Some(v) if v.is_finite() && v > 0.0 => PassiveSampleValue::Float(v),
-                    _ => continue,
-                }
-            };
-
-            let tier_kind = parse_device_kind(&device_tier);
-            let device_kind = if tier_kind != DeviceKind::Unknown {
-                tier_kind
-            } else {
-                device_kinds
-                    .get(&device_id)
-                    .copied()
-                    .unwrap_or(DeviceKind::Unknown)
-            };
-
-            let sample = PassiveIntervalSample {
-                key: RecordKey::new(eco, origin_id),
-                metric,
-                start_ms,
-                end_ms,
-                value,
-                attribution: SourceAttribution::new(
-                    eco,
-                    None,
-                    (!device_id.trim().is_empty()).then_some(device_id),
-                    device_kind,
-                ),
-            };
-            let _ = engine.upsert_passive_sample(sample);
-        }
-    }
-
-    {
-        let mut stmt = db.conn().prepare(
-            "SELECT ecosystem, origin_record_id, device_id, sample_time, bpm
-             FROM raw_hr_samples
-             WHERE is_deleted = 0
-             ORDER BY sample_time ASC, ecosystem ASC, origin_record_id ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, f64>(4)?,
-            ))
-        })?;
-        for row in rows {
-            let (eco_s, origin_id, device_id, sample_time, bpm) = row?;
-            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
-                continue;
-            };
-            if !bpm.is_finite() || bpm <= 0.0 {
-                continue;
-            }
-            let Ok(ts_ms) = parse_rfc3339_ms(&sample_time) else {
-                continue;
-            };
-            let device_kind = device_kinds
-                .get(&device_id)
-                .copied()
-                .unwrap_or(DeviceKind::Unknown);
-            let sample = PassiveIntervalSample {
-                key: RecordKey::new(eco, origin_id),
-                metric: PassiveMetricKind::HeartRateBpm,
-                start_ms: ts_ms,
-                end_ms: ts_ms,
-                value: PassiveSampleValue::Float(bpm),
-                attribution: SourceAttribution::new(
-                    eco,
-                    None,
-                    (!device_id.trim().is_empty()).then_some(device_id),
-                    device_kind,
-                ),
-            };
-            let _ = engine.upsert_passive_sample(sample);
-        }
-    }
-
+    // Passive records already live in indexed SQLCipher tables. Never copy
+    // millions of them into the workout/decision snapshot on each receipt.
     // 9. Sync `raw_sleep_sessions`.
     if table_exists(db.conn(), "raw_sleep_sessions")? {
         {
@@ -1366,7 +1208,6 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         .iter()
         .filter(|t| t.status == TriageStatus::Unresolved)
         .count();
-    let reconciled_passive_count = engine.reconcile_passive().len();
     let reconciled_sleep_count = engine.reconcile_sleep().len();
 
     Ok(DedupeSyncSummary {
@@ -1374,7 +1215,6 @@ pub fn sync_vault_to_dedupe_engine(db: &mut Database) -> Result<DedupeSyncSummar
         state_changed,
         canonical_workout_count: engine.canonical_workouts().len(),
         unresolved_triage_count,
-        reconciled_passive_count,
         reconciled_sleep_count,
     })
 }
@@ -1401,10 +1241,207 @@ pub fn get_canonical_daily_totals(
     Ok(engine.compute_daily_totals(start_ms, end_ms))
 }
 
+/// Build the passive index once, when a report actually needs it. Daily
+/// summaries never consume HR points. Pad local dates for RFC3339 offsets.
+pub(crate) fn passive_intervals(
+    db: &Database,
+    snapshot: &EngineStateSnapshot,
+    window: Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+) -> Result<Vec<ReconciledPassiveInterval>> {
+    let (lo, hi) = window
+        .map(|(start, end)| {
+            (
+                (start - chrono::Duration::days(2)).to_string(),
+                (end + chrono::Duration::days(3)).to_string(),
+            )
+        })
+        .unwrap_or_else(|| (String::new(), "Z".to_string()));
+    let mut samples = BTreeMap::new();
+    let mut deleted = BTreeSet::new();
+    for tomb in &snapshot.passive_tombstones {
+        deleted.insert((tomb.ecosystem, tomb.origin_prefix.clone()));
+    }
+    let mut stmt = db.conn().prepare(
+        "SELECT ecosystem,origin_record_id FROM raw_activity_samples WHERE is_deleted=1",
+    )?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        let (eco, id) = row?;
+        if let Some(eco) = parse_vault_ecosystem(&eco) {
+            deleted.insert((eco, id));
+        }
+    }
+    let blocked = |key: &RecordKey| {
+        if deleted.is_empty() {
+            return false;
+        }
+        let id = &key.origin_record_id;
+        deleted.contains(&(key.ecosystem, id.clone()))
+            || id
+                .match_indices(':')
+                .any(|(i, _)| deleted.contains(&(key.ecosystem, id[..i].to_owned())))
+    };
+    let mut device_kinds: HashMap<String, DeviceKind> = HashMap::new();
+    {
+        let mut stmt = db.conn().prepare("SELECT id, device_tier FROM devices")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, tier) = row?;
+            device_kinds.insert(id, parse_device_kind(&tier));
+        }
+    }
+
+    {
+        let mut stmt = db.conn().prepare(
+            "SELECT ecosystem, origin_record_id, device_id, device_tier, metric_type,
+                    start_time, end_time, int_value, real_value
+             FROM raw_activity_samples
+             WHERE is_deleted = 0 AND metric_type IN
+               ('steps','active_calories_kcal','active_energy_burned','distance_walk_run_m',
+                'distance_meters','distance','distance_cycling_m','distance_swimming_m','heart_rate_bpm','heart_rate')
+               AND start_time < ?2 AND end_time >= ?1
+             ORDER BY start_time ASC, ecosystem ASC, origin_record_id ASC",
+        )?;
+        let rows = stmt.query_map(params![lo, hi], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, Option<f64>>(8)?,
+            ))
+        })?;
+        for row in rows {
+            let (
+                eco_s,
+                origin_id,
+                device_id,
+                device_tier,
+                metric_type,
+                start_time,
+                end_time,
+                int_val,
+                real_val,
+            ) = row?;
+            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
+                continue;
+            };
+            let Some(metric) = map_passive_metric(&metric_type) else {
+                continue;
+            };
+            let Ok(start_ms) = parse_rfc3339_ms(&start_time) else {
+                continue;
+            };
+            let Ok(end_ms) = parse_rfc3339_ms(&end_time) else {
+                continue;
+            };
+            if end_ms < start_ms || (!metric.is_intensive() && end_ms == start_ms) {
+                continue;
+            }
+            let value = if metric.is_integer_metric() {
+                match int_val.or_else(|| real_val.map(|v| v.round() as i64)) {
+                    Some(v) if v > 0 => PassiveSampleValue::Integer(v),
+                    _ => continue,
+                }
+            } else {
+                match real_val.or_else(|| int_val.map(|v| v as f64)) {
+                    Some(v) if v.is_finite() && v > 0.0 => PassiveSampleValue::Float(v),
+                    _ => continue,
+                }
+            };
+
+            let tier_kind = parse_device_kind(&device_tier);
+            let device_kind = if tier_kind != DeviceKind::Unknown {
+                tier_kind
+            } else {
+                device_kinds
+                    .get(&device_id)
+                    .copied()
+                    .unwrap_or(DeviceKind::Unknown)
+            };
+
+            let sample = PassiveIntervalSample {
+                key: RecordKey::new(eco, origin_id),
+                metric,
+                start_ms,
+                end_ms,
+                value,
+                attribution: SourceAttribution::new(
+                    eco,
+                    None,
+                    (!device_id.trim().is_empty()).then_some(device_id),
+                    device_kind,
+                ),
+            };
+            if !blocked(&sample.key) {
+                samples.insert(sample.key.clone(), sample);
+            }
+        }
+    }
+
+    if window.is_none() {
+        let mut stmt = db.conn().prepare(
+            "SELECT ecosystem, origin_record_id, device_id, sample_time, bpm
+             FROM raw_hr_samples
+             WHERE is_deleted = 0
+             ORDER BY sample_time ASC, ecosystem ASC, origin_record_id ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (eco_s, origin_id, device_id, sample_time, bpm) = row?;
+            let Some(eco) = parse_vault_ecosystem(&eco_s) else {
+                continue;
+            };
+            if !bpm.is_finite() || bpm <= 0.0 {
+                continue;
+            }
+            let Ok(ts_ms) = parse_rfc3339_ms(&sample_time) else {
+                continue;
+            };
+            let device_kind = device_kinds
+                .get(&device_id)
+                .copied()
+                .unwrap_or(DeviceKind::Unknown);
+            let sample = PassiveIntervalSample {
+                key: RecordKey::new(eco, origin_id),
+                metric: PassiveMetricKind::HeartRateBpm,
+                start_ms: ts_ms,
+                end_ms: ts_ms,
+                value: PassiveSampleValue::Float(bpm),
+                attribution: SourceAttribution::new(
+                    eco,
+                    None,
+                    (!device_id.trim().is_empty()).then_some(device_id),
+                    device_kind,
+                ),
+            };
+            if !blocked(&sample.key) {
+                samples.insert(sample.key.clone(), sample);
+            }
+        }
+    }
+
+    Ok(hearth_dedupe::reconcile_passive_intervals(
+        &samples.into_values().collect::<Vec<_>>(),
+        &snapshot.policy,
+    ))
+}
+
 /// Returns watch-first reconciled passive intervals.
 pub fn get_reconciled_passive(db: &Database) -> Result<Vec<ReconciledPassiveInterval>> {
     let engine = load_dedupe_engine(db)?;
-    Ok(engine.reconcile_passive())
+    passive_intervals(db, engine.state_snapshot(), None)
 }
 
 /// Returns reconciled canonical sleep entries.
