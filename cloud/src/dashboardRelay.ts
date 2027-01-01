@@ -107,7 +107,9 @@ export class DashboardRelay {
       this.ctx.acceptWebSocket(mac, ["dashboard"]);
       // Older Macs deny unknown fields and would disconnect on a v2 selector.
       if (request.headers.get("X-Analytics-Version") === "2") mac.serializeAttachment("analytics-v2");
-      return new Response(null, { status: 101, webSocket: client, headers });
+      return new Response(null, { status: 101, webSocket: client, headers: {
+        ...headers, "X-Analytics-Units": "1",
+      } });
     }
     const mac = this.active();
     if (path !== "/read" || !mac) return offline();

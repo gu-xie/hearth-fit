@@ -89,10 +89,15 @@ const streams = record({
 
 const meta = { vault_revision: natural, snapshot_at: natural };
 const page = { ...meta, next: maybe(natural), total: natural };
-const validators = {
-  overview: record({ ...meta, kind: one("overview"), from: date, through: date, total: natural,
+const overview = { ...meta, kind: one("overview"), from: date, through: date, total: natural,
     days: list(day, 90), workouts: list(workout, 10), tomorrow, sleep_goal_minutes: between(360, 600),
-    baselines: record({ readiness: metric, strain: metric, sleep: metric }) }),
+    baselines: record({ readiness: metric, strain: metric, sleep: metric }) };
+const legacyOverview = record(overview);
+const unitsOverview = record({ ...overview, display_units: record({
+  weight: maybe(one("lb", "kg")), distance: maybe(one("mi", "km")),
+}) });
+const validators = {
+  overview: (v: unknown) => legacyOverview(v) || unitsOverview(v),
   daily: record({ ...page, kind: one("daily"), days: list(day, 366) }),
   week: record({ ...page, kind: one("week"), weeks: list(week, 104) }),
   workouts: record({ ...page, kind: one("workouts"), workouts: list(workout, 250) }),

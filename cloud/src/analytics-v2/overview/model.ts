@@ -77,6 +77,16 @@ const options = {
   dir:["1","-1","asc","desc"], ex:catalog(workouts.flatMap(w=>w.exercises || [])),
   byGroup:["1"], cardioMode:["Run","Ride","Walk","All"], units:["km","mi"], wt:["kg","lb"], scatter:["1"]
 };
+// Resolve at render time. Keep only explicit web choices in the fragment so a
+// new Vault preference can replace an inherited default on the next refresh.
+function displayUnits() {
+  const saved = report.display_units;
+  const region = new Intl.Locale(navigator.language).maximize().region;
+  const imperial = ["US","LR","MM"].includes(region);
+  const wt = saved?.weight || (saved && imperial ? "lb" : "kg");
+  const miles = saved?.weight ? saved.weight==="lb" : saved && (imperial || region==="GB");
+  return {wt:state.wt || wt, units:state.units || saved?.distance || (miles ? "mi" : "km")};
+}
 const exerciseSlug = name => name.toLowerCase().replace(/[^a-z]+/g,"-").replace(/-$/,"");
 function sanitize(raw) {
   const s = { view:Object.hasOwn(views,raw.view) ? raw.view : "overview",

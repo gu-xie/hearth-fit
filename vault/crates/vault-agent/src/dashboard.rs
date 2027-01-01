@@ -141,9 +141,15 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
     request
         .headers_mut()
         .insert("X-Analytics-Version", http::HeaderValue::from_static("2"));
-    let (ws, _) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    let (ws, response) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    let units = response
+        .headers()
+        .get("X-Analytics-Units")
+        .is_some_and(|v| v == "1");
     let reader = state.clone();
-    let cache = Arc::new(Mutex::new(Cache::new(cfg.vault_id.clone())));
+    let cache = Arc::new(Mutex::new(
+        Cache::new(cfg.vault_id.clone()).with_display_units(units),
+    ));
     session(
         ws,
         || linked(state, &cfg),

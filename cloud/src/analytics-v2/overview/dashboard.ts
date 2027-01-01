@@ -101,8 +101,9 @@ function comparisons() {
   const current=totals(offset(end,-27),end);
   const prior=totals(offset(end,-55),offset(end,-28));
   const complete=first<=offset(end,-55);
-  const weight=n=>num(n*(state.wt==="lb"?2.20462262:1))+" "+(state.wt||"kg");
-  const distance=n=>(n/(state.units==="mi"?1609.344:1000)).toFixed(1)+" "+(state.units||"km");
+  const {wt,units}=displayUnits();
+  const weight=n=>num(n*(wt==="lb"?2.20462262:1))+" "+wt;
+  const distance=n=>(n/(units==="mi"?1609.344:1000)).toFixed(1)+" "+units;
   const cards=box("ov-kpis");
   const configs=[[0,"Workouts (4w)",num,"workouts"],[1,"Strength volume",weight,"strength"],
     [2,"Cardio distance",distance,"cardio"],

@@ -309,3 +309,48 @@ fn cache_invalidates_on_noncanonical_change_and_revision() -> Result<()> {
         .is_err());
     Ok(())
 }
+
+#[test]
+fn units_follow_selected_gym_without_exposing_preferences() -> Result<()> {
+    let db = fixture()?;
+    let mut cache = Cache::new("synthetic".into()).with_display_units(true);
+    let overview = Selector::Overview {};
+    let mut read = || cache.read(&db, NOW, 0, Some(&overview), None);
+    assert_eq!(
+        read()?["display_units"],
+        json!({"weight":null,"distance":null})
+    );
+    db.conn().execute_batch(r#"
+        INSERT INTO training_gyms(id,name,unit,bar_range_json,dumbbell_range_json,source_platform,source_device_id,updated_at)
+        VALUES ('private-a','private','kg','{}','{}','ios','private','now'),
+               ('private-b','private','lb','{}','{}','android','private','now');
+        INSERT INTO training_preferences VALUES ('setting','selectedGymID','"PRIVATE-B"','ios','private',1,'now');
+    "#)?;
+    assert_eq!(
+        read()?["display_units"],
+        json!({"weight":"lb","distance":null})
+    );
+    db.conn().execute_batch(r#"
+        INSERT INTO training_preferences VALUES ('health_settings','ios','{"distanceUnit":"kilometers","reviewStoreID":"private"}','ios','private',2,'now');
+    "#)?;
+    let report = read()?;
+    assert_eq!(
+        report["display_units"],
+        json!({"weight":"lb","distance":"km"})
+    );
+    assert!(!report.to_string().contains("private"));
+    db.conn().execute_batch(r#"
+        UPDATE training_preferences SET value_json='"private-a"' WHERE scope='setting';
+        UPDATE training_preferences SET value_json='{"distanceUnit":"private"}' WHERE scope='health_settings';
+    "#)?;
+    assert_eq!(
+        read()?["display_units"],
+        json!({"weight":"kg","distance":null})
+    );
+    db.conn()
+        .execute("UPDATE training_gyms SET is_deleted=1", [])?;
+    assert_eq!(read()?["display_units"]["weight"], Value::Null);
+    let old = Cache::new("synthetic".into()).read(&db, NOW, 0, Some(&overview), None)?;
+    assert!(old.get("display_units").is_none());
+    Ok(())
+}
