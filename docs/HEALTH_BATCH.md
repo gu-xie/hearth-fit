@@ -1,0 +1,13 @@
+# Phone health batch protocol
+
+Both iOS and Android can keep their existing authenticated v2 transport. Only POST to `/api/v1/sync/canonical/health` or `/api/v1/sync/push` accepts this optional inner framing. Preserve the method, path, device identity, canonical JSON schema and receipt checks. The Worker and Durable Object see an ordinary v2 envelope. Do not use HTTP Content-Encoding.
+
+1. Serialize the existing JSON page. Keep the original bytes for fallback. Up to 8 MiB of UTF-8 is allowed before compression.
+2. For a payload at least 4 KiB, try raw RFC 1951 DEFLATE. Prefix the compressed bytes with ASCII HFZ1 and a four-byte unsigned big-endian length of the original JSON. Use plain JSON if the result would grow.
+3. Seal the complete payload once. Keep the encoded envelope at or below 2 MiB (the Axum body limit). This leaves room for the second base64 expansion under the 24 MiB tunnel frame and 16 MiB relay limit. Halve the page on oversize or 413. Single oversize records fail without a checkpoint.
+4. A legacy 400 on a framed upload allows one retry with the same JSON sealed afresh. Never downgrade auth or treat an HTTP status alone as a receipt. Verify the authenticated batch ID for workouts or the full accounting of accepted, stale and tombstoned health rows. Persist the page token only after all splits succeed. Replay stable origins after a lost response.
+5. Keep at most four independent cursor streams in flight while active, one in background. Keep dependent changes for a single cursor ordered. The relay allows twelve pending requests per credential with a 22 s timeout. Treat disconnects and 503 as resumable failures.
+
+## Android Health Connect adoption
+
+Use Deflater with nowrap=true and finish the stream before encrypting. Implement byte-aware page splitting, checkpoint each Health Connect changes token or date window only after its receipt, and schedule the same single-lane drain through WorkManager. Preserve the current permissions and exclusion of routes. A compatibility vector for 500 ASCII A bytes is in the Rust codec test. Current Android JSON uploads remain supported.

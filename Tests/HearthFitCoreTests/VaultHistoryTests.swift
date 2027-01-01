@@ -274,3 +274,36 @@ struct VaultHistoryTests {
         #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate, .workout]) == nil)
     }
 }
+
+@Test func compressedPageSplitsBeforeCheckpointAndRequiresAuthenticatedReceipts() async throws {
+    let fixture = HistoryFixture()
+    let observations = (0..<2000).map { i in
+        AppleObservation(kind: .heartRate, id: UUID().uuidString, device: "fixture", product: nil,
+                         source: "test", start: Date(timeIntervalSince1970: Double(i)),
+                         end: Date(timeIntervalSince1970: Double(i)), zone: .gmt, manual: false, payload: .quantity(75))
+    }
+    let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+        let body = try #require(request.httpBody)
+        #expect(body.count < 256 * 1024)
+        let plain = try E2EECrypto.openAuthenticated(
+            recipientPrivateKey: fixture.vault, expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
+            method: "POST", path: "/api/v1/sync/canonical/health", envelope: JSONDecoder().decode(E2EEEnvelope.self, from: body))
+        #expect(plain.prefix(4) == Data("HFZ1".utf8))
+        let json = try (Data(plain.dropFirst(8)) as NSData).decompressed(using: .zlib) as Data
+        #expect(plain[4..<8].reduce(0) { $0 * 256 + Int($1) } == json.count)
+        let object = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+        let count = try #require((object?["heart_rate_samples"] as? [Any])?.count)
+        if count > 1000 {
+            return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: 413, httpVersion: nil, headerFields: nil)!)
+        }
+        #expect(count == 1000)
+        return try fixture.respond(request, with: ["read_only_health": true, "accepted_heart_rate": count])
+    }
+    var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+    cursor.history = HistoryProgress(total: 2000)
+    let next = try await cursor.uploading(observations, removed: [], kind: .heartRate, anchor: Data([1]),
+                                          sourceRevision: 2, using: transport)
+    #expect(next.history?.completed == 2000)
+    #expect(next.anchor == Data([1]))
+    #expect(cursor.anchor == nil)
+}

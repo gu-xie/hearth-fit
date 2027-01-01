@@ -159,6 +159,8 @@ fn decode_mandatory_e2ee_v2<T: serde::de::DeserializeOwned>(
             e.to_string(),
         )
     })?;
+    let plain = crate::batch_codec::decode(path, plain)
+        .map_err(|_| json_err(StatusCode::BAD_REQUEST, "invalid_batch", "Invalid compressed batch"))?;
     serde_json::from_slice(&plain)
         .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))
 }

@@ -1,3 +1,4 @@
+mod batch_codec;
 pub mod account;
 pub mod account_routes;
 pub mod ai_keys;
