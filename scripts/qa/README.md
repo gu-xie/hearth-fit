@@ -95,6 +95,9 @@ One-time setup steps for real Google sign-in on staging:
     - **(c)** The Tomorrow line equals `#110`'s `WeekActivitySummary.suggestion` and matches Week for the same day.
 - **Mac Vault first launch & staging read-only web entry (#116, merged `605270fa`):**
   - Isolated Mac Test Vault first-run welcome screen and staging web read-only entry verified against isolated `--data-dir` and `https://staging-app.hearthfit.app`.
+- **Mac Vault upgrade over `vault-m5-2` (`0.2.0 (2)`) & schema migration idempotence:**
+  - `scripts/qa/verify-mac-vault-upgrade.py` seeds an isolated `vault-m5-2` test vault (`--data-dir`, `PULSEBRIDGE_NO_KEYCHAIN=1`, never touching `~/Library/Application Support/PulseBridgeVault`) with synthetic training/health data, two paired devices, and a synthetic account link, upgrades in-place to the RC `pulsebridge-vault` binary, and restarts the RC binary a second time.
+  - Verifies pairing identity (`vault_pubkey_x25519`), paired devices & bearer tokens, active account link, and all data are preserved with zero loss, schema migrates cleanly (`v8 -> v9+`), and the second RC restart is byte-for-byte idempotent.
 
 ## Self-Tests
 

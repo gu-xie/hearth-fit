@@ -267,6 +267,21 @@ if [[ "${RUN_VAULT}" -eq 1 ]]; then
       curl -fsS -H \"Authorization: Bearer \${OWNER_TOKEN}\" 'http://127.0.0.1:${VAULT_PORT}/api/v1/overview?date=2026-12-30' | head -c 400
       echo
     " || OVERALL_FAIL=1
+
+  if git -C "${REPO_ROOT}" rev-parse --verify --quiet "vault-m5-2^{commit}" >/dev/null 2>&1; then
+    run_step "Mac Vault in-place upgrade over vault-m5-2 & schema migration idempotence" "vault-upgrade-m5-2" \
+      python3 "${SCRIPT_DIR}/verify-mac-vault-upgrade.py" \
+        --repo-root "${REPO_ROOT}" \
+        --old-ref "vault-m5-2" \
+        --data-dir "${VAULT_DATA_DIR}-upgrade-m5-2" \
+        --candidate "${CANDIDATE}" \
+        --json-out "${REPORT_DIR}/logs/vault-upgrade-m5-2.json" \
+        --md-out "${REPORT_DIR}/vault-upgrade.md" \
+      || OVERALL_FAIL=1
+  else
+    record_gate "Mac Vault in-place upgrade over vault-m5-2 & schema migration idempotence" "BLOCKED" "0" "Git tag vault-m5-2 not fetched locally (run git fetch --tags)"
+    OVERALL_FAIL=1
+  fi
 fi
 
 # 5. iOS: SwiftPM + PulseBridgeKit + Simulator build + ONLY iPhone 18 Pro & iPhone Duo
