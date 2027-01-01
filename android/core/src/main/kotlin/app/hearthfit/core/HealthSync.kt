@@ -26,14 +26,19 @@ data class HealthSettings(
     val maxHeartRateBpm: Int? = null,
     val ageYears: Int? = null,
     val distanceUnit: DistanceUnit? = null,
+    val cardioBackfillVersion: Int? = null,
 )
 
+@Serializable
 data class HealthWorkout(
+    @Serializable(with = UuidSerializer::class)
     val id: UUID,
     val title: String,
     val activity: Activity,
     val source: String,
+    @Serializable(with = InstantSerializer::class)
     val startedAt: Instant,
+    @Serializable(with = InstantSerializer::class)
     val endedAt: Instant,
     val duration: Double,
     val distanceMeters: Double? = null,
@@ -41,6 +46,7 @@ data class HealthWorkout(
     val fromHearthFit: Boolean = false,
     val averageHeartRate: Double? = null,
     val maximumHeartRate: Double? = null,
+    val heartRateZones: List<HeartRateZoneBucket>? = null,
     val effortScore: Double? = null,
     val review: WorkoutReview? = null,
     val elevationGainMeters: Double? = null,
@@ -52,6 +58,7 @@ data class HealthWorkout(
     /**
      * These are product estimates for planning, never measured readiness.
      */
+    @Serializable
     enum class Activity {
         run,
         walk,
@@ -152,6 +159,7 @@ data class HealthWorkout(
         caloriesLabel = null,
         averageHeartRate = null,
         maximumHeartRate = null,
+        heartRateZones = null,
         effortScore = null,
         autoRating = null,
     )
@@ -771,6 +779,67 @@ class HealthSync(
         }
     }
 
+    fun editWorkout(id: UUID, edits: ImportedWorkoutUserEdits?, store: WorkoutStore): Boolean {
+        if (store.loadFailed || store.log.health?.importWorkouts != true) return false
+        val index = workouts.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        if (edits != null && !edits.isValid) return false
+
+        val existingNamespace = store.log.health?.reviewStoreID
+        val namespace = existingNamespace ?: UUID.randomUUID()
+        if (existingNamespace == null) {
+            val saved = store.save { log ->
+                val health = log.health ?: return@save log
+                log.copy(health = health.copy(reviewStoreID = namespace))
+            }
+            if (!saved) return false
+        }
+
+        val file = ImportedWorkoutEditsStore(logFile = store.logURL, namespace = namespace)
+        val value = if (edits?.isEmpty == true) null else edits
+        return try {
+            file.save(value, id)
+            _state.update { current ->
+                val updated = current.workouts.toMutableList()
+                val liveIndex = if (index < updated.size && updated[index].id == id) {
+                    index
+                } else {
+                    updated.indexOfFirst { it.id == id }
+                }
+                if (liveIndex >= 0 && value != null) {
+                    updated[liveIndex] = CardioWorkoutBackfill.applyUserEdits(value, updated[liveIndex])
+                }
+                current.copy(workouts = updated, reviewIssue = null)
+            }
+            store.replanForHealth()
+            true
+        } catch (_: Throwable) {
+            _state.update {
+                it.copy(
+                    reviewIssue = "Couldn’t save your workout edits. Unlock your phone and try again.",
+                )
+            }
+            false
+        }
+    }
+
+    /**
+     * Seeds already-imported workouts (for example from a persisted snapshot or
+     * regression fixture) so the next [refresh] backfills them in place.
+     */
+    fun seedStoredWorkouts(stored: List<HealthWorkout>) {
+        _state.update { it.copy(workouts = stored) }
+    }
+
+    private fun loadUserEdits(
+        store: WorkoutStore,
+    ): Pair<Map<String, ImportedWorkoutUserEdits>, ImportedWorkoutEditsStore?> {
+        val namespace = store.log.health?.reviewStoreID ?: return emptyMap<String, ImportedWorkoutUserEdits>() to null
+        val file = ImportedWorkoutEditsStore(logFile = store.logURL, namespace = namespace)
+        val loaded = runCatching { file.load() }.getOrDefault(emptyMap())
+        return loaded to file
+    }
+
     private fun withReviews(
         snapshot: List<HealthWorkout>,
         store: WorkoutStore,
@@ -782,7 +851,7 @@ class HealthSync(
         }
         val namespace = store.log.health?.reviewStoreID ?: return base to null
         val file = ImportedReviews(logFile = store.logURL, namespace = namespace)
-        return try {
+        val (withLoadedReviews, reviewError) = try {
             val reviews = file.load()
             if (reviews.isEmpty()) {
                 base to null
@@ -792,6 +861,17 @@ class HealthSync(
         } catch (_: Throwable) {
             base to "Couldn’t read your workout reviews. Unlock your phone and refresh."
         }
+        val editsFile = ImportedWorkoutEditsStore(logFile = store.logURL, namespace = namespace)
+        val edits = runCatching { editsFile.load() }.getOrDefault(emptyMap())
+        val finalList = if (edits.isEmpty()) {
+            withLoadedReviews
+        } else {
+            withLoadedReviews.map { workout ->
+                val workoutEdits = edits[editsFile.key(workout.id)]
+                CardioWorkoutBackfill.applyUserEdits(workoutEdits, workout)
+            }
+        }
+        return finalList to reviewError
     }
 
     /**
@@ -868,12 +948,61 @@ class HealthSync(
                     if (run != generation || store.log.health?.importWorkouts != true) continue
                     val timestamp = now()
                     val visible = HealthWorkout.visible(snapshot, at = timestamp)
+                    val previousById = workouts.associateBy { it.id }
                     val (attached, loadedReviewIssue) = withReviews(visible, store, metrics)
+                    var merged = if (metrics) {
+                        attached.map { workout ->
+                            if (workout.heartRateZones == null) {
+                                val priorZones = previousById[workout.id]?.heartRateZones
+                                if (priorZones != null) workout.copy(heartRateZones = priorZones) else workout
+                            } else {
+                                workout
+                            }
+                        }
+                    } else {
+                        attached
+                    }
+
+                    // One-time automatic cardio backfill for already-imported workouts (#87 follow-up).
+                    val currentBackfillVersion = store.log.health?.cardioBackfillVersion ?: 0
+                    if (currentBackfillVersion < CardioWorkoutBackfill.CURRENT_VERSION) {
+                        val (editsMap, editsFile) = loadUserEdits(store)
+                        val userEditsById = buildMap<UUID, ImportedWorkoutUserEdits> {
+                            if (editsFile != null) {
+                                for (workout in merged) {
+                                    editsMap[editsFile.key(workout.id)]?.let { put(workout.id, it) }
+                                }
+                            }
+                        }
+                        val maxHR = ResolvedMaxHeartRate.resolve(
+                            healthSettings = store.log.health,
+                            strengthProfile = store.log.strengthProfile,
+                        )
+                        val migration = CardioWorkoutBackfill.migrateStoredWorkouts(
+                            stored = merged,
+                            currentVersion = currentBackfillVersion,
+                            includeMetrics = metrics,
+                            maxHeartRate = maxHR,
+                            userEditsByID = userEditsById,
+                            samplesProvider = { workout ->
+                                activeClient.cardioDetailSamples(workout = workout, includeMetrics = metrics)
+                            },
+                        )
+                        if (run != generation || store.log.health?.importWorkouts != true) continue
+                        merged = migration.workouts
+                        if (migration.completedVersion > currentBackfillVersion) {
+                            store.save { log ->
+                                val health = log.health ?: HealthSettings()
+                                log.copy(health = health.copy(cardioBackfillVersion = migration.completedVersion))
+                            }
+                        }
+                    }
+
                     val earliest = activeClient.earliestReadDate
                     val postDiag = inspectClientDiagnostics(activeClient, includeMetrics = metrics)
                     _state.update { current ->
                         current.copy(
-                            workouts = attached,
+                            workouts = merged,
                             earliestReadDate = earliest,
                             lastRead = timestamp,
                             readingIssue = null,

@@ -838,7 +838,9 @@ private struct HealthWorkoutFacts: View {
             field("Ended", workout.endedAt.formatted(date: .abbreviated, time: .shortened), id: "healthEndedDate")
             field("Active time", duration(workout.duration), id: "healthDuration")
             if let distance = workout.distanceLabel { field("Distance", distance, id: "healthDistance") }
-            if let energy = workout.energyLabel { field("Active energy", energy, id: "healthEnergy") }
+            if let energy = workout.energyLabel {
+                field(workout.caloriesLabel ?? "Active energy", energy, id: "healthEnergy")
+            }
             if let average = workout.averageLabel { field("Average heart rate", average, id: "healthAverageHR") }
             if let maximum = workout.maximumLabel { field("Peak heart rate", maximum, id: "healthMaximumHR") }
             if let score = workout.effortLabel { field("Effort from Health", score, id: "healthEffort") }

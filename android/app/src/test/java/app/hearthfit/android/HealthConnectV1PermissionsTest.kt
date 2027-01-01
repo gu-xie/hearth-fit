@@ -1,8 +1,10 @@
 package app.hearthfit.android
 
+import app.hearthfit.android.platform.HealthConnectChangeTokenStore
 import app.hearthfit.android.platform.HealthConnectFeatureSupport
 import app.hearthfit.android.platform.HealthConnectReadSet
 import app.hearthfit.android.platform.computeReadWindow
+import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -66,6 +68,20 @@ class HealthConnectV1PermissionsTest {
         assertEquals(26, contract.androidPermissions.size)
         assertEquals(contract.androidPermissions, HealthConnectReadSet.ALL_26_READ_PERMISSIONS)
         assertEquals(contract.androidPermissions, HealthConnectReadSet.MANIFEST_READ_PERMISSIONS)
+
+        // Cardio detail & calories fallback permissions (TotalCaloriesBurned, Distance, Exercise [cycling cadence], Steps [steps cadence])
+        for (cardioPerm in listOf(
+            HealthConnectReadSet.READ_EXERCISE,
+            HealthConnectReadSet.READ_ACTIVE_CALORIES_BURNED,
+            HealthConnectReadSet.READ_TOTAL_CALORIES_BURNED,
+            HealthConnectReadSet.READ_HEART_RATE,
+            HealthConnectReadSet.READ_DISTANCE,
+            HealthConnectReadSet.READ_ELEVATION_GAINED,
+            HealthConnectReadSet.READ_STEPS,
+        )) {
+            assertTrue("Missing cardio read permission $cardioPerm", cardioPerm in contract.androidPermissions)
+            assertTrue("Missing cardio read permission in DATA_READ_PERMISSIONS: $cardioPerm", cardioPerm in HealthConnectReadSet.DATA_READ_PERMISSIONS)
+        }
 
         // Zero WRITE_* permissions
         assertTrue(
@@ -197,6 +213,43 @@ class HealthConnectV1PermissionsTest {
                 "proguard-rules.pro must contain keep rule for '$pattern'",
                 rules.contains(pattern),
             )
+        }
+    }
+
+    @Test
+    fun changeTokenStoreOneTimeCardioBackfillResetsCardioTokensOnceAndIsIdempotent() {
+        val dir = Files.createTempDirectory("hc-token-backfill-test").toFile()
+        try {
+            val store = HealthConnectChangeTokenStore(File(dir, "tokens.json"))
+            store.save("exercise_session", "tok-ex-1")
+            store.save("active_calories", "tok-ac-1")
+            store.save("total_calories", "tok-tc-1")
+            store.save("heart_rate", "tok-hr-1")
+            store.save("distance", "tok-dist-1")
+            store.save("sleep_session", "tok-sleep-1")
+
+            assertEquals(0, store.cardioBackfillVersion())
+            assertTrue(store.prepareOneTimeCardioBackfillIfNeeded())
+
+            // Cardio tokens were cleared for one-time re-read; unrelated sleep token preserved.
+            assertEquals(null, store.load("exercise_session"))
+            assertEquals(null, store.load("active_calories"))
+            assertEquals(null, store.load("total_calories"))
+            assertEquals(null, store.load("heart_rate"))
+            assertEquals(null, store.load("distance"))
+            assertEquals("tok-sleep-1", store.load("sleep_session"))
+
+            // Save fresh tokens and stamp migration complete.
+            store.save("exercise_session", "tok-ex-2")
+            store.markCardioBackfillComplete()
+            assertEquals(HealthConnectChangeTokenStore.CURRENT_CARDIO_BACKFILL_VERSION, store.cardioBackfillVersion())
+
+            // Second sync is a no-op; tokens remain intact.
+            assertFalse(store.prepareOneTimeCardioBackfillIfNeeded())
+            assertEquals("tok-ex-2", store.load("exercise_session"))
+            assertEquals("tok-sleep-1", store.load("sleep_session"))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

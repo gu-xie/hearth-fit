@@ -280,6 +280,7 @@ data class EnergyIntervalSummary(
     val sampleCount: Int,
 )
 
+@Serializable
 enum class CaloriesKind {
     /** Active energy passed both coverage and plausibility checks. */
     active,
@@ -291,12 +292,14 @@ enum class CaloriesKind {
     activePartial,
 }
 
+@Serializable
 enum class CaloriesFallbackReason {
     activeMissing,
     incompleteActiveCoverage,
     implausibleActiveRate,
 }
 
+@Serializable
 data class ResolvedCalories(
     val kilocalories: Double,
     val kind: CaloriesKind,
@@ -550,6 +553,7 @@ object CardioCaloriesResolver {
 }
 
 /** Heart rate training zones 1–5 derived from max HR (% of max HR). */
+@Serializable
 enum class HeartRateZone(val number: Int, val nameLabel: String) {
     zone1(1, "Warm-up"),
     zone2(2, "Easy"),
@@ -661,6 +665,7 @@ data class HeartRateSample(
     val bpm: Double,
 )
 
+@Serializable
 data class HeartRateZoneBucket(
     val zone: HeartRateZone,
     val minBpm: Int?,

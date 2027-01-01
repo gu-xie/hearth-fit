@@ -1645,6 +1645,10 @@ pub fn ingest_canonical_health_batch(
         ignored_stale += ext_counts.ignored_stale;
         blocked_tombstoned += ext_counts.blocked_tombstoned;
 
+        // Recompute cardio calories, source display name, and HR zones for any
+        // unmigrated workouts when fresh activity/HR samples arrive.
+        let _ = crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
+
         tx.commit()?;
     }
 

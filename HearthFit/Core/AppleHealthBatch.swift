@@ -53,10 +53,10 @@ extension AppleReadType {
 }
 
 extension AppleObservation {
-    func row() throws -> [String: Any] {
+    func row(sourceRevision: Int = 1) throws -> [String: Any] {
         var fields: [String: Any] = [
             "origin_record_id": id, "device_id": device, "originating_app": source,
-            "source_revision": 1, "start_zone_offset_sec": zone.secondsFromGMT(for: start),
+            "source_revision": max(1, sourceRevision), "start_zone_offset_sec": zone.secondsFromGMT(for: start),
             "end_zone_offset_sec": zone.secondsFromGMT(for: end)
         ]
         fields["device_kind"] = product
@@ -93,7 +93,7 @@ extension AppleObservation {
                     fields["value"] = value
                 }
             }
-        case .workout(let type, let indoor, let seconds, let distance, let energy):
+        case .workout(let type, let indoor, let seconds, let distance, let energy, let totalEnergy, let averageHR, let maximumHR):
             let name = HKWorkoutActivityType(rawValue: type)?.vaultActivity ?? "other"
             fields["is_indoor"] = indoor
             fields["raw_activity_type"] = name
@@ -104,6 +104,9 @@ extension AppleObservation {
             fields["active_duration_sec"] = Int(seconds)
             fields["reported_distance_m"] = distance
             fields["active_calories_kcal"] = energy
+            fields["total_calories_kcal"] = totalEnergy
+            fields["avg_hr_bpm"] = averageHR
+            fields["max_hr_bpm"] = maximumHR
             fields["route_status"] = "none"
         case .sleep: throw AppleImportError.invalidSample
         }
@@ -142,7 +145,7 @@ struct AppleHealthBatch {
     let kind: AppleReadType
 
     init(kind: AppleReadType, observations: [AppleObservation], removed: [UUID],
-         cursor: inout AppleCursor) throws {
+         cursor: inout AppleCursor, sourceRevision: Int = 1) throws {
         self.kind = kind
         var request: [String: Any] = ["batch_id": batchID]
         var rows: [[String: Any]]
@@ -161,9 +164,9 @@ struct AppleHealthBatch {
         case .workout:
             request["pushed_at"] = Date().ISO8601Format()
             request["deletions"] = removed.map { ["entity_type": "workout", "origin_record_id": $0.uuidString] }
-            rows = try observations.map { try $0.row() }
+            rows = try observations.map { try $0.row(sourceRevision: sourceRevision) }
         default:
-            rows = try observations.map { try $0.row() }
+            rows = try observations.map { try $0.row(sourceRevision: sourceRevision) }
             for id in removed {
                 var tombstone: [String: Any] = ["origin_record_id": id.uuidString, "source_revision": 2, "is_deleted": true,
                                                 "metric_type": kind.metric.id, "value_kind": kind.valueKind ?? "point"]

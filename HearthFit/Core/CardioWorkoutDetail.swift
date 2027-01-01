@@ -291,7 +291,7 @@ struct EnergyIntervalSummary: Equatable, Sendable {
     let sampleCount: Int
 }
 
-enum CaloriesKind: String, Equatable, Sendable {
+enum CaloriesKind: String, Codable, Equatable, Sendable {
     /// Active energy passed both coverage and plausibility checks.
     case active
     /// Total energy (active + basal) used as fallback because active was missing, incomplete, or implausible.
@@ -300,13 +300,13 @@ enum CaloriesKind: String, Equatable, Sendable {
     case activePartial
 }
 
-enum CaloriesFallbackReason: String, Equatable, Sendable {
+enum CaloriesFallbackReason: String, Codable, Equatable, Sendable {
     case activeMissing
     case incompleteActiveCoverage
     case implausibleActiveRate
 }
 
-struct ResolvedCalories: Equatable, Sendable {
+struct ResolvedCalories: Codable, Equatable, Sendable {
     let kilocalories: Double
     let kind: CaloriesKind
     let label: String
@@ -551,7 +551,7 @@ enum CardioCaloriesResolver {
 }
 
 /// Heart rate training zones 1–5 derived from max HR (% of max HR).
-enum HeartRateZone: Int, CaseIterable, Equatable, Sendable {
+enum HeartRateZone: Int, CaseIterable, Codable, Equatable, Sendable {
     case zone1 = 1
     case zone2 = 2
     case zone3 = 3
@@ -655,7 +655,7 @@ struct HeartRateSample: Equatable, Sendable {
     let bpm: Double
 }
 
-struct HeartRateZoneBucket: Equatable, Sendable {
+struct HeartRateZoneBucket: Codable, Equatable, Sendable {
     let zone: HeartRateZone
     let minBpm: Int?
     let maxBpm: Int?

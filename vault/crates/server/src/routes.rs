@@ -1081,7 +1081,8 @@ async fn get_overview(
                     w.start_time, w.end_time, w.active_duration_sec, w.reported_distance_m,
                     w.active_calories_kcal, w.total_calories_kcal, w.avg_hr_bpm, w.max_hr_bpm, w.route_status,
                     (SELECT match_status FROM workout_pairs p WHERE p.ios_workout_id = w.id OR p.android_workout_id = w.id LIMIT 1) AS pair_status,
-                    (SELECT id FROM workout_pairs p WHERE p.ios_workout_id = w.id OR p.android_workout_id = w.id LIMIT 1) AS pair_id
+                    (SELECT id FROM workout_pairs p WHERE p.ios_workout_id = w.id OR p.android_workout_id = w.id LIMIT 1) AS pair_id,
+                    w.source_display_name, w.resolved_calories_kcal, w.calories_kind, w.calories_label, w.hr_zones_json
              FROM raw_workouts w
              WHERE w.is_deleted = 0
                AND julianday(w.start_time) >= julianday(?1) AND julianday(w.start_time) < julianday(?2)
@@ -1090,6 +1091,10 @@ async fn get_overview(
         .unwrap();
     let workouts: Vec<serde_json::Value> = wstmt
         .query_map(params![&day_start, &day_end], |r| {
+            let hr_zones_val: serde_json::Value = r
+                .get::<_, Option<String>>(21)?
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(serde_json::Value::Null);
             Ok(serde_json::json!({
                 "id": r.get::<_, String>(0)?,
                 "ecosystem": r.get::<_, String>(1)?,
@@ -1108,6 +1113,11 @@ async fn get_overview(
                 "route_status": r.get::<_, String>(14)?,
                 "pair_status": r.get::<_, Option<String>>(15)?,
                 "pair_id": r.get::<_, Option<String>>(16)?,
+                "source_display_name": r.get::<_, Option<String>>(17)?,
+                "resolved_calories_kcal": r.get::<_, Option<f64>>(18)?,
+                "calories_kind": r.get::<_, Option<String>>(19)?,
+                "calories_label": r.get::<_, Option<String>>(20)?,
+                "hr_zones": hr_zones_val,
             }))
         })
         .map(|rows| rows.filter_map(|r| r.ok()).collect())

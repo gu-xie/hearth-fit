@@ -12,11 +12,12 @@ struct HealthSettings: Codable, Equatable {
     var maxHeartRateBpm: Int?
     var ageYears: Int?
     var distanceUnit: DistanceUnit?
+    var cardioBackfillVersion: Int?
 }
 
-struct HealthWorkout: Equatable, Identifiable, Sendable {
+struct HealthWorkout: Codable, Equatable, Identifiable, Sendable {
     /// These are product estimates for planning, never measured readiness.
-    enum Activity: Sendable {
+    enum Activity: String, Codable, Sendable {
         case run, walk, ride, swim, row, legs, upper, mixed, strength, core, other
 
         var symbol: String {
@@ -68,9 +69,9 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
     }
 
     let id: UUID
-    let title: String
-    let activity: Activity
-    let source: String
+    var title: String
+    var activity: Activity
+    var source: String
     var rawSource: String? = nil
     let startedAt: Date
     let endedAt: Date
@@ -83,6 +84,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
 
     var averageHeartRate: Double?
     var maximumHeartRate: Double?
+    var heartRateZones: [HeartRateZoneBucket]? = nil
     var effortScore: Double?
     var review: WorkoutReview?
     var elevationGainMeters: Double? = nil
@@ -124,6 +126,7 @@ struct HealthWorkout: Equatable, Identifiable, Sendable {
         caloriesLabel = nil
         averageHeartRate = nil
         maximumHeartRate = nil
+        heartRateZones = nil
         effortScore = nil
         autoRating = nil
     }
@@ -294,6 +297,45 @@ final class HealthSync {
         }
     }
 
+    @discardableResult
+    func editWorkout(_ id: UUID, edits: ImportedWorkoutUserEdits?, in store: WorkoutStore) -> Bool {
+        guard !store.loadFailed, store.log.health?.importWorkouts == true,
+              let index = workouts.firstIndex(where: { $0.id == id }),
+              edits?.isValid != false else {
+            return false
+        }
+        let namespace = store.log.health?.reviewStoreID ?? UUID()
+        if store.log.health?.reviewStoreID == nil,
+           !store.save({ $0.health?.reviewStoreID = namespace }) { return false }
+        let file = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
+        let value = edits?.isEmpty == true ? nil : edits
+        do {
+            try file.save(value, for: id)
+            if let value {
+                workouts[index] = CardioWorkoutBackfill.applyUserEdits(value, to: workouts[index])
+            }
+            reviewIssue = nil
+            store.replanForHealth()
+            return true
+        } catch {
+            reviewIssue = "Couldn’t save your workout edits. Unlock your iPhone and try again."
+            return false
+        }
+    }
+
+    /// Seeds already-imported workouts (for example from a persisted snapshot or
+    /// regression fixture) so the next `refresh(in:)` backfills them in place.
+    func seedStoredWorkouts(_ stored: [HealthWorkout]) {
+        workouts = stored
+    }
+
+    private func loadUserEdits(in store: WorkoutStore) -> (edits: [String: ImportedWorkoutUserEdits], file: ImportedWorkoutEditsStore?) {
+        guard let namespace = store.log.health?.reviewStoreID else { return ([:], nil) }
+        let file = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
+        let loaded = (try? file.load()) ?? [:]
+        return (loaded, file)
+    }
+
     private func withReviews(_ snapshot: [HealthWorkout], in store: WorkoutStore, metrics: Bool) -> [HealthWorkout] {
         var result = snapshot
         for index in result.indices {
@@ -312,6 +354,14 @@ final class HealthSync {
             }
         } catch {
             reviewIssue = "Couldn’t read your workout reviews. Unlock your iPhone and refresh."
+        }
+        let editsFile = ImportedWorkoutEditsStore(logURL: store.logURL, namespace: namespace)
+        if let edits = try? editsFile.load(), !edits.isEmpty {
+            for index in result.indices {
+                if let workoutEdits = edits[editsFile.key(for: result[index].id)] {
+                    result[index] = CardioWorkoutBackfill.applyUserEdits(workoutEdits, to: result[index])
+                }
+            }
         }
         return result
     }
@@ -342,7 +392,57 @@ final class HealthSync {
                 let snapshot = try await client.workouts(includeMetrics: metrics)
                 guard run == generation, store.log.health?.importWorkouts == true else { continue }
                 let visible = HealthWorkout.visible(snapshot, at: .now)
-                workouts = withReviews(visible, in: store, metrics: metrics)
+                let previousByID = Dictionary(uniqueKeysWithValues: workouts.map { ($0.id, $0) })
+                var merged = withReviews(visible, in: store, metrics: metrics)
+
+                // Preserve already-computed HR zones across steady-state refreshes once migrated.
+                if metrics {
+                    for index in merged.indices {
+                        if merged[index].heartRateZones == nil,
+                           let priorZones = previousByID[merged[index].id]?.heartRateZones {
+                            merged[index].heartRateZones = priorZones
+                        }
+                    }
+                }
+
+                // One-time automatic cardio backfill for already-imported workouts (#87 follow-up).
+                let currentBackfillVersion = store.log.health?.cardioBackfillVersion ?? 0
+                if currentBackfillVersion < CardioWorkoutBackfill.currentVersion {
+                    let (editsMap, editsFile) = loadUserEdits(in: store)
+                    var userEditsByID: [UUID: ImportedWorkoutUserEdits] = [:]
+                    if let editsFile {
+                        for workout in merged {
+                            if let edit = editsMap[editsFile.key(for: workout.id)] {
+                                userEditsByID[workout.id] = edit
+                            }
+                        }
+                    }
+                    let maxHR = ResolvedMaxHeartRate.resolve(
+                        healthSettings: store.log.health,
+                        strengthProfile: store.log.strengthProfile
+                    )
+                    let migration = await CardioWorkoutBackfill.migrateStoredWorkouts(
+                        stored: merged,
+                        currentVersion: currentBackfillVersion,
+                        includeMetrics: metrics,
+                        maxHeartRate: maxHR,
+                        userEditsByID: userEditsByID,
+                        samplesProvider: { workout in
+                            try await client.cardioDetailSamples(for: workout, includeMetrics: metrics)
+                        }
+                    )
+                    guard run == generation, store.log.health?.importWorkouts == true else { continue }
+                    merged = migration.workouts
+                    if migration.completedVersion > currentBackfillVersion {
+                        _ = store.save { log in
+                            var health = log.health ?? HealthSettings()
+                            health.cardioBackfillVersion = migration.completedVersion
+                            log.health = health
+                        }
+                    }
+                }
+
+                workouts = merged
                 earliestReadDate = client.earliestReadDate
                 lastRead = .now
                 readingIssue = nil

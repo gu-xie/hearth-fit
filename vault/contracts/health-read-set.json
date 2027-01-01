@@ -557,7 +557,7 @@
       "vault_table": "raw_activity_samples",
       "canonical_unit": "rpm",
       "android_permissions": [],
-      "android_note": "No separate Health Connect permission in this read set; cycling cadence is read from HealthKit on iOS.",
+      "android_note": "Covered by android.permission.health.READ_EXERCISE on Health Connect (mapped to workout); cyclingCadence is read from HealthKit on iOS.",
       "ios_types": [
         "cyclingCadence"
       ],

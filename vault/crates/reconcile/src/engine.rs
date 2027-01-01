@@ -418,19 +418,28 @@ impl SyncEngine {
             let _ = parse_epoch_sec(&w.start_time)?;
             let _ = parse_epoch_sec(&w.end_time)?;
             let subtype = normalize_activity(ecosystem, &w.raw_activity_type, w.is_indoor);
-            let existing_id: Option<(String, i64, i64, i64)> = tx
+            let existing_id: Option<(String, i64, i64, i64, Option<String>)> = tx
                 .query_row(
-                    "SELECT id, source_revision, route_revision, source_route_revision FROM raw_workouts
+                    "SELECT id, source_revision, route_revision, source_route_revision, user_edited_fields_json FROM raw_workouts
                      WHERE ecosystem = ?1 AND origin_record_id = ?2",
                     params![ecosystem.as_str(), w.origin_record_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
 
-            let workout_id = if let Some((id, cur_rev, cur_route_rev, cur_source_route_rev)) = existing_id {
+            let workout_id = if let Some((id, cur_rev, cur_route_rev, cur_source_route_rev, user_edited_json)) = existing_id {
                 if w.source_revision < cur_rev {
                     continue;
                 }
+                let edited_fields = pulsebridge_core::cardio_backfill::parse_user_edited_fields(
+                    user_edited_json.as_deref(),
+                );
+                let preserve_title = edited_fields.contains("title");
+                let preserve_type =
+                    edited_fields.contains("type") || edited_fields.contains("activity");
+                let preserve_calories = edited_fields.contains("calories")
+                    || edited_fields.contains("kilocalories")
+                    || edited_fields.contains("manual_calories");
                 // Compare incoming external `w.route_revision` against `cur_source_route_rev`
                 // (NOT the internally incremented `cur_route_rev`), so:
                 // 1. A stale push (`w.route_revision = 1`) NEVER overwrites a newer Stage-2 attached route (`source_route_revision = 2`).
@@ -462,17 +471,23 @@ impl SyncEngine {
                 };
                 tx.execute(
                     "UPDATE raw_workouts SET
-                        device_id = ?1, raw_activity_type = ?2, canonical_subtype = ?3,
-                        is_indoor = ?4, title = ?5, start_time = ?6, end_time = ?7,
+                        device_id = ?1,
+                        raw_activity_type = CASE WHEN ?24 = 1 THEN raw_activity_type ELSE ?2 END,
+                        canonical_subtype = CASE WHEN ?24 = 1 THEN canonical_subtype ELSE ?3 END,
+                        is_indoor = ?4,
+                        title = CASE WHEN ?23 = 1 THEN title ELSE ?5 END,
+                        start_time = ?6, end_time = ?7,
                         elapsed_duration_sec = ?8, active_duration_sec = ?9,
                         reported_distance_m = ?10, gps_distance_m = COALESCE(?11, gps_distance_m),
-                        active_calories_kcal = ?12, total_calories_kcal = ?13,
+                        active_calories_kcal = CASE WHEN ?25 = 1 THEN active_calories_kcal ELSE ?12 END,
+                        total_calories_kcal = CASE WHEN ?25 = 1 THEN total_calories_kcal ELSE ?13 END,
                         avg_hr_bpm = ?14, max_hr_bpm = ?15, elevation_gain_m = COALESCE(?16, elevation_gain_m),
                         route_status = ?17, route_revision = ?18, source_route_revision = ?19,
                         sync_version = sync_version + 1, source_revision = ?20,
                         originating_app = COALESCE(?21, originating_app),
-                        device_kind = COALESCE(?22, device_kind)
-                     WHERE id = ?23 AND is_deleted = 0",
+                        device_kind = COALESCE(?22, device_kind),
+                        cardio_backfill_version = 0
+                     WHERE id = ?26 AND is_deleted = 0",
                     params![
                         w.device_id,
                         w.raw_activity_type,
@@ -496,6 +511,9 @@ impl SyncEngine {
                         w.source_revision,
                         w.originating_app,
                         w.device_kind,
+                        i32::from(preserve_title),
+                        i32::from(preserve_type),
+                        i32::from(preserve_calories),
                         id
                     ],
                 )?;
@@ -551,7 +569,9 @@ impl SyncEngine {
             accepted_workouts += 1;
         }
 
-        // 5. Reconcile pairings, unified intervals, sync_targets, sync_outbox, and mirror_components!
+        // 5. Recompute cardio calories, source display names & HR zones for any unmigrated workouts,
+        //    then reconcile pairings, unified intervals, sync_targets, sync_outbox, and mirror_components!
+        let _ = pulsebridge_core::cardio_backfill::run_cardio_workout_backfill_on_conn(&tx)?;
         Self::reconcile_all_in_tx(&tx, &now)?;
 
         // 6. Record batch receipt and device last_ack_at

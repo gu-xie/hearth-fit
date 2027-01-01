@@ -4336,7 +4336,7 @@ async fn debug_health_inventory_gating_and_full_29_type_parity() {
 
     assert_eq!(inv.types.len(), HealthReadType::ALL.len());
     assert_eq!(inv.types.len(), 29);
-    assert_eq!(inv.schema_version, 8);
+    assert_eq!(inv.schema_version, pulsebridge_core::db::LATEST_SCHEMA_VERSION);
     assert_eq!(inv.contract_schema_version, 1);
 
     let hrv_entry = inv.types.iter().find(|t| t.id == HealthReadType::Hrv).unwrap();

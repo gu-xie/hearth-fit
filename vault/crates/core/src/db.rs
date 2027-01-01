@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 8;
+pub const LATEST_SCHEMA_VERSION: i64 = 9;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_initial.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_hearthfit_training.sql");
@@ -13,6 +13,7 @@ const MIGRATION_0005: &str = include_str!("../migrations/0005_dedupe_canonical.s
 const MIGRATION_0006: &str = include_str!("../migrations/0006_health_sample_revisions.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_day_plan_override.sql");
 const MIGRATION_0008: &str = include_str!("../migrations/0008_health_read_set.sql");
+const MIGRATION_0009: &str = include_str!("../migrations/0009_cardio_workout_backfill.sql");
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct MasterKey([u8; 32]);
@@ -364,6 +365,42 @@ impl Database {
                     .context("applying 0008_health_read_set.sql")?;
                 self.conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+                    [Utc::now().to_rfc3339()],
+                )?;
+            }
+        }
+        if max_version >= 9 {
+            let applied_v9: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = 9",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if applied_v9.is_none() {
+                self.ensure_column_exists("raw_workouts", "source_display_name", "TEXT")?;
+                self.ensure_column_exists("raw_workouts", "resolved_calories_kcal", "REAL")?;
+                self.ensure_column_exists("raw_workouts", "calories_kind", "TEXT")?;
+                self.ensure_column_exists("raw_workouts", "calories_label", "TEXT")?;
+                self.ensure_column_exists("raw_workouts", "hr_zones_json", "TEXT")?;
+                self.ensure_column_exists(
+                    "raw_workouts",
+                    "user_edited_fields_json",
+                    "TEXT NOT NULL DEFAULT '[]'",
+                )?;
+                self.ensure_column_exists(
+                    "raw_workouts",
+                    "cardio_backfill_version",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )?;
+                self.conn
+                    .execute_batch(MIGRATION_0009)
+                    .context("applying 0009_cardio_workout_backfill.sql")?;
+                crate::cardio_backfill::run_cardio_workout_backfill_on_conn(&self.conn)
+                    .context("running one-time cardio workout backfill during schema v9 migration")?;
+                self.conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
                     [Utc::now().to_rfc3339()],
                 )?;
             }

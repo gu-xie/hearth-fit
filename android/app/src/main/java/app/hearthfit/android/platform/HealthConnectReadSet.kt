@@ -337,6 +337,51 @@ class HealthConnectChangeTokenStore(
         }
     }
 
+    fun cardioBackfillVersion(): Int = synchronized(lock) {
+        readMapLocked()[CARDIO_BACKFILL_VERSION_KEY]?.toIntOrNull() ?: 0
+    }
+
+    /**
+     * Clears incremental change tokens ONCE for workout/calories/HR/distance types when
+     * upgrading from a pre-backfill token store so already-imported Health Connect workouts
+     * are re-read on the next sync without manual re-import. Idempotent once stamped.
+     */
+    fun prepareOneTimeCardioBackfillIfNeeded(): Boolean = synchronized(lock) {
+        val current = readMapLocked().toMutableMap()
+        val version = current[CARDIO_BACKFILL_VERSION_KEY]?.toIntOrNull() ?: 0
+        if (version >= CURRENT_CARDIO_BACKFILL_VERSION) {
+            return@synchronized false
+        }
+        var changed = false
+        for (key in CARDIO_BACKFILL_TYPE_KEYS) {
+            if (current.remove(key) != null) {
+                changed = true
+            }
+        }
+        if (changed) {
+            writeMapLocked(current)
+        }
+        true
+    }
+
+    fun markCardioBackfillComplete() = synchronized(lock) {
+        val current = readMapLocked().toMutableMap()
+        current[CARDIO_BACKFILL_VERSION_KEY] = CURRENT_CARDIO_BACKFILL_VERSION.toString()
+        writeMapLocked(current)
+    }
+
+    companion object {
+        const val CURRENT_CARDIO_BACKFILL_VERSION: Int = 1
+        private const val CARDIO_BACKFILL_VERSION_KEY: String = "__cardio_backfill_version"
+        val CARDIO_BACKFILL_TYPE_KEYS: Set<String> = setOf(
+            "exercise_session",
+            "active_calories",
+            "total_calories",
+            "heart_rate",
+            "distance",
+        )
+    }
+
     private fun readMapLocked(): Map<String, String> {
         if (!file.exists()) return emptyMap()
         return runCatching {
@@ -388,6 +433,8 @@ class HealthConnectIncrementalReader(
             logInfo("health_connect_unavailable_features permissions=${unavailable.joinToString(",")}")
         }
 
+        val runningCardioBackfill = tokenStore.prepareOneTimeCardioBackfillIfNeeded()
+
         val sleepDtos = mutableListOf<RawSleepSessionDto>()
         val hrvDtos = mutableListOf<RawHrvSampleDto>()
         val rhrDtos = mutableListOf<RawRhrSampleDto>()
@@ -434,6 +481,16 @@ class HealthConnectIncrementalReader(
             tombstones = tombstones,
         )
         logInfo(batch.safeCountSummary())
+
+        if (runningCardioBackfill) {
+            val cardioHadReadError = summaries.any { summary ->
+                summary.typeKey in HealthConnectChangeTokenStore.CARDIO_BACKFILL_TYPE_KEYS &&
+                    summary.status == HealthConnectTypeStatus.ReadError
+            }
+            if (!cardioHadReadError) {
+                tokenStore.markCardioBackfillComplete()
+            }
+        }
 
         return HealthConnectIncrementalSyncResult(
             batch = batch,
