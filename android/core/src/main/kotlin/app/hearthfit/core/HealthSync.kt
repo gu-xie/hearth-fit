@@ -527,7 +527,13 @@ class HealthSync(
         } catch (_: Throwable) {
             WorkoutReadPrompt.unknown
         }
-        _state.update { it.copy(readPrompt = prompt, diagnostics = diag) }
+        _state.update { current ->
+            current.copy(
+                readPrompt = prompt,
+                diagnostics = diag,
+                readingIssue = if (diag.failureKind == null) null else current.readingIssue,
+            )
+        }
 
         val importEnabled = store.log.health?.importWorkouts == true
         val exerciseGrantedInOs = READ_EXERCISE_PERMISSION_STRING in diag.grantedPermissions
