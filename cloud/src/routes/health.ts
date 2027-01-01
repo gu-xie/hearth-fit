@@ -3,7 +3,8 @@ import { SLEEP_JS } from "./sleep";
 // Part of the same-origin external account script. All vault text goes through
 // textContent. Navigation and selections stay in this document, never the URL.
 export const HEALTH_JS = `
-function showHealth(data, view, selectSleep) {
+function showHealth(data, view, selectSleep, host = root) {
+  const root = host;
   const { days, baselines, sources, selected } = data.report;
   const workouts = data.report.workouts.slice().sort((a,b) => b.start - a.start);
   // The summary has no record IDs. Keep an explicit selection across

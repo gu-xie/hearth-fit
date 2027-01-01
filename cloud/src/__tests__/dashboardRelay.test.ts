@@ -1,3 +1,5 @@
+import analyticsCases from "../../../vault/contracts/analytics-v2.json";
+import { analyticsHeader } from "../analyticsReport";
 import { buildSync } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
@@ -33,6 +35,65 @@ describe("account Worker and live read-only relay", () => {
     cookie = (await signInWeb(app, env)).sessionCookieHeader!;
   });
   afterEach(async () => fixture.dispose());
+
+  it("negotiates v2 and serializes parallel selectors without forwarding paths, credentials or extra fields", async () => {
+    const get = (selector: unknown, extra: Record<string,string> = {}) => fixture.mf.dispatchFetch(path + "?ignored=true", {
+      headers: { cookie, "X-Dashboard-Offset": "0", [analyticsHeader]: JSON.stringify(selector), ...extra },
+    });
+    const legacy = (await open()).webSocket!;
+    legacy.accept();
+    try {
+      expect(await (await get({ kind: "overview" })).json()).toMatchObject({ state: "offline" });
+      legacy.addEventListener("message", e => {
+        const frame = JSON.parse(String(e.data));
+        expect(frame).toEqual({ id: expect.any(String), offset: -360 });
+        const response = syntheticDashboard();
+        response.report.workouts[0].sources = ["Watch (private-device)"];
+        response.report.days[0].hrv[0].source = "private-device";
+        response.report.sources.steps = ["private-device"];
+        legacy.send(JSON.stringify({ id: frame.id, ...response }));
+      });
+      const safe = await (await read()).text();
+      expect(JSON.parse(safe).state).toBe("online");
+      expect(safe).not.toContain("private-device");
+    } finally { legacy.close(); }
+
+    const socket = (await fixture.mf.dispatchFetch(connect, {
+      headers: { authorization, Upgrade: "websocket", "X-Analytics-Version": "2" },
+    })).webSocket!;
+    socket.accept();
+    const selectors = analyticsCases.map(({ kind, workout }) => kind === "overview" ? { kind }
+      : kind === "workout" ? { kind, key: workout!.key } : { kind, from: "2026-12-29", through: "2026-12-31", page: 0 });
+    let sent = 0, busy = false;
+    let unexpected = false;
+    socket.addEventListener("message", ({ data }) => {
+      const frame = JSON.parse(String(data));
+      const index = selectors.findIndex(s => JSON.stringify(s) === JSON.stringify(frame.analytics));
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(frame).toEqual({ id: expect.any(String), offset: 0, analytics: selectors[index] });
+      expect(busy).toBe(false);
+      busy = true;
+      sent++;
+      setTimeout(() => {
+        busy = false;
+        const report = unexpected ? { ...analyticsCases[index], notes: "private" } : analyticsCases[index];
+        socket.send(JSON.stringify({ id: frame.id, state: "online", report }));
+      }, 5);
+    });
+    try {
+      expect((await get({ kind: "overview", path: "/export" })).status).toBe(400);
+      expect((await get({ kind: "overview" }, { "X-Dashboard-Night": "latest" })).status).toBe(400);
+      expect(sent).toBe(0);
+      const responses = await Promise.all(selectors.map(s => get(s)));
+      for (const [i, response] of responses.entries()) {
+        expect(response.headers.get("Cache-Control")).toBe("no-store");
+        expect(await response.json()).toMatchObject({ state: "online", report: analyticsCases[i] });
+      }
+      expect(sent).toBe(8);
+      unexpected = true;
+      expect(await (await get(selectors[6])).json()).toMatchObject({ state: "offline" });
+    } finally { socket.close(); }
+  });
 
   it("requires a session, TLS, an active link and a vault-only socket", async () => {
     const { mf } = fixture;

@@ -56,7 +56,7 @@ function sleepView() {
   const shell = box("sleep-report");
   const title = el("h1",{tabindex:"-1"},"Sleep");
   const tabs = controls(["Night","Trends"],view.sleepTab,tab=>selectSleep(view.night,tab === "Trends"));
-  shell.append(row("between sleep-mast",row("crumb",text("HF","hf"),button("link","Overview",()=>selectSleep()),text("/"),title,text("Read-only","tag")),tabs));
+  shell.append(row("between sleep-mast",view.embedded ? title : row("crumb",text("HF","hf"),button("link","Overview",()=>selectSleep()),text("/"),title,text("Read-only","tag")),tabs));
   const left = box("sleep-column"), right = box("sleep-column");
   if (!goal) shell.append(row("notice","Update the vault to see the full sleep report"));
   if (view.sleepTab === "Trends") trendsPanel();
@@ -64,7 +64,8 @@ function sleepView() {
   shell.append(row("sleep-panes",left,right));
   const focused = document.activeElement;
   const position = [...root.querySelectorAll("button,input,summary")].indexOf(focused);
-  root.replaceChildren(shell,el("p",{className:"transport"},"Read-only web summary · Cloudflare and the relay can read these summaries in transit over TLS. Phone sync stays end-to-end encrypted."));
+  if (view.embedded) root.replaceChildren(shell);
+  else root.replaceChildren(shell,el("p",{className:"transport"},"Read-only web summary · Cloudflare and the relay can read these summaries in transit over TLS. Phone sync stays end-to-end encrypted."));
   if (position < 0) title.focus();
   else root.querySelectorAll("button,input,summary")[position]?.focus({preventScroll:true});
 
