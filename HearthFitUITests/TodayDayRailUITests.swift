@@ -40,6 +40,26 @@ final class TodayDayRailUITests: XCTestCase {
         }
     }
 
+    private func assertTodayClock(_ app: XCUIApplication, time: String, primaryAction: String) {
+        let date = app.staticTexts["today.dateSubtitle"]
+        XCTAssertTrue(date.waitForExistence(timeout: 8))
+        XCTAssertEqual(date.label, "Monday, Jun 15")
+        XCTAssertEqual(app.staticTexts["today.headerChip"].label, time)
+        XCTAssertEqual(app.buttons["today.nowPill"].label, "Now, \(time).")
+        XCTAssertEqual(app.buttons["today.hero.primaryLink"].label, primaryAction)
+    }
+
+    private func assertCompactVerdictAndReturnToNow(_ app: XCUIApplication, verdict: String) {
+        app.scrollViews.firstMatch.swipeUp()
+        let compact = app.otherElements["today.hero.compact"]
+        XCTAssertTrue(compact.waitForExistence(timeout: 5))
+        XCTAssertTrue(compact.staticTexts[verdict].isHittable)
+        compact.buttons["today.hero.compactNow"].tap()
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 5))
+        XCTAssertEqual(headline.label, verdict)
+    }
+
     func testLaunchHasNoModalOnFirstRunAndReturningDayRail() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -138,8 +158,9 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(customize.waitForExistence(timeout: 8))
         customize.tap()
 
-        // Wake folds to its headline when workout controls expand.
-        XCTAssertTrue(app.buttons["today.wake.folded"].waitForExistence(timeout: 5))
+        // The scorecard stays expanded until the user scrolls through the controls.
+        XCTAssertEqual(customize.value as? String, "Expanded")
+        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Good day to train hard")
 
         // 8 split pills + 3 mode pills + Mix
         for split in ["Push", "Pull", "Legs", "Upper", "Lower", "Full Body", "Cardio", "Rest"] {
@@ -154,6 +175,7 @@ final class TodayDayRailUITests: XCTestCase {
         let warmupToggle = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.warmupToggle.'")).firstMatch
         scrollTo(warmupToggle, in: app, maxSwipes: 4)
         XCTAssertTrue(warmupToggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["today.hero.compactNow"].waitForExistence(timeout: 5))
 
         let warmupCheck = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'today.controls.warmupSet.'")).firstMatch
         scrollTo(warmupCheck, in: app, maxSwipes: 3)
@@ -231,15 +253,25 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(day4.staticTexts["today.wake.reason"].label.contains("7h 35m"))
         day4.terminate()
 
-        // Day 7 -> Night 7 Ready transition
-        let day7 = launchV5(state: "day7")
-        let simulateBtn = day7.buttons["today.wake.simulateNight7"]
-        XCTAssertTrue(simulateBtn.waitForExistence(timeout: 8))
-        simulateBtn.tap()
-        XCTAssertEqual(day7.staticTexts["today.wake.headline"].label, "Good day for steady training")
-        XCTAssertTrue(day7.otherElements["today.wake.baselineReadyBar"].exists)
-        XCTAssertTrue(day7.buttons["today.wake.why"].label.contains("Why 68?"))
+        // The timeline has no simulation control. Use the same store before and after night seven.
+        let storeID = UUID().uuidString
+        let day7 = launchV5(state: "day7", storeID: storeID)
+        let dots = day7.otherElements["today.wake.baselineDots"]
+        XCTAssertTrue(dots.waitForExistence(timeout: 8))
+        XCTAssertEqual(dots.label, "Baseline progress: 6 of 7 nights")
+        XCTAssertEqual(day7.buttons["today.wake.why"].label, "Why no score yet?")
         XCTAssertTrue(day7.buttons["today.workout.titleButton"].label.contains("30-min Tempo Run"))
+        day7.terminate()
+
+        let ready = launchV5(state: "day7-ready", storeID: storeID)
+        let headline = ready.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        XCTAssertEqual(headline.label, "Good day for steady training")
+        XCTAssertFalse(ready.otherElements["today.wake.baselineDots"].exists)
+        XCTAssertEqual(ready.otherElements["today.wake.baselineReadyBar"].label,
+                       "7 of 7 nights recorded. Baseline ready.")
+        XCTAssertEqual(ready.buttons["today.wake.why"].label, "Why 68?")
+        XCTAssertTrue(ready.buttons["today.workout.titleButton"].label.contains("30-min Tempo Run"))
     }
 
     func testFiveEdgeDaysAndPolish4CollapsedAlerts() {
@@ -302,8 +334,12 @@ final class TodayDayRailUITests: XCTestCase {
     func testEveningModeZeroTapTomorrowAndBedtimeGoalSheet() {
         let app = launchV5(state: "normal", route: "evening")
 
-        // Evening shows Wake folded, 9:10 PM NOW, Bedtime, and Tomorrow in 0 taps.
-        XCTAssertTrue(app.buttons["today.wake.folded"].waitForExistence(timeout: 8))
+        // Evening puts tomorrow's action, bedtime and tomorrow's plan at Now without scrolling.
+        let review = app.buttons["today.hero.primaryLink"]
+        XCTAssertTrue(review.waitForExistence(timeout: 8))
+        XCTAssertTrue(review.label.hasPrefix("Review tomorrow"))
+        XCTAssertEqual(app.buttons["today.nowPill"].label, "Now, 9:10 PM.")
+        XCTAssertTrue(app.staticTexts["today.wake.headline"].isHittable)
         let bedtimeToken = app.buttons["today.bedtime.token"]
         XCTAssertTrue(bedtimeToken.waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["today.bedtime.subtitle"].label, "Based on your wake time")
@@ -410,13 +446,7 @@ final class TodayDayRailUITests: XCTestCase {
         //    real header date, real NOW time + VoiceOver, real WorkoutStore plan, and first-morning reminder visible.
         let app = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-15T08:15", storeID: storeID)
 
-        let dateSubtitle = app.staticTexts["today.dateSubtitle"]
-        XCTAssertTrue(dateSubtitle.waitForExistence(timeout: 8))
-        XCTAssertEqual(dateSubtitle.label, "Monday, Jun 15 · Morning")
-
-        let morningNow = app.otherElements["today.nowDivider.morning"]
-        XCTAssertTrue(morningNow.exists)
-        XCTAssertEqual(morningNow.label, "Current time 8:15 AM")
+        assertTodayClock(app, time: "8:15 AM", primaryAction: "Start Push")
 
         // Real plan title has no forced " A" suffix, and Tomorrow derives from real rotation
         let titleBtn = app.buttons["today.workout.titleButton"]
@@ -437,16 +467,10 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(tomorrowCard.label.contains("Pull"))
         XCTAssertFalse(tomorrowCard.label.contains("Pull A"))
 
-        // Same unhandled store at night (9:15 PM): header switches to Evening, NOW moves to evening with 9:15 PM,
-        // and first-morning reminder prompt is SUPPRESSED at night!
+        // The date stays fixed while the clock and primary action switch to evening.
         app.terminate()
-        let eveningApp = launchV5(state: nil, route: nil, reminderPrompt: nil, clock: "2026-06-15T21:15", storeID: storeID)
-        XCTAssertTrue(eveningApp.staticTexts["today.dateSubtitle"].waitForExistence(timeout: 8))
-        XCTAssertEqual(eveningApp.staticTexts["today.dateSubtitle"].label, "Monday, Jun 15 · Evening")
-        let eveningNow = eveningApp.otherElements["today.nowDivider.evening"]
-        scrollTo(eveningNow, in: eveningApp, maxSwipes: 3)
-        XCTAssertTrue(eveningNow.waitForExistence(timeout: 5))
-        XCTAssertEqual(eveningNow.label, "Current time 9:15 PM")
+        let eveningApp = launchV5(state: nil, clock: "2026-06-15T21:15", storeID: storeID)
+        assertTodayClock(eveningApp, time: "9:15 PM", primaryAction: "Review tomorrow · Pull")
         XCTAssertFalse(eveningApp.staticTexts["today.reminder.headline"].exists)
 
         // Back to Morning -> prompt still appears until dismissed ("Not now"), then persists hidden across relaunch
@@ -478,41 +502,31 @@ final class TodayDayRailUITests: XCTestCase {
         ]
         app.launch()
 
-        // Complete real onboarding setup without skipping setup or passing fixture state/route args.
-        app.finishSetup("Full gym", days: 3, requireReview: false, openFullView: false)
+        // Complete the default offline journey without a setup bypass or fixture state.
+        let offline = app.buttons["onboarding.choice.offline"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 8))
+        offline.tap()
+        let skipHealth = app.buttons["onboarding.health.notNow"]
+        XCTAssertTrue(skipHealth.waitForExistence(timeout: 5))
+        skipHealth.tap()
 
-        // Lands directly on Today Day Rail with real formatted date & clock-derived Evening mode.
         XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 6))
-        let subtitle = app.staticTexts["today.dateSubtitle"]
-        XCTAssertTrue(subtitle.exists)
-        XCTAssertEqual(subtitle.label, "Monday, Jun 15 · Evening")
-
-        // Evening starts with folded Wake card and reminder prompt hidden at night.
-        let foldedWake = app.buttons["today.wake.folded"]
-        XCTAssertTrue(foldedWake.exists)
-        XCTAssertTrue(foldedWake.label.contains("Follow your usual plan"))
+        assertTodayClock(app, time: "8:30 PM", primaryAction: "Review tomorrow · Full body")
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertEqual(headline.label, "Follow your usual plan")
         XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
 
-        // Tapping folded Wake card expands ONLY that card while keeping Evening mode & hiding reminder!
-        foldedWake.tap()
-        XCTAssertTrue(app.staticTexts["today.wake.headline"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.staticTexts["today.wake.headline"].label, "Follow your usual plan")
-        XCTAssertEqual(subtitle.label, "Monday, Jun 15 · Evening")
+        // Scroll to compact the scorecard, then return to Now without changing evening mode.
+        assertCompactVerdictAndReturnToNow(app, verdict: "Follow your usual plan")
+        assertTodayClock(app, time: "8:30 PM", primaryAction: "Review tomorrow · Full body")
         XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
 
         let titleBtn = app.buttons["today.workout.titleButton"]
-        XCTAssertTrue(titleBtn.exists)
-        XCTAssertEqual(titleBtn.label, "Push")
-
-        // Clock-derived evening NOW divider & VoiceOver label
-        let nowDivider = app.otherElements["today.nowDivider.evening"]
-        scrollTo(nowDivider, in: app, maxSwipes: 3)
-        XCTAssertTrue(nowDivider.waitForExistence(timeout: 5))
-        XCTAssertEqual(nowDivider.label, "Current time 8:30 PM")
+        XCTAssertEqual(titleBtn.label, "Full body")
 
         // Full view > opens WorkoutView and Back returns to Day Rail.
         let fullView = app.buttons["today.workout.fullView"]
-        if !fullView.isHittable { app.swipeDown() }
+        scrollTo(fullView, in: app)
         XCTAssertTrue(fullView.waitForExistence(timeout: 5))
         fullView.tap()
         XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 6))
@@ -531,26 +545,20 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertTrue(headline.waitForExistence(timeout: 8))
         XCTAssertEqual(headline.label, "Good day to train hard")
 
-        // Select Rest via Customize -> folded wake card immediately reflects "Time to recover"
+        // The scorecard heading is the VoiceOver verdict. Rest changes it immediately.
         app.buttons["today.workout.customize"].tap()
         app.buttons["today.controls.split.Rest"].tap()
-
-        let foldedWake = app.buttons["today.wake.folded"]
-        XCTAssertTrue(foldedWake.waitForExistence(timeout: 5))
-        XCTAssertTrue(foldedWake.label.contains("Time to recover"), "Expected folded wake to show Time to recover, got: \(foldedWake.label)")
-
-        // Expand wake card -> headline & VoiceOver wake stop label both say "Time to recover"
-        foldedWake.tap()
-        XCTAssertTrue(headline.waitForExistence(timeout: 5))
         XCTAssertEqual(headline.label, "Time to recover")
-        let wakeStop = app.otherElements["today.stop.wake"]
-        XCTAssertTrue(wakeStop.exists)
-        XCTAssertTrue(wakeStop.label.contains("Time to recover"), "VoiceOver wake stop label was: \(wakeStop.label)")
+        XCTAssertTrue(headline.isHittable)
+        XCTAssertTrue(app.buttons["today.ring.recovery"].label.contains("82 out of 100"))
 
-        // Health Readiness detail also reflects overridden "Time to recover" headline
-        let bodyDetails = app.buttons["today.wake.bodyDetails"]
-        XCTAssertTrue(bodyDetails.exists)
-        bodyDetails.tap()
+        assertCompactVerdictAndReturnToNow(app, verdict: "Time to recover")
+
+        // Recovery opens the ring detail, then the full Health readiness view.
+        app.buttons["today.ring.recovery"].tap()
+        let openHealth = app.buttons["today.ringDetail.openHealth"]
+        XCTAssertTrue(openHealth.waitForExistence(timeout: 5))
+        openHealth.tap()
         let detailHeadline = app.staticTexts["healthv5.readinessDetail.headline"]
         XCTAssertTrue(detailHeadline.waitForExistence(timeout: 6))
         XCTAssertEqual(detailHeadline.label, "Time to recover")
@@ -563,7 +571,6 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertEqual(relaunched.staticTexts["today.wake.headline"].label, "Time to recover")
         relaunched.buttons["today.rest.logAnyway"].tap()
         relaunched.buttons["today.controls.split.Push"].tap()
-        relaunched.buttons["today.wake.folded"].tap()
         XCTAssertEqual(relaunched.staticTexts["today.wake.headline"].label, "Good day to train hard")
         relaunched.terminate()
 
@@ -573,11 +580,9 @@ final class TodayDayRailUITests: XCTestCase {
         XCTAssertEqual(buildingApp.staticTexts["today.wake.headline"].label, "Follow your usual plan")
         buildingApp.buttons["today.workout.customize"].tap()
         buildingApp.buttons["today.controls.split.Rest"].tap()
-        buildingApp.buttons["today.wake.folded"].tap()
         XCTAssertEqual(buildingApp.staticTexts["today.wake.headline"].label, "Time to recover")
-        let unscoredPred = NSPredicate(format: "label CONTAINS 'Readiness —'")
-        XCTAssertGreaterThan(buildingApp.staticTexts.matching(unscoredPred).count, 0)
-        XCTAssertTrue(buildingApp.otherElements["today.wake.gauge"].label.contains("Score unavailable"))
+        XCTAssertEqual(buildingApp.buttons["today.wake.why"].label, "Why no score yet?")
+        XCTAssertTrue(buildingApp.buttons["today.ring.recovery"].label.contains("Recovery ring: unavailable"))
     }
 
     func testCardioHidesLighterPlanOfferAndBlocksLogWorkoutAndFullViewStart() {
