@@ -3,6 +3,7 @@ package app.hearthfit.android.ui.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +68,10 @@ import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.Panel
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.tabular
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,7 +97,6 @@ internal fun AccountConnectionSheet(
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmSignOutEverywhere by remember { mutableStateOf(false) }
     var confirmUnlinkVault by remember { mutableStateOf(false) }
-    var pendingRevokeDevice by remember { mutableStateOf<AccountDeviceView?>(null) }
 
     LaunchedEffect(manager) {
         manager.refreshAccountStatus()
@@ -120,7 +126,7 @@ internal fun AccountConnectionSheet(
         onRetryApproval = { vault ->
             scope.launch { manager.requestApprovalForVault(vault) }
         },
-        onRequestRevokeDevice = { device -> pendingRevokeDevice = device },
+        onRevokeDevice = { device -> scope.launch { manager.revokeOtherDevice(device.deviceId) } },
     )
 
     if (confirmSignOut) {
@@ -223,37 +229,6 @@ internal fun AccountConnectionSheet(
             },
         )
     }
-
-    val revokeTarget = pendingRevokeDevice
-    if (revokeTarget != null) {
-        AlertDialog(
-            onDismissRequest = { pendingRevokeDevice = null },
-            containerColor = Brand.surface,
-            title = { Text("Revoke ${revokeTarget.displayName.ifBlank { revokeTarget.deviceId }}?", color = Brand.text) },
-            text = {
-                Text(
-                    "This sends an encrypted revocation to your Mac vault. Its next sync will fail, its account session will end, and the phone will have to sign in again.",
-                    color = Brand.secondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRevokeDevice = null
-                        scope.launch { manager.revokeOtherDevice(revokeTarget.deviceId) }
-                    },
-                    modifier = Modifier.testTag("account.confirmRevokeDevice"),
-                ) {
-                    Text("Revoke phone", color = Brand.danger, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRevokeDevice = null }) {
-                    Text("Cancel", color = Brand.accent)
-                }
-            },
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -275,7 +250,7 @@ internal fun AccountConnectionSheetContent(
     onDisconnectManualVault: () -> Unit,
     onConfirmSwitchVault: () -> Unit,
     onRetryApproval: (app.hearthfit.android.account.VaultSummary) -> Unit,
-    onRequestRevokeDevice: (AccountDeviceView) -> Unit,
+    onRevokeDevice: (AccountDeviceView) -> Unit,
 ) {
     Scaffold(
         modifier = Modifier
@@ -742,7 +717,9 @@ internal fun AccountConnectionSheetContent(
 
             // Section 3: Other Account-Linked Devices (paired phone remote revocation — spec §8.4)
             val otherDevices = remember(state.accountDevices, state.deviceId) {
-                state.accountDevices.filter { it.deviceId != state.deviceId }
+                state.accountDevices.filter {
+                    it.deviceId != state.deviceId && it.status == "active" && it.revokedAt == null
+                }
             }
             if (state.isPaired && otherDevices.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -750,44 +727,80 @@ internal fun AccountConnectionSheetContent(
                     Panel(padding = 0.dp) {
                         otherDevices.forEachIndexed { idx, device ->
                             if (idx > 0) Rule()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Devices,
-                                    contentDescription = null,
-                                    tint = Brand.secondary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = device.displayName.ifBlank { device.deviceId },
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = Brand.text,
-                                    )
-                                    Text(
-                                        text = "${device.ecosystem.uppercase()} · Key ${device.devicePubkeyFingerprint}",
-                                        style = MaterialTheme.typography.bodySmall.tabular,
-                                        color = Brand.secondary,
-                                    )
-                                }
-                                TextButton(
-                                    onClick = { onRequestRevokeDevice(device) },
-                                    enabled = !state.busy,
-                                    modifier = Modifier.testTag("account.revoke.${device.deviceId}"),
-                                ) {
-                                    Text("Revoke", color = Brand.danger, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
+                            LinkedPhoneRow(device, state.busy, onRevokeDevice)
                         }
                     }
                 }
             }
 
+        }
+    }
+}
+
+@Composable
+internal fun LinkedPhoneRow(device: AccountDeviceView, busy: Boolean, onRevoke: (AccountDeviceView) -> Unit) {
+    var confirming by remember(device.id, device.deviceId) { mutableStateOf(false) }
+    val model = device.displayName.ifBlank { if (device.ecosystem == "ios") "iPhone" else "Android phone" }
+    val id = "Device ID …${device.deviceId.takeLast(4)}"
+    val lastSeen = device.lastSeenAt?.let { raw ->
+        runCatching {
+            val date = Instant.parse(raw).atZone(ZoneId.systemDefault())
+            "Last seen " + date.format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
+        }.getOrNull()
+    } ?: "Last seen unavailable"
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Devices, contentDescription = null, tint = Brand.secondary, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text(model, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = Brand.text)
+            Text("$id · $lastSeen", style = MaterialTheme.typography.bodySmall, color = Brand.secondary)
+            Text(
+                "${device.ecosystem.uppercase()} · Key ${device.devicePubkeyFingerprint}",
+                style = MaterialTheme.typography.bodySmall.tabular,
+                color = Brand.secondary,
+            )
+        }
+        Box {
+            TextButton(
+                onClick = { confirming = true },
+                enabled = !busy,
+                modifier = Modifier.testTag("account.revoke.${device.deviceId}"),
+            ) {
+                Text("Revoke", color = Brand.danger, fontWeight = FontWeight.SemiBold)
+            }
+            DropdownMenu(
+                expanded = confirming,
+                onDismissRequest = { confirming = false },
+                containerColor = Brand.surface,
+                modifier = Modifier.width(300.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Revoke $model?", color = Brand.text, style = MaterialTheme.typography.titleMedium)
+                    Text(id, color = Brand.text)
+                    Text(lastSeen, color = Brand.text)
+                    if (device.devicePubkeyFingerprint.isNotBlank()) {
+                        Text("Key ${device.devicePubkeyFingerprint}", color = Brand.secondary)
+                    }
+                    Text("The selected phone will stop syncing. Sign in again on that phone to reconnect.", color = Brand.secondary)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = { confirming = false }) { Text("Cancel", color = Brand.accent) }
+                        TextButton(
+                            onClick = {
+                                confirming = false
+                                onRevoke(device)
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("account.confirmRevokeDevice"),
+                        ) {
+                            Text("Revoke phone", color = Brand.danger, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
     }
 }

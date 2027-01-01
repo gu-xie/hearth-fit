@@ -116,6 +116,7 @@ function mapDevice(r: Record<string, unknown>): AccountDeviceRecord {
       r.enrollment_mode === "attached_existing" ? "attached_existing" : "account_approved",
     created_at: String(r.created_at),
     revoked_at: r.revoked_at == null ? null : String(r.revoked_at),
+    last_seen_at: r.last_seen_at == null ? null : String(r.last_seen_at),
     revocation_source:
       r.revocation_source == null ? null : (String(r.revocation_source) as RevocationSource),
     vault_revocation_acked_at:
@@ -164,9 +165,16 @@ export async function toAccountDeviceView(device: AccountDeviceRecord): Promise<
     status: device.revoked_at ? "revoked" : "active",
     created_at: device.created_at,
     revoked_at: device.revoked_at,
+    last_seen_at: device.last_seen_at,
     revocation_source: device.revocation_source,
     vault_revocation_acked_at: device.vault_revocation_acked_at,
   };
+}
+
+interface PhoneRoute {
+  tokenHash: string;
+  enrollmentId: string | null;
+  lastSeenAt: string | null;
 }
 
 export interface AccountControlPlaneStore {
@@ -223,7 +231,8 @@ export interface AccountControlPlaneStore {
   activeRoute(vaultId: string): Promise<string | null>;
   reportProgress(hash: string, counts: TransferProgress): Promise<void>;
   deviceProgress(vaultId: string): Promise<Map<string, TransferProgress>>;
-  phoneRoute(hash: string): Promise<string | number>;
+  markPhoneSeen(enrollmentId: string, minute: string): Promise<void>;
+  phoneRoute(hash: string): Promise<PhoneRoute | number>;
   publishRoutes(vaultId: string, devices: {device_id: string; bearer_hash: string}[]): Promise<void>;
   enrollmentAllowed(userId: string, since: string): Promise<boolean>;
   findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null>;
@@ -678,18 +687,31 @@ export class D1AccountStore implements AccountControlPlaneStore {
       { completed: p.completed, total: p.total, finished: p.finished === 1 }]));
   }
 
+  async markPhoneSeen(enrollmentId: string, minute: string) {
+    // Pin the write to the enrollment that made the request. Concurrent
+    // responses can finish out of order or after revocation.
+    await this.db.prepare(`UPDATE account_devices SET last_seen_at = ?
+      WHERE id = ? AND revoked_at IS NULL AND (last_seen_at IS NULL OR last_seen_at < ?)`)
+      .bind(minute, enrollmentId, minute).run();
+  }
+
   async phoneRoute(hash: string) {
     // A paired phone can outlive its Google session. Check revocation even while
     // the Mac is offline, but allow pre-account phones attested by this Mac.
     const row = await this.db.prepare(`SELECT v.token_hash, v.revoked_at,
         EXISTS(SELECT 1 FROM vaults n WHERE n.user_id=v.user_id AND n.is_primary=1 AND n.revoked_at IS NULL) AS has_primary,
-        (SELECT d.revoked_at FROM account_devices d WHERE d.vault_id=v.id AND d.device_id=r.device_id
-         ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1) AS removed
-        FROM phone_routes r JOIN vaults v ON v.id=r.vault_id WHERE r.bearer_hash=?`)
-      .bind(hash).first<{ token_hash:string; revoked_at:string|null; has_primary:number; removed:string|null }>();
+        d.id AS enrollment_id, d.revoked_at AS removed, d.last_seen_at
+        FROM phone_routes r JOIN vaults v ON v.id=r.vault_id
+        LEFT JOIN account_devices d ON d.vault_id=v.id AND d.device_id=r.device_id
+        WHERE r.bearer_hash=? ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1`)
+      .bind(hash).first<{
+        token_hash: string; revoked_at: string | null; has_primary: number;
+        enrollment_id: string | null; removed: string | null; last_seen_at: string | null;
+      }>();
     if (!row) return 503;
     if (row.revoked_at) return row.has_primary ? 409 : 410;
-    return row.removed ? 403 : row.token_hash;
+    if (row.removed) return 403;
+    return { tokenHash: row.token_hash, enrollmentId: row.enrollment_id, lastSeenAt: row.last_seen_at };
   }
 
   async registerVault(p: RegisterVault): Promise<VaultRecord | null> {

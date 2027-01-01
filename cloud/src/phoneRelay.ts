@@ -44,14 +44,24 @@ export async function routePhone(c: Context<AppEnv>) {
     if (!envelope(bytes)) return error(415);
     body = base64Encode(bytes);
   }
-  const response = await ns.get(ns.idFromName("phone:" + route)).fetch("https://internal/phone/send", {
+  const response = await ns.get(ns.idFromName("phone:" + route.tokenHash)).fetch("https://internal/phone/send", {
     method: "POST", body: JSON.stringify({
       type: "http_request", request_id: crypto.randomUUID(), method: req.method, path, query: url.search,
       headers: { authorization: auth, "x-pulsebridge-e2ee": "1", "content-type": media },
       body_base64: body,
     }),
   });
-  if (route !== await store.phoneRoute(hash)) return error(403);
+  const current = await store.phoneRoute(hash);
+  if (typeof current === "number" || current.tokenHash !== route.tokenHash ||
+      current.enrollmentId !== route.enrollmentId) return error(403);
+  if (response.ok && current.enrollmentId) {
+    // Coalesce backfill bursts to one timestamp per minute. Metadata writes
+    // must never delay or fail an otherwise successful encrypted transfer.
+    const minute = new Date(Math.floor(Date.now() / 60000) * 60000).toISOString();
+    if (!current.lastSeenAt || current.lastSeenAt < minute) {
+      c.executionCtx.waitUntil(store.markPhoneSeen(current.enrollmentId, minute));
+    }
+  }
   return response;
 }
 

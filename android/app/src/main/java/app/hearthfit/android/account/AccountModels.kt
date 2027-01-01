@@ -182,6 +182,7 @@ internal data class AccountDeviceView(
     @SerialName("enrollment_mode") val enrollmentMode: String = "account_approved",
     val status: String = "active",
     @SerialName("created_at") val createdAt: String = "",
+    @SerialName("last_seen_at") val lastSeenAt: String? = null,
     @SerialName("revoked_at") val revokedAt: String? = null,
     @SerialName("revocation_source") val revocationSource: String? = null,
     @SerialName("vault_revocation_acked_at") val vaultRevocationAckedAt: String? = null,

@@ -76,7 +76,7 @@ struct HearthFitApp: App {
         let liveAccess = LiveAccess(
             credentialsProvider: { VaultCredentialsStore.resolveActiveCredentials(store: credentialsStore) }
         )
-        let deviceName = UIDevice.current.name
+        let deviceName = Self.accountDeviceModel
         let accountVault = AccountVaultController(
             controlPlane: AccountControlPlaneClient(baseURL: AccountControlPlaneConfig.resolveBaseURL()),
             sessionStore: Self.accountSessionStore,
@@ -123,7 +123,11 @@ struct HearthFitApp: App {
         _healthV5 = State(initialValue: healthV5)
         _healthImport = State(initialValue: healthImport)
         _trainingSync = State(initialValue: trainingSync)
+        #if DEBUG && targetEnvironment(simulator)
+        _accountVault = State(initialValue: AccountDeviceFixture.controllerIfRequested() ?? accountVault)
+        #else
         _accountVault = State(initialValue: accountVault)
+        #endif
         _appearanceStore = State(initialValue: appearanceStore)
         _onboarding = State(initialValue: onboarding)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
@@ -133,6 +137,21 @@ struct HearthFitApp: App {
             await store?.skipRestFromIntent(sessionID: sessionID, restToken: restToken)
         }
         RestNotificationDelegate.install()
+    }
+
+    /// The user-assigned name can be generic or personal. Register the hardware
+    /// model on both enrollment and reattachment so other phones can identify it.
+    private static var accountDeviceModel: String {
+        #if targetEnvironment(simulator)
+        let identifier = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? ""
+        #else
+        var info = utsname()
+        guard uname(&info) == 0 else { return UIDevice.current.model }
+        let identifier = withUnsafeBytes(of: &info.machine) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        #endif
+        return AccountDeviceView.modelName(for: identifier) ?? UIDevice.current.model
     }
 
     private static func configureOpaqueTabBar() {

@@ -52,7 +52,6 @@ struct AccountVaultView: View {
     @State private var confirmSignOutEverywhere = false
     @State private var confirmUnlinkVault = false
     @State private var confirmDisconnectManual = false
-    @State private var pendingDeviceToRevoke: AccountDeviceView?
 
     var body: some View {
         Form {
@@ -168,25 +167,6 @@ struct AccountVaultView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This stops syncing and removes local vault credentials. Your workouts stay on this iPhone.")
-        }
-        .confirmationDialog(
-            "Revoke \(pendingDeviceToRevoke?.displayName ?? "device")?",
-            isPresented: Binding(
-                get: { pendingDeviceToRevoke != nil },
-                set: { if !$0 { pendingDeviceToRevoke = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let device = pendingDeviceToRevoke {
-                Button("Revoke device", role: .destructive) {
-                    Task { _ = await account.revokeOtherDevice(device) }
-                    pendingDeviceToRevoke = nil
-                }
-                .accessibilityIdentifier("account.confirmRevokeDevice")
-            }
-            Button("Cancel", role: .cancel) { pendingDeviceToRevoke = nil }
-        } message: {
-            Text("Its next sync will fail and its account session will end. That phone must sign in again to reconnect.")
         }
     }
 
@@ -581,7 +561,7 @@ struct AccountVaultView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(device.displayName)
+                            Text(device.modelName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Brand.text)
                             if isCurrent {
@@ -593,25 +573,72 @@ struct AccountVaultView: View {
                                     .background(Brand.accent.opacity(0.14), in: Plate(cut: 3))
                             }
                         }
+                        Text("ID …\(device.shortID) · \(device.lastSeenLabel)")
+                            .font(.caption)
+                            .foregroundStyle(Brand.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("\(device.ecosystem.uppercased()) · \(device.devicePubkeyFingerprint) · \(device.isActive ? "Active" : "Revoked")")
                             .font(.caption.monospaced())
                             .foregroundStyle(device.isActive ? Brand.secondary : Brand.danger)
                     }
                     Spacer()
                     if device.isActive && !isCurrent {
-                        Button("Revoke", role: .destructive) {
-                            pendingDeviceToRevoke = device
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderless)
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("account.revokeDevice.\(device.deviceId)")
+                        RevokeDeviceButton(device: device)
                     }
                 }
             }
         } header: {
             Text("Account-linked devices").foregroundStyle(Brand.secondary)
         }
+    }
+}
+
+/// Each stable enrollment row owns both the popover anchor and its action.
+private struct RevokeDeviceButton: View {
+    @Environment(AccountVaultController.self) private var account
+    let device: AccountDeviceView
+    @State private var confirming = false
+
+    var body: some View {
+        Button("Revoke", role: .destructive) { confirming = true }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.borderless)
+            .frame(minHeight: 44)
+            .padding(.leading, 12)
+            .disabled(account.isBusy)
+            .accessibilityIdentifier("account.revokeDevice.\(device.deviceId)")
+            .popover(isPresented: $confirming, arrowEdge: .trailing) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Revoke \(device.modelName)?")
+                        .font(.headline)
+                    Text("Device ID …\(device.shortID)")
+                        .font(.subheadline.monospaced())
+                    Text(device.lastSeenLabel)
+                        .font(.subheadline)
+                    if !device.devicePubkeyFingerprint.isEmpty {
+                        Text("Key \(device.devicePubkeyFingerprint)")
+                            .font(.footnote.monospaced())
+                    }
+                    Text("The selected phone will stop syncing. Sign in again on that phone to reconnect.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    HStack {
+                        Button("Cancel", role: .cancel) { confirming = false }
+                        Spacer()
+                        Button("Revoke device", role: .destructive) {
+                            confirming = false
+                            Task { _ = await account.revokeOtherDevice(device) }
+                        }
+                        .accessibilityIdentifier("account.confirmRevokeDevice")
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .padding()
+                .frame(width: 276)
+                .presentationCompactAdaptation(.popover)
+            }
     }
 }
 

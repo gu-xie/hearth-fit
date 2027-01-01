@@ -143,13 +143,18 @@ struct SettingsView: View {
                     NavigationLink {
                         AccountVaultView()
                     } label: {
-                        HStack(spacing: 11) {
-                            Label("Account & Mac Vault", systemImage: "person.badge.key")
-                            Spacer()
-                            Text(accountVault.settingsSummary)
-                                .font(.footnote)
-                                .foregroundStyle(Brand.secondary)
-                                .lineLimit(1)
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Account & Mac Vault")
+                                Text(accountVault.settingsSummary(vaultSeparator: "\n"))
+                                    .font(.footnote)
+                                    .foregroundStyle(Brand.secondary)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .multilineTextAlignment(.leading)
+                        } icon: {
+                            Image(systemName: "person.badge.key")
                         }
                         .frame(minHeight: 44)
                     }
