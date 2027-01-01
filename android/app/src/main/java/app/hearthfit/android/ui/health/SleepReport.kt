@@ -138,15 +138,23 @@ internal fun offlineSleep(
     }
     val sleeping = totals.filterKeys { it != "unknown" && it != "awake" }
     val total = sleeping.values.sum()
+    val headline = sleepHeadline(asleep, goalMinutes, estimated, offset, timeline, sleeping.keys)
+    return OfflineSleep(timeline, headline, totals, sleeping.mapValues { 100.0 * it.value / total })
+}
+
+internal fun sleepHeadline(
+    asleep: Long, goalMinutes: Int, estimated: Boolean, offset: Int,
+    timeline: List<CanonicalSleepStageSegment>, sleeping: Set<String>,
+): String {
     val goal = goalMinutes * 60_000L
     val close = asleep * 10 >= goal * 9
-    val headline = when {
+    return when {
         asleep <= 0 -> "No overnight sleep recorded"
         estimated -> {
             val minutes = (asleep + 30_000L) / 60_000L
             "Estimated sleep: ${minutes / 60}h ${minutes % 60}m"
         }
-        sleeping.keys.all { it == "unspecified" } -> when {
+        sleeping.all { it == "unspecified" } -> when {
             asleep >= goal -> "Sleep goal met"
             close -> "Close to your sleep goal"
             else -> "Short sleep"
@@ -171,7 +179,6 @@ internal fun offlineSleep(
             }
         }
     }
-    return OfflineSleep(timeline, headline, totals, sleeping.mapValues { 100.0 * it.value / total })
 }
 
 internal fun RawSleepSessionDto.offlineSleep(

@@ -183,7 +183,11 @@ internal fun HealthV5Screen(
                     maxWidth >= HealthLayout.duoBreakpoint &&
                     fontScale <= 1.3f
 
-                if (isWideOverview) {
+                if (page == HealthPage.Sleep && workout == null && !isTrends) {
+                    SleepDetail(state, "Health", null, handleBack, onPermissions) { minutes ->
+                        onCoreChange { it.setGoal(minutes) }
+                    }
+                } else if (isWideOverview) {
                     HealthWideOverviewLayout(
                         state = state,
                         onUiChange = onUiChange,
@@ -257,11 +261,7 @@ internal fun HealthV5Screen(
                                                 onPermissions = onPermissions,
                                             )
 
-                                            HealthPage.Sleep -> SleepDetail(
-                                                state = state,
-                                                onUiChange = onUiChange,
-                                                onPermissions = onPermissions,
-                                            )
+                                            HealthPage.Sleep -> Unit // Has its own Night / Trends top bar.
 
                                             HealthPage.Strain -> StrainDetail(
                                                 state = state,
@@ -734,11 +734,12 @@ private fun HealthOverviewContent(
     )
 
     // 4. Sleep Card
+    val openSleep = LocalOpenSleep.current
     OverviewSleepCard(
         state = state,
         onClick = {
             onUiChange(state.closeTrends())
-            onCoreChange { it.navigate(HealthPage.Sleep) }
+            if (openSleep != null) openSleep(null) else onCoreChange { it.navigate(HealthPage.Sleep) }
         },
         onOpenBedtimeSheet = { onUiChange(state.openBedtimeSheet()) },
         onWhy = { onUiChange(state.openWhy(WhyTopic.Sleep)) },
@@ -1122,7 +1123,8 @@ private fun OverviewSleepCard(
     val day = state.core.day
     val resolvedSleep = state.latestSleepReading()
     val dateLabel = resolvedSleep?.let { HealthV5Copy.readingDateLabel(it.date, state.scoreDate) }
-    val isTodaySleep = resolvedSleep != null && !resolvedSleep.isFallback && day?.mainSleep != null
+    val night = state.sleepNights?.latest
+    val isTodaySleep = night == null && resolvedSleep != null && !resolvedSleep.isFallback && day?.mainSleep != null
     val timeline = if (isTodaySleep) day?.sleepTimeline.orEmpty() else emptyList()
     val mainEntry = if (isTodaySleep) state.mainSleepEntry else null
     val napEntries = timeline.filter { it != mainEntry }
@@ -1176,13 +1178,13 @@ private fun OverviewSleepCard(
                     coreMinutes = stages.coreMinutes,
                     remMinutes = stages.remMinutes,
                     awakeMinutes = stages.awakeMinutes,
-                    deepLabel = "Deep ${formatDetailDuration(stages.deepMinutes)}",
-                    coreLabel = "Core ${formatDetailDuration(stages.coreMinutes)}",
-                    remLabel = "REM ${formatDetailDuration(stages.remMinutes)}",
-                    awakeLabel = "Awake ${formatDetailDuration(stages.awakeMinutes)}",
                 )
             }
 
+            night?.let {
+                Text(it.source, style = HealthType.sub, color = Brand.secondary)
+                SleepMiniBar(it)
+            }
             if (isTodaySleep) {
                 state.sleepPrimarySelectionNote?.let { note ->
                     Text(
@@ -1204,7 +1206,7 @@ private fun OverviewSleepCard(
                 }
                 napEntries.forEach { nap ->
                     HealthStatusPill(
-                        text = "Daytime nap (${formatDetailDuration(nap.primary.asleepMinutes)}) kept separate",
+                        text = "Other sleep (${formatDetailDuration(nap.primary.asleepMinutes)}) kept separate",
                         tone = HealthTone.Info,
                     )
                 }

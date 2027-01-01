@@ -92,6 +92,10 @@ import app.hearthfit.android.ui.health.HealthV5Copy
 import app.hearthfit.android.ui.health.HealthV5FeedMeta
 import app.hearthfit.android.ui.health.HealthV5Screen
 import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.health.LocalOpenSleep
+import app.hearthfit.android.ui.health.SleepDetail
+import app.hearthfit.android.ui.health.localSleepDays
+import app.hearthfit.android.ui.health.sleepNights
 import app.hearthfit.android.ui.onboarding.OnboardingV2FlowView
 import app.hearthfit.android.ui.onboarding.OnboardingV2Path
 import app.hearthfit.android.ui.onboarding.OnboardingV2Store
@@ -496,6 +500,37 @@ internal fun RootView(
             ),
         )
     }
+    var sleepEntry by rememberSaveable { mutableStateOf<String?>(null) }
+    var localSleepRevision by remember { mutableIntStateOf(0) }
+    val sleepApp = (context.applicationContext as? HearthFitApplication)?.takeIf { initialHealthUi == null }
+    val history = sleepApp?.history?.state?.collectAsState()?.value
+    LaunchedEffect(history?.paired, history?.days, history?.syncedAtMs, history?.paused, localSleepRevision,
+        healthUi.scoreDate, healthUi.core.goalMinutes, healthState.diagnostics.grantedPermissions) {
+        if (sleepApp == null || history == null) return@LaunchedEffect
+        val goal = healthUi.core.goalMinutes
+        val today = healthUi.scoreDate
+        val now = Instant.now(clock)
+        val granted = healthState.diagnostics.grantedPermissions
+        val (book, skin) = withContext(Dispatchers.IO) {
+            val adapter = sleepApp.healthConnectAdapter
+            val supportsSkin = adapter.available && adapter.detectFeatureSupport().skinTemperature
+            val days = when {
+                history.syncedAtMs != null || history.days.any { it.sleep != null } -> history.days.mapNotNull { it.sleep }
+                HealthConnectReadSet.READ_SLEEP in granted -> {
+                    val data = sleepApp.localHealthStore.snapshotData()
+                    val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }
+                    data.copy(
+                        hr = if ("heart_rate" in permitted) data.hr else emptyMap(),
+                        hrv = if ("hrv_rmssd" in permitted) data.hrv else emptyMap(),
+                        vitals = data.vitals.filterValues { it.metric in permitted },
+                    ).localSleepDays(now, goal).takeIf { it.isNotEmpty() || localSleepRevision > 0 }
+                }
+                else -> null
+            }
+            days?.let { sleepNights(it, today, now.toEpochMilli(), goal, history.syncedAtMs, history.paused) } to supportsSkin
+        }
+        healthUi = healthUi.copy(sleepNights = book, skinTemperatureSupported = skin)
+    }
     var trendRefreshSignal by remember { mutableIntStateOf(0) }
     var hasLoadedHealthDay by remember { mutableStateOf(false) }
     var localHealthConnectSnapshot by remember { mutableStateOf<LocalHealthConnectSnapshot?>(null) }
@@ -546,7 +581,9 @@ internal fun RootView(
                         pairedVaultPubkeyHex = activeVaultPubkey,
                     )
                 }
-                runCatching { app.syncPendingLocalHealthToVault() }
+                withContext(Dispatchers.Main.immediate) { localSleepRevision++ }
+                val uploaded = runCatching { app.syncPendingLocalHealthToVault()?.getOrNull() }.getOrNull()
+                if ((uploaded?.uploadedRecordCount ?: 0) > 0) app.history.refresh()
             }
 
             // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot (including local §11 readiness
@@ -1194,6 +1231,7 @@ internal fun RootView(
         LocalWorkoutStore provides store,
         LocalLiveAccess provides liveAccess,
         LocalAppActions provides actions,
+        LocalOpenSleep provides { date -> sleepEntry = date?.toString() ?: "latest" },
         LocalPrivacyConcealed provides shouldConcealDetails,
         LocalOnboardingV2Store provides onboardingStore,
     ) {
@@ -1339,7 +1377,7 @@ internal fun RootView(
                                     }
                                 }
 
-                                AppTab.Week -> WeekView(healthUi) { handleForegroundSync() }
+                                AppTab.Week -> WeekView(healthUi, clock) { handleForegroundSync() }
 
                                 AppTab.Muscles -> MusclesView()
 
@@ -1414,6 +1452,18 @@ internal fun RootView(
                 .background(Brand.canvas),
         ) {
             CardioHost(store, healthUi, mainContent)
+            sleepEntry?.let { entry ->
+                FullScreenSheetContainer(onDismiss = { sleepEntry = null }) {
+                    SleepDetail(
+                        state = healthUi,
+                        entry = selectedTab.name,
+                        initialDate = entry.takeUnless { it == "latest" },
+                        onBack = { sleepEntry = null },
+                        onPermissions = { showHealthSettings = true },
+                        onGoal = { minutes -> onCoreChange { it.setGoal(minutes) } },
+                    )
+                }
+            }
 
             // Layered full-screen modal sheets so Settings can open Health/Live settings,
             // Live Coach can open Guide previews, and PrivacyShieldOverlay covers everything.

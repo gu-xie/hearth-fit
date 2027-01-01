@@ -26,6 +26,7 @@ internal data class HistoryState(
     val needsReadAccess: Boolean = false,
     val progress: HistoryProgress? = null,
     val paused: Boolean = false,
+    val syncedAtMs: Long? = null,
     val days: List<MergedDay> = emptyList(),
 )
 
@@ -94,7 +95,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
         val consented = local.resolvePendingConsentForPairing(key)
         val cached = cache.timeline(identity)
         active(ticket) {
-            mutableState.value = HistoryState(paired = true, consented = consented, days = cached.days)
+            mutableState.value = HistoryState(paired = true, consented = consented, days = cached.days, syncedAtMs = cached.syncedAtMs)
         }
         val http = transport.newBuilder().addInterceptor { chain ->
             active(ticket) {
@@ -151,7 +152,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
         client.readMergedHistory(cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone) {
             active(ticket) {
                 cache.save(identity, it)
-                mutableState.value = state.value.copy(days = it.days)
+                mutableState.value = state.value.copy(days = it.days, syncedAtMs = it.syncedAtMs)
             }
         }
         readError?.let { throw it }

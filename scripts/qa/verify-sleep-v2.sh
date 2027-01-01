@@ -28,5 +28,5 @@ if [[ "$lane" == ios || "$lane" == all ]]; then
 fi
 if [[ "$lane" == android || "$lane" == all ]]; then
   (cd android && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process \
-    :app:testDebugUnitTest --tests '*SleepReportTest' --tests '*VaultHealthUploadClientTest' --tests '*HealthConnectReadSet*')
+    :app:testDebugUnitTest --tests '*SleepReportTest' --tests '*SleepNightReportTest' --tests '*VaultHealthUploadClientTest' --tests '*HealthConnectReadSet*')
 fi
