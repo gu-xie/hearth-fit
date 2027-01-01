@@ -285,17 +285,16 @@ enum HealthV5Accessibility {
         localSummary: String,
         remoteSummary: String
     ) -> String {
-        "PM offline conflict. \(title): \(localSummary), \(remoteSummary)."
+        "Possible duplicate workout. \(title): \(localSummary), \(remoteSummary)."
     }
 
     static func replicaTriageItemLabel(
         entityLabel: String,
-        entityID: String,
         revision: Int64,
         isResolved: Bool
     ) -> String {
         let state = isResolved ? "Aligned to Mac vault." : "Waiting for vault confirmation."
-        return "Private replica mismatch. \(entityLabel) \(entityID) at revision \(revision). \(state)"
+        return "Private replica mismatch. \(entityLabel) at revision \(revision). \(state)"
     }
 
     static func travelBannerLabel(offsetText: String, cityName: String) -> String {
@@ -932,8 +931,8 @@ enum HealthV5MergeDecision: Equatable, Sendable {
     case merged(primaryID: String)
 }
 
-/// Offline sync conflict preserves BOTH device choices until the user chooses.
-/// Newest never wins automatically.
+/// A workout match can have two competing proposals.
+/// Only ambiguous duplicate recordings need this review.
 struct HealthV5OfflineConflict: Equatable, Sendable {
     let localDeviceName: String
     let localChoiceLabel: String
@@ -1127,7 +1126,7 @@ struct HealthV5ReplicaTriageItem: Identifiable, Equatable, Sendable {
     }
 
     var summary: String {
-        "Stored iCloud copy of \(entityLabel.lowercased()) (\(key.id)) differs from your Mac vault at revision \(revision). Nothing was overwritten."
+        "Stored iCloud copy of \(entityLabel.lowercased()) differs from your Mac vault at revision \(revision). Nothing was overwritten."
     }
 }
 
@@ -1172,7 +1171,7 @@ enum HealthV5AlertItem: Identifiable, Equatable, Sendable {
         case .offlineConflict(_, _, _, let localSummary, let remoteSummary):
             return "\(localSummary) · \(remoteSummary). Both stay saved."
         case .vaultSyncConflict(_, _, _, let acceptedSummary, let incomingSummary):
-            return "\(acceptedSummary) · \(incomingSummary). Pick 1 choice."
+            return "\(acceptedSummary) · \(incomingSummary). Should they count as one workout?"
         }
     }
 
@@ -2011,7 +2010,7 @@ final class HealthV5Store {
 
     /// Surfaces open Vault training/triage sync conflicts into the Health review queue and tab badge.
     func applyVaultSyncConflicts(_ conflicts: [VaultConflict]) {
-        let open = conflicts.filter { $0.status == "open" }
+        let open = conflicts.filter { $0.status == "open" && $0.entityType == "triage_decision" }
         snapshot.vaultSyncConflicts = open
         snapshot.alerts.removeAll { alert in
             if case .vaultSyncConflict = alert { return true }
@@ -2023,8 +2022,8 @@ final class HealthV5Store {
                     id: "vault-conflict-\(conflict.conflictId)",
                     conflictId: conflict.conflictId,
                     title: conflict.displayTitle,
-                    acceptedSummary: "\(conflict.acceptedByDeviceId): \(conflict.acceptedLabel)",
-                    incomingSummary: "\(conflict.incomingByDeviceId): \(conflict.incomingLabel)"
+                    acceptedSummary: "\(conflict.acceptedDevice): \(conflict.acceptedLabel)",
+                    incomingSummary: "\(conflict.incomingDevice): \(conflict.incomingLabel)"
                 )
             )
         }
@@ -3023,7 +3022,7 @@ enum HealthV5DebugFixtures {
             .offlineConflict(
                 id: "conflict-\(conflict.id)",
                 workoutID: conflict.id,
-                title: "Offline sync conflict",
+                title: "Possible duplicate workout",
                 localSummary: "iPhone chose Merge",
                 remoteSummary: "Pixel chose Keep separate"
             ),

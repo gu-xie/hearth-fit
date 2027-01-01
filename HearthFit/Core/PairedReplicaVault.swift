@@ -298,7 +298,8 @@ struct PairedReplicaVault: TrainingSyncVault {
             if status == 410 { throw AccountRouteError.unlinked }
         }
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
-        guard status == 200 else { throw ReplicaError.unavailable }
+        if status == 0 || status >= 500 { throw ReplicaError.unavailable }
+        guard status == 200 else { throw SyncClientError.httpError(status) }
     }
 
     func trainingPull(sinceRevision: Int64) async throws -> Data {
@@ -326,13 +327,17 @@ struct PairedReplicaVault: TrainingSyncVault {
     func trainingPush(_ payload: Data) async throws -> Data {
         let path = "/api/v1/sync/training/push"
         guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL) else { throw ReplicaError.invalid }
+        guard var batch = try JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
+            throw ReplicaError.invalid
+        }
+        batch["client_clock"] = TrainingSyncTimestamp.format(.now)
         let envelope = try E2EECrypto.sealAuthenticated(
             senderPrivateKey: credentials.devicePrivateKey,
             recipientPubkeyHex: credentials.vaultPubkeyHex,
             deviceId: credentials.deviceId,
             method: "POST",
             path: path,
-            plaintext: payload
+            plaintext: JSONSerialization.data(withJSONObject: batch)
         )
         let url = credentials.baseURL.appending(path: path)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
@@ -453,7 +458,7 @@ final class DayPlanOverrideSyncCoordinator {
         case .clear(let date):
             .deleteDayPlanOverride(date: date)
         }
-        state.enqueue(op)
+        state.enqueue(op, editedAt: now())
         persistState()
     }
 
