@@ -454,6 +454,8 @@ fi
 
 # 7. Web read-only probe (staging + production read-only health/security headers)
 if [[ "${RUN_WEB}" -eq 1 ]]; then
+  run_step "Sleep v2 read-only browser and relay (#130)" "sleep-v2-web" \
+    bash "${SCRIPT_DIR}/verify-sleep-v2.sh" web "${REPORT_DIR}/screenshots/sleep-web" || OVERALL_FAIL=1
   run_step "Web Account Control Plane read-only check (${ACCOUNT_URL} & app.hearthfit.app)" "web-probe" \
     bash -c "
       set -euo pipefail

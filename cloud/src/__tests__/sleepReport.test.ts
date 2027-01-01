@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { isDashboardReport, isNightReport } from "../dashboardReport";
+import { isDashboardReport, isNightReport, isSleepTrends } from "../dashboardReport";
+import { syntheticSleep } from "./syntheticSleep";
 import { syntheticDashboard } from "./syntheticDashboard";
 
 const { report } = syntheticDashboard();
@@ -26,4 +27,30 @@ it("requires an explicit selection and a single time-only sleep projection", () 
   }
   expect(isNightReport({...selected, sources:{...report.sources,sleep:["watch"]}})).toBe(false);
   expect(isNightReport({...selected, baselines:{...report.baselines,sleep:report.baselines.steps}})).toBe(false);
+});
+
+it("keeps Night, Trends and overview projections disjoint and rejects nested identifiers and vitals", () => {
+  const {selected, trends} = syntheticSleep();
+  const n = selected.sleep_night;
+  expect(isNightReport(selected)).toBe(true);
+  expect(isSleepTrends(trends)).toBe(true);
+  expect(isNightReport(trends)).toBe(false);
+  expect(isSleepTrends(selected)).toBe(false);
+  expect(isDashboardReport(selected)).toBe(false);
+  expect(isDashboardReport(trends)).toBe(false);
+  for (const key of ["device_id","record_id","tz_name","heart_rate","oxygen_saturation","respiratory_rate","hrv","vitals","temperature","private"]) {
+    for (const row of [selected,n,n.other_recordings[0],n.stages[0],selected.sleep_naps[0],n.comparisons,n.comparisons.core_ms]) {
+      Object.assign(row,{[key]:0});
+      expect(isNightReport(selected)).toBe(false);
+      Reflect.deleteProperty(row,key);
+    }
+    Object.assign(trends.sleep_trends[0],{[key]:0});
+    expect(isSleepTrends(trends)).toBe(false);
+    Reflect.deleteProperty(trends.sleep_trends[0],key);
+  }
+  for (const field of ["source","headline"]) {
+    expect(isNightReport({...selected,sleep_night:{...n,[field]:"private"}})).toBe(false);
+  }
+  n.comparisons.asleep_ms.count = 6;
+  expect(isNightReport(selected)).toBe(false);
 });

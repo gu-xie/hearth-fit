@@ -1,6 +1,6 @@
 import { UpdateRelay } from "./updateRelay";
 import { PhoneRelay } from "./phoneRelay";
-import { isDashboardReport, isNightReport } from "./dashboardReport";
+import { isDashboardReport, isNightReport, isSleepTrends } from "./dashboardReport";
 import { STRICT_CSP } from "./security";
 
 const headers = { "Cache-Control": "no-store", "Content-Security-Policy": STRICT_CSP };
@@ -12,7 +12,7 @@ export class DashboardRelay {
   private updates?: UpdateRelay;
   private phone?: PhoneRelay;
   private mac?: WebSocket;
-  private pending = new Map<string, { finish: (response: Response) => void; night: boolean }>();
+  private pending = new Map<string, { finish: (response: Response) => void; validate: typeof isDashboardReport }>();
 
   private disconnect(socket: WebSocket) {
     if (this.mac !== socket) return;
@@ -34,9 +34,9 @@ export class DashboardRelay {
         const { id, state, report } = JSON.parse(data);
         const pending = this.pending.get(id);
         if (!pending) return;
-        const { finish, night } = pending;
+        const { finish, validate } = pending;
         if (state === "paused") finish(Response.json({ state }, { headers }));
-        else if (state === "online" && (night ? isNightReport : isDashboardReport)(report)) {
+        else if (state === "online" && validate(report)) {
           finish(Response.json({ state, report }, { headers }));
         } else finish(offline());
       } catch { /* Ignore malformed frames without logging payloads. */ }
@@ -57,7 +57,8 @@ export class DashboardRelay {
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
       const timeout = setTimeout(() => this.pending.get(id)?.finish(offline()), 6000);
-      this.pending.set(id, { night: night !== undefined, finish: response => {
+      const validate = night === "trends" ? isSleepTrends : night ? isNightReport : isDashboardReport;
+      this.pending.set(id, { validate, finish: response => {
         clearTimeout(timeout);
         this.pending.delete(id);
         resolve(response);

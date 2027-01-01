@@ -431,30 +431,8 @@ fn stored_stages(winner: &hearth_dedupe::CanonicalSleepEntry) -> Vec<Segment> {
         .collect()
 }
 
-/// Closed projection for the relay. Do not fetch the private report or vitals.
-pub struct DashboardNight {
-    pub start_zone_offset_sec: Option<i32>,
-    pub end_zone_offset_sec: Option<i32>,
-    pub stages: Vec<Segment>,
-}
-
-pub fn dashboard_night(db: &Database, start: i64, end: i64) -> Result<Option<DashboardNight>> {
-    let engine = crate::dedupe_bridge::load_dedupe_engine(db)?;
-    let Some(winner) = reconciled_nights(&engine)
-        .into_iter()
-        .find(|w| (w.start_ms, w.end_ms) == (start, end))
-    else {
-        return Ok(None);
-    };
-    let Some(meta) = metadata(&mut metadata_query(db)?, &winner.winner_key)? else {
-        return Ok(None);
-    };
-    Ok(Some(DashboardNight {
-        start_zone_offset_sec: meta.start,
-        end_zone_offset_sec: meta.end,
-        stages: partition(start, end, &stored_stages(&winner)),
-    }))
-}
+mod dashboard;
+pub use dashboard::dashboard_sleep;
 
 pub(crate) fn enrich(
     db: &Database,
@@ -462,6 +440,7 @@ pub(crate) fn enrich(
     days: &mut [Day],
     goal: f64,
     fallback: i32,
+    include_vitals: bool,
 ) -> Result<()> {
     let winners: BTreeMap<_, _> = reconciled_nights(engine)
         .into_iter()
@@ -552,7 +531,10 @@ pub(crate) fn enrich(
                 prior.iter().filter(|&&v| v != &devices[&day.date]).count() * 2 > prior.len();
         }
     }
-    vitals::attach(db, days, &devices)
+    if include_vitals {
+        vitals::attach(db, days, &devices)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
