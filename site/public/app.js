@@ -522,7 +522,7 @@
     try {
       const [showcaseRes, catalogRes] = await Promise.all([
         fetch("assets/data/showcase.json?v=6"),
-        fetch("assets/data/catalog.json?v=12"),
+        fetch("assets/data/catalog.json?v=13"),
       ]);
       const showcase = await showcaseRes.json();
       const catalog = await catalogRes.json();
@@ -808,12 +808,15 @@
     const countEl = document.getElementById("eligibleCount");
     const singleDbBtn = document.getElementById("singleDbToggle");
     const singleDbNote = document.getElementById("singleDbNote");
-    const barPush = document.getElementById("barPush");
-    const barPull = document.getElementById("barPull");
-    const barLegs = document.getElementById("barLegs");
-    const countPush = document.getElementById("countPush");
-    const countPull = document.getElementById("countPull");
-    const countLegs = document.getElementById("countLegs");
+    const groups = ["Push", "Pull", "Legs", "Core"].map((name) => {
+      const key = name.toLowerCase();
+      return {
+        key,
+        total: catalog.exercises.filter((ex) => ex.group === key).length,
+        count: document.getElementById("count" + name),
+        bar: document.getElementById("bar" + name),
+      };
+    });
 
     const allEquipIds = catalog.equipment.map((e) => e.id);
     const activeEquip = new Set(allEquipIds);
@@ -929,18 +932,12 @@
       }
 
       const eligible = catalog.exercises.filter(supports);
-      const counts = { push: 0, pull: 0, legs: 0 };
-      const totals = { push: 0, pull: 0, legs: 0 };
-      for (const ex of catalog.exercises) totals[ex.group]++;
-      for (const ex of eligible) counts[ex.group]++;
-
       if (countEl) countEl.textContent = String(eligible.length);
-      if (countPush) countPush.textContent = String(counts.push);
-      if (countPull) countPull.textContent = String(counts.pull);
-      if (countLegs) countLegs.textContent = String(counts.legs);
-      if (barPush) barPush.style.width = `${Math.round((counts.push / totals.push) * 100)}%`;
-      if (barPull) barPull.style.width = `${Math.round((counts.pull / totals.pull) * 100)}%`;
-      if (barLegs) barLegs.style.width = `${Math.round((counts.legs / totals.legs) * 100)}%`;
+      for (const { key, total, count, bar } of groups) {
+        const n = eligible.filter((ex) => ex.group === key).length;
+        if (count) count.textContent = String(n);
+        if (bar) bar.style.width = (total ? Math.round(n / total * 100) : 0) + "%";
+      }
 
       const shown = groupFilter === "all" ? eligible : eligible.filter((ex) => ex.group === groupFilter);
       if (listEl) {
