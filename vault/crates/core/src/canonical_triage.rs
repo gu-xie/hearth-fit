@@ -2186,7 +2186,7 @@ pub(crate) fn build_health_summary_input(
 /// The summary's sample window is only a baseline lookback. Query live source minima
 /// independently, including metrics that don't contribute to the daily summary.
 /// Sleep belongs to its wake day. Normalize RFC3339 offsets before comparing times.
-fn earliest_history_date(
+pub(crate) fn earliest_history_date(
     db: &Database,
     snapshot: &EngineStateSnapshot,
     tz_offset_minutes: i32,

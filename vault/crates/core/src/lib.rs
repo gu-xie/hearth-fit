@@ -20,3 +20,4 @@ pub use health_summary::{
     compute_hrv_component_score, compute_readiness_score, compute_rhr_component_score,
     compute_sleep_component_score, VaultHrvComponentScore, VaultReadinessComponents,
 };
+pub mod web_analytics;

@@ -1,0 +1,530 @@
+[
+  {
+    "baselines": {
+      "readiness": null,
+      "sleep": null,
+      "strain": null
+    },
+    "days": [
+      {
+        "cardio": 22.0,
+        "date": "2026-12-29",
+        "hrv": [
+          {
+            "method": "other",
+            "series": 0,
+            "source": "Health",
+            "value": 55.0
+          }
+        ],
+        "kind": "mixed",
+        "readiness": null,
+        "resting": null,
+        "sleep": null,
+        "steps": 4000,
+        "strain": 85.0,
+        "strength": 63.0,
+        "tomorrow": null
+      }
+    ],
+    "from": "2026-12-29",
+    "kind": "overview",
+    "sleep_goal_minutes": 480,
+    "snapshot_at": 1798675200000,
+    "through": "2026-12-31",
+    "tomorrow": null,
+    "total": 2,
+    "vault_revision": 1,
+    "workouts": [
+      {
+        "activity": "running_outdoor",
+        "avg": 158.5,
+        "date": "2026-12-29",
+        "distance": 2000.0,
+        "duration": 1800000,
+        "effort": 3,
+        "effort_method": "auto_hr",
+        "energy": null,
+        "exercises": [],
+        "gain": null,
+        "has_hr": true,
+        "has_route": true,
+        "key": "wk_00000000000000000000000000000000",
+        "kind": "cardio",
+        "pace": 900.0,
+        "peak": 172.0,
+        "possible_duplicate": false,
+        "sources": [
+          "Apple Watch"
+        ],
+        "speed": 4.0,
+        "split": null,
+        "start": 1798592400000,
+        "strain": 18.0,
+        "volume": null,
+        "working_sets": null
+      },
+      {
+        "activity": "traditional_strength",
+        "avg": null,
+        "date": "2026-12-29",
+        "distance": null,
+        "duration": 2700000,
+        "effort": 7,
+        "effort_method": "review",
+        "energy": null,
+        "exercises": [
+          "Dumbbell shoulder press"
+        ],
+        "gain": null,
+        "has_hr": false,
+        "has_route": false,
+        "key": "wk_11111111111111111111111111111111",
+        "kind": "strength",
+        "pace": null,
+        "peak": null,
+        "possible_duplicate": false,
+        "sources": [
+          "Hearth Fit"
+        ],
+        "speed": null,
+        "split": "Push",
+        "start": 1798538400000,
+        "strain": 63.0,
+        "volume": 400.0,
+        "working_sets": 1
+      }
+    ]
+  },
+  {
+    "days": [
+      {
+        "cardio": 22.0,
+        "date": "2026-12-29",
+        "hrv": [
+          {
+            "method": "other",
+            "series": 0,
+            "source": "Health",
+            "value": 55.0
+          }
+        ],
+        "kind": "mixed",
+        "readiness": null,
+        "resting": null,
+        "sleep": null,
+        "steps": 4000,
+        "strain": 85.0,
+        "strength": 63.0,
+        "tomorrow": null
+      },
+      {
+        "cardio": 0.0,
+        "date": "2026-12-30",
+        "hrv": [],
+        "kind": "planned",
+        "readiness": null,
+        "resting": null,
+        "sleep": null,
+        "steps": null,
+        "strain": null,
+        "strength": 0.0,
+        "tomorrow": null
+      },
+      {
+        "cardio": 0.0,
+        "date": "2026-12-31",
+        "hrv": [],
+        "kind": "missing",
+        "readiness": null,
+        "resting": null,
+        "sleep": null,
+        "steps": null,
+        "strain": null,
+        "strength": 0.0,
+        "tomorrow": null
+      }
+    ],
+    "kind": "daily",
+    "next": null,
+    "snapshot_at": 1798675200000,
+    "total": 3,
+    "vault_revision": 1
+  },
+  {
+    "kind": "week",
+    "next": null,
+    "snapshot_at": 1798675200000,
+    "total": 1,
+    "vault_revision": 1,
+    "weeks": [
+      {
+        "cardio": 22.0,
+        "date": "2026-12-27",
+        "distance": 2000.0,
+        "duration": 1800000,
+        "rest": 0,
+        "strength": 63.0,
+        "volume": 400.0,
+        "workouts": 2,
+        "zones": [
+          0.0,
+          0.0,
+          300.0,
+          0.0,
+          300.0
+        ]
+      }
+    ]
+  },
+  {
+    "kind": "strength",
+    "next": null,
+    "snapshot_at": 1798675200000,
+    "total": 1,
+    "vault_revision": 1,
+    "workouts": [
+      {
+        "date": "2026-12-29",
+        "exercises": [
+          {
+            "e1rm": 26.666666666666664,
+            "exercise": "Dumbbell shoulder press",
+            "group": "Push",
+            "max_reps": 10,
+            "muscle": "Shoulders",
+            "per_hand": true,
+            "pr": null,
+            "top_load": 20.0,
+            "volume": 400.0,
+            "working_sets": 1
+          }
+        ],
+        "key": "wk_11111111111111111111111111111111",
+        "muscles": [
+          {
+            "group": "Push",
+            "muscle": "Shoulders",
+            "volume": 400.0,
+            "working_sets": 1
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "kind": "cardio",
+    "next": null,
+    "snapshot_at": 1798675200000,
+    "total": 1,
+    "vault_revision": 1,
+    "workouts": [
+      {
+        "date": "2026-12-29",
+        "efforts": [
+          {
+            "distance": 1000.0,
+            "duration": 900.0
+          },
+          {
+            "distance": 1609.344,
+            "duration": 1448.4096
+          }
+        ],
+        "key": "wk_00000000000000000000000000000000",
+        "zones": [
+          0.0,
+          0.0,
+          300.0,
+          0.0,
+          300.0
+        ]
+      }
+    ]
+  },
+  {
+    "kind": "workouts",
+    "next": null,
+    "snapshot_at": 1798675200000,
+    "total": 2,
+    "vault_revision": 1,
+    "workouts": [
+      {
+        "activity": "running_outdoor",
+        "avg": 158.5,
+        "date": "2026-12-29",
+        "distance": 2000.0,
+        "duration": 1800000,
+        "effort": 3,
+        "effort_method": "auto_hr",
+        "energy": null,
+        "exercises": [],
+        "gain": null,
+        "has_hr": true,
+        "has_route": true,
+        "key": "wk_00000000000000000000000000000000",
+        "kind": "cardio",
+        "pace": 900.0,
+        "peak": 172.0,
+        "possible_duplicate": false,
+        "sources": [
+          "Apple Watch"
+        ],
+        "speed": 4.0,
+        "split": null,
+        "start": 1798592400000,
+        "strain": 18.0,
+        "volume": null,
+        "working_sets": null
+      },
+      {
+        "activity": "traditional_strength",
+        "avg": null,
+        "date": "2026-12-29",
+        "distance": null,
+        "duration": 2700000,
+        "effort": 7,
+        "effort_method": "review",
+        "energy": null,
+        "exercises": [
+          "Dumbbell shoulder press"
+        ],
+        "gain": null,
+        "has_hr": false,
+        "has_route": false,
+        "key": "wk_11111111111111111111111111111111",
+        "kind": "strength",
+        "pace": null,
+        "peak": null,
+        "possible_duplicate": false,
+        "sources": [
+          "Hearth Fit"
+        ],
+        "speed": null,
+        "split": "Push",
+        "start": 1798538400000,
+        "strain": 63.0,
+        "volume": 400.0,
+        "working_sets": 1
+      }
+    ]
+  },
+  {
+    "before": 63,
+    "cardio": {
+      "efforts": [
+        {
+          "distance": 1000.0,
+          "duration": 900.0
+        },
+        {
+          "distance": 1609.344,
+          "duration": 1448.4096
+        }
+      ],
+      "hr": [
+        {
+          "bpm": 145.0,
+          "offset": 0.0,
+          "zone": 3
+        },
+        {
+          "bpm": 172.0,
+          "offset": 300.0,
+          "zone": 5
+        }
+      ],
+      "max_hr": 190,
+      "miles": [
+        {
+          "avg": 158.5,
+          "distance": 1609.344,
+          "duration": 1448.4096,
+          "end": 1448.4096,
+          "start": 0.0
+        },
+        {
+          "avg": null,
+          "distance": 390.65599999999995,
+          "duration": 351.59040000000005,
+          "end": 1800.0,
+          "start": 1448.4096
+        }
+      ],
+      "pauses": [
+        {
+          "end": 80.0,
+          "start": 20.0
+        }
+      ],
+      "route": [
+        {
+          "distance": 555.97,
+          "gap": false,
+          "lat": 0.0,
+          "lon": 0.005,
+          "offset": 300.0
+        },
+        {
+          "distance": 1111.95,
+          "gap": true,
+          "lat": 0.0,
+          "lon": 0.01,
+          "offset": 600.0
+        }
+      ],
+      "route_status": "complete",
+      "splits": [
+        {
+          "avg": 158.5,
+          "distance": 1000.0,
+          "duration": 900.0,
+          "end": 900.0,
+          "start": 0.0
+        },
+        {
+          "avg": null,
+          "distance": 1000.0,
+          "duration": 900.0,
+          "end": 1800.0,
+          "start": 900.0
+        }
+      ],
+      "zones": [
+        0.0,
+        0.0,
+        300.0,
+        0.0,
+        300.0
+      ]
+    },
+    "exercises": [],
+    "kind": "workout",
+    "sets": [],
+    "snapshot_at": 1798675200000,
+    "target": 60.0,
+    "tomorrow": null,
+    "vault_revision": 1,
+    "workout": {
+      "activity": "running_outdoor",
+      "avg": 158.5,
+      "date": "2026-12-29",
+      "distance": 2000.0,
+      "duration": 1800000,
+      "effort": 3,
+      "effort_method": "auto_hr",
+      "energy": null,
+      "exercises": [],
+      "gain": null,
+      "has_hr": true,
+      "has_route": true,
+      "key": "wk_00000000000000000000000000000000",
+      "kind": "cardio",
+      "pace": 900.0,
+      "peak": 172.0,
+      "possible_duplicate": false,
+      "sources": [
+        "Apple Watch"
+      ],
+      "speed": 4.0,
+      "split": null,
+      "start": 1798592400000,
+      "strain": 18.0,
+      "volume": null,
+      "working_sets": null
+    }
+  },
+  {
+    "before": 0,
+    "cardio": {
+      "efforts": [],
+      "hr": [],
+      "max_hr": 190,
+      "miles": [],
+      "pauses": [],
+      "route": [],
+      "route_status": "indoor",
+      "splits": [],
+      "zones": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "exercises": [
+      {
+        "e1rm": 26.666666666666664,
+        "exercise": "Dumbbell shoulder press",
+        "group": "Push",
+        "max_reps": 10,
+        "muscle": "Shoulders",
+        "per_hand": true,
+        "pr": null,
+        "top_load": 20.0,
+        "volume": 400.0,
+        "working_sets": 1
+      }
+    ],
+    "kind": "workout",
+    "sets": [
+      {
+        "exercise": "Dumbbell shoulder press",
+        "group": "Push",
+        "load": 10.0,
+        "logged": 1798539000000,
+        "muscle": "Shoulders",
+        "order": 0,
+        "per_hand": true,
+        "reps": 5,
+        "warmup": true
+      },
+      {
+        "exercise": "Dumbbell shoulder press",
+        "group": "Push",
+        "load": 20.0,
+        "logged": 1798539600000,
+        "muscle": "Shoulders",
+        "order": 1,
+        "per_hand": true,
+        "reps": 10,
+        "warmup": false
+      }
+    ],
+    "snapshot_at": 1798675200000,
+    "target": 60.0,
+    "tomorrow": null,
+    "vault_revision": 1,
+    "workout": {
+      "activity": "traditional_strength",
+      "avg": null,
+      "date": "2026-12-29",
+      "distance": null,
+      "duration": 2700000,
+      "effort": 7,
+      "effort_method": "review",
+      "energy": null,
+      "exercises": [
+        "Dumbbell shoulder press"
+      ],
+      "gain": null,
+      "has_hr": false,
+      "has_route": false,
+      "key": "wk_11111111111111111111111111111111",
+      "kind": "strength",
+      "pace": null,
+      "peak": null,
+      "possible_duplicate": false,
+      "sources": [
+        "Hearth Fit"
+      ],
+      "speed": null,
+      "split": "Push",
+      "start": 1798538400000,
+      "strain": 63.0,
+      "volume": 400.0,
+      "working_sets": 1
+    }
+  }
+]
