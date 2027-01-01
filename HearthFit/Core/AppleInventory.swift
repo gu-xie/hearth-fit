@@ -21,6 +21,13 @@ struct AppleInventory: Codable, Equatable {
         }
     }
 
+    mutating func merge(_ other: Self) {
+        count += other.count
+        if let date = other.first { first = min(first ?? date, date) }
+        if let date = other.last { last = max(last ?? date, date) }
+        sources.formUnion(other.sources)
+    }
+
     var summary: String {
         guard count > 0, let first, let last else { return "No data" }
         let range = first.formatted(date: .abbreviated, time: .omitted) + " – " + last.formatted(date: .abbreviated, time: .omitted)

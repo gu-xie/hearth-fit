@@ -46,6 +46,7 @@ pub fn device_routes() -> Router<AppState> {
             "/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve",
             post(canonical_triage_resolve_post),
         )
+        .route("/api/v1/sync/canonical/daily", post(daily_preview_post))
         .route("/api/v1/sync/canonical/health", post(canonical_health_post))
         .route(
             "/api/v1/sync/canonical/health/sleep",
@@ -782,6 +783,45 @@ async fn canonical_triage_resolve_post(
             json_err(status, code, msg)
         }
     }
+}
+
+async fn daily_preview_post(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if state.is_paused() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_paused",
+            "Vault sync is paused",
+        );
+    }
+    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+
+    let path = "/api/v1/sync/canonical/daily";
+    let req: Vec<pulsebridge_core::daily_preview::DailyPreview> =
+        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", path, &body) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+
+    let Ok(mut db) = state.db.lock() else {
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lock_error",
+            "DB lock failed",
+        );
+    };
+
+    if pulsebridge_core::daily_preview::replace(&mut db, &dev.device_id, &req).is_err() {
+        return json_err(StatusCode::BAD_REQUEST, "invalid_preview", "Invalid daily preview");
+    }
+    drop(db);
+    encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", path, &serde_json::json!({"accepted_days":req.len()}))
 }
 
 async fn canonical_health_post(

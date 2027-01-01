@@ -19,7 +19,11 @@ final class AppleHealthImport {
     private let localPersistence: LocalHealthStorePersistence
     private(set) var localHealthStore: LocalHealthStoreData
     private var observers: [HKObserverQuery] = []
-    private var running: [AppleReadType: Task<Void, Never>] = [:]
+    private var running: [BackfillLane: Task<Void, Never>] = [:]
+    private var ledgers: [AppleReadType: HistoryLedger] = [:]
+    private(set) var phase: HistoryPhase = .recent
+    private var foreground = UIApplication.shared.applicationState == .active
+    private var failedLanes = Set<BackfillLane>()
     let history = VaultHistoryStore()
     private var refreshTask: Task<Void, Never>?
     private var reportTask: Task<Void, Never>?
@@ -62,7 +66,7 @@ final class AppleHealthImport {
             }
         } else {
             access.disabled.insert(kind)
-            running[kind]?.cancel()
+            for (lane, task) in running where lane.kind == kind { task.cancel() }
             publishProgress()
         }
         UserDefaults.standard.set(access.disabled.map(\.rawValue), forKey: "appleExcluded." + activeScope)
@@ -171,7 +175,12 @@ final class AppleHealthImport {
         let directory = Self.root.appending(path: activeScope)
         for kind in AppleReadType.allCases {
             let file = directory.appending(path: kind.rawValue)
-            if let bytes = try? Data(contentsOf: file),
+            if enabled, let bytes = try? Data(contentsOf: file.appendingPathExtension("windows")),
+               let ledger = try? JSONDecoder().decode(HistoryLedger.self, from: bytes) {
+                ledgers[kind] = ledger
+                inventory[kind] = ledger.inventory
+                streamProgress[kind] = ledger.progress(for: kind)
+            } else if let bytes = try? Data(contentsOf: file),
                let cursor = try? JSONDecoder().decode(AppleCursor.self, from: bytes) {
                 inventory[kind] = cursor.inventory
                 streamProgress[kind] = cursor.history
@@ -275,6 +284,9 @@ final class AppleHealthImport {
         reportTask?.cancel()
         reportTask = nil
         lastReport = nil
+        ledgers.removeAll()
+        failedLanes.removeAll()
+        phase = .recent
         streamProgress.removeAll()
         progress = nil
         scope = nil
@@ -303,7 +315,8 @@ final class AppleHealthImport {
 
     func leaveForeground() {
         routeConsent = false
-        running[.route]?.cancel()
+        foreground = false
+        running[BackfillLane(kind: .route, window: .all)]?.cancel()
     }
 
     func didSyncVault() {
@@ -375,6 +388,7 @@ final class AppleHealthImport {
     }
 
     func refresh() async {
+        foreground = UIApplication.shared.applicationState == .active
         restore()
         if let refreshTask { return await refreshTask.value }
         refreshHistory()
@@ -390,21 +404,31 @@ final class AppleHealthImport {
         let first: [AppleReadType] = [.sleepAnalysis, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate]
         let kinds = first + AppleReadType.standard.filter { !first.contains($0) }
         if enabled {
+            let needsPreview = DailyPreview.kinds.contains {
+                !access.disabled.contains($0) && ledgers[$0]?.windows["recent"]?.history?.finished != true
+            }
+            if needsPreview { await updateDailyPreview(clear: false) }
+            for (stage, lanes) in BackfillLane.phases(AppleReadType.standard) {
+                guard !Task.isCancelled else { return }
+                phase = stage
+                await run(lanes)
+                guard !Task.isCancelled else { return }
+                publishProgress(force: true)
+                if stage == .samples, lanes.first?.window == .recent, failed.isDisjoint(with: DailyPreview.kinds) {
+                    if needsPreview { await updateDailyPreview(clear: true) }
+                    trends.triggerTrendsRefresh()
+                }
+                if stage == .recent {
+                    refreshHistory()
+                    trends.triggerTrendsRefresh()
+                }
+            }
+            phase = .finishing
+        } else {
             for type in kinds {
                 guard !Task.isCancelled else { return }
-                await sync(type, prepareOnly: true)
-            }
-            publishProgress(force: true)
-        }
-        for type in kinds {
-            guard !Task.isCancelled else { return }
-            await sync(type)
-            if type == .restingHeartRate {
-                if enabled {
-                    trends.triggerTrendsRefresh()
-                } else {
-                    healthV5?.applyLocalHealthStore(localHealthStore)
-                }
+                await sync(type)
+                if type == .restingHeartRate { healthV5?.applyLocalHealthStore(localHealthStore) }
             }
         }
         guard !Task.isCancelled else { return }
@@ -418,6 +442,47 @@ final class AppleHealthImport {
         } else if localReadEnabled {
             refreshSleep()
             healthV5?.applyLocalHealthStore(localHealthStore)
+        }
+    }
+
+    private func updateDailyPreview(clear: Bool) async {
+        guard enabled, let credentials = VaultCredentialsStore.resolveActiveCredentials(),
+              pairedScope() == scope else { return }
+        let token = generation
+        let now = Date()
+        let allowed = DailyPreview.kinds.filter { !access.disabled.contains($0) }
+        var rows: [DailyPreview] = []
+        if !clear {
+            for kind in allowed {
+                guard !Task.isCancelled, token == generation, !access.disabled.contains(kind) else { return }
+                if let days = try? await DailyPreview.read(kind, store: store, now: now) { rows += days }
+            }
+        }
+        guard !Task.isCancelled, token == generation, enabled, pairedScope() == scope,
+              access.disabled.isDisjoint(with: allowed),
+              localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) else { return }
+        // The preview is optional on older vaults. No durable raw checkpoint
+        // depends on this response, and an abandoned preview expires in a day.
+        _ = try? await AppleVaultTransport(credentials: credentials).perform(
+            path: DailyPreview.path, body: JSONEncoder().encode(rows))
+    }
+
+    // Fill the next free lane immediately. When the app leaves the foreground,
+    // already submitted receipts settle before another lane can start.
+    private func run(_ lanes: [BackfillLane]) async {
+        await withTaskGroup(of: Void.self) { group in
+            var pending = lanes.makeIterator()
+            var active = 0
+            while !Task.isCancelled {
+                while active < (foreground ? 4 : 1), let lane = pending.next() {
+                    active += 1
+                    group.addTask { [weak self] in await self?.sync(lane.kind, window: lane.window) }
+                }
+                guard active > 0 else { break }
+                await group.next()
+                active -= 1
+            }
+            group.cancelAll()
         }
     }
 
@@ -462,8 +527,9 @@ final class AppleHealthImport {
                 while !records.isEmpty || !removed.isEmpty {
                     guard token == generation, !Task.isCancelled, !access.disabled.contains(kind),
                           localHealthStore.consent.allowsUpload(toVaultPubkeyHex: key) else { return }
-                    let items = Array(records.prefix(250))
-                    let deletions = Array(removed.prefix(250 - items.count))
+                    let limit = BackfillLane.pageSize(kind)
+                    let items = Array(records.prefix(limit))
+                    let deletions = Array(removed.prefix(limit - items.count))
                     let batch = try AppleHealthBatch(kind: kind, observations: items, removed: deletions, cursor: &cursor)
                     try await batch.send(using: AppleVaultTransport(credentials: credentials))
                     guard token == generation, !Task.isCancelled else { return }
@@ -492,7 +558,7 @@ final class AppleHealthImport {
                 Task { @MainActor in
                     defer { completion.finish() }
                     guard let self, error == nil else { return }
-                    if self.enabled && self.progress?.finished != true {
+                    if self.enabled {
                         await self.refresh()
                     } else {
                         await self.sync(kind)
@@ -505,9 +571,11 @@ final class AppleHealthImport {
         }
     }
 
-    private func sync(_ kind: AppleReadType, prepareOnly: Bool = false) async {
+    private func sync(_ kind: AppleReadType, window: BackfillLane.Window = .all) async {
+        guard !Task.isCancelled else { return }
+        let lane = BackfillLane(kind: kind, window: window)
         guard access.allows(kind, active: UIApplication.shared.applicationState == .active) else { return }
-        if let pending = running[kind] { return await pending.value }
+        if let pending = running[lane] { return await pending.value }
         guard (localReadEnabled || enabled), let activeScope = scope, let type = kind.sampleType else { return }
         let credentials = enabled ? VaultCredentialsStore.resolveActiveCredentials() : nil
         if enabled {
@@ -517,9 +585,10 @@ final class AppleHealthImport {
         let token = generation
         let task = Task {
             do {
-                try await drain(kind, type, activeScope, credentials, prepareOnly: prepareOnly)
+                try await drain(kind, type, activeScope, credentials, window: window)
                 guard generation == token else { return }
-                failed.remove(kind)
+                failedLanes.remove(lane)
+                if !failedLanes.contains(where: { $0.kind == kind }) { failed.remove(kind) }
                 denied.remove(kind)
             } catch SyncClientError.deviceRevoked {
                 if generation == token { history.onRevoked?() }
@@ -527,16 +596,16 @@ final class AppleHealthImport {
                 guard generation == token, !Task.isCancelled else { return }
                 if (error as? HKError)?.code == .errorAuthorizationDenied {
                     denied.insert(kind)
-                } else { failed.insert(kind) }
+                } else { failedLanes.insert(lane); failed.insert(kind) }
             }
         }
-        running[kind] = task
+        running[lane] = task
         await task.value
-        if generation == token { running[kind] = nil }
+        if generation == token { running[lane] = nil }
     }
 
     private func drain(_ kind: AppleReadType, _ type: HKSampleType, _ activeScope: String,
-                       _ credentials: SyncCredentials?, prepareOnly: Bool) async throws {
+                       _ credentials: SyncCredentials?, window: BackfillLane.Window) async throws {
         var directory = Self.root.appending(path: activeScope)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var flags = URLResourceValues()
@@ -550,9 +619,31 @@ final class AppleHealthImport {
             bound = try await store.earliestAuthorizedSampleDate(for: [type])[type]
         }
         #endif
-        var cursor = credentials == nil
+        let partitioned = credentials != nil && window != .all
+        if partitioned && (ledgers[kind] == nil || ledgers[kind]?.bound != bound) {
+            // Legacy anchors use a different predicate. Reuse aliases, never
+            // reuse their anchors across partitions. Stable origins make replay safe.
+            ledgers[kind] = HistoryLedger(pivot: Date(), bound: bound, sleep: previous?.sleep)
+        }
+        let until = partitioned ? window.bounds(pivot: ledgers[kind]!.pivot).end : nil
+        var cursor = partitioned ? ledgers[kind]!.cursor(window) : credentials == nil
             ? AppleCursor.start(bound: bound, previous: previous)
             : AppleCursor.fullHistory(bound: bound, previous: previous)
+        func persist(_ current: AppleCursor) throws {
+            let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            if partitioned {
+                guard var latest = ledgers[kind], latest.bound == bound else { throw AppleImportError.interrupted }
+                latest.commit(current, for: window)
+                try JSONEncoder().encode(latest).write(to: file.appendingPathExtension("windows"), options: options)
+                ledgers[kind] = latest
+                inventory[kind] = latest.inventory
+                streamProgress[kind] = latest.progress(for: kind)
+            } else {
+                try JSONEncoder().encode(current).write(to: file, options: options)
+                inventory[kind] = current.inventory
+                streamProgress[kind] = current.history
+            }
+        }
         let runningCardioBackfill = credentials == nil
             ? cursor.prepareOneTimeCardioBackfill(for: kind)
             : AppleCursor.requiresCardioBackfill(for: kind) && cursor.history?.finished != true
@@ -568,30 +659,21 @@ final class AppleHealthImport {
         }
         try checkAccess()
         if credentials != nil, cursor.history == nil {
-            // Count once, in bounded pages with a throwaway anchor. The actual
-            // upload anchor advances only after an authenticated receipt.
-            var total = 0
-            var after: Data?
-            if kind != .route {
-                while true {
-                    try checkAccess()
-                    let part = try await AppleHealthPage.read(store: store, type: type, since: cursor.since,
-                                                              after: after, limit: 2500)
-                    if part.samples.isEmpty && part.removed.isEmpty { break }
-                    total += part.samples.count + part.removed.count
-                    after = part.anchor
-                }
-            }
-            try checkAccess()
-            cursor.history = HistoryProgress(total: total)
-            try JSONEncoder().encode(cursor).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            streamProgress[kind] = cursor.history
+            // The census used to read every sample before the first receipt.
+            // Start immediately. Only empty anchored reads prove completion.
+            cursor.history = HistoryProgress(total: 0)
+            try persist(cursor)
         }
-        if prepareOnly { return }
+        if let until, until <= cursor.since {
+            cursor.history?.acknowledge(0)
+            try persist(cursor)
+            return
+        }
         var changedLocalStore = false
         while true {
             try checkAccess()
-            let page = try await AppleHealthPage.read(store: store, type: type, since: cursor.since, after: cursor.anchor)
+            let page = try await AppleHealthPage.read(store: store, type: type, since: cursor.since, after: cursor.anchor,
+                limit: partitioned ? BackfillLane.pageSize(kind) : 250, until: until, partitioned: partitioned)
             try checkAccess()
             let empty = page.samples.isEmpty && page.removed.isEmpty
             if !empty {
@@ -601,7 +683,8 @@ final class AppleHealthImport {
                     cursor.routeParents = try await AppleRoutes.sync(page, store: store, transport: transport,
                                                                      parents: cursor.routeParents ?? [:], checkAccess: checkAccess)
                 } else {
-                    let records = try page.samples.map { try AppleObservation(kind: kind, sample: $0) }
+                    let records = try await page.observations(for: kind)
+                    try checkAccess()
                     // The historical stream goes directly to the vault. The
                     // phone's short local readiness window stays bounded.
                     let cutoff = Date().addingTimeInterval(-Double(LocalHealthStoreData.retentionDays) * 86400)
@@ -640,7 +723,7 @@ final class AppleHealthImport {
                 var after: Data?
                 while true {
                     try checkAccess()
-                    let part = try await AppleHealthPage.read(store: store, type: type, since: cursor.since, after: after)
+                    let part = try await AppleHealthPage.read(store: store, type: type, since: cursor.since, after: after, limit: 2000, until: until, partitioned: partitioned)
                     current.include(part.samples)
                     after = part.anchor
                     if part.samples.isEmpty && part.removed.isEmpty { break }
@@ -656,12 +739,8 @@ final class AppleHealthImport {
             if empty && runningCardioBackfill && credentials == nil {
                 cursor.markCardioBackfillComplete(for: kind)
             }
-            try JSONEncoder().encode(cursor).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            inventory[kind] = cursor.inventory
-            if let receipt = cursor.history, receipt != streamProgress[kind] {
-                streamProgress[kind] = receipt
-                publishProgress()
-            }
+            try persist(cursor)
+            if partitioned { publishProgress() }
             if empty { return }
         }
     }

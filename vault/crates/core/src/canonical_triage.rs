@@ -596,7 +596,7 @@ fn persist_engine_and_bump_revision(
     Ok(next_rev)
 }
 
-fn bump_revision_without_snapshot_change(conn: &Connection, now: &str) -> Result<i64> {
+pub(crate) fn bump_revision_without_snapshot_change(conn: &Connection, now: &str) -> Result<i64> {
     let existing: Option<i64> = conn
         .query_row(
             "SELECT canonical_revision FROM dedupe_engine_state WHERE id = 1",
@@ -2111,6 +2111,21 @@ pub(crate) fn build_health_summary_input(
                 }
             }
         }
+    }
+
+    // Preview values only fill missing metrics. Never sum across phones
+    // or add a provisional total to a partially imported raw series.
+    for row in crate::daily_preview::read(db, sample_window_start, sample_window_end)? {
+        let entry = activity_by_date.entry(row.day).or_insert_with(|| ActivityAccum {
+            steps: None, distance_meters: None, active_energy_kcal: None, sources: BTreeSet::new(),
+        });
+        match row.metric.as_str() {
+            "steps" if entry.steps.is_none() => entry.steps = Some(row.value.round() as i64),
+            "distance" if entry.distance_meters.is_none() => entry.distance_meters = Some(row.value),
+            "active_energy_burned" if entry.active_energy_kcal.is_none() => entry.active_energy_kcal = Some(row.value),
+            _ => continue,
+        }
+        entry.sources.insert("Daily estimate".to_string());
     }
 
     let daily_activity: Vec<DailyActivityInput> = activity_by_date
