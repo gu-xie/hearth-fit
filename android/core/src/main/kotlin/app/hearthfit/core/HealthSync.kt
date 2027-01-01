@@ -1,6 +1,9 @@
 package app.hearthfit.core
 
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -341,6 +344,9 @@ data class HealthConnectTypeSummary(
 }
 
 interface WorkoutHealthClient {
+    /** Platform readers can confine diagnostics, imports, and review-file reads to a worker. */
+    val importContext: CoroutineContext get() = EmptyCoroutineContext
+    val uiContext: CoroutineContext get() = EmptyCoroutineContext
     val available: Boolean
     val earliestReadDate: Instant?
         get() = null
@@ -407,7 +413,10 @@ class HealthSync(
         _state.update { it.copy(typeSummaries = summaries) }
     }
 
-    suspend fun refreshTypeSummaries(): List<HealthConnectTypeSummary> {
+    suspend fun refreshTypeSummaries(): List<HealthConnectTypeSummary> =
+        withContext(importContext) { refreshTypeSummariesOnWorker() }
+
+    private suspend fun refreshTypeSummariesOnWorker(): List<HealthConnectTypeSummary> {
         val activeClient = client ?: return emptyList()
         val summaries = try {
             activeClient.readTypeSummaries()
@@ -420,8 +429,9 @@ class HealthSync(
         return summaries
     }
 
-    private var refreshRequested: Boolean = false
-    private var generation: Int = 0
+    private val importContext get() = client?.importContext ?: EmptyCoroutineContext
+    @Volatile private var refreshRequested: Boolean = false
+    @Volatile private var generation: Int = 0
 
     private fun initialDiagnostics(activeClient: WorkoutHealthClient?): HealthConnectDiagnostics =
         if (activeClient == null) {
@@ -453,7 +463,10 @@ class HealthSync(
      * Before opt-in, only check whether the OS would need to ask. Returning
      * lifters who already enabled import get a fresh read of the visible data.
      */
-    suspend fun checkSetupAccess(store: WorkoutStore) {
+    suspend fun checkSetupAccess(store: WorkoutStore) =
+        withContext(importContext) { checkSetupAccessOnWorker(store) }
+
+    private suspend fun checkSetupAccessOnWorker(store: WorkoutStore) {
         if (store.loadFailed) return
         val activeClient = client
         if (activeClient == null) {
@@ -501,7 +514,10 @@ class HealthSync(
      * and refreshes records immediately whenever workout import is enabled OR READ_EXERCISE has been
      * granted directly in Android Settings -> Health Connect.
      */
-    suspend fun refreshStatusOnResume(store: WorkoutStore) {
+    suspend fun refreshStatusOnResume(store: WorkoutStore) =
+        withContext(importContext) { refreshStatusOnResumeOnWorker(store) }
+
+    private suspend fun refreshStatusOnResumeOnWorker(store: WorkoutStore) {
         if (store.loadFailed) return
         val activeClient = client
         if (activeClient == null) {
@@ -538,7 +554,7 @@ class HealthSync(
         val importEnabled = store.log.health?.importWorkouts == true
         val exerciseGrantedInOs = READ_EXERCISE_PERMISSION_STRING in diag.grantedPermissions
         if (importEnabled) {
-            refresh(store)
+            if (!busy) refresh(store)
         } else if (exerciseGrantedInOs && !busy) {
             readGrantedRecordsWithoutEnablingImport(store, activeClient, includeMetrics)
         }
@@ -591,7 +607,10 @@ class HealthSync(
         }
     }
 
-    suspend fun set(scope: HealthScope, enabled: Boolean, store: WorkoutStore) {
+    suspend fun set(scope: HealthScope, enabled: Boolean, store: WorkoutStore) =
+        withContext(importContext) { setOnWorker(scope, enabled, store) }
+
+    private suspend fun setOnWorker(scope: HealthScope, enabled: Boolean, store: WorkoutStore) {
         if (store.loadFailed || (busy && enabled)) return
         if (scope != HealthScope.read && store.log.health?.importWorkouts != true) return
         if (enabled) {
@@ -687,7 +706,7 @@ class HealthSync(
             refresh(store)
         } else if (scope == HealthScope.read) {
             invalidateForLogReplacement()
-            store.replanForHealth()
+            withContext(client?.uiContext ?: EmptyCoroutineContext) { store.replanForHealth() }
         } else {
             generation += 1
             _state.update { current ->
@@ -953,7 +972,10 @@ class HealthSync(
      * A foreground event, pull to refresh and just-finished session can
      * overlap. Coalesce refreshes and discard results for an old log or scope.
      */
-    suspend fun refresh(store: WorkoutStore) {
+    suspend fun refresh(store: WorkoutStore) =
+        withContext(importContext) { refreshOnWorker(store) }
+
+    private suspend fun refreshOnWorker(store: WorkoutStore) {
         if (store.loadFailed || store.log.health?.importWorkouts != true) {
             return
         }
@@ -1015,7 +1037,7 @@ class HealthSync(
                             ),
                         )
                     }
-                    store.replanForHealth()
+                    withContext(activeClient.uiContext) { store.replanForHealth() }
                     continue
                 }
                 try {
@@ -1084,7 +1106,7 @@ class HealthSync(
                             diagnostics = postDiag,
                         )
                     }
-                    store.replanForHealth()
+                    withContext(activeClient.uiContext) { store.replanForHealth() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
@@ -1103,7 +1125,7 @@ class HealthSync(
                             ),
                         )
                     }
-                    store.replanForHealth()
+                    withContext(activeClient.uiContext) { store.replanForHealth() }
                 }
             } while (refreshRequested)
         } finally {

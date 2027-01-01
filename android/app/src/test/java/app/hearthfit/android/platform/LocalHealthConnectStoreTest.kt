@@ -10,6 +10,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,6 +21,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [34], application = android.app.Application::class)
 class LocalHealthConnectStoreTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -83,6 +87,79 @@ class LocalHealthConnectStoreTest {
                 ),
             ),
         )
+    }
+
+    @Test
+    fun migrateLegacyRowsConsentAndAcknowledgementsAndReopen() = runBlocking {
+        val file = File(folder.root, "upgrade.json")
+        val day = LocalDate.of(2026, 6, 15)
+        val batch = makeBatchForDay(day, 450, 60.0, 52L)
+        val vault = "11".repeat(32)
+        val old = LocalHealthConnectStoreData(
+            consent = LocalHealthUploadConsent(localReadEnabled = true, consentedVaultPubkeyHex = vault),
+            hrv = batch.rawHrvSamples.associateBy { it.originRecordId },
+            sleep = batch.rawSleepSessions.associateBy { it.originRecordId },
+            vaultProgress = mapOf(vault to LocalHealthVaultProgress(
+                uploadedHrvIds = setOf(batch.rawHrvSamples.single().originRecordId),
+            )),
+        )
+        file.writeText(Json { encodeDefaults = true }.encodeToString(old))
+        val store = LocalHealthConnectStore(file)
+        val uploaded = store.syncPendingToVault(vault) {
+            assertEquals(1, it.rawSleepSessions.size)
+            assertTrue(it.rawHrvSamples.isEmpty())
+            Result.success(VaultHealthUploadAck())
+        }.getOrThrow()
+        assertEquals(1, uploaded.uploadedRecordCount)
+        assertFalse(file.exists())
+        val reopened = LocalHealthConnectStore(file)
+        assertEquals(old.consent, reopened.snapshotData().consent)
+        assertEquals(old.sleep.keys, reopened.sleepSessions().sleep.keys)
+        assertEquals(0, reopened.syncPendingToVault(vault) { error("Duplicate") }.getOrThrow().uploadedRecordCount)
+    }
+
+    @Test
+    fun incompleteLegacyStoreCannotBeReplacedWithPartialMigration() {
+        val file = File(folder.root, "interrupted.json")
+        val broken = """{"schema_version":1,"hrv":{"incomplete":"""
+        file.writeText(broken)
+        assertTrue(runCatching { LocalHealthConnectStore(file).snapshotData() }.isFailure)
+        assertEquals(broken, file.readText())
+        file.writeText("""{"schema_version":1,"consent":{"local_read_enabled":true}}""")
+        assertTrue(LocalHealthConnectStore(file).snapshotData().consent.localReadEnabled)
+    }
+
+    @Test
+    fun uploadIsBoundedAndRetainsUpdatesAndFilteredRows() = runBlocking {
+        val file = File(folder.root, "pages.json")
+        val store = LocalHealthConnectStore(file)
+        val day = LocalDate.of(2026, 6, 15)
+        val now = day.atStartOfDay(utc).toInstant()
+        val vault = "11".repeat(32)
+        val template = makeBatchForDay(day, 450, 60.0, 52L).rawHrvSamples.single()
+        val rows = List(1001) { template.copy(originRecordId = it.toString()) }
+        val batch = HealthConnectVaultSyncBatch(capturedAtIso = now.toString(), rawHrvSamples = rows)
+        store.ingest(batch, now)
+        store.grantPendingAccountVaultUploadConsent(vault)
+        val sizes = mutableListOf<Int>()
+        val first = store.syncPendingToVault(vault, now, filter = { page ->
+            sizes.add(page.totalRecordCount)
+            page.copy(rawHrvSamples = page.rawHrvSamples.filter { it.originRecordId != "1" })
+        }) {
+            if (sizes.size == 1) {
+                store.ingest(batch.copy(rawHrvSamples = listOf(rows.first().copy(sourceRevision = 2))), now, vault)
+            }
+            Result.success(VaultHealthUploadAck())
+        }.getOrThrow()
+        assertTrue(sizes.size >= 3 && sizes.all { it in 1..400 })
+        val remaining = mutableListOf<String>()
+        val second = store.syncPendingToVault(vault, now) {
+            remaining.addAll(it.rawHrvSamples.map { row -> row.originRecordId })
+            Result.success(VaultHealthUploadAck())
+        }.getOrThrow()
+        assertEquals(1002, first.uploadedRecordCount + second.uploadedRecordCount)
+        assertTrue("1" in remaining)
+        assertEquals(0, store.syncPendingToVault(vault, now) { error("Duplicate") }.getOrThrow().uploadedRecordCount)
     }
 
     @Test

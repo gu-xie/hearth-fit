@@ -124,7 +124,10 @@ data class LocalLog(val file: File) {
         return decode(file.readBytes())
     }
 
-    fun save(log: TrainingLog) {
+    fun save(log: TrainingLog) = stage(log) { install -> install() }
+
+    /** Prepare and fsync outside the store lock. Only the final rename needs serialization. */
+    internal fun stage(log: TrainingLog, publish: (() -> Unit) -> Unit) {
         val bytes = encode(log)
         val parent = file.absoluteFile.parentFile
         if (parent != null && !parent.exists()) {
@@ -137,7 +140,7 @@ data class LocalLog(val file: File) {
                 stream.flush()
                 stream.fd.sync()
             }
-            replaceFile(tmpFile.toPath(), file.toPath())
+            publish { replaceFile(tmpFile.toPath(), file.toPath()) }
         } catch (t: Throwable) {
             tmpFile.delete()
             throw t
