@@ -849,15 +849,38 @@ class TrainingSyncQueueAndCoordinatorTest {
     }
 
     @Test
-    fun freshPhonePreApprovalActiveWorkoutPreservedWhileVaultSettingsWin() = runBlocking {
+    fun customizedWelcomeStillSyncs() {
+        val log = TrainingLog()
+        val customized = TrainingSetup(log).copy(minutes = 45).apply(log)
+        assertFalse(customized.hasUntouchedDefaults)
+        val seed = TrainingLogSyncMapper.seedInitialLocalMutations(customized, emptySet(), emptyMap())
+        assertTrue(seed.any {
+            it.op["pref_key"] == JsonPrimitive("minutes") && it.op["value"] == JsonPrimitive(45)
+        })
+
+        val restored = log.copy(gyms = log.gyms.mapIndexed { i, gym ->
+            if (i == 0) gym.copy(name = "Garage") else gym
+        })
+        assertFalse(TrainingSetup(restored).apply(restored).hasUntouchedDefaults)
+    }
+
+    @Test
+    fun freshPhonePreApprovalActiveWorkoutPreservedWhileVaultSettingsWin() =
+        verifyPreApprovalQuickLog(useWelcome = false)
+
+    @Test
+    fun defaultWelcomeSetupPreservesPopulatedVaultAndUploadsPreApprovalQuickLog() =
+        verifyPreApprovalQuickLog(useWelcome = true)
+
+    private fun verifyPreApprovalQuickLog(useWelcome: Boolean) = runBlocking {
         val vault = InMemoryFullTrainingVault()
 
-        // 1. Existing phone populates vault with Garage Gym, 45 min, Push split, Strength goal, 1 history workout.
+        // 1. Existing phone populates vault with the RC fixture’s gym, settings and one historical set.
         val existingFile = File(folder.root, "existing-vault-2.json")
         val existingStore = WorkoutStore(file = LocalLog(existingFile), now = { baseInstant })
         val garageGym = Gym(
-            name = "Garage Gym",
-            equipment = setOf(Equipment.barbell, Equipment.bench, Equipment.rack, Equipment.dumbbells),
+            name = "QA Populated Garage Gym",
+            equipment = setOf(Equipment.barbell, Equipment.bench, Equipment.rack, Equipment.dumbbells, Equipment.pullUpBar),
             unit = WeightUnit.kg,
         )
         assertTrue(
@@ -865,7 +888,8 @@ class TrainingSyncQueueAndCoordinatorTest {
                 log.savingGym(garageGym).copy(
                     minutes = 45,
                     defaultSplit = Split.push,
-                    goal = TrainingGoal.strength,
+                    weeklyGoal = mapOf(TrainingGroup.push to 14, TrainingGroup.pull to 14, TrainingGroup.legs to 12),
+                    preferences = mapOf(Exercise.benchPress to Preference.preferred),
                 )
             },
         )
@@ -886,21 +910,27 @@ class TrainingSyncQueueAndCoordinatorTest {
         )
         existingCoord.sync()
 
-        // 2. Fresh phone uses untouched defaults and logs an active bodyweight set before pairing completes.
-        val freshFile = File(folder.root, "fresh-active.json")
-        val freshStore = WorkoutStore(file = LocalLog(freshFile), now = { baseInstant })
-        assertTrue(freshStore.applyFreshInstallDefaults())
-        val defaultFullGym = freshStore.log.gym!!
-        val pushupLift = PlannedLift.build(Exercise.pushUp, defaultFullGym, null, false)
-        val activePlan = WorkoutPlan(gym = defaultFullGym, split = Split.full, minutes = 30, lifts = listOf(pushupLift))
-        assertTrue(
-            freshStore.save { log ->
-                val started = log.beginning(activePlan, baseInstant.minusSeconds(300))
-                val pos = started.active!!.next!!
-                started.recording(pos, 0.0, 12, 2, baseInstant.minusSeconds(200))
-            },
+        suspend fun snapshot() = TrainingSyncWireJson.decodeFromString(
+            FullTrainingSyncPullPayload.serializer(), vault.transportFor("snapshot").pullTraining(0),
         )
+        val before = snapshot()
+        assertEquals(1, before.gyms.size)
+        assertEquals(7, before.preferences.size)
+        assertEquals(1, vault.liveWorkoutCount())
+        assertEquals(1, vault.liveSetCount())
+
+        // 2. Finish the real setup path, quick-log a set, then relaunch before pairing.
+        val freshFile = File(folder.root, "fresh-active.json")
+        val phone = WorkoutStore(file = LocalLog(freshFile), now = { baseInstant })
+        if (useWelcome) {
+            assertTrue(phone.finishSetup(TrainingSetup(phone.log)))
+        } else {
+            assertTrue(phone.applyFreshInstallDefaults())
+        }
+        assertTrue(phone.quickLogSet(reps = 12))
+        val freshStore = WorkoutStore(file = LocalLog(freshFile), now = { baseInstant })
         val activeWorkoutId = freshStore.log.active!!.id
+        val setId = requireNotNull(freshStore.log.active!!.completed.single().id)
         assertTrue(freshStore.log.hasUntouchedDefaults)
 
         // 3. Pair & sync while workout is active.
@@ -911,13 +941,16 @@ class TrainingSyncQueueAndCoordinatorTest {
             now = { baseInstant },
         )
         freshCoord.sync()
-
-        // Vault keeps Garage Gym + 45 min + Push, and holds BOTH workouts.
-        assertEquals(1, vault.liveGymCount())
-        assertEquals(setOf(garageGym.id.toString().lowercase()), vault.liveGymIds())
-        assertEquals(JsonPrimitive(45), vault.preferenceValue("setting", "minutes"))
-        assertEquals(JsonPrimitive(Split.push.rawValue), vault.preferenceValue("setting", "defaultSplit"))
+        freshCoord.sync() // A repeat sync must not reseed the starter gym.
+        val after = snapshot()
+        assertEquals(before.gyms, after.gyms)
+        assertEquals(before.preferences, after.preferences)
         assertEquals(2, vault.liveWorkoutCount())
+        assertEquals(2, vault.liveSetCount())
+        val uploaded = after.sets.single { it.id == setId.toString().lowercase() }
+        assertEquals(activeWorkoutId.toString().lowercase(), uploaded.workoutId)
+        assertEquals(12, uploaded.reps)
+        assertEquals(0, vault.openConflictCount())
 
         // Active workout on fresh phone is NOT interrupted or reset, while vault history & settings are adopted.
         assertEquals(activeWorkoutId, freshStore.log.active?.id)
@@ -925,6 +958,6 @@ class TrainingSyncQueueAndCoordinatorTest {
         assertEquals(1, freshStore.log.history.size)
         assertEquals(45, freshStore.log.minutes)
         assertEquals(Split.push, freshStore.log.defaultSplit)
-        assertEquals(TrainingGoal.strength, freshStore.log.goal)
+        assertEquals(14, freshStore.log.weeklyGoal[TrainingGroup.push])
     }
 }
