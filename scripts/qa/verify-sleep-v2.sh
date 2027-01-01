@@ -21,7 +21,8 @@ if [[ "$lane" == vault || "$lane" == all ]]; then
   cargo test --manifest-path vault/Cargo.toml -p pulsebridge-vault --lib dashboard::
 fi
 if [[ "$lane" == web || "$lane" == all ]]; then
-  (cd cloud && npm test -- sleepReport dashboardRelay)
+  (cd cloud && { [[ -d node_modules/playwright-core ]] || npm ci; } && npm test -- sleepReport dashboardRelay health.test)
+  node scripts/qa/verify-sleep-web.mjs "${2:-}"
 fi
 if [[ "$lane" == ios || "$lane" == all ]]; then
   swift test --filter SleepReportTests

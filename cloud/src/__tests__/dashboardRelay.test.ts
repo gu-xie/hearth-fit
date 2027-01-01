@@ -1,6 +1,7 @@
 import { buildSync } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app";
+import { syntheticSleep } from "./syntheticSleep";
 import { syntheticDashboard } from "./syntheticDashboard";
 import { STRICT_CSP } from "../security";
 import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, OWNER_IDENTITY, signInWeb } from "./testHelpers";
@@ -78,6 +79,30 @@ describe("account Worker and live read-only relay", () => {
       expect(await (await get("latest")).json()).toMatchObject({ state: "online", report: { sleep_night: sleep } });
       payload = { ...sleep, headline: "private" };
       expect(await (await get("latest")).json()).toMatchObject({ state: "offline" });
+    } finally { socket.close(); }
+  });
+
+  it("isolates a detailed night from schedule reads across the real relay", async () => {
+    const socket = (await open()).webSocket!;
+    socket.accept();
+    const {selected,trends} = syntheticSleep();
+    const get = async (night:string, report:unknown) => {
+      socket.addEventListener("message", ({data}) => {
+        const frame = JSON.parse(String(data));
+        expect(frame).toEqual({id:expect.any(String),offset:0,night});
+        socket.send(JSON.stringify({id:frame.id,state:"online",report}));
+      }, {once:true});
+      return (await fixture.mf.dispatchFetch(path, {
+        headers:{cookie,"X-Dashboard-Offset":"0","X-Dashboard-Night":night},
+      })).json();
+    };
+    try {
+      expect(await get("latest",selected)).toMatchObject({state:"online",report:selected});
+      expect(await get("trends",trends)).toMatchObject({state:"online",report:trends});
+      expect(await get("trends",selected)).toEqual({state:"offline",name:"Mac mini"});
+      expect(await get("latest",trends)).toMatchObject({state:"offline"});
+      Object.assign(selected.sleep_night,{vitals:{}});
+      expect(await get("latest",selected)).toMatchObject({state:"offline"});
     } finally { socket.close(); }
   });
 

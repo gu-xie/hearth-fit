@@ -1,3 +1,5 @@
+import { SLEEP_CSS } from "./sleepStyles";
+
 export const HEALTH_CSS = `
 body:has(.wide) { align-items:start; }
 .entry.wide { width:100%; max-width:68rem; font-variant-numeric:tabular-nums; }
@@ -78,4 +80,5 @@ body:has(.wide) { align-items:start; }
   .wide .cells .stack { padding:10px; }
 }
 @media(max-width:350px) { .wide .tiles,.wide .cells { grid-template-columns:minmax(0,1fr); } }
+${SLEEP_CSS}
 `;

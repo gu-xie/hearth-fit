@@ -78,7 +78,7 @@ fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) ->
         .as_ref()
         .is_some_and(|s| s.end_ms <= now);
     let sleep_date = match night {
-        None => None,
+        None | Some("trends") => None,
         Some("latest") => trends
             .days
             .iter()
@@ -100,7 +100,8 @@ fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) ->
         let hrv: Vec<_> = d.hrv.iter().map(|h| json!({
             "series":index(&h.device_id,&h.method), "method":h.method, "source":h.source_label, "value":h.value_ms
         })).collect();
-        json!({"date":d.date, "readiness":d.readiness,"sleep":d.sleep_minutes,"strain":d.strain,
+        let sleep = if d.date != today || today_complete { d.sleep_minutes } else { None };
+        json!({"date":d.date, "readiness":d.readiness,"sleep":sleep,"strain":d.strain,
                "hrv":hrv,"resting":d.resting_bpm,"steps":d.steps})
     }).collect();
     let b = trends.baselines;
@@ -150,43 +151,18 @@ fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) ->
         "strain":health.strain.sources,"steps":health.daily_activity.sources},
         "baselines":{"readiness":b.readiness,"strain":b.strain,"resting":b.resting_bpm,
                      "hrv":hrv,"steps":CanonicalTrendMetricBaseline::from_samples(&steps)}});
-    if night.is_some() {
-        report["sleep_night"] = Value::Null;
-        if let Some(date) = sleep_date {
-            let selected;
-            let summary = if let Some(summary) = summaries.get(&date) {
-                summary
-            } else {
-                selected = build_canonical_feed(db, date, offset, goal)?;
-                ensure!(selected.vault_revision == feed.vault_revision);
-                &selected.health_summary
-            };
-            if let Some(s) = summary
-                .sleep
-                .last_night
-                .as_ref()
-                .filter(|s| s.end_ms <= now)
-            {
-                if let Some(detail) =
-                    pulsebridge_core::sleep_report::dashboard_night(db, s.start_ms, s.end_ms)?
-                {
-                    let stages: Vec<_> = detail
-                        .stages
-                        .iter()
-                        .map(|x| {
-                            json!({
-                                "start_ms":x.start_ms, "end_ms":x.end_ms, "stage":x.stage
-                            })
-                        })
-                        .collect();
-                    report["sleep_night"] = json!({
-                        "start_ms":s.start_ms, "end_ms":s.end_ms,
-                        "start_zone_offset_sec":detail.start_zone_offset_sec,
-                        "end_zone_offset_sec":detail.end_zone_offset_sec,
-                        "stages":stages
-                    });
-                }
-            }
+    if let Some(selection) = night {
+        let (revision, sleep) = pulsebridge_core::sleep_report::dashboard_sleep(
+            db,
+            sleep_date.unwrap_or(today),
+            offset,
+            goal,
+            now,
+            selection == "trends",
+        )?;
+        ensure!(revision == feed.vault_revision);
+        for (key, value) in sleep {
+            report[key] = value;
         }
     }
     Ok(report)
@@ -395,14 +371,23 @@ mod tests {
             .unwrap()
             .and_utc()
             .timestamp_millis();
+        let night = &web["sleep_night"];
+        assert_eq!(night["start_ms"], wake - 28_800_000);
+        assert_eq!(night["end_ms"], wake);
         assert_eq!(
-            web["sleep_night"],
-            json!({
-                "start_ms":wake-28_800_000,"end_ms":wake,
-                "start_zone_offset_sec":null,"end_zone_offset_sec":null,
-                "stages":[{"start_ms":wake-28_800_000,"end_ms":wake,"stage":"unknown"}]
-            })
+            night["stages"],
+            json!([{"start_ms":wake-28_800_000,"end_ms":wake,"stage":"unknown"}])
         );
+        assert_eq!(night["headline"], "Short sleep");
+        assert_eq!(night["comparisons"]["asleep_ms"]["count"], 8);
+        assert_eq!(web["sleep_goal_minutes"], 540.);
+        assert_eq!(web["sleep_date"], "2026-10-15");
+        assert!(night.get("vitals").is_none());
+        assert!(night.get("tz_name").is_none());
+        let schedule = summary(&db, today, 0, Some("trends")).unwrap();
+        assert!(schedule.get("sleep_night").is_none());
+        assert_eq!(schedule["sleep_trends"][89]["wake"], 420);
+        assert!(!schedule.to_string().contains("stages"));
         assert!(web["sources"].get("sleep").is_none());
         assert!(web["baselines"].get("sleep").is_none());
         assert_eq!(

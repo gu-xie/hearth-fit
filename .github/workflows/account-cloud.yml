@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "cloud/**"
+      - "scripts/qa/verify-sleep-web.mjs"
       - "site/**"
       - "docs/ACCOUNT_API.md"
       - "docs/ACCOUNT_CLOUDFLARE_DEPLOY.md"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "cloud/**"
+      - "scripts/qa/verify-sleep-web.mjs"
       - "site/**"
       - "docs/ACCOUNT_API.md"
       - "docs/ACCOUNT_CLOUDFLARE_DEPLOY.md"
@@ -60,6 +62,9 @@ jobs:
       - name: Run Account Control Plane Vitest + Miniflare D1 test suite
         working-directory: cloud
         run: npm test
+
+      - name: Exercise read-only Sleep with synthetic reports in Chrome
+        run: node scripts/qa/verify-sleep-web.mjs
 
       - name: Dry-run Wrangler bundle (default and production)
         working-directory: cloud
