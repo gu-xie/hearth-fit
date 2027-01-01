@@ -23,8 +23,8 @@ final class WeekRingsUITests: XCTestCase {
             capture("week-" + theme)
             XCTAssertTrue(app.buttons["day.0"].label.contains("Sunday"))
             XCTAssertTrue(app.buttons["day.1"].label.contains("37 active minutes"))
-            XCTAssertTrue(app.buttons["day.2"].label.contains("28 active minutes"))
-            XCTAssertTrue(app.buttons["day.2"].label.contains("Rest"))
+            XCTAssertTrue(app.buttons["day.2"].label.contains("Rest, Rest, 0 sets, with a 28 minute walk"),
+                          app.buttons["day.2"].label)
             XCTAssertFalse(app.buttons["day.2"].label.localizedCaseInsensitiveContains("cardio"))
             let mixed = app.buttons["day.3"]
             XCTAssertTrue(mixed.label.contains("2 sessions"), mixed.label)

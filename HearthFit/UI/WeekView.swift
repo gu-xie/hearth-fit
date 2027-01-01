@@ -79,7 +79,7 @@ struct WeekView: View {
         #endif
         return WeekActivitySummary(at: date, now: now, sessions: store.log.history, active: store.log.active,
             imports: imports, readings: readings, nextSplit: store.upcomingDays.dropFirst().first ?? store.upcomingDays.first ?? .full,
-            calendar: calendar)
+            unit: .resolve(healthSettings: store.log.health), calendar: calendar)
     }
 
     private func content(week: TrainingWeek, summary: WeekActivitySummary, now: Date) -> some View {

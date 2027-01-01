@@ -19,7 +19,7 @@ enum WeekActivity: String, CaseIterable, Sendable {
     init(workout: HealthWorkout) {
         if workout.activity == .strength || workout.activity == .core {
             self = .fullBody
-        } else if !workout.activity.isCardio || workout.activity == .walk || workout.isWalkingPaceHike {
+        } else if !workout.activity.isCardio || workout.isDayWalk {
             self = .rest
         } else {
             self = .cardio
@@ -38,9 +38,10 @@ enum WeekActivity: String, CaseIterable, Sendable {
     var isStrength: Bool { self != .cardio && self != .rest }
 }
 
-private extension HealthWorkout {
+extension HealthWorkout {
     // HealthKit also maps stairs and elliptical to .legs. Only hikes need a pace check.
-    var isWalkingPaceHike: Bool {
+    var isDayWalk: Bool {
+        if activity == .walk { return true }
         guard activity == .legs, ["hiking", "hike"].contains(title.lowercased()) else { return false }
         guard let distanceMeters, distanceMeters.isFinite, duration > 0 else { return true }
         return distanceMeters / duration <= WeekClassifier.walkingPaceMaxMetersPerSecond
@@ -78,16 +79,19 @@ struct WeekActivityDay: Identifiable {
     let kind: WeekDayKind
     let strength: Double
     let cardio: Double
+    let total: Double
     let minutes: Int
 
     var id: Date { date }
-    var total: Double { strength + cardio }
+    var trainingStrain: Double { strength + cardio }
     var target: Double { TodayScorecardConfig.strainTarget(forRecovery: readings.recovery) }
     var active: Bool { minutes > 0 || sets > 0 || total > 0 }
     var strengthActivity: WeekActivity? { sessions.first { $0.activity.isStrength }?.activity }
-    var cardioActivity: WeekActivity? {
-        guard cardio > 0 else { return nil }
-        return kind == .cardio || kind == .mixed ? .cardio : .rest
+    var cardioActivity: WeekActivity? { cardio > 0 ? .cardio : nil }
+    var trainingSessions: [WeekSession] { sessions.filter { $0.activity != .rest } }
+    var walkMinutes: Int? {
+        let seconds = workouts.filter(\.isDayWalk).reduce(0) { $0 + $1.duration }
+        return seconds > 0 ? max(1, Int((seconds / 60).rounded())) : nil
     }
 
     var activity: WeekActivity? {
@@ -106,8 +110,10 @@ struct WeekActivityDay: Identifiable {
         self.sets = sets
         self.inProgress = inProgress
         strength = sessions.filter { $0.activity.isStrength }.reduce(0) { $0 + $1.strain }
-        cardio = sessions.filter { !$0.activity.isStrength }.reduce(0) { $0 + $1.strain }
-            + Double(max(0, readings.steps ?? 0)) / 1000
+        // Only training draws arcs. Keep the full additive load for strain and calories.
+        cardio = sessions.filter { $0.activity == .cardio }.reduce(0) { $0 + $1.strain }
+        total = strength + (sessions.filter { !$0.activity.isStrength }.reduce(0) { $0 + $1.strain }
+            + Double(max(0, readings.steps ?? 0)) / 1000)
         minutes = max(readings.activeMinutes ?? 0, sessions.reduce(0) { $0 + $1.minutes })
         if future {
             kind = .ahead
@@ -167,7 +173,7 @@ struct WeekActivitySummary {
 
     init(at date: Date, now: Date, sessions: [TrainingSession], active: TrainingSession? = nil,
          imports: [HealthWorkout], readings: [Date: WeekDayReadings] = [:], nextSplit: Split,
-         calendar: Calendar = .current) {
+         unit: DistanceUnit = .miles, calendar: Calendar = .current) {
         let today = calendar.startOfDay(for: now)
         tomorrow = calendar.date(byAdding: .day, value: 1, to: today)
         let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
@@ -189,7 +195,7 @@ struct WeekActivitySummary {
             let workouts = future ? [] : byStart[day, default: []]
             let signals = future ? WeekDayReadings() : readings[day, default: WeekDayReadings()]
             let timeline = TodayTimelineBuilder.build(now: day == today ? now : day, sessions: local,
-                importedWorkouts: workouts, stepsToday: signals.steps, calendar: calendar)
+                importedWorkouts: workouts, stepsToday: signals.steps, unit: unit, calendar: calendar)
             var entries = timeline.pastItems.compactMap { item -> WeekSession? in
                 if let session = local.first(where: { $0.id == item.sessionId }) {
                     let type = WeekActivity(split: session.plan.split)

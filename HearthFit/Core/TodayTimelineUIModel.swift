@@ -203,7 +203,7 @@ struct TodayPastFeedCardModel: Equatable, Identifiable, Sendable {
 
         static func imported(_ activity: WeekActivity?) -> Self {
             if activity == .cardio { return .cardioWorkout }
-            return activity?.isStrength == true ? .strengthSession : .lightActivity
+            return activity?.isStrength == true ? .strengthSession : .activityBlock
         }
 
         static func synced(_ item: HealthV5WorkoutEffortItem) -> Self {
@@ -235,8 +235,16 @@ struct TodayPastFeedCardModel: Equatable, Identifiable, Sendable {
     let detailTarget: TodayRingKind
     let workoutID: String?
 
+    static func walk(_ walk: TimelineWalk, id: String, time: String, source: String, strain: Double,
+                     workoutID: String?, mergeStatus: MergeStatus = .none) -> Self {
+        Self(id: id, kind: .lightActivity, timestampLabel: time, sourceLabel: source,
+             title: walk.minutes.map { "Walk · \($0) min" } ?? "Walk",
+             metricSummary: walk.metrics, strainPoints: strain, takeaway: "Light activity · counts toward strain",
+             segments: [], hourlyBars: [], mergeStatus: mergeStatus, detailTarget: .strain, workoutID: workoutID)
+    }
+
     var formattedStrainChip: String? {
-        guard strainPoints > 0 else { return nil }
+        guard kind != .lightActivity, strainPoints > 0 else { return nil }
         return "+\(TodayStrainFormatter.format(strainPoints)) strain"
     }
 
@@ -288,6 +296,10 @@ struct TodayTimelinePresentation: Equatable, Sendable {
     var dayKind: WeekDayKind {
         WeekClassifier.classify(lifting: pastFeedItems.contains { $0.kind == .strengthSession },
                                 aerobic: pastFeedItems.contains { $0.kind == .cardioWorkout })
+    }
+
+    var hasRestActivity: Bool {
+        dayKind == .rest && pastFeedItems.contains { $0.kind == .lightActivity || $0.kind == .steps }
     }
 
     func detail(for ring: TodayRingKind) -> TodayLatestReadingDetail {
@@ -363,6 +375,11 @@ enum TodayTimelinePresentationBuilder {
         for item in snapshot.pastItems {
             let workout = dayWorkouts.first { $0.id == item.importedWorkoutId }
             let roundedStrain = TodayStrainFormatter.roundTenth(item.strainContribution)
+            if let walk = item.walk {
+                cards.append(.walk(walk, id: item.id, time: timeFormatter(item.time), source: item.sourceName,
+                                   strain: roundedStrain, workoutID: item.importedWorkoutId?.uuidString))
+                continue
+            }
             let kind: TodayPastFeedCardModel.Kind
             let target: TodayRingKind
             let segments: [TodayPastFeedSegment]

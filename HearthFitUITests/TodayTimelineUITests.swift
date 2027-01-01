@@ -153,6 +153,26 @@ final class TodayTimelineUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Trends"].exists)
     }
 
+    func testRestWalkKeepsVerdictChipAndQuietTimeline() {
+        let app = launchToday(state: "edge-rest")
+        let headline = app.staticTexts["today.wake.headline"]
+        XCTAssertTrue(headline.waitForExistence(timeout: 8))
+        XCTAssertEqual(headline.label, "Time to recover")
+        XCTAssertTrue(app.staticTexts["today.restChip"].exists)
+        let walk = app.buttons["today.past.card.load:rest-walk"]
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(app.buttons["today.hero.compactNow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["today.restChip"].exists)
+        XCTAssertTrue(walk.waitForExistence(timeout: 5))
+        XCTAssertTrue(walk.label.contains("◌ Walk · 32 min"), walk.label)
+        XCTAssertTrue(walk.label.contains("2.6 km · 98 bpm"), walk.label)
+        XCTAssertTrue(walk.label.contains("Light activity · counts toward strain"), walk.label)
+        XCTAssertFalse(app.staticTexts["today.past.strain.load:rest-walk"].exists)
+        capture("rest-with-walk")
+        walk.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["today.ringDetail.strain"].waitForExistence(timeout: 5))
+    }
+
     func testHeaderCollapsesAfterScrollAndRestoresOnNowTap() {
         #if compiler(>=6.4) && targetEnvironment(simulator)
         let hinge = XCUIDevice.shared.hinge

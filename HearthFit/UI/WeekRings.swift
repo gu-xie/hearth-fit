@@ -12,9 +12,9 @@ struct WeekRing: View {
         let day = model.day
         let geometry = ScorecardRingGeometry(diameter: size)
         let scale = geometry.scale
-        let divisor = max(day.target, day.total)
+        let divisor = max(day.target, day.trainingStrain)
         let split = day.strength / divisor
-        let end = day.total / divisor
+        let end = day.trainingStrain / divisor
         let tint = model.activity?.tint ?? Brand.secondary
         ZStack {
             Circle().stroke(model.suggestion?.tint ?? Brand.separator,
@@ -46,7 +46,7 @@ struct WeekRing: View {
 struct WeekShares: View {
     let model: WeekRingModel
     var body: some View {
-        if model.day.total > 0 {
+        if model.day.trainingStrain > 0 {
             Text(model.shares).font(.caption.monospacedDigit())
             GeometryReader { box in
                 ZStack(alignment: .leading) {
@@ -114,7 +114,7 @@ struct WeekRings: View {
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
-            Text("▬ Strength     ┅ Cardio or light activity     ◯ Full ring = strain target")
+            Text("▬ Strength     ┅ Cardio     ◯ Full ring = strain target")
                 .font(.caption).foregroundStyle(Brand.secondary).frame(maxWidth: .infinity)
         }
     }
@@ -125,7 +125,16 @@ struct WeekRings: View {
             Text(caption.text).foregroundStyle(caption.activity.tint)
         }
         Text(model.day.inProgress ? "Now" : model.metric)
-            .foregroundStyle(model.day.inProgress || model.day.sessions.count > 1 ? Brand.accent : Brand.secondary)
+            .foregroundStyle(model.day.inProgress || model.day.trainingSessions.count > 1 ? Brand.accent : Brand.secondary)
+            .padding(.horizontal, model.day.trainingSessions.count > 1 ? 2 : 0)
+        if let note = model.walkNote {
+            Text(note)
+                .font(.system(size: UIDevice.current.userInterfaceIdiom == .phone ? 8.5 : 9, weight: .semibold))
+                .fontWidth(.condensed)
+                .foregroundStyle(Brand.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
     }
 }
 

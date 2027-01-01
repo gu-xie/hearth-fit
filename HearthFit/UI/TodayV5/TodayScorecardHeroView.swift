@@ -136,10 +136,18 @@ enum TodayTimelineLiveAdapter {
             for source in recording?.recordings ?? [] { seenIDs.insert(source.id.lowercased()) }
             let start = recording?.primaryRecording.map { Date(timeIntervalSince1970: $0.startTimestamp) }
             starts["load:\(item.id)"] = start
+            let kind = TodayPastFeedCardModel.Kind.synced(item)
+            let time = start.map { formatClock($0, calendar: calendar) } ?? "Today"
+            if kind == .lightActivity {
+                let walk = TimelineWalk(minutes: item.activeMinutes, metrics: item.detailSummary)
+                cards.append(.walk(walk, id: "load:\(item.id)", time: time, source: sourceDisplay,
+                                   strain: roundedStrain, workoutID: item.id, mergeStatus: mergeStatus))
+                continue
+            }
             cards.append(TodayPastFeedCardModel(
                 id: "load:\(item.id)",
-                kind: .synced(item),
-                timestampLabel: start.map { formatClock($0, calendar: calendar) } ?? "Today",
+                kind: kind,
+                timestampLabel: time,
                 sourceLabel: sourceDisplay,
                 title: item.title,
                 metricSummary: [item.activeMinutes.map { "\($0)m" }, item.detailSummary.isEmpty ? item.effortBadgeText : item.detailSummary].compactMap { $0 }.joined(separator: " · "),
@@ -161,6 +169,7 @@ enum TodayTimelineLiveAdapter {
             sleepSessions: [],
             stepsToday: nil,
             sleepGoalMinutes: goalMinutes,
+            unit: .resolve(healthSettings: store.log.health),
             calendar: calendar
         )
         for item in localSnapshot.pastItems where item.kind != .sleep {
@@ -168,6 +177,11 @@ enum TodayTimelineLiveAdapter {
             guard seenIDs.isDisjoint(with: ids), item.time < dayEnd, (item.endTime ?? item.time) <= liveDate else { continue }
             starts[item.id] = item.time
             let roundedStrain = TodayStrainFormatter.roundTenth(item.strainContribution)
+            if let walk = item.walk {
+                cards.append(.walk(walk, id: item.id, time: formatClock(item.time, calendar: calendar),
+                                   source: item.sourceName, strain: roundedStrain, workoutID: item.importedWorkoutId?.uuidString))
+                continue
+            }
             let workout = item.importedWorkoutId.flatMap { id in store.health.workouts.first { $0.id == id } }
             let isStrength = item.kind == .hearthFitSession || workout?.activity == .strength || workout?.activity == .core
             cards.append(TodayPastFeedCardModel(
@@ -432,6 +446,24 @@ struct TodayScorecardHeroView: View {
     let onSelectRing: (TodayRingKind) -> Void
     let onJumpToNow: () -> Void
 
+    private var headline: String {
+        presentation.hasRestActivity ? HealthV5Verdict.timeToRecover : verdictHeadline
+    }
+
+    @ViewBuilder private var restChip: some View {
+        if headline == HealthV5Verdict.timeToRecover {
+            let tint = WeekActivity.rest.tint
+            Text("☾ Rest")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(tint.opacity(0.1), in: Capsule())
+                .overlay(Capsule().stroke(tint.opacity(0.25), lineWidth: 0.5))
+                .accessibilityLabel("Rest")
+                .accessibilityIdentifier("today.restChip")
+        }
+    }
+
     private var eyebrowColor: Color {
         switch verdictTone {
         case .high: HealthV5Colors.readinessHigh
@@ -505,13 +537,14 @@ struct TodayScorecardHeroView: View {
             .tracking(0.6)
             .foregroundStyle(eyebrowColor)
 
-            Text(verdictHeadline)
+            Text(headline)
                 .font(.title2.weight(.heavy))
                 .tracking(-0.5)
                 .foregroundStyle(HealthV5Colors.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("today.wake.headline")
+            restChip
 
             if let reasonText, !reasonText.isEmpty {
                 Text(reasonText)
@@ -663,10 +696,12 @@ struct TodayScorecardHeroView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(verdictHeadline)
+                Text(headline)
                     .font(.footnote.weight(.bold))
                     .foregroundStyle(HealthV5Colors.text)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                restChip
                 Text("\(presentation.recoveryRing.subtitle) · Strain \(presentation.strainRing.centerValue)")
                     .font(.caption2.weight(.medium).monospacedDigit())
                     .foregroundStyle(HealthV5Colors.secondary)

@@ -80,6 +80,11 @@ struct WeekActivityTests {
         let steps = recordedDay([])
         #expect(steps.kind == .rest)
         #expect(steps.total == 15)
+        let ring = WeekRingModel(day: steps, suggestion: nil)
+        #expect(steps.cardioActivity == nil && steps.trainingStrain == 0)
+        #expect(ring.names == ["☾ Rest"] && ring.metric == "0 sets")
+        #expect(ring.walkNote == nil)
+        #expect(TodayTimelinePresentationBuilder.build(from: steps.timeline).hasRestActivity)
         #expect(TodayTimelinePresentationBuilder.build(from: steps.timeline).dayKind == .rest)
         #expect(recordedDay([workout(.strength, -1)]).kind == .strength)
         #expect(recordedDay([workout(.other, -1)]).kind == .rest)
@@ -98,16 +103,49 @@ struct WeekActivityTests {
         #expect(walks.kind == .rest)
         #expect(feed.dayKind == .rest)
         #expect(feed.pastFeedItems.map(\.kind) == [.lightActivity, .lightActivity, .steps])
-        #expect(feed.pastFeedItems.first?.title == "Walking")
+        #expect(feed.pastFeedItems.first?.title == "Walk · 28 min")
+        #expect(WeekRingModel(day: walks, suggestion: nil).walkNote == "◌ Walk 56 min")
         #expect(feed.completedSessionCount == 2)
         #expect(walks.workouts.first { $0.id == walk.id }?.kilocalories == 125)
         #expect(walks.total > 15)
         #expect(walks.timeline.scorecard.accumulatedStrain == walks.total)
         let lift = recordedDay([walk, workout(.strength, -1, minute: 800)])
         #expect(lift.kind == .strength)
+        let strengthRing = WeekRingModel(day: lift, suggestion: nil)
+        #expect(strengthRing.walkNote == "◌ Walk 28 min")
+        #expect(strengthRing.names.count == 1 && lift.cardioActivity == nil)
+        #expect(!strengthRing.metric.contains("sessions"))
         #expect(TodayTimelinePresentationBuilder.build(from: lift.timeline).dayKind == .strength)
         #expect(TodayPastFeedCardModel.Kind.synced(.init(id: "walk", title: "20-min Walk",
             category: .cardio, activeMinutes: 20)) == .lightActivity)
+    }
+
+    @Test func restRingAndQuietWalkCardPreserveMetricsAndDetail() throws {
+        let start = day(-2).addingTimeInterval(8.5 * 3600)
+        let walk = HealthWorkout(id: UUID(), title: "Walking", activity: .walk, source: "Health Connect",
+            startedAt: start, endedAt: start.addingTimeInterval(1920), duration: 1920,
+            distanceMeters: 2600, kilocalories: 123, averageHeartRate: 98,
+            heartRateZones: [.init(zone: .zone1, minBpm: 80, maxBpm: 110, durationSeconds: 1920, fraction: 1)])
+        let week = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: [walk],
+            readings: [day(-2): .init(steps: 3900)], nextSplit: .legs, unit: .kilometers, calendar: calendar)
+        let ring = week.rings()[2]
+        #expect(ring.title == "Rest" && ring.glyph == "☾")
+        #expect(ring.names == ["☾ Rest"] && ring.metric == "0 sets")
+        #expect(ring.walkNote == "◌ Walk 32 min")
+        #expect(ring.spoken.contains("Rest, Rest, 0 sets, with a 32 minute walk"))
+        #expect(!ring.spoken.contains("cardio"))
+        #expect(ring.day.cardioActivity == nil && ring.day.trainingStrain == 0)
+        let feed = TodayTimelinePresentationBuilder.build(from: ring.day.timeline, dayWorkouts: [walk])
+        let card = try #require(feed.pastFeedItems.first)
+        #expect(feed.hasRestActivity && feed.latestPastPeekTitle == "Walk · 32 min")
+        #expect(card.title == "Walk · 32 min")
+        #expect(card.metricSummary == "2.6 km · 98 bpm")
+        #expect(card.takeaway == "Light activity · counts toward strain")
+        #expect(card.segments.isEmpty && card.formattedStrainChip == nil)
+        #expect(card.workoutID == walk.id.uuidString && card.strainPoints > 0)
+        #expect(feed.pastFeedItems.last?.formattedStrainChip != nil)
+        #expect(feed.formattedStrainSum == TodayStrainFormatter.format(ring.day.total))
+        #expect(ring.day.workouts.first?.kilocalories == 123)
     }
 
     @Test(arguments: [HealthWorkout.Activity.run, .ride, .row, .swim, .mixed, .upper, .legs])
