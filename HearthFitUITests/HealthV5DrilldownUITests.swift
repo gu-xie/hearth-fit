@@ -279,6 +279,7 @@ final class HealthV5DrilldownUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Review queue"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["Private replica mismatch"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["Workout · Revision 7"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "wk-42")).firstMatch.exists)
         let iCloudBox = app.descendants(matching: .any)["healthv5.triage.replica.icloud.replica-workout-wk-42-r7"]
         let vaultBox = app.descendants(matching: .any)["healthv5.triage.replica.vault.replica-workout-wk-42-r7"]
         XCTAssertTrue(iCloudBox.exists)

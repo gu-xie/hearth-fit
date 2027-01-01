@@ -290,12 +290,11 @@ enum HealthV5Accessibility {
 
     static func replicaTriageItemLabel(
         entityLabel: String,
-        entityID: String,
         revision: Int64,
         isResolved: Bool
     ) -> String {
         let state = isResolved ? "Aligned to Mac vault." : "Waiting for vault confirmation."
-        return "Private replica mismatch. \(entityLabel) \(entityID) at revision \(revision). \(state)"
+        return "Private replica mismatch. \(entityLabel) at revision \(revision). \(state)"
     }
 
     static func travelBannerLabel(offsetText: String, cityName: String) -> String {
@@ -1127,7 +1126,7 @@ struct HealthV5ReplicaTriageItem: Identifiable, Equatable, Sendable {
     }
 
     var summary: String {
-        "Stored iCloud copy of \(entityLabel.lowercased()) (\(key.id)) differs from your Mac vault at revision \(revision). Nothing was overwritten."
+        "Stored iCloud copy of \(entityLabel.lowercased()) differs from your Mac vault at revision \(revision). Nothing was overwritten."
     }
 }
 

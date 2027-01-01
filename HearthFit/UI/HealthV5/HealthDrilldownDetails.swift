@@ -1523,34 +1523,6 @@ struct HealthReviewQueueView: View {
                     .foregroundStyle(HealthV5Colors.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HealthV5AdaptiveRow(spacing: 8) {
-                        Text("Entity")
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                    } trailing: {
-                        Text("\(item.entityLabel) · \(item.key.id)")
-                            .font(.caption.monospaced())
-                            .foregroundStyle(HealthV5Colors.text)
-                    }
-                    HealthV5AdaptiveRow(spacing: 8) {
-                        Text("Revision")
-                            .font(.caption)
-                            .foregroundStyle(HealthV5Colors.secondary)
-                    } trailing: {
-                        Text("\(item.revision)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(HealthV5Colors.text)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(HealthV5Colors.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(HealthV5Colors.separator, lineWidth: 1)
-                )
-
                 LazyVGrid(columns: cols, spacing: 8) {
                     replicaCopyBox(
                         title: "iCloud copy",
@@ -1605,7 +1577,6 @@ struct HealthReviewQueueView: View {
         .accessibilityLabel(
             HealthV5Accessibility.replicaTriageItemLabel(
                 entityLabel: item.entityLabel,
-                entityID: item.key.id,
                 revision: item.revision,
                 isResolved: item.isResolved
             )
