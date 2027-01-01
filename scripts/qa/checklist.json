@@ -254,6 +254,13 @@
       "description": "Existing training data must survive. Verify there are no code or address fields."
     },
     {
+      "id": "rc-perm-131-duo-revoke",
+      "source": "#131",
+      "name": "Identify the selected phone before revoking access",
+      "platforms": "iPhone Duo (466 × 678 compact and 951 × 669 unfolded), Android",
+      "description": "Run testRevokeSameModelDevices through run-duo-layouts.sh in Light and Dark. Verify a long account address leaves the vault name visible. With two identical phone models, check each row anchors a confirmation showing its model, last-seen time and final four device ID characters. Cancel the first and revoke the second. The first and current phone stay active. Save both confirmations and the resulting list. Run LinkedPhoneRowTest on Android."
+    },
+    {
       "id": "rc-perm-137-pairing-handoff",
       "source": "#137, #131 §14.6",
       "name": "Linked Mac refuses manual pairing after upgrade and restart",

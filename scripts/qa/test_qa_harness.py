@@ -206,6 +206,7 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-115-workout-detail-tomorrow-above-fold", perm_ids)
         self.assertIn("rc-perm-115-workout-detail-tomorrow-matches-week", perm_ids)
         self.assertIn("rc-perm-116-mac-web-first-run", perm_ids)
+        self.assertIn("rc-perm-131-duo-revoke", perm_ids)
 
     def test_preapproval_populated_vault_comparator(self) -> None:
         base_export = {
