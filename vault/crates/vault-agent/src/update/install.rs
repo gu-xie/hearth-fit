@@ -45,17 +45,17 @@ fn checked(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn verify_signature(app: &Path) -> Command {
+    // codesign treats a requirement without a leading '=' as a filename.
+    let requirement = include_str!("../../update.requirement").trim();
+    let mut cmd = Command::new("/usr/bin/codesign");
+    cmd.args(["--verify", "--deep", "--strict", "-R", requirement])
+        .arg(app);
+    cmd
+}
+
 fn team(app: &Path) -> Result<String> {
-    const REQUIREMENT: &str = concat!(
-        r#"anchor apple generic and identifier "app.pulsebridge.vault" "#,
-        "and certificate 1[field.1.2.840.113635.100.6.2.6] exists ",
-        "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-    );
-    checked(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict", "-R", REQUIREMENT])
-            .arg(app),
-    )?;
+    checked(&mut verify_signature(app))?;
     let output = Command::new("/usr/bin/codesign")
         .args(["-dv", "--verbose=4"])
         .arg(app)
@@ -119,7 +119,10 @@ fn assess_and_smoke_test(
 
 pub(super) fn prepare(update: &Update) -> Result<tempfile::TempDir> {
     let target = installed()?;
-    let bytes = update.download()?;
+    stage_archive(&target, &update.download()?, &update.version)
+}
+
+fn stage_archive(target: &Path, bytes: &[u8], version: &str) -> Result<tempfile::TempDir> {
     let stage = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .prefix(".hearth-fit-")
@@ -133,7 +136,7 @@ pub(super) fn prepare(update: &Update) -> Result<tempfile::TempDir> {
             .arg(stage.path()),
     )?;
     fs::remove_file(archive)?;
-    validate(&target, &stage.path().join(APP), &update.version)?;
+    validate(target, &stage.path().join(APP), version)?;
     Ok(stage)
 }
 
@@ -261,13 +264,27 @@ impl Transaction {
 
 pub(super) fn install(stage: tempfile::TempDir) -> Result<()> {
     let tx = Transaction::new(installed()?);
+    let (_lock, _watchdog) = launch(&tx, stage, tx.restart())?;
+    std::process::exit(0)
+}
+
+// Keep the lock until the installing process exits. In isolated tests the
+// caller can release it explicitly and wait for the actual app supervisor.
+fn launch(
+    tx: &Transaction,
+    stage: tempfile::TempDir,
+    mut restart: Command,
+) -> Result<(File, std::process::Child)> {
     // A manually replaced bundle must not be overwritten by a stale process.
     check_version(&tx.target, super::CURRENT)?;
-    let _lock = tx.publish(stage)?;
-    if let Err(error) = tx.restart().env(WATCH, "1").spawn() {
-        tx.cleanup()?;
-        return Err(error.into());
-    }
+    let lock = tx.publish(stage)?;
+    let watchdog = match restart.env(WATCH, "1").spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            tx.cleanup()?;
+            return Err(error.into());
+        }
+    };
     if let Err(error) = tx.swap() {
         tx.cleanup()?;
         return Err(error);
@@ -276,7 +293,7 @@ pub(super) fn install(stage: tempfile::TempDir) -> Result<()> {
         tx.restore()?;
         return Err(error.into());
     }
-    std::process::exit(0)
+    Ok((lock, watchdog))
 }
 
 // Runs before opening SQLCipher, acquiring credentials or binding a listener.
@@ -324,6 +341,73 @@ pub(crate) fn ready() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_requirement_parses_and_rejects_another_signed_binary() {
+        // An unsatisfied requirement returns 3. A filename or syntax error
+        // returns 1, which used to reject even correctly signed Vault apps.
+        let result = verify_signature(Path::new("/usr/bin/true"))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(3), "{result:?}");
+    }
+
+    #[test]
+    #[ignore = "requires two notarized Vault archives and a macOS desktop session"]
+    fn signed_update_installs_and_relaunches() -> Result<()> {
+        struct TrialGroup(i32);
+        impl Drop for TrialGroup {
+            fn drop(&mut self) {
+                // SAFETY: only the private process group created below.
+                unsafe { libc::killpg(self.0, libc::SIGTERM) };
+            }
+        }
+
+        let cache =
+            PathBuf::from(env::var_os("HOME").context("HOME")?).join("Library/Caches/HearthFitQA");
+        fs::create_dir_all(&cache)?;
+        let root = tempfile::tempdir_in(cache.canonicalize()?)?;
+        let current = env::var_os("VAULT_CURRENT_ARCHIVE").context("current archive")?;
+        let next = fs::read(env::var_os("VAULT_NEXT_ARCHIVE").context("next archive")?)?;
+        let version = env::var("VAULT_NEXT_VERSION")?;
+        let tx = Transaction::new(root.path().join(APP));
+        checked(
+            Command::new("/usr/bin/ditto")
+                .args(["-x", "-k"])
+                .arg(current)
+                .arg(root.path()),
+        )?;
+        let before = inode(&tx.target)?;
+        let offer = super::super::release::tests::signed_offer(&version, &next)?;
+        assert_eq!(before, inode(&tx.target)?);
+        let stage = stage_archive(&tx.target, &next, &offer.version)?;
+        let expected = inode(&stage.path().join(APP))?;
+        let mut restart = Command::new(tx.target.join(BINARY));
+        restart
+            .args(["--gui", "--lan-only", "--demo", "--port", "0", "--data-dir"])
+            .arg(root.path().join("synthetic"))
+            .env("PULSEBRIDGE_NO_KEYCHAIN", "1")
+            .env_remove(TRIAL)
+            .process_group(0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (lock, mut watchdog) = launch(&tx, stage, restart)?;
+        let _group = TrialGroup(watchdog.id().try_into()?);
+        drop(lock);
+        let start = Instant::now();
+        while watchdog.try_wait()?.is_none() {
+            ensure!(
+                start.elapsed() < Duration::from_secs(70),
+                "watchdog timeout"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        ensure!(watchdog.wait()?.success());
+        ensure!(!tx.dir.exists(), "pending transaction");
+        ensure!(inode(&tx.target)? == expected && expected != before);
+        ensure!(root.path().join("synthetic/pulsebridge.db").is_file());
+        assess_and_smoke_test(&tx.target, &version, checked)
+    }
 
     fn fixture(root: &Path) -> (Transaction, tempfile::TempDir) {
         let stage = tempfile::tempdir_in(root).unwrap();

@@ -44,7 +44,7 @@ function gate(archive, name) {
     const app = join(dir, "Hearth Fit Vault.app");
     const binary = join(app, "Contents/MacOS/pulsebridge-vault");
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R",
-      'anchor apple generic and identifier "app.pulsebridge.vault" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists', app);
+      readFileSync(join(root, "vault/crates/vault-agent/update.requirement"), "utf8").trim(), app);
     run("/usr/sbin/spctl", "-a", "-t", "execute", app);
     run("/usr/bin/xcrun", "stapler", "validate", app);
     run("/usr/bin/lipo", binary, "-verify_arch", name.slice(6, -7));

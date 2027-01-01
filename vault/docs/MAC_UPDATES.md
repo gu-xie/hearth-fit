@@ -4,6 +4,14 @@ Install the first updater-enabled, signed `Hearth Fit Vault.app` manually. The m
 
 The Mac sends its channel, installed version and available version over a separate outbound `/api/v1/vaults/self/updates` socket while the link is active. It accepts only `{"type":"trigger_update"}`. Changing the offer during the install check requires another click. Unlinking invalidates an outstanding web request.
 
+### Moving from 0.2.2
+
+Install 0.2.3 manually from the DMG. Version 0.2.2 passes an inline
+requirement to `codesign -R` without the required leading `=`. macOS
+interprets it as a filename and stops before the bundle swap. Both the
+web trigger and the local menu use this path. Quit the app and replace
+only the app bundle. Keep the existing Vault data and pairing.
+
 ## Release procedure
 
 1. Increase the workspace version in `vault/Cargo.toml` and refresh the lockfile. Use strict `X.Y.Z` versions even for pre-releases. Every build needs a newer version. The updater ignores legacy milestone tags.
@@ -25,3 +33,27 @@ installer as `Hearth-Fit-Vault-0.2.2-build4-arm64.dmg` on the
 `vault-v0.2.2` tag before rolling out the account hub's download link.
 The one-time installer and the signed updater archive are separate assets.
 Do not promote the hub if the public installer is missing.
+
+
+### Local signed update regression
+
+Use a logged-in Mac with two trusted, notarized archives for the same
+architecture and team. The current app must match the workspace version.
+Use a newer disposable build for the second archive. From the repo root run
+
+```sh
+export VAULT_CURRENT_ARCHIVE=/absolute/path/current/macos-arm64.update
+export VAULT_NEXT_ARCHIVE=/absolute/path/next/macos-arm64.update
+export VAULT_NEXT_VERSION=0.2.4
+cargo test --locked --manifest-path vault/Cargo.toml -p pulsebridge-vault \
+  --features gui,keychain --lib signed_update_installs_and_relaunches -- --ignored
+```
+
+Only release metadata and downloads are supplied locally. The test rejects
+a second Ed25519 signer, then verifies a disposable signature and digest.
+It stages the candidate, checks both Developer ID signatures and the team,
+validates Gatekeeper and stapling, and performs the real atomic exchange.
+The current app supervises the trial launch against a temporary demo database
+under the QA cache. The test checks readiness, cleanup and the installed
+version. Do not publish the test build or sign its descriptor with the
+distribution key. Run the release signer separately on the real candidate.

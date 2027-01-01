@@ -83,6 +83,24 @@ jobs:
             --no-daemon \
             --stacktrace
 
+  vault-updater:
+    name: Mac Vault updater
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      PULSEBRIDGE_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: vault -> target
+      - name: Test macOS signature requirements and update transactions
+        run: |
+          cargo test --locked --manifest-path vault/Cargo.toml -p pulsebridge-vault --features gui,keychain --lib update::
+
   vault-rust:
     name: Vault (Rust Clippy & Workspace Tests)
     runs-on: ubuntu-latest
