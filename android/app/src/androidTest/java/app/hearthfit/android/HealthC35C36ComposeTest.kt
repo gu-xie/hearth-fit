@@ -2,12 +2,15 @@ package app.hearthfit.android
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -378,23 +381,26 @@ class HealthC35C36ComposeTest {
 
         composeRule.setContent {
             HearthFitTheme(darkTheme = true) {
-                RootView(
-                    store = store,
-                    liveAccess = liveAccess,
-                    onRequestHealthPermissions = { _, onResult ->
-                        healthPermissionRequests += 1
-                        onResult(false)
-                    },
-                    onRequestNotificationPermission = { onResult ->
-                        notificationPermissionRequests += 1
-                        onResult(false)
-                    },
-                    launchTab = AppTab.Today,
-                    useApplicationHealthSession = false,
-                    initialHealthUi = activeUi,
-                    healthLaunchSignal = launchSignal,
-                    clock = fixedClock(8, 30),
-                )
+                // A fresh launch must anchor at Now, independent of the previous fixture's scroll.
+                key(launchSignal) {
+                    RootView(
+                        store = store,
+                        liveAccess = liveAccess,
+                        onRequestHealthPermissions = { _, onResult ->
+                            healthPermissionRequests += 1
+                            onResult(false)
+                        },
+                        onRequestNotificationPermission = { onResult ->
+                            notificationPermissionRequests += 1
+                            onResult(false)
+                        },
+                        launchTab = AppTab.Today,
+                        useApplicationHealthSession = false,
+                        initialHealthUi = activeUi,
+                        healthLaunchSignal = launchSignal,
+                        clock = fixedClock(8, 30),
+                    )
+                }
             }
         }
 
@@ -408,23 +414,32 @@ class HealthC35C36ComposeTest {
             assertEquals(0, healthPermissionRequests)
             assertEquals(0, notificationPermissionRequests)
 
-            if (expectedPromptTag != null) {
-                val promptNode = composeRule.onNodeWithTag(expectedPromptTag)
-                runCatching { promptNode.performScrollTo() }
-                composeRule.waitForIdle()
-                promptNode.assertIsDisplayed()
-                val verdictBottom = composeRule.onNodeWithTag("today.wakeVerdict")
-                    .fetchSemanticsNode().boundsInRoot.bottom
-                val promptTop = promptNode.fetchSemanticsNode().boundsInRoot.top
-                assertTrue(
-                    "Expected $expectedPromptTag top ($promptTop) >= today.wakeVerdict bottom ($verdictBottom)",
-                    promptTop >= verdictBottom - 1f,
-                )
+            when (expectedPromptTag) {
+                null -> composeRule.onNodeWithTag("today.wake.headline").assertIsDisplayed()
+                "today.wake.baselineDots" -> {
+                    // First-week progress is now inside the scorecard, under the headline.
+                    val headline = composeRule.onNodeWithTag("today.wake.headline").assertIsDisplayed()
+                    val progress = composeRule.onNodeWithTag(expectedPromptTag).assertIsDisplayed()
+                    assertTrue(
+                        "Baseline progress must follow the verdict",
+                        progress.fetchSemanticsNode().boundsInRoot.top >= headline.fetchSemanticsNode().boundsInRoot.bottom,
+                    )
+                }
+                "today.banner.offline" -> {
+                    // Connection status sits between the title and scorecard, outside the timeline.
+                    val status = composeRule.onNodeWithTag(expectedPromptTag).assertIsDisplayed()
+                        .fetchSemanticsNode().boundsInRoot
+                    val title = composeRule.onNodeWithTag("today.title").assertIsDisplayed()
+                    val hero = composeRule.onNodeWithTag("today.hero.expanded").assertIsDisplayed()
+                    assertTrue(status.top >= title.fetchSemanticsNode().boundsInRoot.bottom)
+                    assertTrue(status.bottom <= hero.fetchSemanticsNode().boundsInRoot.top)
+                }
+                else -> composeRule.assertPromptBelowScorecard(expectedPromptTag)
             }
         }
 
         assertState(normalMorning, null)
-        assertState(firstWeek, "today.firstWeekProgress")
+        assertState(firstWeek, "today.wake.baselineDots")
         assertState(missingPermission, "today.banner.permission")
         assertState(reminderMorning, "today.reminderPrompt")
         assertState(offline, "today.banner.offline")
@@ -559,4 +574,18 @@ class HealthC35C36ComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("closeHealth").assertIsDisplayed()
     }
+}
+
+// Scrolling a prompt into view can collapse the sticky scorecard. Compare both
+// bounds in the same settled layout.
+internal fun ComposeTestRule.assertPromptBelowScorecard(tag: String) {
+    onNodeWithTag("today.wake.headline").assertIsDisplayed()
+    val prompt = onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+    val hero = onNode(hasTestTag("today.hero.expanded") or hasTestTag("today.hero.compact"))
+        .assertIsDisplayed().fetchSemanticsNode()
+    val top = prompt.fetchSemanticsNode().boundsInRoot.top
+    assertTrue(
+        "$tag top ($top) overlaps the scorecard (${hero.boundsInRoot})",
+        top >= hero.boundsInRoot.bottom - 1f,
+    )
 }

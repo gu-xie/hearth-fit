@@ -2,6 +2,7 @@ package app.hearthfit.android
 
 import android.content.Context
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
@@ -41,7 +42,6 @@ import app.hearthfit.core.TrainingGoal
 import app.hearthfit.core.TrainingSetup
 import app.hearthfit.core.WorkoutStore
 import app.hearthfit.core.formatHealthConnectFailure
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,7 +54,7 @@ import java.util.UUID
 
 /**
  * Compose UI instrumented tests verifying all 5 Health Connect diagnostic failure kinds render
- * inline on Today (strictly below `today.wakeVerdict`, zero launch dialogs — §14 Criterion 36)
+ * inline on Today (strictly below the readiness scorecard, zero launch dialogs — §14 Criterion 36)
  * and on Health Overview & Detail screens (preserving §14 Criterion 35 latest-reading fallback).
  */
 @RunWith(AndroidJUnit4::class)
@@ -146,15 +146,18 @@ class HealthConnectInlineDiagnosticsComposeTest {
 
         composeRule.setContent {
             HearthFitTheme(darkTheme = true) {
-                RootView(
-                    store = store,
-                    liveAccess = liveAccess,
-                    launchTab = AppTab.Today,
-                    useApplicationHealthSession = false,
-                    initialHealthUi = currentUi,
-                    healthLaunchSignal = launchSignal,
-                    clock = fixedMorningClock(),
-                )
+                // A fresh launch must anchor at Now, independent of the previous fixture's scroll.
+                key(launchSignal) {
+                    RootView(
+                        store = store,
+                        liveAccess = liveAccess,
+                        launchTab = AppTab.Today,
+                        useApplicationHealthSession = false,
+                        initialHealthUi = currentUi,
+                        healthLaunchSignal = launchSignal,
+                        clock = fixedMorningClock(),
+                    )
+                }
             }
         }
 
@@ -168,22 +171,10 @@ class HealthConnectInlineDiagnosticsComposeTest {
             // C36: Zero dialogs/modals at launch
             composeRule.onAllNodes(isDialog()).assertCountEquals(0)
 
-            val banner = composeRule.onNodeWithTag("today.banner.healthConnect")
-            runCatching { banner.performScrollTo() }
-            composeRule.waitForIdle()
-            banner.assertIsDisplayed()
-
+            composeRule.assertPromptBelowScorecard("today.banner.healthConnect")
             composeRule.onAllNodesWithText(expectedSnippet, substring = true, ignoreCase = true)
                 .onFirst()
                 .assertIsDisplayed()
-
-            val verdictBottom = composeRule.onNodeWithTag("today.wakeVerdict")
-                .fetchSemanticsNode().boundsInRoot.bottom
-            val bannerTop = banner.fetchSemanticsNode().boundsInRoot.top
-            assertTrue(
-                "Expected today.banner.healthConnect ($bannerTop) >= today.wakeVerdict bottom ($verdictBottom) for ${diag.failureKind}",
-                bannerTop >= verdictBottom - 1f,
-            )
         }
     }
 

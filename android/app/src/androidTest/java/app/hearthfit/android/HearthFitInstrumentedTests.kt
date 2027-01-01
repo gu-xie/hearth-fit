@@ -1098,7 +1098,12 @@ class HearthFitInstrumentedTests {
         tapTag("onboarding.health.notNow")
         waitForTag("today.title").assertIsDisplayed()
         tapTag("today.settings")
-        tapTag("settings.customizeTraining")
+        waitForTag("settings.done").assertIsDisplayed()
+        waitForTag("settings.customizeTraining")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        waitForTag("profile.name").assertIsDisplayed()
     }
 
     private fun finishSetup(gym: String) {
