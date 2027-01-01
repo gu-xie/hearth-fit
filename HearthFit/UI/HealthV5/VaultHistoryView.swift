@@ -10,9 +10,14 @@ struct HistorySyncStatus: View {
                     Label("History synced", systemImage: "checkmark.circle")
                         .foregroundStyle(HealthV5Colors.success)
                 } else {
-                    Text("Syncing history: \(progress.completed) of \(progress.total) records")
+                    let percent = progress.percent ?? 0
+                    Text("\(progress.phase?.title ?? "Preparing history") · \(percent)% of windows")
                         .monospacedDigit()
-                    ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total)))
+                    ProgressView(value: Double(percent), total: 100)
+                    let eta = progress.etaSeconds.map { "About \(max(1, ($0 + 59) / 60)) min left" } ?? "Estimating time"
+                    Text("\(progress.completed) records · \(eta)")
+                        .font(.caption)
+                        .monospacedDigit()
                 }
             } else if importer.enabled {
                 Text("Preparing history…")

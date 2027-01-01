@@ -107,6 +107,24 @@ struct HistoryProgress: Codable, Equatable, Sendable {
     private(set) var completed = 0
     private(set) var total: Int
     private(set) var finished = false
+    private(set) var phase: HistoryPhase?
+    private(set) var percent: Int?
+    private(set) var etaSeconds: Int?
+
+    static func windowed(ledgers: [AppleReadType: HistoryLedger], kinds: [AppleReadType],
+                         phase: HistoryPhase, queueReady: Bool, pace: inout WindowPace, now: Date) -> Self? {
+        guard !kinds.isEmpty else { return nil }
+        let lanes = BackfillLane.phases(kinds).flatMap(\.1)
+        let receipts = lanes.compactMap { ledgers[$0.kind]?.windows[$0.window.rawValue]?.history }
+        let count = receipts.reduce(0) { $0 + $1.completed }
+        let done = receipts.filter(\.finished).count
+        let finished = queueReady && done == lanes.count
+        let eta = pace.estimate(done: done, total: lanes.count, now: now)
+        return Self(completed: count, total: count, finished: finished,
+                    phase: finished ? .complete : phase,
+                    percent: finished ? 100 : min(99, done * 100 / lanes.count),
+                    etaSeconds: finished ? nil : eta)
+    }
 
     mutating func acknowledge(_ count: Int) {
         guard !finished else { return }

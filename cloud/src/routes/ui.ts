@@ -264,7 +264,13 @@ const ACCOUNT_UI_JS = `
           const history = device.history;
           if (history) {
             const units = device.platform === "android" ? " days" : " records";
-            row.append(el("p", null, history.finished ? "History synced" :
+            const stage = {recent:"Last 90 days",history:"Older history",samples:"Detailed samples",
+              finishing:"Finishing sync"}[history.phase];
+            const eta = history.etaSeconds == null ? "Estimating time" :
+              "About " + Math.max(1, Math.ceil(history.etaSeconds / 60)) + " min left";
+            row.append(el("p", null, history.finished ? "History synced" : stage ?
+              stage + " · " + history.percent + "% of windows · " + history.completed.toLocaleString() +
+              units + " · " + eta :
               "Syncing history: " + history.completed + " of " + history.total + units));
           }
           panel.append(row);

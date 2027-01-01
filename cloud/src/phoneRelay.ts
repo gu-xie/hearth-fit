@@ -137,13 +137,22 @@ export async function reportProgress(c: Context<AppEnv>) {
   if (body.length > 256) return error(413);
   let value;
   try { value = JSON.parse(body); } catch { return error(400); }
-  if (!value || Object.keys(value).sort().join(",") !== "completed,finished,total" ||
+  const keys = value && Object.keys(value).sort().join(",");
+  const extended = keys === "completed,finished,percent,phase,total" ||
+    keys === "completed,etaSeconds,finished,percent,phase,total";
+  if (extended && (!["recent", "history", "samples", "finishing", "complete"].includes(value.phase) ||
+      !Number.isSafeInteger(value.percent) || value.percent < 0 || value.percent > 100 ||
+      (value.phase === "complete") !== value.finished || (value.percent === 100) !== value.finished ||
+      ("etaSeconds" in value && (!Number.isSafeInteger(value.etaSeconds) || value.etaSeconds < 0 ||
+        value.etaSeconds > 604800 || value.finished)))) return error(400);
+  if (!value || (!extended && keys !== "completed,finished,total") ||
       !Number.isSafeInteger(value.total) || !Number.isSafeInteger(value.completed) ||
       value.completed < 0 || value.completed > value.total || value.total > 2147483647 ||
       typeof value.finished !== "boolean" || (value.finished && value.completed !== value.total)) {
     return error(400);
   }
   const { completed, total, finished } = value;
-  await store.reportProgress(hash, { completed, total, finished });
+  await store.reportProgress(hash, { completed, total, finished,
+    ...(extended ? { phase: value.phase, percent: value.percent, etaSeconds: value.etaSeconds } : {}) });
   return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
 }
