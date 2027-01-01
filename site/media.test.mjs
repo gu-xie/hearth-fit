@@ -41,7 +41,18 @@ test("the homepage distinguishes offline logging from linked features", async ()
   const html = await readFile(new URL("./public/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(html, /Hearth accounts or ad trackers/i);
   assert.match(html, />0<\/strong>\s*<span>Accounts needed for offline logging/i);
+  assert.match(html, /Accounts needed for offline logging<\/span>\s*<span>No ad trackers<\/span>/);
+  assert.doesNotMatch(html, /no ads, subscriptions or analytics SDKs/i);
   assert.match(html, /Sign in with Google for optional Mac sync and the web dashboard/i);
+});
+
+test("Android rack scanning distinguishes local recognition from ML Kit metrics", async () => {
+  const html = await readFile(new URL("./public/privacy.html", import.meta.url), "utf8");
+  const scan = html.replace(/\s+/g, " ").split("</li>").find(item => item.includes("Android rack scanning"));
+  assert.ok(scan);
+  assert.match(scan, /ML Kit .*on your phone.*does not send your photo or the recognized text to Google/);
+  assert.match(scan, /sends Google diagnostic and usage data .*per-installation identifier/);
+  assert.ok(scan.includes('href="https://developers.google.com/ml-kit/android-data-disclosure"'));
 });
 
 test("Safari probe, seek, suffix, open and clipped byte ranges", async () => {
