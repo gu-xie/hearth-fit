@@ -187,7 +187,7 @@ struct AppleHealthBatch {
 
     func send(using transport: AppleVaultTransport) async throws {
         guard count > 0 else { return }
-        let data = try await transport.perform(path: path, body: body)
+        let data = try await transport.perform(path: path, body: body, recordCount: count)
         guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AppleImportError.rejected
         }
@@ -218,8 +218,10 @@ extension AppleCursor {
             let part = items.prefix(limit)
             let removedPart = deletions.prefix(limit - part.count)
             var candidate = next
+            let encodeStart = ContinuousClock.now
             let batch = try AppleHealthBatch(kind: kind, observations: Array(part), removed: Array(removedPart),
                                              cursor: &candidate, sourceRevision: sourceRevision)
+            ImportTiming.encode.record(since: encodeStart, count: batch.count)
             do {
                 try await batch.send(using: transport)
             } catch BatchSizeError.tooLarge where limit > 1 {

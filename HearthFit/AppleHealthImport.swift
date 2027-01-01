@@ -96,6 +96,7 @@ final class AppleHealthImport {
     private var reportTask: Task<Void, Never>?
     private var lastReport: Date?
     private var pace = WindowPace()
+    private var timingStart = ContinuousClock.now
     private(set) var progress: HistoryProgress?
     private(set) var enabled = false
     private(set) var localReadEnabled = false
@@ -488,6 +489,7 @@ final class AppleHealthImport {
         let first: [AppleReadType] = [.sleepAnalysis, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate]
         let kinds = first + AppleReadType.standard.filter { !first.contains($0) }
         if enabled {
+            timingStart = .now
             pace = WindowPace()
             phase = .recent
             publishProgress(force: true)
@@ -587,19 +589,8 @@ final class AppleHealthImport {
     // Fill the next free lane immediately. When the app leaves the foreground,
     // already submitted receipts settle before another lane can start.
     private func run(_ lanes: [BackfillLane]) async {
-        await withTaskGroup(of: Void.self) { group in
-            var pending = lanes.makeIterator()
-            var active = 0
-            while !Task.isCancelled {
-                while active < (foreground ? 4 : 1), let lane = pending.next() {
-                    active += 1
-                    group.addTask { [weak self] in await self?.sync(lane.kind, window: lane.window) }
-                }
-                guard active > 0 else { break }
-                await group.next()
-                active -= 1
-            }
-            group.cancelAll()
+        await BackfillScheduler.run(lanes, foreground: { foreground }) { [weak self] lane in
+            await self?.sync(lane.kind, window: lane.window)
         }
     }
 
@@ -611,6 +602,9 @@ final class AppleHealthImport {
         let queueReady = finishedQueue || previous?.finished == true
         progress = HistoryProgress.windowed(ledgers: ledgers, kinds: kinds, phase: phase,
             queueReady: queueReady && failed.isDisjoint(with: kinds), pace: &pace, now: .now)
+        if let progress, force || previous?.completed != progress.completed {
+            ImportTiming.checkpoint.record(since: timingStart, count: progress.completed)
+        }
         guard let progress, force || previous != progress,
               force || progress.finished || lastReport.map({ Date().timeIntervalSince($0) >= 5 }) != false else { return }
         lastReport = .now
@@ -792,9 +786,11 @@ final class AppleHealthImport {
         var changedLocalStore = false
         while true {
             try checkAccess()
+            let queryStart = ContinuousClock.now
             let page = try await AppleHealthPage.read(store: store, type: type, since: cursor.since, after: cursor.anchor,
                 limit: partitioned ? BackfillLane.pageSize(kind) : 250, until: until, partitioned: partitioned)
             try checkAccess()
+            ImportTiming.query.record(since: queryStart, count: page.samples.count + page.removed.count)
             let empty = page.samples.isEmpty && page.removed.isEmpty
             if !empty {
                 if kind == .route {
@@ -803,7 +799,9 @@ final class AppleHealthImport {
                     cursor.routeParents = try await AppleRoutes.sync(page, store: store, transport: transport,
                                                                      parents: cursor.routeParents ?? [:], checkAccess: checkAccess)
                 } else {
+                    let convertStart = ContinuousClock.now
                     let records = try await page.observations(for: kind)
+                    ImportTiming.convert.record(since: convertStart, count: records.count)
                     try checkAccess()
                     // The historical stream goes directly to the vault. The
                     // phone's short local readiness window stays bounded.

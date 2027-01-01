@@ -307,3 +307,77 @@ struct VaultHistoryTests {
     #expect(next.anchor == Data([1]))
     #expect(cursor.anchor == nil)
 }
+
+private actor MockRelayPace {
+    var active = 0
+    var peak = 0
+    var receipts = 0
+
+    func waitForReceipt(expected: Int) async throws {
+        active += 1
+        defer { active -= 1 }
+        peak = max(peak, active)
+        // Let slow CI workers reach the same barrier before the mock RTT.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while peak < expected && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        receipts += 1
+    }
+}
+
+@Test @MainActor func encryptedLaneThroughputAndBackpressure() async throws {
+    let fixture = HistoryFixture()
+    let kinds: [AppleReadType] = [.heartRate, .stepCount, .distanceWalkingRunning, .activeEnergyBurned]
+    let lanes = try #require(BackfillLane.phases(kinds).first { $0.0 == .samples }?.1)
+    let size = BackfillLane.pageSize(.heartRate)
+    let inputs = (0..<(lanes.count * size)).map { i in
+        AppleObservation(kind: lanes[i / size].kind, id: UUID().uuidString, device: "fixture", product: nil,
+                         source: "test", start: Date(timeIntervalSince1970: Double(i)),
+                         end: Date(timeIntervalSince1970: Double(i)), zone: .gmt, manual: false, payload: .quantity(75))
+    }
+    // Hold encoding and the fixture constant to isolate page size and concurrency.
+    var runs = [(true, size), (false, size)]
+    if ProcessInfo.processInfo.environment["HEARTH_BACKFILL_BASELINE"] == "1" {
+        runs.insert((false, 250), at: 0)
+    }
+    for (active, pageSize) in runs {
+        let relay = MockRelayPace()
+        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            let wire = try #require(request.httpBody)
+            let plain = try E2EECrypto.openAuthenticated(
+                recipientPrivateKey: fixture.vault, expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
+                method: "POST", path: "/api/v1/sync/canonical/health", envelope: JSONDecoder().decode(E2EEEnvelope.self, from: wire))
+            let json = try (Data(plain.dropFirst(8)) as NSData).decompressed(using: .zlib) as Data
+            let row = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+            let heart = row?["heart_rate_samples"] as? [Any]
+            let activity = row?["activity_samples"] as? [Any]
+            let count = try #require((heart ?? activity)?.count)
+            try await relay.waitForReceipt(expected: active ? 4 : 1)
+            let accepted = heart == nil ? "accepted_activity" : "accepted_heart_rate"
+            return try fixture.respond(request, with: ["read_only_health": true, accepted: count])
+        }
+        let start = ContinuousClock.now
+        await BackfillScheduler.run(lanes, foreground: { active }) { lane in
+            do {
+                let index = try #require(lanes.firstIndex(of: lane))
+                let slice = Array(inputs[(index * size)..<((index + 1) * size)])
+                var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+                cursor.history = HistoryProgress(total: slice.count)
+                for offset in stride(from: 0, to: size, by: pageSize) {
+                    let page = Array(slice[offset..<min(offset + pageSize, size)])
+                    cursor = try await cursor.uploading(page, removed: [], kind: lane.kind,
+                        anchor: Data([UInt8(offset / pageSize)]), sourceRevision: 2, using: transport)
+                }
+                #expect(cursor.history?.completed == size)
+            } catch { Issue.record("Synthetic upload failed") }
+        }
+        let time = start.duration(to: .now).components
+        let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
+        let peak = await relay.peak
+        #expect(peak == (active ? 4 : 1))
+        #expect(await relay.receipts == inputs.count / pageSize)
+        print("Mock relay lanes=\(peak) page=\(pageSize) rows=\(inputs.count) seconds=\(seconds) rows/s=\(Int(Double(inputs.count) / seconds))")
+    }
+}
