@@ -40,8 +40,8 @@
         <section class="legal-section">
           <h2>1. The short version</h2>
           <p>
-            Hearth Fit is local-first software. Your workouts, training logs, and health metrics
-            stay on your phone and, when linked, on your own Mac Vault. Hearth Fit has no ads,
+            Hearth Fit stores your workouts and health data on your phone and, if linked, your Mac Vault.
+            If you open the web dashboard, your Mac sends summaries to your browser. Hearth Fit has no ads,
             no visitor analytics scripts, no third-party ad SDKs, and never sells your data.
           </p>
         </section>
@@ -69,7 +69,7 @@
                   <td>Yes (on your Mac)</td>
                 </tr>
                 <tr>
-                  <td><strong>Account control plane (<code>app.hearthfit.app</code>)</strong></td>
+                  <td><strong>Account sign-in and device linking (<code>app.hearthfit.app</code>)</strong></td>
                   <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names, X25519 public keys, link/approval/revocation status, and request timing/sizes.</td>
                   <td><strong>No (zero health values)</strong></td>
                 </tr>
@@ -78,28 +78,27 @@
                   <td>End-to-end encrypted (E2EE v2) ciphertext envelopes, routing metadata, and request timing/sizes.</td>
                   <td><strong>No readable health values</strong></td>
                 </tr>
+                <tr>
+                  <td><strong>Web dashboard (Cloudflare and the Hearth relay)</strong></td>
+                  <td>Health, trend, and workout summaries from your Mac Vault.</td>
+                  <td><strong>Yes, in transit</strong></td>
+                </tr>
               </tbody>
             </table>
           </div>
         </section>
 
         <section class="legal-section">
-          <h2>3. Phone sync encryption vs. web dashboard encryption</h2>
+          <h2>3. How your data travels</h2>
           <ul class="legal-list">
             <li>
-              <strong>Phone sync is end-to-end encrypted (E2EE v2):</strong> Traffic between your
-              iOS or Android phone and your Mac Vault is encrypted and authenticated on your devices
-              using X25519 key agreement and XChaCha20-Poly1305. The Cloudflare relay and account
-              control plane never receive phone private keys, raw device sync tokens, or readable
-              phone health data.
+              <strong>Phone sync stays end-to-end encrypted.</strong> Cloudflare and the Hearth relay
+              cannot read the contents of sync messages between your phone and Mac Vault.
             </li>
             <li>
-              <strong>Web dashboard traffic is encrypted in transit over TLS:</strong> When you open
-              the optional read-only web dashboard on <code>app.hearthfit.app</code>, your Mac Vault
-              serves dashboard responses over HTTPS/TLS through Cloudflare. Because web dashboard
-              responses are not end-to-end encrypted to the browser, Cloudflare and the relay can
-              read web dashboard data in transit. The account control plane database still stores
-              zero health values.
+              <strong>Web dashboard summaries are not end-to-end encrypted.</strong> When you open
+              the read-only dashboard at <code>app.hearthfit.app</code>, summaries travel over TLS
+              through Cloudflare and the Hearth relay. Both can read the summaries in transit.
             </li>
           </ul>
         </section>
@@ -132,6 +131,11 @@
               <strong>Live Coach:</strong> Optional voice coaching sends microphone audio to Google
               only while you explicitly start a session, using your own paid Gemini project under
               Google’s terms.
+            </li>
+            <li>
+              <strong>AI keys.</strong> Your Mac Vault is the source of truth for synced AI keys.
+              Each paired phone keeps a device-only cache that expires seven days after the last key sync.
+              The relay and web dashboard can see only key metadata, never the keys themselves.
             </li>
           </ul>
         </section>

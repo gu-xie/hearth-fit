@@ -136,8 +136,10 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
     assert.ok(!/\sstyle="/i.test(html), name + " must not use inline style attributes");
   }
 
-  assert.match(privacyHtml, /end-to-end encrypted/i);
-  assert.match(privacyHtml, /Cloudflare and the relay can\s+read web dashboard data in transit/i);
+  const privacyText = privacyHtml.replace(/\s+/g, " ");
+  assert.match(privacyText, /Phone sync stays end-to-end encrypted/i);
+  assert.match(privacyText, /Web dashboard summaries are not end-to-end encrypted/i);
+  assert.match(privacyText, /over TLS through Cloudflare and the Hearth relay\. Both can read the summaries in transit/i);
   assert.match(privacyHtml, /Mac Vault/i);
   assert.match(privacyHtml, /zero health values/i);
   assert.match(privacyHtml, /openid/i);
