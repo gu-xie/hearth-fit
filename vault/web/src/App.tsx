@@ -58,7 +58,8 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
     try {
       const [h, ov, tr, cmps, aud, pol, devs, diag, acct, keysResp] = await Promise.all([
         api.getHealth(),
-        api.getOverview(),
+        // The local overview endpoint defines each day as 06:00–06:00 UTC.
+        api.getOverview(new Date(Date.now() - 6 * 3600_000).toISOString().slice(0, 10)),
         api.getTriage(),
         api.getComparisons(),
         api.getAudit(),
@@ -232,7 +233,13 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
                     ? "Dedupe & Triage Inbox"
                     : "Interval Audit & Minute-by-Minute"}
             </h1>
-            <span className="pill">Wed, Dec 30, 2026</span>
+            {tab === "overview" && overview && !needsAuth && (
+              <time className="pill" dateTime={overview.date}>
+                {new Date(overview.date + "T00:00:00Z").toLocaleDateString("en-US", {
+                  weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC",
+                })}
+              </time>
+            )}
           </div>
           <div className="topbar-actions">
             <div

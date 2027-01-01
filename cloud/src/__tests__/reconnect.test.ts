@@ -99,6 +99,16 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     mac = await start(87);
     await page.reload();
     await expect.poll(() => stored(page)).toBe(87);
+    // A failed account logout must still clear this dashboard and its stored report.
+    const account = await context.newPage();
+    await account.goto(origin + "/account");
+    await account.getByRole("button", {name:"Sign out this browser"}).click();
+    await account.getByText(/still be signed in/).waitFor();
+    await page.getByText("Your vault on the web").waitFor();
+    expect(await stored(page)).toBeUndefined();
+    await account.close();
+    await page.reload();
+    await expect.poll(() => stored(page)).toBe(87);
     const revoke = await mf.dispatchFetch(origin+"/api/v1/vaults/self/unlink",{method:"POST",headers:{authorization}});
     expect(revoke.status).toBe(200);
     await poll();

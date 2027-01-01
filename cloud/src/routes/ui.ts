@@ -196,14 +196,18 @@ const ACCOUNT_UI_JS = `
   // No reports, identifiers or credentials leave the page. Notify other
   // open tabs before waiting for the network to revoke the cookie.
   const authEvents = window.BroadcastChannel && new BroadcastChannel("hearth-fit-auth");
-  async function signOut() {
+  async function signOutBrowser() {
     authEvents?.postMessage("sign-out");
     await snapshot();
+    const result = await api("/api/v1/auth/logout", {method:"POST", signal:AbortSignal.timeout(12000)});
+    if (!result.ok || result.data.ok !== true) throw Error();
+    window.location.reload();
+  }
+
+  async function signOut() {
     try {
-      if ((await api("/api/v1/auth/logout", { method:"POST" })).ok) {
-        window.location.reload();
-        return;
-      }
+      await signOutBrowser();
+      return;
     } catch { /* Remain cleared even without network access. */ }
     const retry = el("button", {type:"button",className:"btn"}, "Retry sign-out");
     retry.addEventListener("click", signOut);
@@ -211,7 +215,20 @@ const ACCOUNT_UI_JS = `
   }
 
   async function renderAccountPage() {
-    const auth = await api("/api/v1/auth/status");
+    root.replaceChildren(el("p", {role:"status"}, "Checking sign-in…"));
+    let auth;
+    try {
+      auth = await api("/api/v1/auth/status", {signal:AbortSignal.timeout(12000)});
+      if (auth.status === 401) await snapshot();
+      if (!auth.ok || typeof auth.data.authenticated !== "boolean" ||
+          (auth.data.authenticated && !auth.data.current_user?.email)) throw Error();
+    } catch {
+      const retry = el("button", {type:"button", className:"btn"}, "Retry");
+      retry.addEventListener("click", renderAccountPage, {once:true});
+      root.replaceChildren(el("h1", null, "Hearth Fit Account"),
+        el("p", {role:"alert", className:"status-err"}, "Couldn’t check your sign-in status."), retry);
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const authError = params.get("auth_error");
     root.textContent = "";
@@ -220,8 +237,8 @@ const ACCOUNT_UI_JS = `
     if (authError) {
       root.appendChild(el("p", { className: "status-err" }, "Sign-in failed: " + authError));
     }
-    if (!auth.ok || !auth.data.authenticated) {
-      if (auth.status === 401 || auth.ok) await snapshot();
+    if (!auth.data.authenticated) {
+      await snapshot();
       root.appendChild(el("p", null, "Sign in with Google to manage your linked Mac Vault and paired phones."));
       root.appendChild(el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start" }, "Continue with Google"));
       return;
@@ -301,13 +318,24 @@ const ACCOUNT_UI_JS = `
         panel.replaceChildren(el("p", {role:"alert"}, "Can’t check your vault. Retrying…"));
       }
     }
-    await refresh();
-    window.setInterval(refresh, 5000);
     const actions = el("div", { className: "actions" });
     const signOutBtn = el("button", { type: "button", className: "btn" }, "Sign out this browser");
-    signOutBtn.addEventListener("click", signOut);
-    actions.appendChild(signOutBtn);
+    const message = el("div", {role:"alert", className:"status-err"});
+    signOutBtn.addEventListener("click", async () => {
+      signOutBtn.disabled = true;
+      message.textContent = "";
+      try {
+        await signOutBrowser();
+      } catch {
+        message.textContent = "Couldn’t confirm sign-out. You may still be signed in. Try again.";
+        signOutBtn.disabled = false;
+        signOutBtn.focus();
+      }
+    });
+    actions.append(signOutBtn, message);
     root.appendChild(actions);
+    await refresh();
+    window.setInterval(refresh, 5000);
   }
 
   ${DASHBOARD_JS}

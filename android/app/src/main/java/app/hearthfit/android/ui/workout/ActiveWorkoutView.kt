@@ -138,6 +138,8 @@ import kotlin.math.round
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveWorkoutView(session: TrainingSession) {
+    WorkoutScreenAwake()
+
     val store = LocalWorkoutStore.current
     val liveAccess = LocalLiveAccess.current
     val actions = LocalAppActions.current

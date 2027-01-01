@@ -81,11 +81,17 @@ pub async fn run_account_tunnel_with_shutdown(
     state: AppState,
     shutdown_rx: watch::Receiver<bool>,
 ) {
-    tokio::select! {
-        _ = crate::dashboard::run(&state) => {},
-        _ = crate::phone_relay::run(&state) => {},
-        _ = control_loop(router, state.clone(), shutdown_rx) => {},
-    }
+    // select! polls branches on the same task. A synchronous phone handler
+    // used to stall both the discovery heartbeat and dashboard pongs.
+    // Dropping the set cancels all siblings, including on outer cancellation.
+    let mut tasks = tokio::task::JoinSet::new();
+    let dashboard = state.clone();
+    let phone = state.clone();
+    tasks.spawn(async move { crate::dashboard::run(&dashboard).await });
+    tasks.spawn(async move { crate::phone_relay::run(&phone).await });
+    tasks.spawn(control_loop(router, state, shutdown_rx));
+    tasks.join_next().await;
+    tasks.shutdown().await;
 }
 
 async fn control_loop(router: Router, state: AppState, mut shutdown_rx: watch::Receiver<bool>) {
