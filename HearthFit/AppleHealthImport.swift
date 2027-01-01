@@ -1,3 +1,4 @@
+import BackgroundTasks
 import CryptoKit
 import HealthKit
 import PulseBridgeKit
@@ -13,6 +14,72 @@ private struct ObserverCompletion: @unchecked Sendable {
 final class AppleHealthImport {
     private static let root = URL.applicationSupportDirectory.appending(path: "HealthAnchors")
     private static let localAnchorScope = "local"
+    private static let processingID = "app.hearthfit.ios.health-import"
+    private var wake = BackfillWake()
+    private var processingTask: BGProcessingTask?
+
+    func registerBackgroundImport() {
+        guard isHealthKitUsable() else { return }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.processingID, using: .main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self, let processing = task as? BGProcessingTask else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                self.beginProcessing(processing)
+            }
+        }
+        if enabled { scheduleImport() }
+    }
+
+    private func scheduleImport() {
+        guard wake.submit(enabled: enabled) else { return }
+        let request = BGProcessingTaskRequest(identifier: Self.processingID)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch { wake.rejected() }
+    }
+
+    private func cancelScheduledImport() {
+        wake.rejected()
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingID)
+    }
+
+    private func beginProcessing(_ task: BGProcessingTask) {
+        processingTask = task
+        wake.begin()
+        let id = ObjectIdentifier(task)
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.processingTask.map(ObjectIdentifier.init) == id else { return }
+                if !self.foreground { self.interruptImport() }
+                self.finishProcessing(success: false)
+            }
+        }
+        // Queue the next opportunity before doing work in case iOS kills us.
+        scheduleImport()
+        Task { [weak self] in
+            guard let self, processingTask.map(ObjectIdentifier.init) == id else { return }
+            await refresh()
+            guard processingTask.map(ObjectIdentifier.init) == id else { return }
+            finishProcessing(success: !enabled || progress?.finished == true)
+        }
+    }
+
+    private func finishProcessing(success: Bool) {
+        guard wake.finish(), let task = processingTask else { return }
+        task.expirationHandler = nil
+        processingTask = nil
+        if success { cancelScheduledImport() } else { scheduleImport() }
+        task.setTaskCompleted(success: success)
+    }
+
+    private func interruptImport() {
+        refreshTask?.cancel()
+        running.values.forEach { $0.cancel() }
+    }
+
     private let store = HKHealthStore()
     private let trends: TrainingSyncController
     private weak var healthV5: HealthV5Store?
@@ -274,6 +341,8 @@ final class AppleHealthImport {
     }
 
     private func stop() {
+        if enabled { cancelScheduledImport() }
+        finishProcessing(success: true)
         enabled = false
         localReadEnabled = false
         generation = UUID()
@@ -316,6 +385,12 @@ final class AppleHealthImport {
     func leaveForeground() {
         routeConsent = false
         foreground = false
+        if enabled {
+            // Cancel the foreground group, including its unstructured per-lane
+            // children. Only acknowledged pages have durable checkpoints.
+            if !wake.processing { interruptImport() }
+            scheduleImport()
+        }
         running[BackfillLane(kind: .route, window: .all)]?.cancel()
     }
 
@@ -390,14 +465,25 @@ final class AppleHealthImport {
     func refresh() async {
         foreground = UIApplication.shared.applicationState == .active
         restore()
-        if let refreshTask { return await refreshTask.value }
-        refreshHistory()
+        if let pending = refreshTask {
+            await pending.value
+            guard pending.isCancelled, !Task.isCancelled else { return }
+            if refreshTask == pending { refreshTask = nil }
+            if let next = refreshTask { return await next.value }
+        }
+        if foreground { refreshHistory() }
         guard localReadEnabled || enabled else { return }
         let token = generation
         let task = Task { await refreshStreams() }
         refreshTask = task
         await task.value
-        if generation == token { refreshTask = nil }
+        if generation == token, refreshTask == task {
+            refreshTask = nil
+            if enabled {
+                if progress?.finished == true && !task.isCancelled { cancelScheduledImport() }
+                else { scheduleImport() }
+            }
+        }
     }
 
     private func refreshStreams() async {
@@ -418,7 +504,7 @@ final class AppleHealthImport {
                     if needsPreview { await updateDailyPreview(clear: true) }
                     trends.triggerTrendsRefresh()
                 }
-                if stage == .recent {
+                if foreground && stage == .recent {
                     refreshHistory()
                     trends.triggerTrendsRefresh()
                 }
@@ -436,6 +522,7 @@ final class AppleHealthImport {
             await flushPendingRecords()
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
+            guard foreground else { return }
             history.refresh(using: AppleVaultTransport(credentials: credentials))
             refreshSleep()
             await trends.refreshTrendsNow()
@@ -558,8 +645,12 @@ final class AppleHealthImport {
                 Task { @MainActor in
                     defer { completion.finish() }
                     guard let self, error == nil else { return }
+                    guard !self.access.disabled.contains(kind) else { return }
                     if self.enabled {
-                        await self.refresh()
+                        // Acknowledge the observer promptly. BGProcessing owns
+                        // the resumable drain outside a foreground scene.
+                        self.scheduleImport()
+                        if self.foreground { self.startRefresh() }
                     } else {
                         await self.sync(kind)
                     }
@@ -567,7 +658,7 @@ final class AppleHealthImport {
             }
             observers.append(query)
             store.execute(query)
-            Task { try? await store.enableBackgroundDelivery(for: type, frequency: .hourly) }
+            Task { try? await store.enableBackgroundDelivery(for: type, frequency: .immediate) }
         }
     }
 
