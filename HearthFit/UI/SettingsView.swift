@@ -173,6 +173,19 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Section {
+                    Toggle("Block screenshots", isOn: Binding(
+                        get: { appearanceStore.shieldScreenCapture },
+                        set: { appearanceStore.shieldScreenCapture = $0 }
+                    ))
+                    .accessibilityIdentifier("settings.blockScreenshots")
+                } header: {
+                    Text("Privacy").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("Hides Hearth Fit during screen recording or mirroring. iOS still allows individual screenshots.")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Section {
                     NavigationLink {
                         LiveSettingsView()
                     } label: {

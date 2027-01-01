@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity() {
     private var pendingNotificationCallback: ((Boolean) -> Unit)? = null
 
     private var pendingImportCallback: ((ByteArray) -> Unit)? = null
-    private val secureWindowController by lazy { SecureWindowController(::applySecureWindowFlag) }
+    private val secureWindowController by lazy { SecureWindowController { applySecureWindowFlag(hearthApp.appearanceStore.blockScreenshots.value) } }
 
     private val healthPermissionLauncher = registerForActivityResult(
         PermissionController.createRequestPermissionResultContract(),
@@ -227,7 +227,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Suppress only the system's task thumbnail. Foreground captures stay available.
+        // Hide task thumbnails independently of the optional foreground capture policy.
+        lifecycleScope.launch {
+            hearthApp.appearanceStore.blockScreenshots.collect { applySecureWindowFlag(it) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }

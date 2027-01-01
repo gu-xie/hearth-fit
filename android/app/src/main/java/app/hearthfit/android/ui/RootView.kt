@@ -1582,9 +1582,10 @@ private fun RestExpiryIssueBanner(
 @Composable
 private fun FullScreenSheetContainer(
     onDismiss: () -> Unit,
-    secure: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val blocked = app.hearthfit.android.ui.theme.LocalAppAppearanceStore.current
+        ?.blockScreenshots?.collectAsState()?.value == true
     val hostInsets = androidx.compose.foundation.layout.WindowInsets.systemBars
         .asPaddingValues()
     Dialog(
@@ -1593,9 +1594,11 @@ private fun FullScreenSheetContainer(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
             dismissOnClickOutside = false,
+            securePolicy = if (blocked) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+                else androidx.compose.ui.window.SecureFlagPolicy.SecureOff,
         ),
     ) {
-        DialogPrivacyHost(fullScreen = true, secure = secure) {
+        DialogPrivacyHost(fullScreen = true) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
