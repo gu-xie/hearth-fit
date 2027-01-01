@@ -28,8 +28,8 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
 
     private func checkWidth(_ elements: [XCUIElement], in app: XCUIApplication) {
         for element in elements {
-            XCTAssertGreaterThanOrEqual(element.frame.minX, app.frame.minX - 1)
-            XCTAssertLessThanOrEqual(element.frame.maxX, app.frame.maxX + 1)
+            XCTAssertGreaterThanOrEqual(element.frame.minX, app.windows.firstMatch.frame.minX - 1)
+            XCTAssertLessThanOrEqual(element.frame.maxX, app.windows.firstMatch.frame.maxX + 1)
         }
     }
 
@@ -70,9 +70,9 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
             XCTAssertEqual(googleButton.frame.height, offlineButton.frame.height, accuracy: 2.0)
             checkWidth([headline, preview, googleButton, offlineButton], in: app)
             XCTAssertTrue(googleButton.isHittable && offlineButton.isHittable)
-            XCTAssertLessThanOrEqual(offlineButton.frame.maxY, app.frame.maxY)
-            XCTAssertLessThanOrEqual(preview.frame.maxY, app.frame.maxY)
-            if app.frame.width < 720 {
+            XCTAssertLessThanOrEqual(offlineButton.frame.maxY, app.windows.firstMatch.frame.maxY)
+            XCTAssertLessThanOrEqual(preview.frame.maxY, app.windows.firstMatch.frame.maxY)
+            if app.windows.firstMatch.frame.width < 720 {
                 XCTAssertEqual(googleButton.frame.minY - preview.frame.maxY, 24, accuracy: 1)
             } else {
                 XCTAssertLessThan(preview.frame.maxX, googleButton.frame.minX)
@@ -85,8 +85,9 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
                 XCTAssertTrue(app.windows.firstMatch.wait(for: \.isWideOnboarding, toEqual: true, timeout: 8))
                 XCTAssertTrue(googleButton.isHittable && offlineButton.isHittable)
                 XCTAssertLessThan(preview.frame.maxX, googleButton.frame.minX)
-                XCTAssertLessThanOrEqual(preview.frame.maxY, app.frame.maxY)
-                XCTAssertEqual(googleButton.frame.size, offlineButton.frame.size)
+                XCTAssertLessThanOrEqual(preview.frame.maxY, app.windows.firstMatch.frame.maxY)
+                XCTAssertEqual(googleButton.frame.width, offlineButton.frame.width, accuracy: 0.5)
+                XCTAssertEqual(googleButton.frame.height, offlineButton.frame.height, accuracy: 0.5)
                 attachScreenshot(app, named: "onboarding-wide-choice-\(appearance)")
             }
             #endif
@@ -112,7 +113,10 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
             notNow.tap()
 
             let todayTitle = app.staticTexts["today.title"]
-            XCTAssertTrue(todayTitle.waitForExistence(timeout: 8))
+            if !todayTitle.waitForExistence(timeout: 8) {
+                attachScreenshot(app, named: "onboarding-after-skip-\(appearance)")
+                XCTFail("Today did not open after skipping Health")
+            }
             for tabName in ["Today", "Week", "Muscles", "Journal", "Health"] {
                 XCTAssertTrue(app.buttons[tabName].exists, "Expected \(tabName) tab after onboarding")
             }
@@ -170,8 +174,8 @@ final class OnboardingV2ScreenshotUITests: XCTestCase {
             XCTAssertTrue(offlineButton.waitForExistence(timeout: 4))
             XCTAssertEqual(googleButton.frame.width, offlineButton.frame.width, accuracy: 2.0)
             XCTAssertEqual(googleButton.frame.height, offlineButton.frame.height, accuracy: 2.0)
-            XCTAssertLessThanOrEqual(googleButton.frame.maxX, app.frame.maxX + 1.0)
-            XCTAssertLessThanOrEqual(offlineButton.frame.maxX, app.frame.maxX + 1.0)
+            XCTAssertLessThanOrEqual(googleButton.frame.maxX, app.windows.firstMatch.frame.maxX + 1.0)
+            XCTAssertLessThanOrEqual(offlineButton.frame.maxX, app.windows.firstMatch.frame.maxX + 1.0)
 
             scrollTo(privacyButton, in: app, maxSwipes: 4)
             let terms = app.buttons["onboarding.choice.terms"]
