@@ -49,3 +49,32 @@ curl -sS -D - -r 0-1 -o /dev/null https://hearthfit.app/assets/motion/demo-bench
 ```
 
 `npm run deploy:preview` uploads a version without switching production traffic. A preview URL, if enabled on the Worker, may be public.
+
+## Check for Cloudflare beacon injection (#151)
+
+From `site/`, run `npm run check:beacon`. This read-only probe fetches the HTML for
+`hearthfit.app` at `/`, `/privacy` and `/terms`, and `app.hearthfit.app` at `/` and
+`/account` without credentials or redirects. It fails on injected beacon markup
+even if CSP blocks the download. The offline tests cover the source pages and
+simulated injection. Only the live check sees changes made at the edge.
+
+### Proposed operator change (requires separate approval)
+
+Confirm that [Web Analytics automatic injection](https://developers.cloudflare.com/web-analytics/get-started/)
+covers these hosts. In the `hearthfit.app` zone, create a **Configuration Rule**
+with this custom expression for all paths.
+
+```text
+http.host in {"hearthfit.app" "app.hearthfit.app"}
+```
+
+Turn on **[Disable Real User Monitoring (RUM)](https://developers.cloudflare.com/rules/configuration-rules/settings/#disable-real-user-monitoring-rum)**
+(`disable_rum: true`). This overrides automatic Web Analytics injection on the
+two hosts and leaves other hosts alone. Leave Access, caching and CSP unchanged.
+Never allowlist the beacon or install a manual snippet.
+
+After propagation, require five passes from the live check. In a clean signed-out
+browser with cache disabled, reload each URL and check Console and Network.
+Expect no beacon CSP error, no request to `static.cloudflareinsights.com` or
+`/cdn-cgi/rum`, and unchanged self-only `script-src` and `connect-src`. Keep
+[#151](https://github.com/gu-xie/hearth-fit/issues/151) open until verified.

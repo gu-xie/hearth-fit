@@ -37,6 +37,8 @@ function startAnalytics(initial) {
   async function read(selector,signal) {
     const headers = {"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())};
     if (typeof selector==="string") headers["X-Dashboard-Night"] = selector;
+    // Re-negotiate after a reconnect, including when showing a cached v2 snapshot.
+    else if (selector.kind==="overview") headers["X-Dashboard-Prefer"] = "analytics-v2";
     else headers["X-Dashboard-Analytics"] = JSON.stringify(selector);
     const response = await api("/api/v1/vaults/dashboard",{
       headers,cache:"no-store",
@@ -135,6 +137,11 @@ function startAnalytics(initial) {
     try {
       response = first || await read({kind:"overview"});
       await check(response);
+      if (response.data.analyticsUpdate) {
+        session.dispose();
+        startDashboard(response);
+        return;
+      }
       if (first) await session.update(first); // Arm expiry before paging.
       const overview = response.data.report;
       if (overview?.kind!=="overview") throw Error();

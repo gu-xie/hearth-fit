@@ -7,6 +7,7 @@ use crate::ai_keys_routes::{
     device_routes as ai_keys_device_routes, owner_routes as ai_keys_owner_routes,
 };
 use crate::canonical_feed_routes::device_routes as canonical_device_routes;
+use crate::reports::{Report, ReportError};
 use crate::state::AppState;
 use crate::training_sync_routes::{
     apply_reconcile_triage_if_workouts_exist, device_routes as training_device_routes,
@@ -209,6 +210,17 @@ pub(crate) fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Resu
     authenticate_device_on(state, auth, &db)
 }
 
+// For reads and health decode only. Health always reauthorizes on the
+// locked writer. Other mutations keep their original writer-side check.
+fn authenticate_read_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
+    let auth = device_bearer(headers)?;
+    let db = state
+        .auth_db
+        .lock()
+        .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed"))?;
+    authenticate_device_on(state, auth, &db)
+}
+
 pub(crate) fn authenticate_device_on(
     state: &AppState,
     auth: &str,
@@ -301,7 +313,18 @@ pub(crate) fn authenticate_mandatory_e2ee_device(
     headers: &HeaderMap,
 ) -> Result<(AuthedDevice, String), Response> {
     reject_dashboard_or_owner_access(state, headers)?;
-    let dev = authenticate_device(state, headers)?;
+    require_device_key(authenticate_device(state, headers)?)
+}
+
+pub(crate) fn authenticate_read_e2ee_device(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(AuthedDevice, String), Response> {
+    reject_dashboard_or_owner_access(state, headers)?;
+    require_device_key(authenticate_read_device(state, headers)?)
+}
+
+fn require_device_key(dev: AuthedDevice) -> Result<(AuthedDevice, String), Response> {
     let Some(pubkey) = dev
         .e2ee_pubkey_hex
         .as_deref()
@@ -422,7 +445,47 @@ pub(crate) fn encode_mandatory_e2ee_v2<T: Serialize>(
             "Failed to serialize response payload for E2EE",
         );
     };
-    match seal_authenticated_envelope(&state.e2ee, peer_pubkey, &dev.device_id, method, path, &bytes)
+    seal_response(state, dev, peer_pubkey, method, path, &bytes)
+}
+
+pub(crate) async fn seal_phone_report(
+    state: AppState,
+    headers: HeaderMap,
+    device: AuthedDevice,
+    path: &'static str,
+    bytes: Bytes,
+) -> Response {
+    // A device can be revoked or re-paired while a shared read is running.
+    // Only the projection is shared. Seal a fresh envelope per authorized request.
+    tokio::task::spawn_blocking(move || {
+        if state.is_paused() {
+            return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
+        }
+        let (current, peer) = match authenticate_read_e2ee_device(&state, &headers) {
+            Ok(auth) => auth,
+            Err(response) => return response,
+        };
+        if current.device_id != device.device_id
+            || current.e2ee_pubkey_hex != device.e2ee_pubkey_hex
+            || current.ecosystem != device.ecosystem
+        {
+            return json_err(StatusCode::FORBIDDEN, "device_changed", "Pairing changed");
+        }
+        seal_response(&state, &current, &peer, "GET", path, &bytes)
+    })
+    .await
+    .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "report_failed", "Report unavailable"))
+}
+
+fn seal_response(
+    state: &AppState,
+    dev: &AuthedDevice,
+    peer_pubkey: &str,
+    method: &str,
+    path: &str,
+    bytes: &[u8],
+) -> Response {
+    match seal_authenticated_envelope(&state.e2ee, peer_pubkey, &dev.device_id, method, path, bytes)
     {
         Ok(env) => (
             StatusCode::OK,
@@ -543,7 +606,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
         .map(|r| r.clone())
         .unwrap_or_default();
     let cutover = state
-        .dashboard_db
+        .status_db
         .lock()
         .ok()
         .and_then(|db| read_cutover_status(&db).ok())
@@ -765,7 +828,7 @@ async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
         .map(|m| m.into_keys().collect())
         .unwrap_or_default();
 
-    let Ok(db) = state.db.lock() else {
+    let Ok(db) = state.status_db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
     let mut stmt = match db.conn().prepare(
@@ -908,7 +971,7 @@ async fn sync_pull(
     if state.is_paused() {
         return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
     }
-    let dev = match authenticate_device(&state, &headers) {
+    let dev = match authenticate_read_device(&state, &headers) {
         Ok(d) => d,
         Err(resp) => return resp,
     };
@@ -918,7 +981,7 @@ async fn sync_pull(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"));
 
-    let Ok(db) = state.db.lock() else {
+    let Ok(db) = state.status_db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
     match SyncEngine::pull_outbox(&db, dev.ecosystem, q.after_seq, q.max_items, q.max_bytes) {
@@ -1043,11 +1106,13 @@ async fn get_overview(
     State(state): State<AppState>,
     Query(q): Query<ReportingDayQuery>,
 ) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
-
     let req_date = q.reporting_date();
+    state.owner_reports.dashboard(Report::Overview(req_date.clone()), move |db| {
+        get_overview_report(db, req_date)
+    }).await
+}
+
+fn get_overview_report(db: &Database, req_date: String) -> Result<serde_json::Value, ReportError> {
     let (day_start, day_end) = day_utc_window(&req_date).unwrap_or_else(|| {
         (
             "2026-12-30T06:00:00Z".to_string(),
@@ -1237,21 +1302,21 @@ async fn get_overview(
     let day_end_ms = DateTime::parse_from_rfc3339(&day_end)
         .map(|dt| dt.timestamp_millis())
         .unwrap_or(i64::MAX);
-    let canonical_revision = get_canonical_revision(&db).unwrap_or(0);
-    let canonical_workouts: Vec<_> = get_canonical_workouts(&db)
+    let canonical_revision = get_canonical_revision(db).unwrap_or(0);
+    let canonical_workouts: Vec<_> = get_canonical_workouts(db)
         .unwrap_or_default()
         .into_iter()
         .filter(|cw| cw.start_ms >= day_start_ms && cw.start_ms < day_end_ms)
         .collect();
     let canonical_daily_totals =
-        get_canonical_daily_totals(&db, day_start_ms, day_end_ms).unwrap_or_default();
-    let canonical_triage_unresolved = get_canonical_triage_items(&db)
+        get_canonical_daily_totals(db, day_start_ms, day_end_ms).unwrap_or_default();
+    let canonical_triage_unresolved = get_canonical_triage_items(db)
         .unwrap_or_default()
         .into_iter()
         .filter(|item| item.status == TriageStatus::Unresolved)
         .count();
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "date": req_date,
         "unified": {
             "steps": total_steps,
@@ -1282,13 +1347,13 @@ async fn get_overview(
         "canonical_workouts": canonical_workouts,
         "workouts": workouts,
     }))
-    .into_response()
 }
 
 async fn get_triage(State(state): State<AppState>) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state.owner_reports.dashboard(Report::Triage, get_triage_report).await
+}
+
+fn get_triage_report(db: &Database) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare(
@@ -1349,21 +1414,20 @@ async fn get_triage(State(state): State<AppState>) -> impl IntoResponse {
         .filter(|p| p["match_status"].as_str() == Some("needs_review"))
         .count();
 
-    let canonical_revision = get_canonical_revision(&db).unwrap_or(0);
-    let canonical_triage_items = get_canonical_triage_items(&db).unwrap_or_default();
+    let canonical_revision = get_canonical_revision(db).unwrap_or(0);
+    let canonical_triage_items = get_canonical_triage_items(db).unwrap_or_default();
     let canonical_unresolved_count = canonical_triage_items
         .iter()
         .filter(|item| item.status == TriageStatus::Unresolved)
         .count();
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "needs_review_count": needs_review,
         "pairs": pairs,
         "canonical_revision": canonical_revision,
         "canonical_unresolved_count": canonical_unresolved_count,
         "canonical_triage_items": canonical_triage_items
     }))
-    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1464,9 +1528,10 @@ async fn post_triage_decision(
 }
 
 async fn list_comparisons(State(state): State<AppState>) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state.owner_reports.dashboard(Report::Comparisons, list_comparisons_report).await
+}
+
+fn list_comparisons_report(db: &Database) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare(
@@ -1512,7 +1577,7 @@ async fn list_comparisons(State(state): State<AppState>) -> impl IntoResponse {
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    Json(serde_json::json!({ "comparisons": items })).into_response()
+    Ok(serde_json::json!({ "comparisons": items }))
 }
 
 struct ComparisonRow {
@@ -1531,9 +1596,12 @@ async fn get_comparison_detail(
     State(state): State<AppState>,
     Path(pair_id): Path<String>,
 ) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state.owner_reports.dashboard(Report::Comparison(pair_id.clone()), move |db| {
+        get_comparison_detail_report(db, pair_id)
+    }).await
+}
+
+fn get_comparison_detail_report(db: &Database, pair_id: String) -> Result<serde_json::Value, ReportError> {
     let row: Option<ComparisonRow> = db
         .conn()
         .query_row(
@@ -1575,7 +1643,7 @@ async fn get_comparison_detail(
         android_gps_json: f_gps_s,
     }) = row
     else {
-        return json_err(StatusCode::NOT_FOUND, "not_found", "Comparison pair not found");
+        return Err(ReportError(StatusCode::NOT_FOUND, "not_found", "Comparison pair not found".into()));
     };
 
     let a_hr_pts: Vec<HrSamplePoint> = serde_json::from_str(&a_hr_s).unwrap_or_default();
@@ -1665,7 +1733,7 @@ async fn get_comparison_detail(
         })
         .collect();
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "pair_id": pair_id,
         "ios_workout_id": ios_id,
         "android_workout_id": and_id,
@@ -1681,7 +1749,6 @@ async fn get_comparison_detail(
         "apple_gps": a_gps_pts,
         "fitbit_gps": f_gps_pts,
     }))
-    .into_response()
 }
 
 async fn unpair_comparison(
@@ -1738,9 +1805,20 @@ async fn get_audit(
         );
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state
+        .owner_reports
+        .dashboard(Report::Audit(date.clone()), move |db| {
+            get_audit_report(db, &date, &day_start, &day_end)
+        })
+        .await
+}
+
+fn get_audit_report(
+    db: &Database,
+    date: &str,
+    day_start: &str,
+    day_end: &str,
+) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare(
@@ -1798,18 +1876,18 @@ async fn get_audit(
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "intervals": intervals,
         "date": date,
         "raw_dual_minutes": raw_dual_minutes
     }))
-    .into_response()
 }
 
 async fn get_policy(State(state): State<AppState>) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state.owner_reports.dashboard(Report::Policy, get_policy_report).await
+}
+
+fn get_policy_report(db: &Database) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare(
@@ -1830,11 +1908,10 @@ async fn get_policy(State(state): State<AppState>) -> impl IntoResponse {
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "current": history.first().cloned(),
         "history": history
     }))
-    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1903,15 +1980,17 @@ async fn post_vault_pause(
 }
 
 async fn post_export_full(State(state): State<AppState>) -> Response {
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-    match export_full_vault(&db) {
+    let result = state.owner_reports.snapshot(|db| {
+        export_full_vault(db).map_err(|e| {
+            ReportError(StatusCode::INTERNAL_SERVER_ERROR, "export_failed", e.to_string())
+        })
+    }).await;
+    match result {
         Ok(exported) => {
+            // Release the read snapshot before taking the writer for the audit.
+            let Ok(db) = state.db.lock() else {
+                return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
+            };
             let _ = db.append_audit(
                 "ok",
                 "export",
@@ -1924,6 +2003,7 @@ async fn post_export_full(State(state): State<AppState>) -> Response {
                     exported.raw_rhr_samples.len(),
                 ),
             );
+            drop(db);
             (
                 StatusCode::OK,
                 [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -1931,18 +2011,15 @@ async fn post_export_full(State(state): State<AppState>) -> Response {
             )
                 .into_response()
         }
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "export_failed",
-            e.to_string(),
-        ),
+        Err(error) => error.into_response(),
     }
 }
 
 async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
+    state.owner_reports.dashboard(Report::Diagnostics, get_diagnostics_report).await
+}
+
+fn get_diagnostics_report(db: &Database) -> Result<serde_json::Value, ReportError> {
     let mut stmt = db
         .conn()
         .prepare("SELECT id, level, category, message, created_at FROM audit_log ORDER BY id DESC LIMIT 100")
@@ -1960,7 +2037,7 @@ async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    let cutover = read_cutover_status(&db).unwrap_or(CutoverStatus {
+    let cutover = read_cutover_status(db).unwrap_or(CutoverStatus {
         outbound_health_writes: "disabled".to_string(),
         outbox_pending: 0,
         blocked_legacy_outbox_ops: 0,
@@ -1968,7 +2045,7 @@ async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
         preserved_sync_targets: 0,
     });
 
-    Json(serde_json::json!({
+    Ok(serde_json::json!({
         "sensitive_values_hidden": true,
         "outbound_health_writes": cutover.outbound_health_writes,
         "outbox_pending": cutover.outbox_pending,
@@ -1976,7 +2053,6 @@ async fn get_diagnostics(State(state): State<AppState>) -> impl IntoResponse {
         "preserved_mirror_components": cutover.preserved_mirror_components,
         "logs": logs
     }))
-    .into_response()
 }
 
 async fn sse_events(

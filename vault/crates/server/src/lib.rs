@@ -5,6 +5,7 @@ pub mod ai_keys;
 pub mod ai_keys_routes;
 pub mod canonical_feed_routes;
 pub mod control_plane;
+mod reports;
 pub mod routes;
 pub mod seed;
 pub mod state;
@@ -424,13 +425,15 @@ mod tests {
                     .unwrap(),
             )
         };
-        let result = read_json(audit("2027-01-01").await.unwrap()).await;
+        // Both requests are pending together. Only reports for the same day can share a result.
+        let (result, empty) = tokio::join!(audit("2027-01-01"), audit("2027-01-03"));
+        let result = read_json(result.unwrap()).await;
         let rows = result["raw_dual_minutes"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["start_time"], "2027-01-01T00:00:00-06:00");
         assert_eq!(rows[1]["start_time"], "2027-01-02T05:59:00+00:00");
         assert_eq!(result["date"], "2027-01-01");
-        let empty = read_json(audit("2027-01-03").await.unwrap()).await;
+        let empty = read_json(empty.unwrap()).await;
         assert_eq!(empty["date"], "2027-01-03");
         assert_eq!(empty["raw_dual_minutes"], serde_json::json!([]));
         assert_eq!(
