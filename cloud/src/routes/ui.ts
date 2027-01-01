@@ -309,7 +309,7 @@ const ACCOUNT_UI_JS = `
           if (history) {
             const units = device.platform === "android" ? " days" : " records";
             const stage = {recent:"Last 90 days",history:"Older history",samples:"Detailed samples",
-              finishing:"Finishing sync"}[history.phase];
+              finishing:history.percent < 99 ? "Sync pending" : "Finishing sync"}[history.phase];
             const eta = history.etaSeconds == null ? "Estimating time" :
               "About " + Math.max(1, Math.ceil(history.etaSeconds / 60)) + " min left";
             row.append(el("p", null, history.finished ? "History synced" : stage ?

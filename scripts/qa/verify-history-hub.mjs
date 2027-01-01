@@ -17,7 +17,7 @@ try {
   const size = {width:960,height:800};
   const page = await browser.newPage({viewport:size,timezoneId:"UTC",recordVideo:dir ? {dir,size} : undefined});
   page.setDefaultTimeout(7500);
-  const phases = [["recent",5,"Last 90 days"],["history",39,"Older history"],
+  const phases = [["recent",5,"Last 90 days"],["finishing",26,"Sync pending"],["history",39,"Older history"],
     ["samples",78,"Detailed samples"],["finishing",99,"Finishing sync"],["complete",100,"History synced"]];
   let n = 0;
   await page.route("**/*", async route => {
@@ -44,5 +44,5 @@ try {
     assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
   }
   await page.close();
-  console.log("Verified all five progress states.");
+  console.log("Verified sync phases and interrupted imports.");
 } finally {await browser.close();}
