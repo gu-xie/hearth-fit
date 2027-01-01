@@ -8,6 +8,7 @@ description = "PulseBridge native macOS Menu Bar Privacy Vault (SQLCipher + Keyc
 
 [features]
 default = []
+analytics-v2 = ["pulsebridge-core/analytics-v2"]
 keychain = ["dep:keyring"]
 gui = ["dep:tao", "dep:tray-icon", "dep:image", "dep:wry"]
 

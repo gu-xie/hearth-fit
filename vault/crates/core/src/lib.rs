@@ -20,4 +20,5 @@ pub use health_summary::{
     compute_hrv_component_score, compute_readiness_score, compute_rhr_component_score,
     compute_sleep_component_score, VaultHrvComponentScore, VaultReadinessComponents,
 };
+#[cfg(any(test, feature = "analytics-v2"))]
 pub mod web_analytics;

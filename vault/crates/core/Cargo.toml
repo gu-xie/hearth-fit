@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "PulseBridge SQLCipher database, encrypted secret vault, X25519 E2EE envelope, and canonical health types"
 
+[features]
+analytics-v2 = []
+
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
