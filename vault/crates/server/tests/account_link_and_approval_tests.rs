@@ -33,6 +33,7 @@ use tower::ServiceExt;
 
 #[derive(Default)]
 struct MockControlPlaneState {
+    before_poll_reply: Option<Box<dyn FnOnce() + Send>>,
     next_code: String,
     poll_token: String,
     confirmed: bool,
@@ -100,7 +101,10 @@ async fn spawn_mock_control_plane(
         .route(
             "/api/v1/vaults/pair/poll",
             post(|State(st): State<Arc<Mutex<MockControlPlaneState>>>, Json(body): Json<Value>| async move {
-                let g = st.lock().unwrap();
+                let mut g = st.lock().unwrap();
+                if let Some(hook) = g.before_poll_reply.take() {
+                    hook();
+                }
                 if body["poll_token"].as_str() != Some(g.poll_token.as_str()) {
                     return (
                         StatusCode::NOT_FOUND,
@@ -360,6 +364,26 @@ async fn owner_get(app: &Router, owner_tok: &str, uri: &str) -> (StatusCode, Val
         .unwrap();
     let status = resp.status();
     (status, read_json(resp).await)
+}
+
+#[tokio::test]
+async fn cancelling_during_browser_confirmation_does_not_restore_the_pending_link() {
+    let mock = default_mock_state();
+    let (url, server) = spawn_mock_control_plane(mock.clone()).await;
+    let (state, _) = make_test_state(url, false);
+    state.account.start_link().await.unwrap();
+    let account = state.account.clone();
+    mock.lock().unwrap().confirmed = true;
+    mock.lock().unwrap().before_poll_reply = Some(Box::new(move || {
+        account.cancel_pending_link().unwrap();
+    }));
+    assert!(matches!(
+        state.account.poll_link_once().await,
+        Err(AccountError::NoPendingLink)
+    ));
+    assert_eq!(state.account.status().unwrap().phase, AccountLinkPhase::Unlinked);
+    assert!(state.account.desired_tunnel_config().unwrap().is_none());
+    server.abort();
 }
 
 async fn link_and_confirm_vault(

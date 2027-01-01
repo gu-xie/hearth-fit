@@ -385,6 +385,28 @@ export function createVaultsRouter() {
   // Account-authenticated Vault Discovery & Unlink
   // --------------------------------------------------------------------------
 
+  // Authenticated read-only entry. Resolve the primary server-side, never from
+  // a browser-supplied ID. No owner credentials, keys or relay URLs go to the UI.
+  router.get("/dashboard", requireSession, async (c) => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web") return c.json({ code: "web_session_required" }, 403);
+    const store = c.get("store");
+    const vault = await store.findPrimaryVaultForUser(user.id);
+    if (!vault) return c.json({ state: "unlinked" });
+    const { online } = await toVaultSummary(vault, c.get("now")());
+    if (!online) return c.json({ state: "offline", name: vault.device_name });
+
+    const devices = await store.listDevicesForUser(user.id);
+    return c.json({
+      state: "online",
+      name: vault.device_name,
+      lastSeen: vault.last_seen_at,
+      phones: devices
+        .filter((d) => d.vault_id === vault.id && !d.revoked_at)
+        .map((d) => ({ name: d.display_name, platform: d.ecosystem })),
+    });
+  });
+
   router.get("/primary", requireSession, async (c) => {
     const session = c.get("session")!;
     const nowMs = c.get("now")();

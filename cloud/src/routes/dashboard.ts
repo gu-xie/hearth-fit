@@ -1,0 +1,107 @@
+// Served in the external account script to retain the Worker's strict CSP.
+export const DASHBOARD_JS = `
+  function startDashboard() {
+    let timer;
+    let loading = false;
+    let previous;
+    const retry = el("button", {type: "button", className: "btn"}, "Retry now");
+    retry.addEventListener("click", load);
+
+    function rail(rows) {
+      const list = el("ol", {className: "rail"});
+      for (const [title, text] of rows) {
+        const item = el("li");
+        item.append(el("strong", null, title), text);
+        list.append(item);
+      }
+      return list;
+    }
+
+    function render(data) {
+      // Keep keyboard focus on the retry or account link across unchanged polls.
+      const key = JSON.stringify(data);
+      if (previous === key) return;
+      previous = key;
+      root.replaceChildren();
+      const brand = el("div", {className: "brand"});
+      brand.append(el("span", {"aria-hidden":"true"}, "HF"), "Hearth Fit");
+      root.append(brand);
+      const title = el("h1");
+      root.append(title);
+
+      if (data.state === "signed-out") {
+        title.textContent = "Your vault on the web";
+        const error = new URLSearchParams(location.search).get("auth_error");
+        if (error) {
+          root.append(el("p", {role:"alert", className:"status-err"}, error === "account_not_allowed"
+            ? "This Google account doesn’t have access. Try a different account."
+            : "Sign-in didn’t finish. Try again."));
+        }
+        root.append(rail([
+          ["On your Mac", "Keep Hearth Fit Vault open while you use the dashboard."],
+          ["In this browser", "Sign in to view your vault and connected phones. This dashboard is read-only."]
+        ]));
+        const signIn = el("a", {className: "choice", href: "/api/v1/auth/google/start"});
+        signIn.append(el("img", {src:"/google-g.png", alt:"", width: "24", height:"24"}), "Continue with Google");
+        root.append(signIn);
+        return;
+      }
+
+      if (data.state === "unlinked") {
+        title.textContent = "Link your Mac vault";
+        root.append(rail([
+          ["On your Mac", "Open Hearth Fit Vault and choose Continue with Google. Already using it offline? Choose Link to Google account in the menu bar."],
+          ["In your browser", "Check the code and confirm the link. Return to your Mac to confirm your account."]
+        ]));
+        root.append(el("p", null, "Data stored only on an offline phone isn’t visible on the web."));
+        root.append(el("a", {className:"btn", href:"/vault/pair"}, "Enter a vault code"));
+      } else if (data.state === "online") {
+        title.textContent = "Vault dashboard";
+        root.append(el("p", {className:"status-ok"}, "Online · Read-only"));
+        const rows = [[data.name, "Last connected " + new Date(data.lastSeen).toLocaleString()]];
+        for (const phone of data.phones) {
+          rows.push([phone.name, phone.platform === "ios" ? "iPhone" : "Android"]);
+        }
+        if (!data.phones.length) rows.push(["No connected phones", "Sign in on your phone and approve it on your Mac."]);
+        root.append(rail(rows));
+      } else {
+        const offline = data.state === "offline";
+        title.textContent = offline ? "Can’t reach your Mac vault" : "Can’t check your vault";
+        root.append(el("p", { role: "status" }, (offline
+          ? "Check that your Mac is awake and connected to the internet. Open Hearth Fit Vault to reconnect to " + data.name + "."
+          : "Check your internet connection.") + " Retrying in 5 seconds."));
+        root.append(retry);
+      }
+      if (data.state !== "unavailable") {
+        const actions = el("div", {className:"actions"});
+        actions.append(el("a", {href:"/account"}, "Manage account"));
+        root.append(actions);
+      }
+    }
+
+    async function load() {
+      if (loading) return;
+      clearTimeout(timer);
+      loading = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let data;
+      try {
+        const response = await api("/api/v1/vaults/dashboard", {signal:controller.signal});
+        if (response.status === 401) data = {state:"signed-out"};
+        else if (response.ok && ["online","offline","unlinked"].includes(response.data.state)) data = response.data;
+      } catch {
+        // A transport failure is not evidence that the account has no vault.
+      } finally {
+        clearTimeout(timeout);
+        loading = false;
+      }
+      data = data || {state:"unavailable"};
+      render(data);
+      if (data.state !== "signed-out") {
+        timer = setTimeout(load, data.state === "online" ? 30000 : 5000);
+      }
+    }
+    load();
+  }
+`;
