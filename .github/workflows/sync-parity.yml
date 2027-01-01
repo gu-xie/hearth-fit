@@ -1,0 +1,17 @@
+name: Sync parity
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    name: iOS and Android sync copy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node design/sync-parity/tools/parity-check.mjs
