@@ -63,6 +63,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
     today: LocalDate,
     goal: Int,
     zone: ZoneId,
+    awaitScreen: suspend () -> Unit = {},
     save: (MergedHistory) -> Unit,
 ) {
     val feed = historyFeed(today)
@@ -77,6 +78,7 @@ internal suspend fun VaultHealthUploadClient.readMergedHistory(
     val days = cached.days.associateBy { LocalDate.parse(it.date) }.toMutableMap()
     days.keys.retainAll { it in first..today }
     while (through >= first) {
+        awaitScreen()
         val from = maxOf(first, through.minusDays(89))
         val trends = historyTrends(from, through, goal)
         val sleep = fetchSleepDetail(from, through, goal).getOrThrow()

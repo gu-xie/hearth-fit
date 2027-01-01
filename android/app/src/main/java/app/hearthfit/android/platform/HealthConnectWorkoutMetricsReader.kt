@@ -42,6 +42,7 @@ import kotlin.reflect.KClass
  */
 class HealthConnectWorkoutMetricsReader(
     private val client: HealthConnectClient,
+    private val awaitScreen: suspend () -> Unit = {},
 ) {
     data class SessionMetrics(
         val distanceMeters: Double? = null,
@@ -479,6 +480,7 @@ class HealthConnectWorkoutMetricsReader(
         var pageToken: String? = null
         var pages = 0
         do {
+            awaitScreen()
             val response = client.readRecords(
                 ReadRecordsRequest(
                     recordType = recordType,
