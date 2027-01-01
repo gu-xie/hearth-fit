@@ -51,7 +51,7 @@ struct AppleVaultTransport: Sendable {
         }
     }
 
-    func perform(path: String, body: Data? = nil, query: [URLQueryItem] = [], compress: Bool = true) async throws -> Data {
+    func perform(path: String, body: Data? = nil, query: [URLQueryItem] = [], recordCount: Int? = nil, compress: Bool = true) async throws -> Data {
         let method = body == nil ? "GET" : "POST"
         let media = "application/vnd.pulsebridge.e2ee+json"
         var request = try authorizedRequest(path: path, query: query)
@@ -61,6 +61,7 @@ struct AppleVaultTransport: Sendable {
         var compressed = false
         let batch = path == "/api/v1/sync/canonical/health" || path == "/api/v1/sync/push"
         if let body {
+            let sealStart = ContinuousClock.now
             let payload = batch && compress ? try BatchEncoding.encode(body) : body
             compressed = payload.count < body.count
             request.setValue(media, forHTTPHeaderField: "Content-Type")
@@ -70,16 +71,19 @@ struct AppleVaultTransport: Sendable {
             let wire = try JSONEncoder().encode(envelope)
             if batch && wire.count > BatchEncoding.maxEnvelope { throw BatchSizeError.tooLarge }
             request.httpBody = wire
+            if let recordCount { ImportTiming.seal.record(since: sealStart, count: recordCount) }
         }
         try Task.checkCancellation()
+        let sendStart = ContinuousClock.now
         let (data, response) = try await send(request)
+        if let recordCount { ImportTiming.roundTrip.record(since: sendStart, count: recordCount) }
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
         if status == 413 { throw BatchSizeError.tooLarge }
         if status == 400 && compressed {
             // Older vaults reject non-JSON plaintext before applying the batch.
-            return try await perform(path: path, body: body, query: query, compress: false)
+            return try await perform(path: path, body: body, query: query, recordCount: recordCount, compress: false)
         }
         guard status == 200 else { throw AppleImportError.rejected }
         let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: data)
