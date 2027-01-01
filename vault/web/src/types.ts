@@ -196,6 +196,7 @@ export interface RawDualMinute {
 }
 
 export interface AuditResponse {
+  date: string;
   intervals: CanonicalInterval[];
   raw_dual_minutes: RawDualMinute[];
 }

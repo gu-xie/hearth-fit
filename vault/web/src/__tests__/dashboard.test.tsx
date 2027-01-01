@@ -182,10 +182,12 @@ function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean; w
             { export_ios: "none", export_android: "gap_fill" },
             { export_ios: "none", export_android: "none" },
           ] : [],
-          raw_dual_minutes: [
-            { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
-            { start_time: "2026-12-30T16:15:00Z", end_time: "2026-12-30T16:16:00Z", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
-          ],
+          date: "2027-01-01",
+          raw_dual_minutes: overrides?.withHistory ? [
+            { start_time: "2027-01-02T05:59:00Z", end_time: "2027-01-02T06:00:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 82 },
+            { start_time: "2027-01-01T23:59:10-06:00", end_time: "2027-01-01T23:59:40-06:00", ecosystem: "android", device_id: "fitbit_air", steps: 79 },
+            { start_time: "2027-01-01T13:00:00Z", end_time: "2027-01-01T13:01:00Z", ecosystem: "ios", device_id: "apple_watch_ultra_3", steps: 10 },
+          ] : [],
         });
       }
       if (url.includes("/api/v1/policy") && method === "POST") {
@@ -223,6 +225,17 @@ describe("PulseBridge Web Dashboard", () => {
     expect(screen.getByTestId("audit-hc-lane-status")).toHaveTextContent("gap fill · 1, none · 1");
   });
 
+  it("groups readings by reported minute across offsets and labels the actual range", async () => {
+    mockFetch({ withHistory: true });
+    render(<App />);
+    await screen.findByTestId("unified-steps");
+    fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText("2027-01-01 · 07:00–23:59 CST")).toBeInTheDocument();
+    expect(screen.getAllByTestId(/^minute-bar-/)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("minute-bar-23:59"));
+    expect(screen.getByTestId("selected-minute-summary")).toHaveTextContent("23:59 · Apple 82 · Fitbit 79");
+  });
+
   it("does not invent workouts, unpair actions or exports for empty history", async () => {
     mockFetch({ unpaired: true, triageResolved: true });
     render(<App />);
@@ -234,6 +247,7 @@ describe("PulseBridge Web Dashboard", () => {
     expect(screen.getByText(/No active dual-recorded/)).toBeInTheDocument();
     expect(screen.queryByTestId("unpaired-studio-banner")).toBeNull();
     fireEvent.click(screen.getByTestId("nav-audit"));
+    expect(screen.getByText("2027-01-01 · No minute readings available.")).toBeInTheDocument();
     expect(screen.getAllByText("No interval decisions recorded.")).toHaveLength(2);
     expect(screen.queryByText(/Canonical winner|written cleanly|Suppressed \(native/)).toBeNull();
   });
@@ -298,6 +312,7 @@ describe("PulseBridge Web Dashboard", () => {
       render(<App />);
       expect(await screen.findByText("Wed, Dec 30, 2026")).toHaveAttribute("datetime", "2026-12-30");
       expect(fetch).toHaveBeenCalledWith(`/api/v1/overview?date=${expected}`, expect.anything());
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/audit?date=${expected}`, expect.anything());
       fireEvent.click(screen.getByTestId("nav-triage"));
       expect(screen.queryByText("Wed, Dec 30, 2026")).toBeNull();
     } finally {

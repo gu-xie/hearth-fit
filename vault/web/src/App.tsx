@@ -56,13 +56,14 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
 
   const refreshAll = useCallback(async () => {
     try {
+      // Overview and audit share the same 06:00–06:00 UTC reporting day.
+      const reportingDate = new Date(Date.now() - 6 * 3600_000).toISOString().slice(0, 10);
       const [h, ov, tr, cmps, aud, pol, devs, diag, acct, keysResp] = await Promise.all([
         api.getHealth(),
-        // The local overview endpoint defines each day as 06:00–06:00 UTC.
-        api.getOverview(new Date(Date.now() - 6 * 3600_000).toISOString().slice(0, 10)),
+        api.getOverview(reportingDate),
         api.getTriage(),
         api.getComparisons(),
-        api.getAudit(),
+        api.getAudit(reportingDate),
         api.getPolicy(),
         api.getDevices(),
         api.getDiagnostics(),
@@ -368,6 +369,7 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
             <TriageView triage={triage} onDecision={handleTriageDecision} />
           ) : tab === "audit" && audit && policy ? (
             <IntervalAuditView
+              key={audit.date}
               audit={audit}
               policy={policy}
               sprintUnpaired={sprintUnpaired}

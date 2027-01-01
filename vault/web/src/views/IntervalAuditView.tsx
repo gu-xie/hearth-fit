@@ -28,28 +28,27 @@ export function IntervalAuditView({
   const minutes: MinutePair[] = useMemo(() => {
     const byTime = new Map<string, { apple: number; fitbit: number }>();
     for (const row of audit.raw_dual_minutes) {
-      const entry = byTime.get(row.start_time) ?? { apple: 0, fitbit: 0 };
+      const start = Date.parse(row.start_time);
+      if (!Number.isFinite(start)) continue;
+      const minute = new Date(start - 6 * 3600_000).toISOString().slice(11, 16);
+      const entry = byTime.get(minute) ?? { apple: 0, fitbit: 0 };
       if (row.ecosystem === "ios") entry.apple += row.steps ?? 0;
       else entry.fitbit += row.steps ?? 0;
-      byTime.set(row.start_time, entry);
+      byTime.set(minute, entry);
     }
     return Array.from(byTime.entries())
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([iso, vals]) => {
-        const d = new Date(iso);
-        const cst = new Date(d.getTime() - 6 * 3600 * 1000);
-        const label = `${String(cst.getUTCHours()).padStart(2, "0")}:${String(
-          cst.getUTCMinutes(),
-        ).padStart(2, "0")}`;
-        return {
-          minuteLabel: label,
-          appleSteps: vals.apple,
-          fitbitSteps: vals.fitbit,
-          delta: vals.fitbit - vals.apple,
-        };
-      });
+      .map(([minuteLabel, vals]) => ({
+        minuteLabel,
+        appleSteps: vals.apple,
+        fitbitSteps: vals.fitbit,
+        delta: vals.fitbit - vals.apple,
+      }));
   }, [audit.raw_dual_minutes]);
 
+  const minuteRange = minutes.length > 1
+    ? `${minutes[0].minuteLabel}–${minutes[minutes.length - 1].minuteLabel}`
+    : minutes[0]?.minuteLabel;
   const totalAppleWalk = minutes.reduce((s, m) => s + m.appleSteps, 0);
   const totalFitbitWalk = minutes.reduce((s, m) => s + m.fitbitSteps, 0);
   const currentPrimary = policy.current?.primary_watch_id ?? "apple_watch_ultra_3";
@@ -129,10 +128,13 @@ export function IntervalAuditView({
         <div className="card-header">
           <div>
             <h2 className="card-title">Minute-by-Minute Step Comparison</h2>
+            {minuteRange && (
+              <p className="card-subtitle" data-testid="audit-minute-range">{audit.date} · {minuteRange} CST</p>
+            )}
             <p className="card-subtitle" data-testid="audit-walk-totals">
               {minutes.length
                 ? `iOS ${totalAppleWalk.toLocaleString()} steps vs Android ${totalFitbitWalk.toLocaleString()} steps (Δ ${totalFitbitWalk - totalAppleWalk})`
-                : "No minute readings available."}
+                : `${audit.date} · No minute readings available.`}
             </p>
           </div>
           {activeMinute && (
@@ -167,7 +169,7 @@ export function IntervalAuditView({
                   />
                 </div>
                 <span className="metric" style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  {m.minuteLabel.slice(3)}
+                  {m.minuteLabel}
                 </span>
               </button>
             ))}
