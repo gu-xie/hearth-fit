@@ -2,6 +2,7 @@
 //! inspection / resolution (mandatory sender-authenticated v2 E2EE for devices on
 //! both LAN and relay; separate owner-authenticated dashboard routes for `/api/v1/conflicts`).
 
+use crate::reports::{Report, ReportError};
 use crate::routes::{
     authenticate_mandatory_e2ee_device, decode_mandatory_e2ee_v2, encode_mandatory_e2ee_v2,
     json_err, reject_plaintext_e2ee_headers,
@@ -249,6 +250,10 @@ struct ConflictListQuery {
 }
 
 impl ConflictListQuery {
+    fn key(&self) -> Report {
+        Report::Conflicts(self.status.clone(), self.entity_type.clone(), self.entity_id.clone())
+    }
+
     fn into_filter(self) -> ConflictListFilter {
         ConflictListFilter {
             status: self.status,
@@ -263,30 +268,21 @@ async fn device_list_conflicts(
     headers: HeaderMap,
     Query(q): Query<ConflictListQuery>,
 ) -> Response {
-    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
+    let (dev, _) = match crate::routes::authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     if let Err(resp) = reject_plaintext_e2ee_headers(&headers) {
         return resp;
     }
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-    match list_conflicts(&db, &q.into_filter()) {
-        Ok(resp) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/conflicts",
-            &resp,
-        ),
-        Err(e) => json_err(StatusCode::BAD_REQUEST, "conflicts_query_failed", e.to_string()),
+    match state.phone_reports.query(q.key(), move |db| {
+        list_conflicts(db, &q.into_filter())
+            .map_err(|e| ReportError(StatusCode::BAD_REQUEST, "conflicts_query_failed", e.to_string()))
+    }).await {
+        Ok(bytes) => crate::routes::seal_phone_report(
+            state, headers, dev, "/api/v1/sync/conflicts", bytes,
+        ).await,
+        Err(error) => error.into_response(),
     }
 }
 
@@ -369,17 +365,10 @@ async fn owner_list_conflicts(
     State(state): State<AppState>,
     Query(q): Query<ConflictListQuery>,
 ) -> impl IntoResponse {
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-    match list_conflicts(&db, &q.into_filter()) {
-        Ok(resp) => Json(resp).into_response(),
-        Err(e) => json_err(StatusCode::BAD_REQUEST, "conflicts_query_failed", e.to_string()),
-    }
+    state.owner_reports.dashboard(q.key(), move |db| {
+        list_conflicts(db, &q.into_filter())
+            .map_err(|e| ReportError(StatusCode::BAD_REQUEST, "conflicts_query_failed", e.to_string()))
+    }).await
 }
 
 async fn owner_resolve_conflict(

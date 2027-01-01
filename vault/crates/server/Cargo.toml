@@ -39,5 +39,6 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tempfile.workspace = true
 tower.workspace = true
