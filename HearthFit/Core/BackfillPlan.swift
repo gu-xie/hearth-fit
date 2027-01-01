@@ -65,6 +65,7 @@ struct HistoryLedger: Codable, Sendable {
     let bound: Date?
     var windows: [String: AppleCursor] = [:]
     var sleep: AppleSleepIndex?
+    var indexFinalized: Bool?
 
     func cursor(_ window: BackfillLane.Window) -> AppleCursor {
         var cursor = windows[window.rawValue] ?? AppleCursor.fullHistory(bound: bound, previous: nil)

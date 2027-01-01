@@ -887,6 +887,51 @@ fn ingest_health(state: AppState, headers: HeaderMap, body: Bytes) -> Response {
         );
     };
 
+    // A multi-million-row index sort can outlast the relay deadline. Keep
+    // the primary connection available for reports. An authenticated poll
+    // sees completion only after the atomic swap has committed.
+    use std::sync::atomic::Ordering;
+    let finishing = req.batch_id.as_deref() == Some("finish-bulk-v1");
+    let needs_origin = !req.heart_rate_samples.is_empty()
+        && (req.heart_rate_samples.iter().any(|item| item.is_deleted)
+            || !req.batch_id.as_deref().is_some_and(|id| id.starts_with("bulk-v1/")));
+    if finishing || needs_origin {
+        if let Some(writer) = state.index_writer.clone() {
+            let pending = match db.bulk_index_pending() {
+                Ok(pending) => pending,
+                Err(_) => {
+                    return json_err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "index_status",
+                        "Retry later",
+                    )
+                }
+            };
+            if pending && !state.indexing.swap(true, Ordering::AcqRel) {
+                let running = state.indexing.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Ok(mut db) = writer.lock() {
+                        let _ = db.finish_bulk_index();
+                    }
+                    running.store(false, Ordering::Release);
+                });
+            }
+            if finishing {
+                drop(db);
+                return encode_mandatory_e2ee_v2(
+                    &state, &dev, &peer_pub, "POST", path,
+                    &serde_json::json!({"read_only_health":true,"index_pending":pending}),
+                );
+            }
+            if pending {
+                return json_err(StatusCode::SERVICE_UNAVAILABLE, "index_busy", "Retry later");
+            }
+        }
+    }
+    if state.indexing.load(Ordering::Acquire) {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "index_busy", "Retry later");
+    }
+
     match ingest_canonical_health_batch(&mut db, dev.ecosystem.as_str(), &dev.device_id, &req) {
         Ok(resp) => {
             let _ = db.append_audit(

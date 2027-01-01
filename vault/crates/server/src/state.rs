@@ -38,6 +38,8 @@ impl Default for RelayRuntimeStatus {
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) phone_relay: bool,
+    pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
+    pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
     pub dashboard_db: Arc<Mutex<Database>>,
     pub(crate) ingest_gate: Arc<tokio::sync::Semaphore>,
@@ -108,6 +110,9 @@ impl AppState {
         }
         pulsebridge_reconcile::dedupe_bridge::sync_vault_to_dedupe_engine(&mut db)?;
 
+        let index_writer = db
+            .index_writer(master_key)?
+            .map(|writer| Arc::new(Mutex::new(writer)));
         let db_arc = Arc::new(Mutex::new(db));
         // File databases already use WAL. Separate, strictly read-only
         // connections let status and dashboard queries see committed data
@@ -170,6 +175,8 @@ impl AppState {
         let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
             phone_relay: false,
+            index_writer,
+            indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
             dashboard_db,
             ingest_gate: Arc::new(tokio::sync::Semaphore::new(1)),
