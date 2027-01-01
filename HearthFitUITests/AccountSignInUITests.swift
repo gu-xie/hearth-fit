@@ -17,23 +17,16 @@ final class AccountSignInUITests: XCTestCase {
     /// unpaired Health & Today screens and Settings expose "Sign in with Google" and manual QR/code fallback
     /// cleanly on both compact iPhone and wide iPhone Duo.
     func testNoLaunchModalAndAccountConnectionScreensOnPhoneAndDuo() {
-        #if compiler(>=6.4) && targetEnvironment(simulator)
-        var originalHingeAngle: CGFloat?
-        if let hinge = XCUIDevice.shared.hinge {
-            originalHingeAngle = hinge.angle
-            hinge.angle = .pi
-        }
-        defer {
-            if let originalHingeAngle, let hinge = XCUIDevice.shared.hinge {
-                hinge.angle = originalHingeAngle
-            }
-        }
-        #endif
-
-        let app = launchApp(extraArgs: ["-healthv5-skip-setup"])
+        // An existing offline user intentionally has no Health sign-in actions.
+        let app = launchApp(extraArgs: [
+            "-healthv5-skip-setup", "-hearthfit.onboarding_v2.completed", "YES",
+            "-hearthfit.onboarding_v2.chosen_path", "google"
+        ])
+        let wide = app.isWideWindow
 
         // 1. Calm launch: lands directly on Today with ZERO sign-in modal.
         XCTAssertTrue(app.staticTexts["today.title"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.otherElements["duo.today.split"].exists, wide)
         XCTAssertFalse(app.buttons["account.sheet.done"].exists, "Must never present a sign-in modal at launch")
 
         // 2. Unpaired Today banner shows inline Sign in with Google + Pair with code actions.
@@ -78,6 +71,11 @@ final class AccountSignInUITests: XCTestCase {
         XCTAssertTrue(fingerprintLabel.label.contains("0230-5F7B"), "Unexpected fingerprint label: \(fingerprintLabel.label)")
 
         let doneButton = app.buttons["account.sheet.done"]
+        // XCTest can lose the folded sheet’s Done button while the QR field is focused.
+        if !doneButton.exists {
+            if app.keyboards.firstMatch.exists { qrInput.typeText("\n") }
+            if !doneButton.exists { form.swipeDown() }
+        }
         XCTAssertTrue(doneButton.waitForExistence(timeout: 4))
         doneButton.tap()
         XCTAssertFalse(doneButton.waitForExistence(timeout: 2))
@@ -95,14 +93,16 @@ final class AccountSignInUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["settingsMethod"].waitForExistence(timeout: 5))
         let accountLink = app.buttons["settingsAccountVault"]
+        let signIn = app.buttons["settingsSignInWithGoogle"]
         let table = app.collectionViews.firstMatch
-        for _ in 0..<4 where !accountLink.isHittable {
+        // The shorter window can materialize the first row before the next one.
+        for _ in 0..<4 where !accountLink.exists || !accountLink.isHittable || !signIn.exists {
             let start = table.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
             let end = table.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
         XCTAssertTrue(accountLink.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["settingsSignInWithGoogle"].exists)
+        XCTAssertTrue(signIn.exists)
         accountLink.tap()
         XCTAssertTrue(app.buttons["account.signInWithGoogle"].waitForExistence(timeout: 5))
     }
