@@ -99,4 +99,35 @@ describe("automatic enrollment, device relay and hub", () => {
       expect((await mf.dispatchFetch(api+"auth/me",{headers})).status).toBe(401);
     } finally { socket.close(); }
   });
+
+  it("reports only aggregate progress for the current enrollment", async () => {
+    const {env,approve,credential,headers} = await setup();
+    expect((await approve()).status).toBe(200);
+    const {mf} = fixture;
+    const cookie = (await signInWeb(app,env)).sessionCookieHeader!;
+    const hub = api + "vaults/hub";
+    const read = async () => (await mf.dispatchFetch(hub,{headers:{cookie}})).json() as
+      Promise<{devices:{id:string; history:unknown}[]}>;
+    const counts = {completed:12,total:51,finished:false};
+    const post = (value:unknown, auth = {authorization:"Bearer " + credential}) =>
+      mf.dispatchFetch(origin + "/phone/history-progress", {
+        method:"POST", headers:{...auth,"content-type":"application/json"}, body:JSON.stringify(value)
+      });
+    expect((await read()).devices[0].history).toBeNull();
+    expect((await post(counts,headers)).status).toBe(401);
+    for (const bad of [null, {...counts,extra:1}, {...counts,finished:true}, {...counts,total:11},
+                       {...counts,completed:-1}, {...counts,completed:1.5}, {...counts,total:"51"}]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    expect((await post(counts)).status).toBe(204);
+    expect((await read()).devices[0].history).toEqual(counts);
+    const done = {...counts,completed:51,finished:true};
+    expect((await post(done)).status).toBe(204);
+    const {devices} = await read();
+    expect(devices[0].history).toEqual(done);
+    expect((await mf.dispatchFetch(hub + "/devices/" + devices[0].id + "/revoke",
+      {method:"POST",headers:{cookie,origin}})).status).toBe(200);
+    expect((await post(counts)).status).toBe(403);
+    expect((await read()).devices).toEqual([]);
+  });
 });

@@ -239,6 +239,12 @@ const ACCOUNT_UI_JS = `
           };
           row.append(el("strong", null, device.name), el("p", null, device.platform + " · Linked " +
             new Date(device.linked_at).toLocaleString()), revoke);
+          const history = device.history;
+          if (history) {
+            const units = device.platform === "android" ? " days" : " records";
+            row.append(el("p", null, history.finished ? "History synced" :
+              "Syncing history: " + history.completed + " of " + history.total + units));
+          }
           panel.append(row);
         }
       } catch {

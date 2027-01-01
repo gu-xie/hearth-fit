@@ -110,3 +110,30 @@ export class PhoneRelay {
     });
   }
 }
+
+// Transfer counters terminate here. Do not forward them to either vault socket.
+export async function reportProgress(c: Context<AppEnv>) {
+  const req = c.req.raw;
+  const auth = req.headers.get("authorization");
+  if (!auth || !/^Bearer [a-f0-9]{64}$/.test(auth)) return error(401);
+  if (req.headers.has("origin") || !req.url.startsWith("https://")) return error(403);
+  if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json") return error(415);
+  if (Number(req.headers.get("content-length")) > 256) return error(413);
+  const hash = await sha256Hex(auth.slice(7));
+  const store = c.get("store");
+  const route = await store.phoneRoute(hash);
+  if (typeof route === "number") return error(route);
+  const body = await req.text();
+  if (body.length > 256) return error(413);
+  let value;
+  try { value = JSON.parse(body); } catch { return error(400); }
+  if (!value || Object.keys(value).sort().join(",") !== "completed,finished,total" ||
+      !Number.isSafeInteger(value.total) || !Number.isSafeInteger(value.completed) ||
+      value.completed < 0 || value.completed > value.total || value.total > 2147483647 ||
+      typeof value.finished !== "boolean" || (value.finished && value.completed !== value.total)) {
+    return error(400);
+  }
+  const { completed, total, finished } = value;
+  await store.reportProgress(hash, { completed, total, finished });
+  return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+}

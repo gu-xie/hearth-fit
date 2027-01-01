@@ -601,6 +601,7 @@ private fun HealthOverviewContent(
     )
 
     // 2. Contextual State Banners
+    MergedHistorySection()
     if (!state.syncError.isNullOrBlank()) {
         InfoBanner(
             title = "Vault sync paused",

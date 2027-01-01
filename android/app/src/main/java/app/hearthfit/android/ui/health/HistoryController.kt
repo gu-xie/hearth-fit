@@ -1,0 +1,161 @@
+package app.hearthfit.android.ui.health
+
+import app.hearthfit.android.HearthFitApplication
+import app.hearthfit.android.platform.HealthConnectReadSet
+import app.hearthfit.android.platform.HealthHistorySync
+import app.hearthfit.android.platform.HistoryProgress
+import app.hearthfit.android.platform.historyTypes
+import java.io.File
+import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+
+internal data class HistoryState(
+    val paired: Boolean = false,
+    val consented: Boolean = false,
+    val limited: Boolean = false,
+    val needsReadAccess: Boolean = false,
+    val progress: HistoryProgress? = null,
+    val paused: Boolean = false,
+    val days: List<MergedDay> = emptyList(),
+)
+
+/** One application-scoped job per pairing. A response in flight at unlink cannot repopulate
+ * the cache or revoke a replacement device. Foreground and network events coalesce. */
+internal class HistoryController(private val app: HearthFitApplication) {
+    private val transport = OkHttpClient()
+    private val cache = HistoryCache(File(app.noBackupFilesDir, "hearthfit/merged-history"))
+    private val mutableState = MutableStateFlow(HistoryState())
+    val state = mutableState.asStateFlow()
+    private var current: VaultSyncCredentials? = null
+    private var job: Job? = null
+    private var generation = 0L
+    private var retry: Job? = null
+
+    @Synchronized
+    fun configure(credentials: VaultSyncCredentials?) {
+        job?.cancel()
+        retry?.cancel()
+        generation++
+        if (credentials == null || (current != null && current?.identity != credentials.identity)) {
+            mutableState.value = HistoryState()
+            cache.clear()
+        }
+        current = credentials
+        job = null
+        refresh()
+    }
+
+    @Synchronized
+    fun refresh(force: Boolean = false) {
+        val credentials = current ?: return
+        if (!force && job?.isActive == true) return
+        retry?.cancel()
+        job?.cancel()
+        val ticket = ++generation
+        job = app.applicationScope.launch {
+            try {
+                sync(credentials, ticket)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: VaultSyncRevokedException) {
+                active(ticket) { app.accountConnectionManager.handleRevokedByVault() }
+            } catch (_: Exception) {
+                active(ticket) {
+                    mutableState.value = state.value.copy(paused = true)
+                    retry = app.applicationScope.launch {
+                        delay(60_000)
+                        active(ticket) { refresh() }
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    private fun active(ticket: Long, block: () -> Unit) {
+        if (ticket != generation) throw CancellationException("History session ended")
+        block()
+    }
+
+    private suspend fun sync(credentials: VaultSyncCredentials, ticket: Long) {
+        val identity = credentials.identity
+        val key = credentials.vaultPublicKeyHex
+        val local = app.localHealthStore
+        val consented = local.resolvePendingConsentForPairing(key)
+        val cached = cache.timeline(identity)
+        active(ticket) {
+            mutableState.value = HistoryState(paired = true, consented = consented, days = cached.days)
+        }
+        val http = transport.newBuilder().addInterceptor { chain ->
+            active(ticket) {
+                if (app.vaultCredentialsStore.loadOrNull() != credentials) {
+                    throw IOException("History credentials changed")
+                }
+                if (chain.request().method == "POST" && !local.allowsUpload(key)) {
+                    throw IOException("Health upload disabled")
+                }
+            }
+            chain.proceed(chain.request())
+        }.build()
+        val client = requireNotNull(VaultHealthUploadClient.fromCredentialsStore(
+            app.vaultCredentialsStore, app.phoneE2eeKeyStore, http,
+        ))
+        val zone = ZoneId.systemDefault()
+        val now = Instant.now()
+        val adapter = app.healthConnectAdapter
+        var readError: Exception? = null
+        if (consented && adapter.available) {
+            try {
+                val granted = adapter.getGrantedPermissions()
+                val limited = HealthConnectReadSet.READ_HEALTH_DATA_HISTORY !in granted
+                val types = historyTypes(granted, adapter.detectFeatureSupport())
+                active(ticket) {
+                    mutableState.value = state.value.copy(limited = limited, needsReadAccess = types.isEmpty())
+                }
+                var lastSent = -1
+                HealthHistorySync(
+                    source = adapter.historySource(),
+                    allowed = { local.allowsUpload(key) },
+                    persist = { checkpoint -> active(ticket) { cache.save(identity, checkpoint) } },
+                    upload = { batch -> client.uploadHealthBatch(batch).getOrThrow() },
+                    progress = { progress ->
+                        active(ticket) { mutableState.value = state.value.copy(progress = progress) }
+                        val percent = progress.completed * 100 / progress.total
+                        if (percent > lastSent || progress.finished) {
+                            try {
+                                client.reportHistory(progress)
+                                lastSent = percent
+                            } catch (_: IOException) {
+                                // A hub outage must not roll back a Vault acknowledgement.
+                            }
+                        }
+                    },
+                    zone = zone,
+                ).run(cache.checkpoint(identity), types, limited, now)
+            } catch (error: Exception) {
+                if (error is CancellationException || error is VaultSyncRevokedException) throw error
+                readError = error
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        client.readMergedHistory(cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone) {
+            active(ticket) {
+                cache.save(identity, it)
+                mutableState.value = state.value.copy(days = it.days)
+            }
+        }
+        readError?.let { throw it }
+    }
+
+    private val VaultSyncCredentials.identity: String get() = "$deviceId/$vaultPublicKeyHex"
+}

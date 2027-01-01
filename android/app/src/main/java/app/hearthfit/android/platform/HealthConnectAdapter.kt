@@ -279,6 +279,15 @@ class HealthConnectAdapter(
         return support
     }
 
+    internal fun historySource(): HealthHistorySource =
+        HealthConnectIncrementalReader(requireClient(), changeTokenStore, ::resolveSourceLabel).historySource()
+
+    internal suspend fun requestHistoryAccess() {
+        if (isHistoryFeatureSupported() && PERMISSION_READ_HISTORY !in getGrantedPermissions()) {
+            requireNotNull(permissionRequester)(setOf(PERMISSION_READ_HISTORY))
+        }
+    }
+
     fun isHistoryFeatureSupported(): Boolean = detectFeatureSupport().history
 
     fun requestedPermissions(): Set<String> =

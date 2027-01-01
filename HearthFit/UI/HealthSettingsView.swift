@@ -34,6 +34,7 @@ struct HealthSettingsView: View {
                             Task { await importer.connect() }
                         }
                         if importer.enabled {
+                            HistorySyncStatus()
                             Button("Refresh vault data") { Task { await importer.refresh() } }
                             Button("Read and send GPS routes once") { Task { await importer.importRoutes() } }
                             Text("Keep Hearth Fit open while sending routes. They never sync in the background.")

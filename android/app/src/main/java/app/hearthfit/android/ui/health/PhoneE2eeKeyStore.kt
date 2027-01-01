@@ -256,7 +256,7 @@ internal class PhoneE2eeKeyStore(
     }
 }
 
-private fun writeAtomicOwnerOnly(target: File, data: ByteArray) {
+internal fun writeAtomicOwnerOnly(target: File, data: ByteArray) {
     val parent = target.parentFile
         ?: throw IllegalArgumentException("Storage file must have a parent directory: $target")
     if (!parent.exists()) {

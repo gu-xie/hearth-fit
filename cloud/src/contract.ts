@@ -179,11 +179,13 @@ export interface VaultRegisterRequest {
   replace_vault_id?: string;
 }
 
+export interface TransferProgress { completed: number; total: number; finished: boolean }
+
 /** GET /api/v1/vaults/hub, web cookies only. */
 export interface VaultHubResponse {
   vault: { id: string; name: string; version: string; online: boolean; last_seen_at: string | null;
     capabilities: { start_update: false } } | null;
-  devices: { id: string; name: string; platform: PhoneEcosystem; linked_at: string }[];
+  devices: { id: string; name: string; platform: PhoneEcosystem; linked_at: string; history: TransferProgress | null }[];
 }
 
 /** Vault metadata stored by the control plane (no health data, no token hash). */

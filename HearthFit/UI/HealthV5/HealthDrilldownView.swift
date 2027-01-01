@@ -226,6 +226,7 @@ struct HealthDrilldownView: View {
                 )
             }
 
+            if accountVault.isPaired { VaultHistoryLink() }
             readinessCard
             sleepCard
             vitalsRow

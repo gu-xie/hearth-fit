@@ -14,6 +14,7 @@ import app.hearthfit.android.live.VaultAiKeysClient
 import app.hearthfit.android.ui.theme.AppAppearanceStore
 import app.hearthfit.android.ui.health.AndroidTrainingSyncController
 import app.hearthfit.android.ui.health.HealthSession
+import app.hearthfit.android.ui.health.HistoryController
 import app.hearthfit.android.ui.health.PhoneE2eeKeyStore
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultDebugLaunchConfig
@@ -34,6 +35,8 @@ import app.hearthfit.android.platform.MorningNotificationScheduler
 import app.hearthfit.android.platform.RestActivityAndroidClient
 import app.hearthfit.android.platform.RestAlertAndroidClient
 import app.hearthfit.android.platform.RestTimerBridge
+import app.hearthfit.android.platform.permittedHistory
+import app.hearthfit.android.platform.uploadParts
 import app.hearthfit.core.LocalLog
 import app.hearthfit.core.RestActivityClient
 import app.hearthfit.core.RestAlertClient
@@ -56,8 +59,12 @@ class HearthFitApplication : Application() {
         HealthSession(File(noBackupFilesDir, "health/decisions-v1.json"))
     }
 
+    internal val history by lazy { HistoryController(this) }
+
     internal val localHealthStore by lazy {
-        LocalHealthConnectStore(this)
+        LocalHealthConnectStore(this).also { store ->
+            store.onConsentChanged = { history.refresh(force = true) }
+        }
     }
 
     internal val appearanceStore by lazy {
@@ -143,9 +150,9 @@ class HearthFitApplication : Application() {
         val client = healthUploadClient ?: return null
         val allowed = localHealthStore.resolvePendingConsentForPairing(activeCreds.vaultPublicKeyHex)
         if (!allowed) return null
-        val pending = localHealthStore.buildPendingUploadBatch(activeCreds.vaultPublicKeyHex)
+        val pending = permittedPending(localHealthStore.buildPendingUploadBatch(activeCreds.vaultPublicKeyHex))
         if (pending.totalRecordCount == 0 && pending.tombstones.isEmpty()) return null
-        return client.uploadHealthBatch(pending).also { result ->
+        return uploadHealthParts(activeCreds, client, pending).also { result ->
             if (result.isSuccess) {
                 localHealthStore.markUploaded(activeCreds.vaultPublicKeyHex, pending)
             }
@@ -157,8 +164,29 @@ class HearthFitApplication : Application() {
         val client = healthUploadClient ?: return null
         return localHealthStore.syncPendingToVault(
             vaultPubkeyHex = creds.vaultPublicKeyHex,
-            uploadBatch = { batch -> client.uploadHealthBatch(batch) },
+            filter = ::permittedPending,
+            uploadBatch = { batch -> uploadHealthParts(creds, client, batch) },
         )
+    }
+
+    private suspend fun permittedPending(batch: HealthConnectVaultSyncBatch) =
+        batch.permittedHistory(
+            healthConnectAdapter.getGrantedPermissions(),
+            healthConnectAdapter.detectFeatureSupport(),
+        )
+
+    private suspend fun uploadHealthParts(
+        credentials: VaultSyncCredentials,
+        client: VaultHealthUploadClient,
+        batch: HealthConnectVaultSyncBatch,
+    ): Result<VaultHealthUploadAck> = runCatching {
+        var ack = VaultHealthUploadAck()
+        for (part in batch.uploadParts()) {
+            check(vaultCredentialsStore.loadOrNull() == credentials &&
+                localHealthStore.allowsUpload(credentials.vaultPublicKeyHex))
+            ack = client.uploadHealthBatch(part).getOrThrow()
+        }
+        ack
     }
 
     private var connectivityCallbackRegistered = false
@@ -235,6 +263,7 @@ class HearthFitApplication : Application() {
             applicationScope.launch { liveAccess.syncWithVault() }
         }
         if (!::trainingSyncController.isInitialized) return
+        history.refresh()
         if (!trainingSyncController.isConfigured) {
             val newlyPaired = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
                 ?: vaultCredentialsStore.loadOrNull()
@@ -449,6 +478,7 @@ class HearthFitApplication : Application() {
                 }
             },
         )
+        history.configure(credentials)
         _trainingSyncControllerFlow.value = trainingSyncController
         trainingSyncController.triggerSyncAsync(trigger)
     }

@@ -111,7 +111,9 @@ class HealthConnectReadSetBehaviorTest {
         ): ReadRecordsResponse<T> {
             readTypesRequested.add(request.recordType)
             val matching = recordsByType[request.recordType].orEmpty() as List<T>
-            return ReadRecordsResponse(records = matching, pageToken = null)
+            val start = request.pageToken?.toInt() ?: 0
+            val end = minOf(start + request.pageSize, matching.size)
+            return ReadRecordsResponse(matching.subList(start, end), end.takeIf { it < matching.size }?.toString())
         }
 
         override suspend fun aggregate(request: AggregateRequest): AggregationResult =
@@ -129,7 +131,37 @@ class HealthConnectReadSetBehaviorTest {
             "token-${request.recordTypes.joinToString(",") { it.simpleName.orEmpty() }}"
 
         override suspend fun getChanges(changesToken: String): ChangesResponse =
-            error("Unused in unit test")
+            ChangesResponse(emptyList(), "caught-up", false, false)
+    }
+
+    @Test
+    fun historyScansPastTheLocalPageCapWithoutChangingLocalTokens() = runBlocking {
+        val records = List(8_001) { index ->
+            val end = now.minusSeconds((8_001L - index) * 3600)
+            StepsRecord(
+                startTime = end.minusSeconds(60),
+                startZoneOffset = utc,
+                endTime = end,
+                endZoneOffset = utc,
+                count = 100,
+                metadata = testMetadata("step-$index", "fixture"),
+            )
+        }
+        val fake = FakeReadOnlyHealthConnectClient(mapOf(StepsRecord::class to records))
+        val tokenFile = File(Files.createTempDirectory("hc-history").toFile(), "tokens.json")
+        val reader = HealthConnectIncrementalReader(fake, HealthConnectChangeTokenStore(tokenFile), { it }, utc)
+        val source = reader.historySource()
+        val type = HealthConnectReadSet.SHIP_LIST_TYPES.single { it.typeKey == "steps" }
+        var cursor = source.begin(type, Instant.EPOCH, now)
+        val ids = mutableSetOf<String>()
+        while (!cursor.scanned) {
+            val page = requireNotNull(source.read(type, cursor, false))
+            ids.addAll(page.batch.rawActivitySamples.map { it.originRecordId })
+            cursor = page.next
+        }
+        assertEquals(8_001, ids.size)
+        assertEquals("caught-up", source.read(type, cursor, false)?.next?.changes)
+        assertFalse(tokenFile.exists())
     }
 
     @Test

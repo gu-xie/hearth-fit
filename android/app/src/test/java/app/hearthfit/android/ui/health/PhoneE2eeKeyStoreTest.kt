@@ -25,7 +25,7 @@ class PhoneE2eeKeyStoreTest {
      * In-memory AES-256-GCM AEAD backend matching [AndroidKeystoreAesGcmBackend]'s exact
      * `version(1) || iv(12) || ciphertext_with_16byte_tag` wire format for JVM unit tests.
      */
-    private class InMemoryAesGcmKeystoreBackend : KeystoreAeadBackend {
+    internal class InMemoryAesGcmKeystoreBackend : KeystoreAeadBackend {
         private val rng = SecureRandom()
         var key: SecretKey? = null
         var deleteCount: Int = 0

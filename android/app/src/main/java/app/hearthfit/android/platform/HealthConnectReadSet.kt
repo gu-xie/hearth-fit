@@ -415,6 +415,109 @@ class HealthConnectIncrementalReader(
     private val sourceLabelResolver: (String) -> String,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
+    internal fun historySource(): HealthHistorySource = object : HealthHistorySource {
+        override suspend fun begin(type: HealthConnectReadTypeSpec, start: Instant, end: Instant): HistoryCursor {
+            val recordType = requireNotNull(type.recordClass)
+            val changes = client.getChangesToken(ChangesTokenRequest(setOf(recordType)))
+            val oldest = client.readRecords(
+                ReadRecordsRequest(
+                    recordType = recordType,
+                    timeRangeFilter = TimeRangeFilter.between(start, end),
+                    pageSize = 1,
+                ),
+            ).records.firstOrNull()
+            val first = (oldest?.let { recordLocalDate(it, zoneId) } ?: end.atZone(zoneId).toLocalDate()).toEpochDay()
+            return HistoryCursor(start.toEpochMilli(), end.toEpochMilli(), first, first, changes, scanned = oldest == null)
+        }
+
+        override suspend fun read(
+            type: HealthConnectReadTypeSpec,
+            cursor: HistoryCursor,
+            limited: Boolean,
+        ): HistoryPage? {
+            val records: List<Record>
+            val next: HistoryCursor
+            val more: Boolean
+            val deleted = mutableListOf<RawDeletionTombstoneDto>()
+            val now = Instant.now()
+            if (cursor.scanned) {
+                val delta = client.getChanges(cursor.changes)
+                if (delta.changesTokenExpired) return null
+                records = delta.changes.mapNotNull { change ->
+                    when (change) {
+                        is UpsertionChange -> change.record
+                        is DeletionChange -> {
+                            deleted.add(RawDeletionTombstoneDto(
+                                originRecordId = change.recordId,
+                                recordTypeKey = type.typeKey,
+                                deletedAtIso = now.toString(),
+                            ))
+                            null
+                        }
+                        else -> null
+                    }
+                }
+                next = cursor.copy(changes = delta.nextChangesToken)
+                more = delta.hasMore
+            } else {
+                val page = try {
+                    client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = requireNotNull(type.recordClass),
+                            timeRangeFilter = TimeRangeFilter.between(
+                                Instant.ofEpochMilli(cursor.startMs), Instant.ofEpochMilli(cursor.endMs),
+                            ),
+                            pageSize = when (type.typeKey) {
+                                "heart_rate", "speed", "power", "cycling_cadence" -> 32
+                                "sleep_session" -> 40
+                                else -> 400
+                            },
+                            pageToken = cursor.page,
+                        ),
+                    )
+                } catch (error: IllegalArgumentException) {
+                    if (cursor.page != null) return null
+                    throw error
+                }
+                records = page.records
+                more = page.pageToken != null
+                val boundary = records.lastOrNull()?.let { recordLocalDate(it, zoneId)?.toEpochDay() }
+                next = cursor.copy(
+                    page = page.pageToken,
+                    coveredBefore = maxOf(cursor.coveredBefore, boundary ?: cursor.coveredBefore),
+                    scanned = !more,
+                )
+            }
+            val sleep = mutableListOf<RawSleepSessionDto>()
+            val hrv = mutableListOf<RawHrvSampleDto>()
+            val rhr = mutableListOf<RawRhrSampleDto>()
+            val vital = mutableListOf<RawVitalSampleDto>()
+            val body = mutableListOf<RawBodySampleDto>()
+            val activity = mutableListOf<RawActivitySampleDto>()
+            val hr = mutableListOf<RawHrSampleDto>()
+            val workouts = mutableListOf<RawWorkoutDto>()
+            val floor = if (limited) now.minus(Duration.ofDays(30)) else Instant.EPOCH
+            for (record in records) {
+                if (limited && (recordStart(record) ?: Instant.EPOCH) < floor) continue
+                appendCanonicalDto(record, sleep, hrv, rhr, vital, body, activity, hr, workouts)
+            }
+            val batch = HealthConnectVaultSyncBatch(
+                capturedAtIso = now.toString(),
+                historyLimited = limited,
+                rawSleepSessions = sleep,
+                rawHrvSamples = hrv,
+                rawRhrSamples = rhr,
+                rawVitalSamples = vital,
+                rawBodySamples = body,
+                rawActivitySamples = activity,
+                rawHrSamples = hr,
+                rawWorkouts = workouts,
+                tombstones = deleted,
+            )
+            return HistoryPage(batch, next, more)
+        }
+    }
+
     suspend fun syncIncremental(
         grantedPermissions: Set<String>,
         featureSupport: HealthConnectFeatureSupport,
@@ -1304,31 +1407,38 @@ class HealthConnectIncrementalReader(
         }
     }
 
-    private fun recordLocalDate(record: Record, zoneId: ZoneId): LocalDate? = when (record) {
-        is ExerciseSessionRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is SleepSessionRecord -> record.endTime.atZone(zoneId).toLocalDate()
-        is HeartRateRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is HeartRateVariabilityRmssdRecord -> record.time.atZone(zoneId).toLocalDate()
-        is RestingHeartRateRecord -> record.time.atZone(zoneId).toLocalDate()
-        is RespiratoryRateRecord -> record.time.atZone(zoneId).toLocalDate()
-        is OxygenSaturationRecord -> record.time.atZone(zoneId).toLocalDate()
-        is SkinTemperatureRecord -> record.endTime.atZone(zoneId).toLocalDate()
-        is BodyTemperatureRecord -> record.time.atZone(zoneId).toLocalDate()
-        is Vo2MaxRecord -> record.time.atZone(zoneId).toLocalDate()
-        is StepsRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is ActiveCaloriesBurnedRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is TotalCaloriesBurnedRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is DistanceRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is ElevationGainedRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is FloorsClimbedRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is SpeedRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is PowerRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is CyclingPedalingCadenceRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is StepsCadenceRecord -> record.startTime.atZone(zoneId).toLocalDate()
-        is WeightRecord -> record.time.atZone(zoneId).toLocalDate()
-        is BodyFatRecord -> record.time.atZone(zoneId).toLocalDate()
-        is LeanBodyMassRecord -> record.time.atZone(zoneId).toLocalDate()
-        is BloodPressureRecord -> record.time.atZone(zoneId).toLocalDate()
+    private fun recordLocalDate(record: Record, zoneId: ZoneId): LocalDate? =
+        when (record) {
+            is SleepSessionRecord -> record.endTime
+            is SkinTemperatureRecord -> record.endTime
+            else -> recordStart(record)
+        }?.atZone(zoneId)?.toLocalDate()
+
+    private fun recordStart(record: Record): Instant? = when (record) {
+        is ExerciseSessionRecord -> record.startTime
+        is SleepSessionRecord -> record.startTime
+        is HeartRateRecord -> record.startTime
+        is HeartRateVariabilityRmssdRecord -> record.time
+        is RestingHeartRateRecord -> record.time
+        is RespiratoryRateRecord -> record.time
+        is OxygenSaturationRecord -> record.time
+        is SkinTemperatureRecord -> record.startTime
+        is BodyTemperatureRecord -> record.time
+        is Vo2MaxRecord -> record.time
+        is StepsRecord -> record.startTime
+        is ActiveCaloriesBurnedRecord -> record.startTime
+        is TotalCaloriesBurnedRecord -> record.startTime
+        is DistanceRecord -> record.startTime
+        is ElevationGainedRecord -> record.startTime
+        is FloorsClimbedRecord -> record.startTime
+        is SpeedRecord -> record.startTime
+        is PowerRecord -> record.startTime
+        is CyclingPedalingCadenceRecord -> record.startTime
+        is StepsCadenceRecord -> record.startTime
+        is WeightRecord -> record.time
+        is BodyFatRecord -> record.time
+        is LeanBodyMassRecord -> record.time
+        is BloodPressureRecord -> record.time
         else -> null
     }
 

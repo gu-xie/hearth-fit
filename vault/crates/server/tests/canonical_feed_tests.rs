@@ -433,8 +433,8 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
             raw_activity_type: "EXERCISE_TYPE_RUNNING".to_string(),
             is_indoor: false,
             title: "Morning Run".to_string(),
-            start_time: "2026-06-29T07:02:00Z".to_string(),
-            end_time: "2026-06-29T07:47:00Z".to_string(),
+            start_time: "2026-06-29T06:58:00Z".to_string(),
+            end_time: "2026-06-29T07:43:00Z".to_string(),
             start_zone_offset_sec: 0,
             end_zone_offset_sec: 0,
             elapsed_duration_sec: 2700,
@@ -458,6 +458,17 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
     let (s2, _): (StatusCode, serde_json::Value) =
         e2ee_post(&app, &phone_and, &vault_pub, "/api/v1/sync/push", &and_push).await;
     assert_eq!(s2, StatusCode::OK);
+
+    // At UTC-07 Android starts two minutes before midnight. The richer iOS
+    // workout wins at midnight, but the bound must include both sources.
+    let (_, before_health) =
+        e2ee_get_canonical_feed(&app, &phone_and, &vault_pub, "tz_offset_minutes=-420").await;
+    assert_eq!(before_health.canonical_workouts.len(), 1);
+    assert_eq!(
+        before_health.canonical_workouts[0].start_ms,
+        day_ts_ms(target, 7)
+    );
+    assert_eq!(before_health.earliest_history_date, target.pred_opt());
 
     // 2. Both phones ingest read-only sleep, HRV (SDNN on iOS watch, RMSSD on Android watch — Criterion 30),
     //    and RHR across 28 baseline days + target day via mandatory E2EE POST /api/v1/sync/canonical/health!
@@ -613,6 +624,10 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
         serde_json::to_value(&feed_and).unwrap()
     );
     assert!(feed_ios.read_only_health);
+    assert_eq!(
+        feed_ios.earliest_history_date,
+        Some(target - Duration::days(28))
+    );
     assert_eq!(feed_ios.canonical_workouts.len(), 1);
     assert_eq!(feed_ios.canonical_workouts[0].source_keys.len(), 2);
 
@@ -710,6 +725,124 @@ async fn two_phones_receive_identical_e2ee_canonical_workouts_health_summary_and
         .query_row("SELECT count(*) FROM sync_outbox", [], |r| r.get(0))
         .unwrap();
     assert_eq!(outbox_count, 0);
+}
+
+#[tokio::test]
+async fn both_phones_page_a_year_of_merged_history_after_replayed_backfills() {
+    let key = MasterKey::from_bytes([0x62; 32]);
+    let db = Database::open_in_memory(&key).unwrap();
+    let state = AppState::new(db, &key, None, None, false).unwrap();
+    let owner = state.owner_token.clone();
+    let db = state.db.clone();
+    let app = build_router(state);
+    let (apple, vault_pub) =
+        enroll_phone(&app, &owner, "history-ios", "ios", "iOS", "Watch A").await;
+    let (android, _) = enroll_phone(
+        &app,
+        &owner,
+        "history-android",
+        "android",
+        "Android",
+        "Watch B",
+    )
+    .await;
+    let (_, empty) = e2ee_get_canonical_feed_raw(&app, &android, &vault_pub, "").await;
+    assert_eq!(
+        empty.get("earliest_history_date"),
+        Some(&serde_json::Value::Null)
+    );
+
+    let first = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+    let last = first + Duration::days(364);
+    // Upload the recent week first. Identical origin IDs across ecosystems are distinct
+    // records, but the longer Android sleep wins each of the seven overlaps.
+    for (phone, days, hours) in [(&android, 7, 8), (&apple, 365, 7)] {
+        let mut request = CanonicalHealthIngestRequest::default();
+        for offset in 0..days {
+            let date = last - Duration::days(offset);
+            let end_ms = day_ts_ms(date, 6);
+            request.sleep_sessions.push(CanonicalSleepIngestItem {
+                origin_record_id: format!("night-{date}"),
+                start_ms: end_ms - 8 * 3_600_000,
+                end_ms,
+                asleep_duration_ms: hours * 3_600_000,
+                ..Default::default()
+            });
+        }
+        for attempt in 0..2 {
+            request.batch_id = Some(format!("{}-{attempt}", phone.device_id));
+            let (status, _): (_, CanonicalHealthIngestResponse) = e2ee_post(
+                &app,
+                phone,
+                &vault_pub,
+                "/api/v1/sync/canonical/health",
+                &request,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    }
+    let stored: i64 = db
+        .lock()
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM raw_sleep_sessions WHERE is_deleted = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 365 + 7);
+
+    for phone in [&apple, &android] {
+        let (_, feed) =
+            e2ee_get_canonical_feed_raw(&app, phone, &vault_pub, "date=2025-12-31").await;
+        assert_eq!(feed["earliest_history_date"], "2025-01-01");
+        let (_, west) =
+            e2ee_get_canonical_feed(&app, phone, &vault_pub, "tz_offset_minutes=-420").await;
+        assert_eq!(west.earliest_history_date, first.pred_opt());
+    }
+
+    // Walk backwards in bounded pages. The final five-day page is entirely outside
+    // the newest 90 days and must still contain every wake day.
+    let mut through = last;
+    while through >= first {
+        let from = first.max(through - Duration::days(89));
+        let query = format!("from={from}&through={through}");
+        let sleep_path = "/api/v1/sync/canonical/health/sleep";
+        let (_, trends) = e2ee_get_canonical_trends(&app, &apple, &vault_pub, &query).await;
+        let (_, android_trends) =
+            e2ee_get_canonical_trends(&app, &android, &vault_pub, &query).await;
+        let (_, sleep) = e2ee_get_typed::<CanonicalHealthSleepResponse>(
+            &app, &apple, &vault_pub, sleep_path, &query,
+        )
+        .await;
+        let (_, android_sleep) = e2ee_get_typed::<CanonicalHealthSleepResponse>(
+            &app, &android, &vault_pub, sleep_path, &query,
+        )
+        .await;
+        assert_eq!(trends, android_trends);
+        assert_eq!(sleep, android_sleep);
+        assert_eq!(trends.days.len(), (through - from).num_days() as usize + 1);
+        assert_eq!(sleep.days.len(), trends.days.len());
+        for (index, (day, night)) in trends.days.iter().zip(&sleep.days).enumerate() {
+            let date = from + Duration::days(index as i64);
+            let minutes = if (last - date).num_days() < 7 {
+                480
+            } else {
+                420
+            };
+            assert_eq!(day.date, date);
+            assert_eq!(night.date, date);
+            assert_eq!(day.sleep_minutes, Some(minutes));
+            assert_eq!(
+                night.main_sleep.as_ref().unwrap().asleep_duration_ms,
+                i64::from(minutes) * 60_000
+            );
+            assert!(night.naps.is_empty());
+        }
+        through = from.pred_opt().unwrap();
+    }
 }
 
 #[tokio::test]

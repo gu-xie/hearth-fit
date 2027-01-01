@@ -1,4 +1,4 @@
-import { routePhone } from "./phoneRelay";
+import { reportProgress, routePhone } from "./phoneRelay";
 import { Hono, type MiddlewareHandler } from "hono";
 import { defaultGoogleOAuthClient } from "./crypto";
 import type { AppEnv } from "./routes/auth";
@@ -119,6 +119,7 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  app.post("/phone/history-progress", bindRuntime, reportProgress);
   app.all("/phone/*", bindRuntime, routePhone);
   app.use("/api/v1/auth/*", bindRuntime);
   app.use("/api/v1/vaults", bindRuntime);

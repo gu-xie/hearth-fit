@@ -3,6 +3,7 @@ package app.hearthfit.android.ui.health
 import java.time.LocalDate
 
 /** Calendar days in the vault's reporting zone. Nulls are gaps, including partial days. */
+@kotlinx.serialization.Serializable
 internal data class VaultTrendDay(
     val readiness: Int? = null,
     val sleepMinutes: Int? = null,

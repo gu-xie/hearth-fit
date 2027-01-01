@@ -3,7 +3,7 @@ import PulseBridgeKit
 
 // MARK: - Vault 90-Day Trends Wire Models (GET /api/v1/sync/canonical/trends)
 
-struct VaultTrendsHRVRecord: Decodable, Equatable, Sendable {
+struct VaultTrendsHRVRecord: Codable, Equatable, Sendable {
     let deviceId: String
     let method: String
     let valueMs: Double
@@ -24,7 +24,7 @@ struct VaultTrendsHRVRecord: Decodable, Equatable, Sendable {
     }
 }
 
-struct VaultTrendsDayRecord: Decodable, Equatable, Sendable {
+struct VaultTrendsDayRecord: Codable, Equatable, Sendable {
     let date: String
     let readiness: Int?
     let sleepMinutes: Int?
