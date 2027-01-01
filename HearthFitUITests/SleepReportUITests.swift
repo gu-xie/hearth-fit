@@ -35,6 +35,29 @@ final class SleepReportUITests: XCTestCase {
         element.tap()
     }
 
+    func testChartScrollAndScrub() throws {
+        let app = launch()
+        let cursor = app.sliders["sleep.cursor"]
+        XCTAssertTrue(cursor.waitForExistence(timeout: 4))
+        let initial = try XCTUnwrap(cursor.value as? String)
+        let before = cursor.frame.midY
+        // The stage plot is directly above the timeline slider in both layouts.
+        let plot = cursor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: -85))
+        let left = plot.withOffset(CGVector(dx: -cursor.frame.width * 0.2, dy: 0))
+        let right = plot.withOffset(CGVector(dx: cursor.frame.width * 0.3, dy: 0))
+        right.press(forDuration: 0.1, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.2)
+        let inspected = try XCTUnwrap(cursor.value as? String)
+        XCTAssertNotEqual(inspected, initial)
+        XCTAssertTrue(inspected.contains("Core / Light"), inspected)
+
+        let above = plot.withOffset(CGVector(dx: 0, dy: -120))
+        plot.press(forDuration: 0.1, thenDragTo: above, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertLessThan(cursor.frame.midY, before - 50)
+        XCTAssertEqual(cursor.value as? String, inspected)
+        capture("chart-scroll")
+    }
+
     func testLayoutsAndLargeText() {
         for (theme, large) in [("light", false), ("dark", false), ("light", true), ("dark", true)] {
             let app = launch(theme: theme, large: large)

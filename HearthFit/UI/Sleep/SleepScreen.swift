@@ -159,7 +159,7 @@ private struct SleepScreen: View {
                                         .frame(width: (proxy.size.width - 48) * 0.51)
                                     Divider()
                                     secondary(night, binding)
-                                }.accessibilityIdentifier("sleep.split")
+                                }
                             } else {
                                 primary(night, binding)
                                 secondary(night, binding)
