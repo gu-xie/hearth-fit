@@ -90,7 +90,14 @@
       "source": "Release hygiene (#107 follow-up)",
       "name": "Android release APK excludes staging URL & debug account-URL override",
       "platforms": "Android (Release APK)",
-      "description": "Build the Android RELEASE variant (:app:assembleRelease, even with -Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app) and inspect the APK via apkanalyzer dex / strings (scripts/qa/verify-android-release-hygiene.py). Fails if 'staging-app.hearthfit.app' or 'hearth.accountControlPlaneUrl' appears anywhere in the APK, and verifies release BuildConfig points only at https://app.hearthfit.app with debuggable=false."
+      "description": "Build the Android RELEASE variant (:app:assembleRelease, even with -Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app and -Phearth.debugGeminiEndpoint=ws://127.0.0.1:18999/ws) and inspect the APK via apkanalyzer dex / strings (scripts/qa/verify-android-release-hygiene.py). Fails if staging URL, override keys, or loopback ws:// appear anywhere in the APK, and verifies release BuildConfig points only at https://app.hearthfit.app with debuggable=false."
+    },
+    {
+      "id": "rc-perm-96-ai-provider-keys-vault-cache",
+      "source": "#96 / #90 (merged b95ffad7)",
+      "name": "AI provider keys in Mac Vault (last4 only), dual-phone Live Coach via mock endpoint, relay/web metadata-only, 7-day cache expiry",
+      "platforms": "Mac Test Vault, Android (Pixel API 36), iPhone 18 Pro, Web, Relay",
+      "description": "Phone A (Android emulator) saves a synthetic fake Gemini key (e.g. AIza...TEST; never a real key and never written to reports) and links to the isolated Mac Test Vault. The test Mac Vault exposes ONLY the key's last 4 characters. Live Coach starts on Phone A (Android) and on Phone B (iPhone 18 Pro) pointed at the debug-only local mock Gemini Live endpoint (scripts/qa/mock-gemini-live-server.py) without re-typing the key. Assert relay and web dashboard see only metadata (zero key material) via scripts/qa/verify-ai-provider-keys.py, and verify 7-day device cache expiry with an injected clock."
     }
   ],
   "regression_flows": [

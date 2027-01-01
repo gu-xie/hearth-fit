@@ -70,7 +70,12 @@ One-time setup steps for real Google sign-in on staging:
   - Run the `#103` cardio backfill twice on both the Android emulator and `iPhone 18 Pro` (relaunch or force the next sync). `scripts/qa/verify-cardio-backfill-idempotence.py` verifies the second run changes nothing (byte-for-byte identical workout records, calories, source, HR zones 1–5, vault state, and preserved user edits).
   - On the Android emulator after an update install over the previous build, verify the synthetic Fitbit-origin run (`50 min`, `2.01 mi`, `~615 kcal total`, small active slice) reads within `5%` of `615 kcal`, labeled `Total`, source `Fitbit`, with HR zones 1–5.
 - **Android release hygiene:**
-  - `scripts/qa/verify-android-release-hygiene.py --build` assembles `:app:assembleRelease` (even with `-Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app`), inspects the release APK via `apkanalyzer dex` and full binary string scan, fails if `staging-app.hearthfit.app` or `hearth.accountControlPlaneUrl` appears anywhere in the APK, and verifies release `BuildConfig` points strictly at `https://app.hearthfit.app` (`DEBUG=false`, `debuggable=false`).
+  - `scripts/qa/verify-android-release-hygiene.py --build` assembles `:app:assembleRelease` (even with `-Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app` and `-Phearth.debugGeminiEndpoint=ws://127.0.0.1:18999/ws`), inspects the release APK via `apkanalyzer dex` and full binary string scan, fails if any staging URL, debug override key, or loopback `ws://127.0.0.1` appears anywhere in the APK, and verifies release `BuildConfig` points strictly at `https://app.hearthfit.app` (`DEBUG=false`, `debuggable=false`).
+- **AI provider keys in Mac Vault with 7-day phone cache (#96 / #90, merged `b95ffad7`):**
+  - Phone A (Android emulator) saves a synthetic fake Gemini key (`AIza...TEST`, never a real key and never written to reports) and links to the isolated Mac Test Vault.
+  - The test Mac Vault exposes only the key's last 4 characters (`last4 == "TEST"`).
+  - Live Coach starts on Phone A (Android) and Phone B (`iPhone 18 Pro`) pointed at the debug-only local loopback mock Gemini Live server (`scripts/qa/mock-gemini-live-server.py`) without re-typing the key.
+  - `scripts/qa/verify-ai-provider-keys.py` verifies Mac Vault metadata-only responses, zero raw key material in Vault export / relay / web dashboard, dual-phone mock Gemini Live sessions, and deterministic injected-clock 7-day device cache expiry tests.
 
 ## Self-Tests
 

@@ -27,6 +27,8 @@ from typing import Any
 FORBIDDEN_STRINGS = (
     "staging-app.hearthfit.app",
     "hearth.accountControlPlaneUrl",
+    "hearth.debugGeminiEndpoint",
+    "ws://127.0.0.1",
 )
 EXPECTED_PROD_URL = "https://app.hearthfit.app"
 ALLOWED_RELEASE_HEARTHFIT_URLS = {
@@ -95,6 +97,15 @@ def inspect_build_config_java(path: Path) -> dict[str, Any]:
     bt_val = bt_match.group(1) if bt_match else None
     if bt_val != "release":
         errors.append(f"BuildConfig.java BUILD_TYPE is {bt_val!r}, expected 'release'")
+
+    gemini_match = re.search(
+        r'public\s+static\s+final\s+String\s+DEBUG_GEMINI_LIVE_ENDPOINT\s*=\s*"([^"]*)"\s*;',
+        text,
+    )
+    if gemini_match is not None and gemini_match.group(1) != "":
+        errors.append(
+            f"BuildConfig.java DEBUG_GEMINI_LIVE_ENDPOINT is {gemini_match.group(1)!r}, expected empty string"
+        )
 
     for forbidden in FORBIDDEN_STRINGS:
         if forbidden in text:
@@ -261,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
                 "./gradlew",
                 ":app:assembleRelease",
                 "-Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app",
+                "-Phearth.debugGeminiEndpoint=ws://127.0.0.1:18999/ws",
                 "--no-daemon",
             ],
             cwd=str(android_dir),

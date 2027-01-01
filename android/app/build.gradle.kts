@@ -19,6 +19,11 @@ val stagingAccountUrlProp = (project.findProperty("hearth.accountControlPlaneUrl
     ?.takeIf { it.startsWith("https://") }
     ?: "https://app.hearthfit.app"
 
+val debugGeminiEndpointProp = (project.findProperty("hearth.debugGeminiEndpoint") as String?)
+    ?.trim()
+    ?.takeIf { it.startsWith("ws://127.0.0.1") || it.startsWith("ws://localhost") }
+    ?: ""
+
 android {
     namespace = "app.hearthfit.android"
     compileSdk = 35
@@ -52,6 +57,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             buildConfigField("String", "ACCOUNT_CONTROL_PLANE_URL", "\"https://app.hearthfit.app\"")
+            buildConfigField("String", "DEBUG_GEMINI_LIVE_ENDPOINT", "\"\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -64,6 +70,11 @@ android {
                 "String",
                 "ACCOUNT_CONTROL_PLANE_URL",
                 "\"${stagingAccountUrlProp.replace("\"", "")}\""
+            )
+            buildConfigField(
+                "String",
+                "DEBUG_GEMINI_LIVE_ENDPOINT",
+                "\"${debugGeminiEndpointProp.replace("\"", "")}\""
             )
         }
     }
