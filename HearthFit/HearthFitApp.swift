@@ -53,6 +53,9 @@ struct HearthFitApp: App {
         #endif
         #if DEBUG
         let credentialsStore = Self.vaultCredentialsStore
+        #if targetEnvironment(simulator)
+        StagingLinkGate.prepareUpgradeIfRequested(store: credentialsStore)
+        #endif
         let trainingSync = TrainingSyncController(
             store: store,
             healthV5: healthV5,
@@ -467,6 +470,9 @@ struct RootView: View {
                 WelcomeView(log: store.log)
             }
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment: .top) { StagingLinkResult() }
+        #endif
         .modifier(CardioHost())
         // Keep the deadline independent of the selected tab and any open
         // movement preview. SwiftUI cancels this task on adjustment or skip.

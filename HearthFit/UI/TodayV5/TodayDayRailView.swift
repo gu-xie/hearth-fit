@@ -67,6 +67,7 @@ enum TodayBedtimeFormatter {
 /// 5 Edge Days (Rest, Two Workouts, Missed, Travel, 3+ Alerts), Evening Mode, and AX3.
 struct TodayDayRailView: View {
     @Environment(WorkoutStore.self) private var store
+    @Environment(AccountVaultController.self) private var accountVault
     @Environment(HealthV5Store.self) private var healthV5
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -391,7 +392,7 @@ struct TodayDayRailView: View {
                         Button {
                             accountSheetMode = .automaticAutoSignIn
                         } label: {
-                            Label("Sign in with Google", systemImage: "person.badge.key.fill")
+                            Label(accountVault.isSignedIn ? accountVault.settingsSummary : "Sign in with Google", systemImage: "person.badge.key.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Brand.onAccent)
                                 .padding(.horizontal, 12)
@@ -400,19 +401,6 @@ struct TodayDayRailView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("today.banner.signInWithGoogle")
-
-                        Button {
-                            accountSheetMode = .manual
-                        } label: {
-                            Label("Pair with code", systemImage: "qrcode")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.accent)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 40)
-                                .background(HealthV5Colors.raised, in: Plate(cut: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("today.banner.manualPair")
                     }
                 }
             }

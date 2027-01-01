@@ -79,7 +79,12 @@ final class TrainingSyncCoordinator {
         }
 
         if queueFailure == nil, let vaultFingerprint {
-            if let priorFingerprint = state.pairedVaultFingerprint, priorFingerprint != vaultFingerprint {
+            if let prior = state.pairedVaultFingerprint, prior.hasSuffix("|" + vaultFingerprint) {
+                // Older releases included the endpoint in the fingerprint. A route change
+                // for the same device and pinned key must preserve cursors and in-flight edits.
+                state.pairedVaultFingerprint = vaultFingerprint
+                _ = persistState()
+            } else if let priorFingerprint = state.pairedVaultFingerprint, priorFingerprint != vaultFingerprint {
                 // Re-paired to a different vault or device identity: reset cursor and reseed all local data.
                 state.lastPulledRevision = 0
                 state.entityRevisions = [:]
@@ -355,6 +360,7 @@ final class TrainingSyncController {
     private(set) var trendsRefreshCount: Int = 0
     private(set) var lastTrigger: TrainingSyncTrigger?
     var onDeviceRevoked: (@MainActor () -> Void)?
+    var onAccountRouteChanged: (@MainActor (AccountRouteError) -> Void)?
     var onSyncSucceeded: (@MainActor (SyncCredentials) async -> Void)?
 
     var isFailedClosed: Bool {
@@ -467,7 +473,7 @@ final class TrainingSyncController {
     }
 
     private static func fingerprint(for credentials: SyncCredentials) -> String {
-        "\(credentials.baseURL.absoluteString)|\(credentials.deviceId)|\(credentials.vaultPubkeyHex)"
+        "\(credentials.deviceId)|\(credentials.vaultPubkeyHex)"
     }
 
     private func attachPairedCoordinator(
@@ -1062,8 +1068,15 @@ final class TrainingSyncController {
             if Self.shouldRefreshTrends(for: trigger) {
                 _ = await refreshTrendsNow()
             }
+        } catch let change as AccountRouteError {
+            lastSyncError = change == .replaced
+                ? "Your account now uses a different vault. Review it in Settings."
+                : "Your Mac vault was unlinked."
+            healthV5?.applyTrainingSyncError(lastSyncError)
+            unpair()
+            onAccountRouteChanged?(change)
         } catch SyncClientError.deviceRevoked {
-            lastSyncError = "This phone was revoked on your Mac vault. Sign in and request approval to pair again."
+            lastSyncError = "This phone was revoked on your Mac vault. Sign in with Google again to reconnect."
             healthV5?.applyTrainingSyncError(lastSyncError)
             unpair()
             onDeviceRevoked?()

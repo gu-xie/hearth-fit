@@ -1,5 +1,6 @@
 pub mod account_tunnel;
 mod dashboard;
+mod phone_relay;
 pub mod dispatch;
 #[cfg(all(feature = "gui", target_os = "macos"))]
 pub mod gui;

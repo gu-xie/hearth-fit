@@ -133,12 +133,61 @@
       "name": "Mac Vault in-place upgrade over vault-m5-2 preserves pairing, devices, account link, and data with idempotent schema migration",
       "platforms": "Mac Test Vault (isolated --data-dir)",
       "description": "Upgrading an isolated test Mac Vault from tag vault-m5-2 (0.2.0 (2), schema v8) to the RC pulsebridge-vault build preserves vault E2EE pairing identity, paired devices and bearer tokens, Google account link, and all training/health data, migrates schema cleanly (v8 -> v9+), and produces byte-for-byte identical state on a second RC restart. Never touches ~/Library/Application Support/PulseBridgeVault."
+    },
+    {
+      "id": "rc-perm-131-a",
+      "source": "#131",
+      "name": "Phone auto-links to the account vault with no codes",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Vault first. Tap Google on a fresh installation and verify first decrypted data within 60 seconds with zero typed or copied fields and no approvals."
+    },
+    {
+      "id": "rc-perm-131-b",
+      "source": "#131",
+      "name": "Offline phone signs in before a vault exists",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Preserve local history while waiting, then join and merge automatically when the synthetic Mac registers."
+    },
+    {
+      "id": "rc-perm-131-c",
+      "source": "#131",
+      "name": "Offline phone signs in after the vault",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Verify both the local and remote workout after the first sync. Check that the Mac holds the merged history."
+    },
+    {
+      "id": "rc-perm-131-d",
+      "source": "#131",
+      "name": "Web hub works in any order",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Check authenticated hub before, without and after registration. Verify next step, version, last seen and connected devices."
+    },
+    {
+      "id": "rc-perm-131-e",
+      "source": "#131",
+      "name": "Returning phone reaches Google from Settings",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Existing training data must survive. Verify there are no code or address fields."
+    },
+    {
+      "id": "rc-perm-131-upgrade",
+      "source": "#131",
+      "name": "Previously paired phones keep syncing",
+      "platforms": "iPhone 18 Pro, Android, staging Web and Mac test vault",
+      "description": "Migrate old credentials and relaunch. Verify a second encrypted sync without another login or loss of queued changes."
+    },
+    {
+      "id": "rc-perm-131-screenshots",
+      "source": "#131",
+      "name": "Release screenshot policy",
+      "platforms": "Android",
+      "description": "Capture Android release Account and Today with the default setting and run android/scripts/check-account-screenshots.py. Verify opt-in blocking."
     }
   ],
   "regression_flows": [
     {
       "id": "reg-pairing",
-      "name": "Pairing (manual QR/code + Google discovery on staging)",
+      "name": "Google sign-in and automatic encrypted sync through staging",
       "platforms": "Mac Test Vault, iOS, Duo, Android"
     },
     {
@@ -173,7 +222,7 @@
     },
     {
       "id": "reg-google-signin",
-      "name": "Real Google Sign-In lifecycle (link, matching code, approve, sync, revoke, sign out)",
+      "name": "Google lifecycle with synthetic account (sign in, auto-link, sync, revoke, sign out)",
       "platforms": "Web (staging), Mac Test Vault, iOS, Duo, Android"
     }
   ]

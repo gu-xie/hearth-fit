@@ -75,8 +75,6 @@ import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
-import app.hearthfit.android.ui.theme.SecureScreenEffect
-import app.hearthfit.android.ui.theme.tabular
 import app.hearthfit.core.HealthConnectAvailability
 
 private val HEALTH_CONNECT_26_PERMISSION_LABELS: List<Pair<String, String>> = listOf(
@@ -122,20 +120,19 @@ internal fun OnboardingV2FlowView(
     onUseOffline: () -> Unit,
     onBack: () -> Unit,
     onContinueFromVault: () -> Unit,
-    onOpenManualPairing: () -> Unit,
     onContinueHealth: () -> Unit,
     onSkipHealth: () -> Unit,
     onInstallOrUpdateHealthConnect: () -> Unit,
 ) {
     var legalDialogMode by remember { mutableStateOf<String?>(null) }
 
-    // System Back: from Health/Vault step back cleanly without changing pending approval;
+    // System Back: from Health/Vault step back cleanly without interrupting automatic linking;
     // from Screen 1 allow the system to leave the app without deleting any data.
     BackHandler(enabled = state.step != OnboardingV2Step.Choice) {
         onBack()
     }
 
-    // Automatically move from Vault Connection to Health once approval finishes.
+    // Automatically move from Vault Connection to Health once the vault connects.
     LaunchedEffect(accountState.isPaired, state.step) {
         if (accountState.isPaired && state.step == OnboardingV2Step.VaultConnection) {
             onContinueFromVault()
@@ -154,7 +151,7 @@ internal fun OnboardingV2FlowView(
             OnboardingV2Step.Choice -> {
                 OnboardingV2ChoiceScreen(
                     isWide = isWide,
-                    isSigningIn = accountState.busy || accountState.phase is AccountPairingPhase.AwaitingBrowserCallback || accountState.phase is AccountPairingPhase.ExchangingCode,
+                    isSigningIn = accountState.busy || accountState.phase is AccountPairingPhase.ExchangingCode,
                     notice = state.screen1Notice,
                     onContinueWithGoogle = onContinueWithGoogle,
                     onUseOffline = onUseOffline,
@@ -164,15 +161,12 @@ internal fun OnboardingV2FlowView(
             }
 
             OnboardingV2Step.VaultConnection -> {
-                val hasMatchingCode = accountState.phase is AccountPairingPhase.AwaitingApproval
-                SecureScreenEffect(enabled = hasMatchingCode)
                 OnboardingV2VaultConnectionScreen(
                     isWide = isWide,
                     stepPill = state.stepPillText,
                     accountState = accountState,
                     onBack = onBack,
                     onContinue = onContinueFromVault,
-                    onPairManually = onOpenManualPairing,
                 )
             }
 
@@ -203,9 +197,9 @@ internal fun OnboardingV2FlowView(
             text = {
                 Text(
                     if (isPrivacy) {
-                        "Offline mode keeps your workouts and local Health Connect reads on this phone with zero network requests and manual JSON export. If you continue with Google, your Mac vault and approved devices sync end-to-end encrypted. Hearth Fit never writes to Health Connect, never runs third-party analytics, and never sells your data."
+                        "Offline mode keeps your workouts and local Health Connect reads on this phone with zero network requests and manual JSON export. If you continue with Google, your Mac vault and linked devices sync end-to-end encrypted. Hearth Fit never writes to Health Connect, never runs third-party analytics, and never sells your data."
                     } else {
-                        "Hearth Fit is a personal training and readiness tracker. Readiness estimates are informational and not medical advice. You control your local training log, JSON backups, and which devices are approved on your Mac vault."
+                        "Hearth Fit is a personal training and readiness tracker. Readiness estimates are informational and not medical advice. You control your local training log, JSON backups, and which devices are linked to your Mac vault."
                     },
                 )
             },
@@ -798,52 +792,45 @@ internal fun OnboardingV2VaultConnectionScreen(
     accountState: AccountConnectionUiState,
     onBack: () -> Unit,
     onContinue: () -> Unit,
-    onPairManually: () -> Unit,
 ) {
     val phase = accountState.phase
     val vaultName = when (phase) {
         is AccountPairingPhase.AwaitingApproval -> phase.vault.deviceName
-        is AccountPairingPhase.VaultLanOnlyNoRelay -> phase.vault.deviceName
         is AccountPairingPhase.ApprovalDenied -> phase.vault.deviceName
         is AccountPairingPhase.ApprovalExpired -> phase.vault.deviceName
         else -> accountState.discoveredVault?.deviceName
             ?: accountState.pairedVault?.vaultName
             ?: "Mac Vault"
     }
-    val matchCode = (phase as? AccountPairingPhase.AwaitingApproval)?.matchCode
     val (chipLabel, chipTint) = when (phase) {
         is AccountPairingPhase.AwaitingApproval ->
-            if (phase.vaultReachable) "Waiting for approval" to Brand.accent
+            if (phase.vaultReachable) "Connecting securely…" to Brand.accent
             else "Mac offline" to Brand.caution
         is AccountPairingPhase.DiscoveringVault, is AccountPairingPhase.ExchangingCode ->
             "Finding vault…" to Brand.accent
-        is AccountPairingPhase.NoVaultLinked -> "No vault linked" to Brand.caution
-        is AccountPairingPhase.VaultLanOnlyNoRelay -> "LAN-only vault" to Brand.caution
-        is AccountPairingPhase.Paired -> "Approved" to Brand.success
+        is AccountPairingPhase.NoVaultLinked -> "Waiting for Mac" to Brand.caution
+        is AccountPairingPhase.Paired -> "Connected" to Brand.success
         is AccountPairingPhase.ApprovalDenied -> "Denied" to Brand.danger
         is AccountPairingPhase.ApprovalExpired -> "Expired" to Brand.caution
         else -> "Waiting for vault" to Brand.secondary
     }
-    val detailCopy = when (phase) {
+    val detailCopy = accountState.errorMessage ?: when (phase) {
         is AccountPairingPhase.AwaitingApproval ->
             if (!phase.vaultReachable) {
-                "Can’t reach your Mac vault right now. Your request stays pending — continue now and Hearth Fit will keep checking in the background."
+                "Your Mac vault is offline. Open Hearth Fit Vault on your Mac to connect automatically."
             } else {
-                "Your first training estimate unlocks after 7 nights of sleep — or restores your vault history automatically once approved."
+                "Setting up end-to-end encryption. Your history will sync automatically."
             }
         is AccountPairingPhase.NoVaultLinked ->
-            "No Mac vault is linked yet. Open Hearth Fit Vault on your Mac to link it, or pair manually. Hearth Fit checks automatically when you return."
-        is AccountPairingPhase.VaultLanOnlyNoRelay ->
-            "Automatic pairing needs the relay. Pair manually over LAN or Tailscale, or continue locally for now."
+            "Waiting for your Mac vault. Set it up at app.hearthfit.app with the same Google account. This phone will connect automatically."
         is AccountPairingPhase.ApprovalDenied ->
-            "Approval was denied. No data was sent. You can continue locally and request approval again in Settings."
+            "The vault declined this connection. Your data is still on this phone. Try again in Settings."
         is AccountPairingPhase.ApprovalExpired ->
-            "Your approval request expired. Continue locally or request a new approval in Settings."
+            "The connection timed out. Open Hearth Fit Vault on your Mac and try again in Settings."
         is AccountPairingPhase.Paired ->
-            "Approved. End-to-end encrypted sync is ready."
+            "Connected. End-to-end encrypted sync is ready."
         else ->
-            accountState.errorMessage?.takeIf { it.isNotBlank() }
-                ?: accountState.statusMessage?.takeIf { it.isNotBlank() }
+            accountState.statusMessage?.takeIf { it.isNotBlank() }
                 ?: "Checking for your Mac vault. You can continue right away without waiting."
     }
 
@@ -879,7 +866,7 @@ internal fun OnboardingV2VaultConnectionScreen(
                     .testTag("onboarding.vault.headline"),
             )
             Text(
-                text = "Approve this phone on your Mac vault or another paired phone. Check that both show the same code.",
+                text = "You can keep using Hearth Fit while we connect to your vault.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Brand.secondary,
             )
@@ -920,46 +907,6 @@ internal fun OnboardingV2VaultConnectionScreen(
                         }
                     }
 
-                    if (matchCode != null) {
-                        val digits = matchCode.filter(Char::isDigit)
-                        val formatted = if (digits.length == 6) "${digits.take(3)}  ${digits.drop(3)}" else matchCode
-                        val spoken = if (digits.length == 6) {
-                            "6-digit matching code: ${digits.take(3).toList().joinToString(" ")}, ${digits.drop(3).toList().joinToString(" ")}"
-                        } else {
-                            "Matching code: $matchCode"
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = Brand.canvas,
-                            border = BorderStroke(1.dp, Brand.accent.copy(alpha = 0.38f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 18.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = formatted,
-                                    style = MaterialTheme.typography.headlineLarge.tabular.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 3.sp,
-                                    ),
-                                    color = Brand.text,
-                                    modifier = Modifier
-                                        .semantics { contentDescription = spoken }
-                                        .testTag("onboarding.vault.matchCode"),
-                                )
-                                Text(
-                                    text = "Locally computed 6-digit matching code",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Brand.secondary,
-                                )
-                            }
-                        }
-                    }
-
                     Text(
                         text = detailCopy,
                         style = MaterialTheme.typography.bodySmall,
@@ -986,23 +933,6 @@ internal fun OnboardingV2VaultConnectionScreen(
             ) {
                 Text("Continue")
             }
-
-            OutlinedButton(
-                onClick = onPairManually,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Brand.separator),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 46.dp)
-                    .testTag("onboarding.vault.manualPair"),
-            ) {
-                Text(
-                    text = "Pair with QR or code",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = Brand.text,
-                )
-            }
         }
     }
 }
@@ -1027,7 +957,7 @@ internal fun OnboardingV2HealthScreen(
         "Hearth Fit can ask for 26 read permissions in Health Connect: workouts, activity, sleep, heart data, breathing, blood pressure, and body measurements, plus history older than 30 days and background reads. GPS routes are asked for separately. Hearth Fit never writes to Health Connect."
     val bodyCopy = when (path) {
         OnboardingV2Path.Google ->
-            "$baseCopy Data stays on this phone and syncs end-to-end to your Mac vault after this phone is approved."
+            "$baseCopy Data stays on this phone and syncs end-to-end to your Mac vault once connected."
         OnboardingV2Path.Offline ->
             "$baseCopy Data stays on this phone. Nothing is sent to a vault."
     }

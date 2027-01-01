@@ -1,6 +1,6 @@
 # Hearth Fit Account Control Plane API Contract (`app.hearthfit.app`)
 
-Status: Draft v1 for Issue #69 (shared contract for Mac Vault, iOS/iPhone Duo, Android, and Web Dashboard #66).
+Status: v1 for #131 (shared contract for Mac Vault, iOS/iPhone Duo, Android, and Web Dashboard #66).
 Shared TypeScript types: [`cloud/src/contract.ts`](../cloud/src/contract.ts).
 
 ---
@@ -11,14 +11,14 @@ The Hearth Fit Account Control Plane is a standalone Cloudflare Worker (`hearth-
 
 1. Google OIDC sign-in (Authorization Code + PKCE `S256` + `state` + `nonce`, scopes `openid email profile` only) with a strict single-account deploy-time allowlist (`ALLOWED_ACCOUNT_EMAIL`).
 2. Server-side hashed sessions (14-day TTL) for browser (`__Host-hearthfit_session` host-only cookie) and mobile (`Authorization: Bearer hfs_...`).
-3. Mac Vault account linking (8-character, 10-minute, single-use hashed code) and enforcement of exactly one active primary vault per account.
+3. Mac Vault account linking (system browser and S256 PKCE) and enforcement of exactly one active primary vault per account.
 4. Phone vault discovery, approval-request brokering (with Vault-sealed v2 E2EE enrollment), existing-device attachment, and revocation coordination.
 5. Read-only web dashboard summaries from the linked Mac. They travel over TLS (WSS from the Mac, HTTPS to the browser) through Cloudflare and the Hearth relay. Both can read the summaries in transit. The summaries are not end-to-end encrypted. Phone sync stays end-to-end encrypted.
 
 **What the control plane never persists**
 - Zero health values, workouts, sleep sessions, HRV, heart rate, or training logs.
 - Zero phone private keys or raw phone sync device tokens (enrollment tokens are sealed by the Mac Vault to the phone's X25519 public key before being posted here).
-- Zero plaintext session tokens, vault link tokens, pairing codes, or mobile auth codes (only SHA-256 hex hashes are stored in D1).
+- Zero plaintext session tokens, vault link tokens, or native authorization grants (only SHA-256 hex hashes are stored in D1).
 
 ### 1.1 Authentication Mechanisms
 
@@ -89,7 +89,7 @@ Derived from the approval request ID, device ID, phone X25519 public key (canoni
 - `vault_pubkey_x25519 = "ERERERERERERERERERERERERERERERERERERERERERE="`
 - Expected `match_code`: **`707-216`**
 
-**Verification requirement:** Both the phone and the Mac Vault (or approving paired phone) MUST compute `match_code` locally from their own keys and compare it visually. Never trust `match_code` from the control plane alone.
+The legacy matching value remains an internal compatibility check. Never display it or ask someone to approve enrollment. The first key is trusted through Google and the account service. Compromise of either could substitute keys on first join. Pin both identities afterwards. A changed key for the same active identity stops sync.
 
 ---
 
@@ -124,7 +124,7 @@ Public configuration discovery (no secrets):
   ],
   "session_ttl_days": 14,
   "mobile_code_ttl_seconds": 120,
-  "vault_pair_code_ttl_seconds": 600,
+  "vault_pair_code_ttl_seconds": 0,
   "approval_request_ttl_seconds": 600
 }
 ```
@@ -162,7 +162,7 @@ Requires valid session (cookie or bearer). Returns `401 authentication_required`
 
 ### 4.3 Web Google Sign-In: `GET /api/v1/auth/google/start`
 Query parameters:
-- `next` (optional): relative path starting with `/` (e.g. `/vault/pair?code=ABCD-2345`). Rejects `//`, `\`, or external URLs (falls back to `/`).
+- `next` (optional): relative path starting with `/` (e.g. `/account`). Rejects `//`, `\`, or external URLs (falls back to `/`).
 
 Behavior:
 1. Fails closed (`503 oauth_unconfigured` / `503 allowlist_unconfigured`) if `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, or `ALLOWED_ACCOUNT_EMAIL` is missing or invalid.
@@ -245,60 +245,30 @@ Response (`200 OK`):
 
 ## 5. Mac Vault Linking, Replacement & Discovery (`/api/v1/vaults/*`)
 
-### 5.1 `POST /api/v1/vaults/pair/init` (Unauthenticated — called by Mac Vault)
-Request:
-```json
-{
-  "device_name": "Home Mac mini",
-  "vault_pubkey_x25519": "ERERERERERERERERERERERERERERERERERERERERERE=",
-  "relay_url": "https://relay.hearthfit.app",
-  "os": "macos",
-  "app_version": "0.2.0"
-}
-```
-Response (`201 Created`):
-```json
-{
-  "code": "ABCD-2345",
-  "poll_token": "<64-hex-chars>",
-  "verification_url": "https://app.hearthfit.app/vault/pair?code=ABCD-2345",
-  "vault_pubkey_fingerprint": "0230-5F7B",
-  "expires_at": "2026-12-31T19:10:00.000Z",
-  "poll_interval_seconds": 2
-}
-```
-- Code is 8 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no `0/O/1/I`), formatted `XXXX-XXXX`.
-- TTL is 10 minutes (`600` seconds). Stored only as SHA-256 hash.
+### 5.1 Mac browser handoff
 
-### 5.2 `GET /api/v1/vaults/pair/preview?code=XXXX-XXXX` (Session auth)
-Read-only lookup used by the browser confirmation page to display the vault name, public key fingerprint, and whether an active primary vault already exists (triggering the explicit replacement prompt). Never mutates or claims the code. Returns `404 pairing_code_not_found` if invalid, expired, or already claimed.
+The Mac binds an ephemeral loopback port before it opens the system browser. It calls the mobile start endpoint with `platform=macos`, `device_name`, S256 challenge, state and `redirect_uri=http://127.0.0.1:<port>/callback`. The port must be 1024–65535. No custom scheme or manual entry is needed.
 
-### 5.3 `POST /api/v1/vaults/pair/confirm` (Session auth, CSRF protected)
-Request:
-```json
-{
-  "code": "ABCD-2345",
-  "device_name": "Home Mac mini",
-  "replace_primary": false,
-  "expected_primary_vault_id": null
-}
-```
-Rules:
-- Requires an authenticated session; unauthenticated callers get `401`.
-- Code must exist, be unexpired, and unclaimed (single-use).
-- If an active primary vault already exists:
-  - Without `replace_primary: true` -> `409 existing_primary_vault` (includes `existing_vault` summary).
-  - With `replace_primary: true` -> `expected_primary_vault_id` MUST match the current active primary vault's `id`, else `409 primary_vault_changed`.
-  - On valid replacement, atomically revokes the old primary vault (`revoked_at = now, is_primary = 0`), expires its pending phone approval requests, marks its account-linked devices revoked (`revocation_source = "vault_replaced"`), and inserts the new primary vault.
-- Enforced at the database layer by partial unique index `idx_vaults_primary_active` on `vaults(user_id) WHERE is_primary = 1 AND revoked_at IS NULL`. Concurrent attempts to set a primary vault leave **exactly one** active primary vault.
+A signed-in browser shows the account, Mac name and **Connect**. A same-origin web-cookie POST to `/api/v1/auth/mac/connect` submits the challenge, state and redirect URI and returns a 303 to loopback. A signed-out browser completes Google OIDC first. The Mac checks state and redeems the single-use, 120-second grant with its private verifier. The old claim page redirects to Account. The old claim endpoints are retired. Existing vault credentials and the older schema remain valid.
 
-### 5.4 `POST /api/v1/vaults/pair/poll` (Unauthenticated — uses `poll_token`)
-Request: `{ "poll_token": "<poll_token_from_init>" }`
+### 5.2 `POST /api/v1/vaults/register`
 
-Responses:
-- `404 not_found`: unknown, expired, or already consumed.
-- `200 OK` `{ "status": "pending" }`: owner has not confirmed yet.
-- `200 OK` `{ "status": "linked", "vault_token": "hfv_...", "vault": { ... }, "account": { "user_id", "google_sub", "email", "display_name" } }`: minted **once** and code row deleted immediately; subsequent polls return `404`.
+Send `code`, `code_verifier`, `redirect_uri`, `device_name`, `app_version` and base64 `vault_pubkey_x25519`. The response contains `status: "linked"`, `vault`, `account` and a one-time `vault_token` for Keychain. The Worker assigns the route. It ignores supplied addresses and repairs missing routes on heartbeat. A same-key login preserves the vault ID and paired phones and rotates the vault credential.
+
+For a different primary, 409 returns `existing_vault` with ID, name and fingerprint. Only after explicit replacement confirmation, repeat sign-in and include that ID as `replace_vault_id`. A stale target fails. Replacement retires the old route and device links atomically. Phones must confirm the switch separately.
+
+### 5.3 Website hub
+
+- `GET /api/v1/vaults/hub` requires the allowlisted web session and returns `{vault,devices}`. An unlinked account gets null and an empty list. Vault fields are `id`, `name`, `version`, `online` (90-second heartbeat window), `last_seen_at` and `capabilities`. Each active device has an opaque row `id`, `name`, `platform` and `linked_at`. Offline Macs retain their device list.
+- `POST /api/v1/vaults/hub/devices/:id/revoke` requires the same web cookie and a same-origin request. It accepts only a current primary device row. It invalidates phone sessions and sealed claims, stops the next relay request and queues local enforcement on the Mac. No health records, tokens or keys are returned.
+
+### 5.4 Encrypted phone relay
+
+The Mac opens outbound `wss://<account-host>/api/v1/vaults/self/phone` with its vault bearer. This socket is isolated from web dashboard reads. The Mac publishes `relay_devices: [{device_id,bearer_hash}]` on heartbeat, including previously paired phones. The enrollment response to the Worker also carries `relay_bearer_hash`. The sealed payload contains the device token and vault key, with no address.
+
+Phones derive the sync base from the compiled account origin plus `/phone`. They present `Bearer hex(SHA256("hearthfit-relay-v1:" + hex(SHA256(device_token))))`, using UTF-8 and lowercase hex. Treat this scoped credential as secret. D1 stores only its SHA-256 digest. The Worker resolves that digest to the active primary and checks revocation on every request, including after delivery. A paired device can outlive its Google login. An unknown or offline route returns 503 and preserves the pairing, removal returns 403, replacement returns 409 and unlink returns 410.
+
+Only GET and encrypted POST on `/api/v1/sync/*` and encrypted workout route uploads pass. Strip `/phone` before dispatch and when constructing authenticated v2 paths. The tunnel forwards the existing HTTP frames with opaque v2 bodies, method, path, query and scoped authentication. No owner headers, browser cookies, unencrypted success bodies or error details pass. Apply migration 0003 before rollout and upgrade the Mac before updating existing phones.
 
 ### 5.5 Vault Discovery, Heartbeat & Unlink
 - `GET /api/v1/vaults/dashboard` without a timezone header (web session only) returns a read-only view of the session owner’s primary vault. An unlinked account receives `state: "unlinked"`. An offline vault returns `state: "offline"` with its name. An online vault returns `state: "online"`, its name, last heartbeat and the names and platforms of active account-linked phones. This endpoint uses the same 90-second window as primary discovery. Responses are never cached and contain no health records, vault IDs, keys or relay URLs.
@@ -316,7 +286,7 @@ Responses:
 - `GET /api/v1/vaults/self/web` upgrades to WSS for a linked Mac using its active vault bearer. A vault-scoped Durable Object accepts only a single current connection. There is no storage API use. Each read sends only a random correlation ID and the offset. Late, mismatched, superseded and unsolicited replies are discarded. Reads time out after six seconds.
 - The Mac checks its link and pause switch before and after computing the report. Its socket has no HTTP dispatcher. It returns `paused` without a report, or `online` with the canonical revision, 90 dated daily readings, device- and method-specific HRV series, source labels, prior 28-day medians and canonical workout summaries. The Mac uses the synced sleep goal when available and the shared default otherwise. Only matching revisions are returned. No GPS, sample streams, review text, provider credentials or owner tokens are part of the schema.
 - The Worker rejects unknown fields. It returns `offline` when no live response is available and `unlinked` when there is no primary. The browser clears readings on failure, sign-out, pause, unlink or page exit. It refreshes every 30 seconds while online and retries after five seconds otherwise. Only the appearance preference is saved.
-- Browser access to `/api/v1/devices/*` and global sign-out is forbidden. Vault pairing, unlinking and signing out this browser remain available. The previous relay refuses owner APIs and the static dashboard. Its encrypted phone path remains available. The local owner dashboard remains accessible over LAN or Tailscale.
+- Browser access to `/api/v1/devices/*` and global sign-out is forbidden. Use the dedicated hub actions for device management. The previous relay refuses owner APIs and the static dashboard. Its encrypted phone path remains available. The local owner dashboard remains accessible over LAN or Tailscale.
 
 ## 6. Phone Approval Requests, Sealing & Revocation (`/api/v1/devices/*` & `/api/v1/vaults/self/*`)
 
@@ -349,15 +319,16 @@ Response (`201 Created`):
 ### 6.2 `GET /api/v1/devices/approval-requests/:requestId` (Phone Bearer auth)
 Polled by the requesting phone:
 - While `pending`, `denied`, or `expired`: `sealed_enrollment` is `null` (no device token).
-- Once `approved` by the vault: returns `sealed_enrollment` (the vault-sealed v2 E2EE envelope). Retryable by the same authenticated account until `ack` is called or the 5-minute claim window elapses (handles dropped phone connections during enrollment).
+- Once `approved` by the vault: returns `sealed_enrollment` (the vault-sealed v2 E2EE envelope). Retryable by the original mobile session until `ack` is called or the 5-minute claim window elapses (handles dropped phone connections during enrollment).
 - After `ack` or claim expiry: `sealed_enrollment` is scrubbed (`null`) and `status` is `completed`.
 
 ### 6.3 `POST /api/v1/devices/approval-requests/:requestId/ack` (Phone Bearer auth)
-Called by the phone after it decrypts `sealed_enrollment`, verifies `vault_pubkey_x25519` matches its displayed `match_code`, and stores `device_token` in Keychain/Keystore. Scrubs `sealed_enrollment` from D1 and sets `status = "completed"`.
+Called by the phone after it decrypts `sealed_enrollment`, verifies `vault_pubkey_x25519` matches discovery and the pinned key, and stores `device_token` in Keychain/Keystore. Scrubs `sealed_enrollment` from D1 and sets `status = "completed"`.
 
 ### 6.4 Vault Approval Endpoints (Vault Bearer auth ONLY)
-An account session (browser or phone) CANNOT call these endpoints (`401 vault_auth_required`). Only the linked Mac Vault — after local owner approval or after verifying a v2 E2EE approval signed by an already-paired phone — may approve or deny:
-- `GET /api/v1/vaults/self/approval-requests`: Lists unexpired `pending` approval requests for this vault.
+Only the active Mac bearer may complete enrollment. The Worker checks the phone platform, device ID and account against its authenticated mobile session, limits attempts to 12 per account per minute and rechecks the live session at approval.
+- `GET /api/v1/vaults/self/approval-requests` returns unexpired requests with `account_sub`, `session_id` and `auto_approve: true`. The Mac checks the account subject against its local link before it seals credentials.
+
 - `POST /api/v1/vaults/self/approval-requests/:requestId/approve`:
   ```json
   {
@@ -390,19 +361,6 @@ When an already manually-paired phone signs in with Google and verifies that `va
 
 ---
 
-## 7. Lane Integration Checklists
+## 7. Setup order
 
-- **Mac Vault (Rust):**
-  - Implement `/api/v1/vaults/pair/init` + `/pair/poll`, open `verification_url` in default browser, store `vault_token` in macOS Keychain, and ask local confirmation of `account.email` before enabling auto-requests.
-  - Poll `/api/v1/vaults/self/heartbeat`, `/approval-requests`, and `/revocations` over outbound HTTPS; on `401 vault_revoked`, clear account link and revoke account-linked devices locally.
-  - Seal `{ device_token, vault_pubkey_x25519, relay_url }` with v2 E2EE to `device_pubkey_x25519` before posting `/approve`.
-  - Report local device revocations to `/api/v1/vaults/self/devices/:deviceId/revoked` (queueing retry on offline).
-- **iOS / iPhone Duo (Swift) & Android (Kotlin):**
-  - Use `ASWebAuthenticationSession` (iOS) / Chrome Custom Tabs (Android) with `GET /api/v1/auth/mobile/start` and `POST /api/v1/auth/mobile/exchange`. Store `session_token` in Keychain / Keystore.
-  - Discover primary vault via `GET /api/v1/vaults/primary`.
-  - If already paired with same pinned `vault_pubkey_x25519`: call `POST /api/v1/devices/attach` and continue E2EE v2 sync.
-  - If already paired with a DIFFERENT `vault_pubkey_x25519`: stop syncing, warn about unsynced changes, and require explicit owner confirmation before requesting approval on the new vault.
-  - If unpaired: call `POST /api/v1/devices/approval-requests`, compute `match_code` locally, display it, poll until `approved`, unseal `sealed_enrollment`, verify `vault_pubkey_x25519`, pin key + store `device_token`, and call `/ack`.
-- **Web Dashboard (#66):**
-  - Share `https://app.hearthfit.app` and `__Host-hearthfit_session` cookie.
-  - The web landing page checks `GET /api/v1/vaults/dashboard` on load and retries after five seconds if unreachable. Account management remains at `/account`.
+An offline install makes no account requests. Google sign-in remains available from Settings with existing data. With no vault, poll while foregrounded and rediscover on resume. With an offline Mac, retain local writes and retry. Keep the original phone identity through upgrades and drop any legacy address. A revoked device stays offline until the person chooses **Connect again**. See the permanent A–E checks in `scripts/qa`.

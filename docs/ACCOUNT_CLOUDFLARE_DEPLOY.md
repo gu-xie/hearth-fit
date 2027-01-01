@@ -94,7 +94,7 @@ npx wrangler d1 execute hearth-fit-account-db --remote --env production \
   --command "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY type, name;"
 ```
 
-Expected tables: `users`, `sessions`, `mobile_auth_codes`, `vaults`, `vault_pairing_codes`, `phone_approval_requests`, `account_devices`.
+Expected tables: `users`, `sessions`, `mobile_auth_codes`, `vaults`, `vault_pairing_codes` (legacy), `phone_routes`, `phone_approval_requests`, `account_devices`.
 Expected unique index: `idx_vaults_primary_active`.
 
 ---
@@ -117,7 +117,7 @@ Secret descriptions:
 
 Optional non-secret configuration variable (`cloud/wrangler.jsonc` under `env.production.vars`):
 - `PUBLIC_URL`: `"https://app.hearthfit.app"`
-- `RELAY_PUBLIC_URL`: Optional default relay HTTPS URL if a vault omits `relay_url` during `/pair/init`.
+- The Worker assigns the account relay route. Apply migration 0003 before deploying and update the Mac before distributing the new phones.
 - `SESSION_TTL_DAYS`: `"14"`
 
 ---
@@ -154,8 +154,7 @@ npx wrangler deploy --env production
 2. **Allowlist & Google OIDC:**
    - Open `https://app.hearthfit.app/` in a browser and sign in with the allowed Google account. Verify the `__Host-hearthfit_session` cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, and has no `Domain` attribute.
    - Attempt sign-in with a different Google account in a private window and verify it is refused (`account_not_allowed`) without creating a user in D1.
-3. **Vault link & phone pairing:**
-   - Link the Mac Vault via `POST /api/v1/vaults/pair/init` -> confirm at `https://app.hearthfit.app/vault/pair?code=...` -> verify Mac receives its token once.
-   - Sign in on iOS / iPhone Duo / Android via brokered mobile sign-in, verify matching code on both screens, approve on the Mac Vault, and verify E2EE v2 sync continues working.
+3. **Vault and phone sign-in**
+   - On staging, run the automatic enrollment checks in `scripts/qa/README.md`. Verify browser handoff, encrypted first sync with no user-entered fields, and revocation. Upgrade the Mac before shipping phone clients.
 4. **Publish Google consent screen:**
    - Once smoke tests pass, return to **APIs & Services > OAuth consent screen** in **the existing Hearth Fit Firebase/Google Cloud project** and publish from **Testing** to **In Production**.

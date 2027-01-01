@@ -1,3 +1,4 @@
+import { routePhone } from "./phoneRelay";
 import { Hono, type MiddlewareHandler } from "hono";
 import { defaultGoogleOAuthClient } from "./crypto";
 import type { AppEnv } from "./routes/auth";
@@ -11,7 +12,7 @@ import {
 } from "./routes/auth";
 import { APPROVAL_REQUEST_TTL_SECONDS, createDevicesRouter } from "./routes/devices";
 import { createUiRouter } from "./routes/ui";
-import { createVaultsRouter, VAULT_PAIR_TTL_SECONDS } from "./routes/vaults";
+import { createVaultsRouter } from "./routes/vaults";
 import { csrfOriginMiddleware, noStoreApiMiddleware, securityHeadersMiddleware } from "./security";
 import type { AccountControlPlaneStore } from "./store";
 import { D1AccountStore } from "./store";
@@ -113,11 +114,12 @@ export function createApp(options: CreateAppOptions = {}) {
       mobile_redirect_uris: [...MOBILE_REDIRECT_URIS],
       session_ttl_days: ttlDays,
       mobile_code_ttl_seconds: MOBILE_CODE_TTL_SECONDS,
-      vault_pair_code_ttl_seconds: VAULT_PAIR_TTL_SECONDS,
+      vault_pair_code_ttl_seconds: 0,
       approval_request_ttl_seconds: APPROVAL_REQUEST_TTL_SECONDS,
     });
   });
 
+  app.all("/phone/*", bindRuntime, routePhone);
   app.use("/api/v1/auth/*", bindRuntime);
   app.use("/api/v1/vaults", bindRuntime);
   app.use("/api/v1/vaults/*", bindRuntime);

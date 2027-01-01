@@ -6,7 +6,6 @@ import UIKit
 enum AccountConnectionSheetMode: String, Identifiable {
     case automatic
     case automaticAutoSignIn
-    case manual
 
     var id: String { rawValue }
 }
@@ -24,7 +23,6 @@ struct AccountVaultSheet: View {
     var body: some View {
         NavigationStack {
             AccountVaultView(
-                expandManualFallbackInitially: initialMode == .manual,
                 autoStartSignIn: initialMode == .automaticAutoSignIn
             )
                 .toolbar {
@@ -46,23 +44,15 @@ struct AccountVaultView: View {
     @Environment(OnboardingV2Store.self) private var onboarding
     @Environment(AppleHealthImport.self) private var healthImport
 
-    var expandManualFallbackInitially: Bool = false
     var autoStartSignIn: Bool = false
 
     @State private var didAutoStartSignIn = false
-    @State private var showManualPairing: Bool
     @State private var alsoSyncOfflineHealth = false
     @State private var confirmSignOut = false
     @State private var confirmSignOutEverywhere = false
     @State private var confirmUnlinkVault = false
     @State private var confirmDisconnectManual = false
     @State private var pendingDeviceToRevoke: AccountDeviceView?
-
-    init(expandManualFallbackInitially: Bool = false, autoStartSignIn: Bool = false) {
-        self.expandManualFallbackInitially = expandManualFallbackInitially
-        self.autoStartSignIn = autoStartSignIn
-        _showManualPairing = State(initialValue: expandManualFallbackInitially)
-    }
 
     var body: some View {
         Form {
@@ -99,25 +89,19 @@ struct AccountVaultView: View {
             googleAccountSection
             vaultStatusSection
 
-            if account.isPaired {
-                peerApprovalSection
-            }
-
             if account.isSignedIn, !account.linkedDevices.isEmpty {
                 linkedDevicesSection
             }
-
-            manualPairingSection
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment: .top) { StagingLinkResult() }
+        #endif
         .formSurface()
         .navigationTitle("Account & Mac Vault")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Brand.canvas, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .task {
-            if expandManualFallbackInitially {
-                showManualPairing = true
-            }
             if autoStartSignIn && !didAutoStartSignIn && !account.isSignedIn && !account.isBusy {
                 didAutoStartSignIn = true
                 _ = await account.signInWithGoogle()
@@ -202,7 +186,7 @@ struct AccountVaultView: View {
             }
             Button("Cancel", role: .cancel) { pendingDeviceToRevoke = nil }
         } message: {
-            Text("Its next sync will fail and its account session will end. Signing in again on that phone will require a new approval.")
+            Text("Its next sync will fail and its account session will end. That phone must sign in again to reconnect.")
         }
     }
 
@@ -269,10 +253,13 @@ struct AccountVaultView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("account.offlineLinkNotice")
                         if healthImport.localReadAuthorized {
-                            Toggle("Also sync the health data you’ve allowed.", isOn: $alsoSyncOfflineHealth)
+                            Toggle("Also sync the full available history of the Apple Health types you’ve allowed.", isOn: $alsoSyncOfflineHealth)
                                 .font(.footnote)
                                 .foregroundStyle(Brand.text)
                                 .accessibilityIdentifier("account.alsoSyncOfflineHealth")
+                            Text("GPS workout routes require separate consent each time you send them.")
+                                .font(.footnote)
+                                .foregroundStyle(Brand.secondary)
                         }
                     }
                     .padding(.vertical, 2)
@@ -315,7 +302,7 @@ struct AccountVaultView: View {
         } header: {
             Text("Google account").foregroundStyle(Brand.secondary)
         } footer: {
-            Text("Uses system browser sign-in (ASWebAuthenticationSession). Your Google account only finds your linked Mac vault; phone health and workout sync stays end-to-end encrypted. Offline workouts work without signing in.")
+            Text("Your Google account connects this phone to your Mac vault. Health and workout sync stays end-to-end encrypted. You can log workouts offline without signing in.")
                 .foregroundStyle(Brand.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -342,7 +329,7 @@ struct AccountVaultView: View {
                         Text("Not connected to a Mac vault")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Brand.text)
-                        Text("Sign in with Google to find your linked Mac vault automatically, or use manual QR / code pairing below.")
+                        Text("Sign in with the same Google account you use for Hearth Fit Vault on your Mac.")
                             .font(.footnote)
                             .foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -368,11 +355,11 @@ struct AccountVaultView: View {
 
             case .noVaultLinked:
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Link your Mac vault first", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
+                    Label("Waiting for your Mac vault", systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.text)
                         .accessibilityIdentifier("account.noVaultLinked")
-                    Text("Open Hearth Fit Vault on your Mac, choose \"Link to Google account\", confirm in your browser, then check again. You can also pair manually over LAN or Tailscale below.")
+                    Text("Set it up at app.hearthfit.app with the same Google account. This phone will connect automatically.")
                         .font(.footnote)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -388,75 +375,25 @@ struct AccountVaultView: View {
                 .disabled(account.isBusy)
                 .accessibilityIdentifier("account.retryDiscoverVault")
 
-            case .relayRequired(let vault):
-                VStack(alignment: .leading, spacing: 6) {
-                    Label("Automatic pairing needs the relay", systemImage: "network.slash")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Brand.caution)
-                    Text("\(vault.deviceName) (\(vault.verifiedFingerprint)) is set to LAN/Tailscale only. Enable relay on your Mac vault for automatic pairing, or pair manually below.")
-                        .font(.footnote)
-                        .foregroundStyle(Brand.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 2)
-
-                Button {
-                    showManualPairing = true
-                } label: {
-                    Label("Pair manually over LAN / Tailscale", systemImage: "qrcode")
-                        .frame(minHeight: 44)
-                }
-                .accessibilityIdentifier("account.openManualFromRelay")
-
             case .awaitingApproval(let pending):
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("Waiting for approval on \(pending.vault.deviceName)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Brand.text)
-                    }
-
+                HStack(spacing: 12) {
+                    ProgressView()
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("MATCHING KEY CODE")
-                            .font(.caption2.monospaced().weight(.semibold))
-                            .foregroundStyle(Brand.secondary)
-                        Text(pending.matchCode)
-                            .font(.system(.largeTitle, design: .monospaced).weight(.bold))
-                            .foregroundStyle(Brand.accent)
-                            .accessibilityIdentifier("account.matchCode")
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Brand.raised, in: Plate(cut: 8))
-
-                    Text("Compare this code on your Mac vault or an already paired phone before tapping Approve. No health data is sent until approved.")
-                        .font(.footnote)
-                        .foregroundStyle(Brand.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if !pending.vaultOnline {
-                        Label("Can't reach your Mac vault right now. Keeping your request pending until it comes online.", systemImage: "wifi.exclamationmark")
+                        Text("Connecting to \(pending.vault.deviceName)…")
+                            .font(.subheadline.weight(.semibold))
+                        Text(pending.vaultOnline
+                            ? "Setting up end-to-end encrypted sync."
+                            : "Your Mac is offline. Keep Hearth Fit Vault open on your Mac to connect automatically.")
                             .font(.footnote)
-                            .foregroundStyle(Brand.caution)
+                            .foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("account.vaultOfflineNotice")
                     }
-
-                    Text("Vault key fingerprint: \(pending.vault.verifiedFingerprint)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Brand.secondary)
                 }
-                .padding(.vertical, 4)
-
-                Button("Cancel approval request", role: .destructive) {
-                    account.cancelApprovalRequest()
-                }
-                .accessibilityIdentifier("account.cancelApproval")
+                .accessibilityIdentifier("account.connecting")
 
             case .approvalDenied(let vaultName):
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Approval denied", systemImage: "xmark.shield.fill")
+                    Label("Connection declined", systemImage: "xmark.shield.fill")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.danger)
                         .accessibilityIdentifier("account.approvalDenied")
@@ -470,7 +407,7 @@ struct AccountVaultView: View {
                 Button {
                     Task { await account.discoverVaultAndReconcile(autoRequestApproval: true) }
                 } label: {
-                    Label("Request approval again", systemImage: "arrow.clockwise")
+                    Label("Try connecting again", systemImage: "arrow.clockwise")
                         .frame(minHeight: 44)
                 }
                 .disabled(account.isBusy)
@@ -478,11 +415,11 @@ struct AccountVaultView: View {
 
             case .approvalExpired(let vaultName):
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("Approval request expired", systemImage: "clock.badge.exclamationmark")
+                    Label("Connection timed out", systemImage: "clock.badge.exclamationmark")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Brand.caution)
                         .accessibilityIdentifier("account.approvalExpired")
-                    Text("The 10-minute approval window for \(vaultName) expired. Nothing was enrolled and no data was sent.")
+                    Text("Open Hearth Fit Vault on \(vaultName). This phone will keep trying automatically.")
                         .font(.footnote)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -492,7 +429,7 @@ struct AccountVaultView: View {
                 Button {
                     Task { await account.discoverVaultAndReconcile(autoRequestApproval: true) }
                 } label: {
-                    Label("Send new approval request", systemImage: "arrow.clockwise")
+                    Label("Try connecting again", systemImage: "arrow.clockwise")
                         .frame(minHeight: 44)
                 }
                 .disabled(account.isBusy)
@@ -530,7 +467,7 @@ struct AccountVaultView: View {
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if prompt.unsyncedChangeCount > 0 {
-                        Text("You have \(prompt.unsyncedChangeCount) unsynced local \(prompt.unsyncedChangeCount == 1 ? "change" : "changes"). Nothing will be sent to the new vault until you confirm and approve this phone on the new Mac vault.")
+                        Text("You have \(prompt.unsyncedChangeCount) unsynced local \(prompt.unsyncedChangeCount == 1 ? "change" : "changes"). Nothing will be sent to the new vault until you confirm the change.")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(Brand.caution)
                             .fixedSize(horizontal: false, vertical: true)
@@ -565,14 +502,10 @@ struct AccountVaultView: View {
 
                 Button {
                     Task {
-                        if account.isSignedIn && !account.accountSessionExpired {
-                            await account.discoverVaultAndReconcile(autoRequestApproval: true)
-                        } else {
-                            _ = await account.signInWithGoogle()
-                        }
+                        await account.connectAgain()
                     }
                 } label: {
-                    Label("Sign in & request new approval", systemImage: "arrow.clockwise")
+                    Label("Connect again", systemImage: "arrow.clockwise")
                         .frame(minHeight: 44)
                 }
                 .disabled(account.isBusy)
@@ -584,7 +517,7 @@ struct AccountVaultView: View {
                         .font(.headline)
                         .foregroundStyle(Brand.success)
                         .accessibilityIdentifier("account.pairedVaultName")
-                    Text(accountLinked ? "End-to-end encrypted (v2) · Linked to Google account" : "End-to-end encrypted (v2) · Manual pairing")
+                    Text(accountLinked ? "End-to-end encrypted (v2) · Linked to Google account" : "End-to-end encrypted (v2) · Existing connection")
                         .font(.footnote)
                         .foregroundStyle(Brand.secondary)
                     if !fingerprint.isEmpty {
@@ -639,88 +572,7 @@ struct AccountVaultView: View {
         }
     }
 
-    // MARK: - Section 3: Approve Another Phone (Paired Phone E2EE Delegation)
-
-    private var peerApprovalSection: some View {
-        Section {
-            if account.pendingPeerApprovals.isEmpty {
-                HStack {
-                    Text("No phones waiting for approval")
-                        .font(.subheadline)
-                        .foregroundStyle(Brand.secondary)
-                    Spacer()
-                    if account.isLoadingPeerApprovals {
-                        ProgressView()
-                    }
-                }
-            } else {
-                ForEach(account.pendingPeerApprovals) { request in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(request.displayName)
-                                    .font(.headline)
-                                    .foregroundStyle(Brand.text)
-                                Text("\(request.ecosystem.uppercased()) · Key \(request.devicePubkeyFingerprint)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(Brand.secondary)
-                            }
-                            Spacer()
-                            Text(request.localMatchCode)
-                                .font(.title3.monospaced().weight(.bold))
-                                .foregroundStyle(Brand.accent)
-                                .accessibilityIdentifier("account.peerMatchCode.\(request.requestId)")
-                        }
-                        Text("Check that this matching code appears on the new phone before approving.")
-                            .font(.footnote)
-                            .foregroundStyle(Brand.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 12) {
-                            Button {
-                                Task { _ = await account.decidePeerApproval(request, approve: true) }
-                            } label: {
-                                Text("Approve")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(MainActionStyle())
-                            .disabled(account.isBusy)
-                            .accessibilityIdentifier("account.approvePeer.\(request.requestId)")
-
-                            Button(role: .destructive) {
-                                Task { _ = await account.decidePeerApproval(request, approve: false) }
-                            } label: {
-                                Text("Deny")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(.bordered)
-                            .disabled(account.isBusy)
-                            .accessibilityIdentifier("account.denyPeer.\(request.requestId)")
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            }
-
-            Button {
-                Task { await account.refreshPendingPeerApprovals() }
-            } label: {
-                Label("Check for phone requests", systemImage: "arrow.clockwise")
-                    .frame(minHeight: 44)
-            }
-            .disabled(account.isLoadingPeerApprovals)
-            .accessibilityIdentifier("account.refreshPeerApprovals")
-        } header: {
-            Text("Approve another phone").foregroundStyle(Brand.secondary)
-        } footer: {
-            Text("Approvals from this paired phone are encrypted and authenticated directly to your Mac vault with E2EE v2.")
-                .foregroundStyle(Brand.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // MARK: - Section 4: Linked Devices & Revocation
+    // MARK: - Section 3: Linked Devices & Revocation
 
     private var linkedDevicesSection: some View {
         Section {
@@ -761,133 +613,25 @@ struct AccountVaultView: View {
             Text("Account-linked devices").foregroundStyle(Brand.secondary)
         }
     }
-
-    // MARK: - Section 5: Manual QR / Code Pairing Fallback
-
-    private var manualPairingSection: some View {
-        Section {
-            Button {
-                showManualPairing.toggle()
-            } label: {
-                HStack {
-                    Label("Manual QR or code pairing", systemImage: "qrcode")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Brand.text)
-                    Spacer()
-                    Image(systemName: showManualPairing ? "chevron.up" : "chevron.down")
-                        .font(.caption.bold())
-                        .foregroundStyle(Brand.secondary)
-                }
-                .frame(minHeight: 44)
-            }
-            .accessibilityIdentifier("account.manualPairingToggle")
-
-            if showManualPairing {
-                ManualPairingFormView()
-            }
-        } header: {
-            Text("Fallback (no Google account needed)").foregroundStyle(Brand.secondary)
-        } footer: {
-            Text("Works over LAN or Tailscale even without a Google account or if the account service is offline.")
-                .foregroundStyle(Brand.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
 }
 
-// MARK: - Manual QR / Code Pairing Form
-
-private struct ManualPairingFormView: View {
+#if DEBUG && targetEnvironment(simulator)
+/// This signal requires a successful training pull during this launch and a
+/// decoded workout from the remote fixture. Cached records alone cannot pass.
+struct StagingLinkResult: View {
+    @Environment(TrainingSyncController.self) private var sync
+    @Environment(WorkoutStore.self) private var store
     @Environment(AccountVaultController.self) private var account
-    @State private var qrOrLinkInput = ""
-    @State private var vaultURL = ""
-    @State private var pairingCode = ""
-    @State private var vaultPubkey = ""
-    @State private var validationError: String?
-
-    private var parsedPayload: ManualPairingPayload? {
-        ManualPairingPayload.fromFields(urlString: vaultURL, code: pairingCode, vaultPubkey: vaultPubkey)
-    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Paste QR payload or hearthfit://pair link")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Brand.secondary)
-                HStack(spacing: 8) {
-                    TextField("Paste QR text or link", text: $qrOrLinkInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("account.manual.qrInput")
-                    Button("Parse") {
-                        applyQRString(qrOrLinkInput)
-                    }
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
-                    .disabled(qrOrLinkInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("account.manual.parseQR")
-                }
-            }
-
-            Rule()
-
-            TextField("Vault HTTPS URL (e.g. https://relay.hearthfit.app)", text: $vaultURL)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("account.manual.url")
-
-            TextField("Pairing code (5-minute Mac code)", text: $pairingCode)
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("account.manual.code")
-
-            TextField("Vault public key (hex or base64)", text: $vaultPubkey)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.caption.monospaced())
-                .accessibilityIdentifier("account.manual.pubkey")
-
-            if let payload = parsedPayload {
-                Text("Vault key fingerprint: \(payload.vaultPubkeyFingerprint)")
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(Brand.accent)
-                    .accessibilityIdentifier("account.manual.fingerprint")
-            }
-
-            if let validationError {
-                Text(validationError)
-                    .font(.footnote)
-                    .foregroundStyle(Brand.danger)
-            }
-
-            Button {
-                guard let payload = parsedPayload else {
-                    validationError = "Enter a valid HTTPS vault URL, pairing code, and 32-byte X25519 vault public key."
-                    return
-                }
-                validationError = nil
-                Task { _ = await account.pairManually(payload: payload) }
-            } label: {
-                Text("Pair with code")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(MainActionStyle())
-            .disabled(account.isBusy || parsedPayload == nil)
-            .accessibilityIdentifier("account.manual.submit")
+        if StagingLinkGate.enabled, StagingLinkGate.migrationVerified, account.isPaired, sync.syncPassCount > 0,
+           store.log.history.contains(where: {
+               $0.id.uuidString == "00000000-0000-4000-8000-000000000025" && !$0.completed.isEmpty
+           }) {
+            Text(store.log.gyms.contains(where: { $0.name == "Home Gym" }) ? "Merged" : "Synced")
+                .accessibilityIdentifier("qa.autolink.synced")
+                .allowsHitTesting(false)
         }
-        .padding(.vertical, 6)
-    }
-
-    private func applyQRString(_ raw: String) {
-        guard let payload = ManualPairingPayload.parse(qrString: raw) else {
-            validationError = "Couldn't read a valid HTTPS vault URL, pairing code, and public key from that payload."
-            return
-        }
-        validationError = nil
-        vaultURL = payload.baseURL.absoluteString
-        pairingCode = payload.pairingCode
-        vaultPubkey = payload.vaultPubkeyHex
     }
 }
+#endif

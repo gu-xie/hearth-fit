@@ -6,11 +6,13 @@ import { App } from "./App";
 import { bootstrapOwnerTokenFromHash } from "./api";
 import { VaultWelcome } from "./views/VaultWelcome";
 
-const welcome = new URLSearchParams(location.hash.slice(1)).get("welcome") === "1";
+const launch = new URLSearchParams(location.hash.slice(1));
+const welcome = launch.get("welcome") === "1";
+const showDevices = launch.get("devices") === "1";
 bootstrapOwnerTokenFromHash();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    {welcome ? <VaultWelcome /> : <App />}
+    {welcome ? <VaultWelcome /> : <App showDevices={showDevices} />}
   </StrictMode>,
 );

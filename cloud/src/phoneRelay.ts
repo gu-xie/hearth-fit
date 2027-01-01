@@ -1,0 +1,112 @@
+import type { Context } from "hono";
+import { base64Decode, base64Encode, sha256Hex } from "./crypto";
+import type { AppEnv } from "./routes/auth";
+
+const media = "application/vnd.pulsebridge.e2ee+json";
+const limit = 16 << 20;
+const error = (status: number) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+const offline = () => error(503);
+const isEncrypted = (type?: string | null) => type?.split(";")[0].trim().toLowerCase() === media;
+
+// Only allow the five fields of the existing v2 envelope. Authentication
+// and decryption remain at the endpoints.
+function envelope(bytes: Uint8Array): boolean {
+  if (bytes.length > limit) return false;
+  try {
+    const v = JSON.parse(new TextDecoder().decode(bytes));
+    return v?.version === 2 && Object.keys(v).length === 5 && typeof v.device_id === "string" &&
+      base64Decode(v.ephemeral_pubkey_b64)?.length === 32 && base64Decode(v.nonce_b64)?.length === 24 &&
+      typeof v.ciphertext_b64 === "string" && /^[A-Za-z0-9+/]{22,}={0,2}$/.test(v.ciphertext_b64);
+  } catch { return false; }
+}
+
+export async function routePhone(c: Context<AppEnv>) {
+  const req = c.req.raw;
+  const url = new URL(req.url);
+  const auth = req.headers.get("authorization");
+  if (!auth || !/^Bearer [a-f0-9]{64}$/.test(auth)) return error(401);
+  if (req.headers.has("origin") || req.headers.has("x-pulsebridge-owner-token") ||
+      url.protocol !== "https:" || !["GET", "POST"].includes(req.method)) return error(403);
+  const path = url.pathname.slice("/phone".length);
+  if (!/^\/api\/v1\/sync\/[a-zA-Z0-9_/-]+$/.test(path) &&
+      !(req.method === "POST" && /^\/api\/v1\/workouts\/[a-zA-Z0-9_-]+\/route$/.test(path))) return error(404);
+  const hash = await sha256Hex(auth.slice(7));
+  const store = c.get("store");
+  const route = await store.phoneRoute(hash);
+  if (typeof route === "number") return error(route);
+  const ns = c.env.WEB_RELAY;
+  if (!ns) return offline();
+  let body = "";
+  if (req.method === "POST") {
+    if (!isEncrypted(req.headers.get("content-type"))) return error(415);
+    if (Number(req.headers.get("content-length")) > limit) return error(413);
+    const bytes = new Uint8Array(await req.arrayBuffer());
+    if (!envelope(bytes)) return error(415);
+    body = base64Encode(bytes);
+  }
+  const response = await ns.get(ns.idFromName("phone:" + route)).fetch("https://internal/phone/send", {
+    method: "POST", body: JSON.stringify({
+      type: "http_request", request_id: crypto.randomUUID(), method: req.method, path, query: url.search,
+      headers: { authorization: auth, "x-pulsebridge-e2ee": "1", "content-type": media },
+      body_base64: body,
+    }),
+  });
+  if (route !== await store.phoneRoute(hash)) return error(403);
+  return response;
+}
+
+// A separate Durable Object instance per live vault credential. The phone
+// connection has no access to the dashboard socket, owner routes or storage.
+export class PhoneRelay {
+  private mac?: WebSocket;
+  private pending = new Map<string, (response: Response) => void>();
+
+  private disconnect(socket: WebSocket) {
+    if (this.mac !== socket) return;
+    this.mac = undefined;
+    for (const finish of this.pending.values()) finish(offline());
+    try { socket.close(); } catch { /* already closed */ }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path === "/phone/connect" && request.headers.get("Upgrade") === "websocket") {
+      const [client, mac] = Object.values(new WebSocketPair());
+      if (this.mac) this.disconnect(this.mac);
+      this.mac = mac;
+      mac.accept();
+      mac.addEventListener("close", () => this.disconnect(mac));
+      mac.addEventListener("error", () => this.disconnect(mac));
+      mac.addEventListener("message", ({ data }) => {
+        if (mac !== this.mac || typeof data !== "string" || data.length > (24 << 20)) return;
+        try {
+          const frame = JSON.parse(data);
+          const finish = this.pending.get(frame.request_id);
+          if (!finish || frame.type !== "http_response") return;
+          if (Number.isInteger(frame.status) && frame.status >= 400 && frame.status < 600) {
+            return finish(error(frame.status));
+          }
+          const bytes = base64Decode(frame.body_base64);
+          if (frame.status !== 200 || !isEncrypted(frame.headers?.["content-type"]) || !bytes || !envelope(bytes)) {
+            return finish(error(502));
+          }
+          finish(new Response(new Uint8Array(bytes), { headers: { "Content-Type": media, "Cache-Control": "no-store" } }));
+        } catch { /* Never log frames or credentials. */ }
+      });
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const frame = await request.text();
+    const mac = this.mac;
+    if (path !== "/phone/send" || !mac || this.pending.size >= 12) return offline();
+    const id = JSON.parse(frame).request_id;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => this.pending.get(id)?.(offline()), 22000);
+      this.pending.set(id, response => {
+        clearTimeout(timeout);
+        this.pending.delete(id);
+        resolve(response);
+      });
+      try { mac.send(frame); } catch { this.disconnect(mac); }
+    });
+  }
+}

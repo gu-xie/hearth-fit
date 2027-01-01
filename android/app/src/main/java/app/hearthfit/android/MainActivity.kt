@@ -326,7 +326,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
+        // A sign-in callback is a single-use delivery, not a new launch state.
+        // Keep the original intent when Android recreates this activity.
+        if (!AccountConnectionManager.isAuthCallbackUri(intent.data)) setIntent(intent)
         handleLaunchIntent(intent)
     }
 
@@ -460,8 +462,10 @@ class MainActivity : ComponentActivity() {
 
         val dataUri = intent.data
         if (AccountConnectionManager.isAuthCallbackUri(dataUri)) {
-            openVaultAccountSignal += 1
-            lifecycleScope.launch {
+            // A consumed callback must not run again after activity recreation.
+            intent.data = null
+            if (!hearthApp.onboardingStore.current.shouldPresentOnboarding) openVaultAccountSignal += 1
+            hearthApp.applicationScope.launch {
                 hearthApp.accountConnectionManager.handleAuthCallbackUri(dataUri!!)
             }
             return

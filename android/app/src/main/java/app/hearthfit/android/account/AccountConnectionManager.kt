@@ -9,6 +9,7 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 
+private const val REVOKED_NOTICE = "This phone was removed from your account. Local workouts are still here."
 private const val MAX_PENDING_AUTH_AGE_MS = 10 * 60 * 1000L // 10 minutes
 
 internal object AccountDiscoveryRetryPolicy {
@@ -52,10 +54,6 @@ internal sealed interface AccountPairingPhase {
 
     data class NoVaultLinked(
         val wasPreviouslyLinked: Boolean = false,
-    ) : AccountPairingPhase
-
-    data class VaultLanOnlyNoRelay(
-        val vault: VaultSummary,
     ) : AccountPairingPhase
 
     data class VaultChangedConfirmation(
@@ -109,13 +107,12 @@ internal data class AccountConnectionUiState(
 
 /**
  * Application-scoped state machine coordinating Android Google sign-in (brokered Chrome Custom
- * Tabs + PKCE S256), automatic Mac Vault discovery, approval with matching key code, v2 E2EE
- * sealed enrollment, paired-phone peer approvals & revocation, sign-out, vault replacement,
- * unlinking, and manual QR/code fallback (spec §8 and §13).
+ * Tabs + PKCE S256), automatic Mac Vault discovery, v2 E2EE sealed enrollment,
+ * revocation, sign-out, vault replacement, and unlinking.
  *
  * Security & offline invariants:
  * - Performs ZERO network calls at cold launch and never triggers a modal at launch.
- * - Offline workout logging and manual pairing work without signing in.
+ * - Offline workout logging works without signing in.
  * - Account session expiry never stops an already-paired phone's E2EE v2 sync.
  * - Never logs session tokens, PKCE verifiers, device tokens, private keys, or health values.
  */
@@ -123,7 +120,6 @@ internal class AccountConnectionManager(
     private val sessionStore: AccountSessionStore,
     private val keyStoreProvider: () -> PhoneE2eeKeyStore,
     private val controlPlaneClient: AccountControlPlaneClient,
-    private val manualPairingClient: ManualVaultPairingClient = ManualVaultPairingClient(),
     private val vaultCredentialsProvider: () -> VaultSyncCredentials?,
     private val applyVaultCredentials: (VaultSyncCredentials?) -> Unit,
     private val pauseVaultSyncWithoutDeletingKeys: () -> Unit,
@@ -139,7 +135,6 @@ internal class AccountConnectionManager(
     private val deviceDisplayNameProvider: () -> String = ::defaultAndroidDeviceDisplayName,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val sleepMs: suspend (Long) -> Unit = { delay(it) },
-    private val allowDebugLoopbackHttp: Boolean = false,
     private val onVaultLinked: suspend (VaultSyncCredentials) -> Unit = {},
     private val onVaultUnlinked: () -> Unit = {},
 ) {
@@ -150,6 +145,7 @@ internal class AccountConnectionManager(
     private var discoveryRetryJob: Job? = null
     private var activeDiscoveryJob: Job? = null
     private val pollMutex = Mutex()
+    private val discoveryMutex = Mutex()
     private var isAppForeground: Boolean = false
     private var isNetworkAvailable: Boolean = true
     private var autoRetrySuppressedByKeyMismatch: Boolean = false
@@ -196,7 +192,7 @@ internal class AccountConnectionManager(
             "Couldn’t unlock saved account session. Sign in again to reconnect your account."
         }
 
-        val pairedSummary = existingCreds?.toPairedVaultSummary(session)
+        val pairedSummary = existingCreds?.takeUnless { it.syncPaused }?.toPairedVaultSummary(session)
         val initialPhase = when {
             pairedSummary != null -> AccountPairingPhase.Paired
             else -> AccountPairingPhase.Idle
@@ -208,8 +204,11 @@ internal class AccountConnectionManager(
             deviceId = deviceId,
             pairedVault = pairedSummary,
             phase = initialPhase,
+            revokedNotice = REVOKED_NOTICE.takeIf { sessionStore.requiresReconnect },
             unsyncedLocalChangeCount = runCatching { unsyncedCountProvider() }.getOrDefault(0),
-            errorMessage = loadError,
+            errorMessage = loadError ?: if (existingCreds?.syncPaused == true) {
+                "Vault sync is paused. Review your vault in Account settings."
+            } else null,
             busy = false,
         )
     }
@@ -355,7 +354,7 @@ internal class AccountConnectionManager(
             _state.update {
                 it.copy(
                     phase = fallbackIdleOrPairedPhase(),
-                    errorMessage = "Google sign-in didn’t return an authorization code. Please try again.",
+                    errorMessage = "Google sign-in didn’t finish. Please try again.",
                     busy = false,
                 )
             }
@@ -434,8 +433,22 @@ internal class AccountConnectionManager(
             )
         }
 
-        discoverAndReconcileVault()
+        if (sessionStore.requiresReconnect) {
+            _state.update { it.copy(phase = AccountPairingPhase.Idle, busy = false, revokedNotice = REVOKED_NOTICE) }
+        } else {
+            discoverAndReconcileVault()
+        }
         return true
+    }
+
+    suspend fun connectAgain() {
+        if (!_state.value.isSignedIn || !sessionStore.requiresReconnect) return
+        if (!sessionStore.allowReconnect()) {
+            _state.update { it.copy(errorMessage = "Couldn’t reconnect. Try again.") }
+            return
+        }
+        _state.update { it.copy(revokedNotice = null) }
+        discoverAndReconcileVault()
     }
 
     private fun isAutoRetryBlocked(): Boolean {
@@ -446,7 +459,6 @@ internal class AccountConnectionManager(
         return when (st.phase) {
             is AccountPairingPhase.ApprovalDenied,
             is AccountPairingPhase.VaultChangedConfirmation,
-            is AccountPairingPhase.VaultLanOnlyNoRelay,
             is AccountPairingPhase.Paired,
             -> true
             else -> false
@@ -487,7 +499,8 @@ internal class AccountConnectionManager(
         if (st.phase is AccountPairingPhase.AwaitingApproval) return
         cancelDiscoveryRetries()
         val attempt = consecutiveDiscoveryFailures.coerceAtLeast(1)
-        val delaySeconds = AccountDiscoveryRetryPolicy.backoffSeconds(attempt)
+        val delaySeconds = if (st.phase is AccountPairingPhase.ApprovalExpired) 30
+            else AccountDiscoveryRetryPolicy.backoffSeconds(attempt).coerceAtMost(30)
         discoveryRetryJob = scope.launch {
             sleepMs(delaySeconds * 1000L)
             // Detach handle before running discovery so cancelDiscoveryRetries() never self-cancels.
@@ -521,6 +534,8 @@ internal class AccountConnectionManager(
             is AccountPairingPhase.ApprovalExpired -> {
                 if (automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
                     launchForegroundDiscovery { handleExpiredApprovalForRenewal(phase.vault) }
+                } else {
+                    scheduleDiscoveryRetryIfEligible()
                 }
             }
 
@@ -578,6 +593,8 @@ internal class AccountConnectionManager(
             is AccountPairingPhase.ApprovalExpired -> {
                 if (automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
                     launchForegroundDiscovery { handleExpiredApprovalForRenewal(phase.vault) }
+                } else {
+                    scheduleDiscoveryRetryIfEligible()
                 }
             }
 
@@ -607,6 +624,7 @@ internal class AccountConnectionManager(
      * Safe to invoke when opening Settings / Vault Account screen.
      */
     suspend fun refreshAccountStatus() {
+        if (_state.value.busy) return
         val unsynced = runCatching { unsyncedCountProvider() }.getOrDefault(0)
         val existingCreds = runCatching { vaultCredentialsProvider() }.getOrNull()
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
@@ -614,7 +632,7 @@ internal class AccountConnectionManager(
         _state.update {
             it.copy(
                 signedInUser = session?.user,
-                pairedVault = existingCreds?.toPairedVaultSummary(session),
+                pairedVault = existingCreds?.takeUnless { it.syncPaused }?.toPairedVaultSummary(session),
                 unsyncedLocalChangeCount = unsynced,
             )
         }
@@ -626,7 +644,7 @@ internal class AccountConnectionManager(
             } else if (activePhase !is AccountPairingPhase.VaultChangedConfirmation) {
                 discoverAndReconcileVault()
             }
-        } else if (existingCreds != null) {
+        } else if (existingCreds != null && !existingCreds.syncPaused) {
             refreshPairedVaultPeerState(existingCreds, sessionToken = null)
         }
     }
@@ -635,7 +653,12 @@ internal class AccountConnectionManager(
      * Discovers the account's primary vault (`GET /api/v1/vaults/primary`) and reconciles
      * against any existing local pairing (spec §8.3, §8.5, §13 criteria 7, 10, 14, 15).
      */
-    suspend fun discoverAndReconcileVault() {
+    suspend fun discoverAndReconcileVault() = discoveryMutex.withLock {
+        discoverPrimaryVault()
+    }
+
+    private suspend fun discoverPrimaryVault() {
+        if (sessionStore.requiresReconnect) return
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session == null) {
             _state.update {
@@ -691,10 +714,11 @@ internal class AccountConnectionManager(
             return
         }
 
+        if (sessionStore.loadSessionOrNull()?.sessionId != session.sessionId || sessionStore.requiresReconnect) return
         val discovered = primaryResp.vault
         if (discovered == null) {
             handleNoLinkedVault(session, existingCreds)
-            if (existingCreds == null) {
+            if (!_state.value.isPaired) {
                 consecutiveDiscoveryFailures += 1
                 scheduleDiscoveryRetryIfEligible()
             }
@@ -724,7 +748,10 @@ internal class AccountConnectionManager(
                 AccountCrypto.normalizeX25519PubkeyHex(existingCreds.vaultPublicKeyHex)
             }.getOrNull()
 
-            if (pinnedHex != null && AccountCrypto.constantTimeEquals(pinnedHex, discoveredPubkeyHex)) {
+            val previousVaultId = existingCreds.accountVaultId ?: session.linkedVaultId
+            if ((previousVaultId == null || previousVaultId == discovered.id) &&
+                pinnedHex != null && AccountCrypto.constantTimeEquals(pinnedHex, discoveredPubkeyHex)
+            ) {
                 // Spec §8.3 step 2 & criterion 10: Already paired with the SAME vault key.
                 // Keep existing device token, device_id, and X25519 keys untouched; attach account.
                 attachExistingPairedPhone(session, existingCreds, discovered, discoveredPubkeyHex)
@@ -736,6 +763,18 @@ internal class AccountConnectionManager(
             // warn about unsynced changes, and never switch automatically.
             cancelApprovalPolling()
             pauseVaultSyncWithoutDeletingKeys()
+            if (previousVaultId == discovered.id) {
+                autoRetrySuppressedByKeyMismatch = true
+                _state.update {
+                    it.copy(
+                        phase = AccountPairingPhase.Idle,
+                        busy = false,
+                        statusMessage = null,
+                        errorMessage = "Your vault’s security key changed. Sync is paused. Check your Mac vault before reconnecting.",
+                    )
+                }
+                return
+            }
             val oldFingerprint = pinnedHex?.let(AccountCrypto::computePublicKeyFingerprint) ?: "Unknown"
             _state.update {
                 it.copy(
@@ -750,19 +789,6 @@ internal class AccountConnectionManager(
                     busy = false,
                     errorMessage = null,
                     statusMessage = null,
-                )
-            }
-            return
-        }
-
-        // Unpaired phone: check if vault has relay configured (spec §9).
-        if (discovered.relayUrl.isNullOrBlank()) {
-            _state.update {
-                it.copy(
-                    discoveredVault = discovered,
-                    phase = AccountPairingPhase.VaultLanOnlyNoRelay(discovered),
-                    busy = false,
-                    errorMessage = null,
                 )
             }
             return
@@ -800,33 +826,25 @@ internal class AccountConnectionManager(
                 statusMessage = null,
             )
         }
-        if (currentPhase.newVault.relayUrl.isNullOrBlank()) {
-            _state.update {
-                it.copy(
-                    phase = AccountPairingPhase.VaultLanOnlyNoRelay(currentPhase.newVault),
-                    busy = false,
-                )
-            }
-            return
-        }
         requestApprovalForVault(currentPhase.newVault)
     }
 
     /**
      * Submits a new phone approval request for [vault], locally computes and verifies the
-     * 6-digit matching code, displays it, and begins polling until approved, denied, or expired.
+     * key binding without displaying a code, and begins polling until approved, denied, or expired.
      */
     suspend fun requestApprovalForVault(
         vault: VaultSummary,
         isAutomaticRenewal: Boolean = false,
     ) {
+        if (sessionStore.requiresReconnect) return
         val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
         if (session == null) {
             _state.update {
                 it.copy(
                     phase = AccountPairingPhase.Idle,
                     busy = false,
-                    errorMessage = "Sign in with Google before requesting vault approval.",
+                    errorMessage = "Sign in with Google to connect to your vault.",
                 )
             }
             return
@@ -904,9 +922,13 @@ internal class AccountConnectionManager(
                     it.copy(
                         phase = AccountPairingPhase.Idle,
                         busy = false,
-                        errorMessage = friendlyError(err, "Couldn’t send approval request."),
+                        errorMessage = friendlyError(err, "Couldn’t connect to the vault. We’ll retry automatically."),
                     )
                 }
+            }
+            if (err !is AccountApiException || err.isNoVaultLinked || err.isVaultMismatch || err.statusCode >= 500) {
+                consecutiveDiscoveryFailures += 1
+                scheduleDiscoveryRetryIfEligible()
             }
             return
         }
@@ -917,7 +939,7 @@ internal class AccountConnectionManager(
         val returnedVaultHex = runCatching {
             AccountCrypto.normalizeX25519PubkeyHex(created.vaultPubkeyX25519)
         }.getOrNull()
-        if (expectedVaultHex == null || returnedVaultHex == null ||
+        if (created.vaultId != vault.id || expectedVaultHex == null || returnedVaultHex == null ||
             !AccountCrypto.constantTimeEquals(expectedVaultHex, returnedVaultHex)
         ) {
             autoRetrySuppressedByKeyMismatch = true
@@ -925,7 +947,7 @@ internal class AccountConnectionManager(
                 it.copy(
                     phase = AccountPairingPhase.Idle,
                     busy = false,
-                    errorMessage = "Vault public key changed unexpectedly during approval request. Retry or use manual QR pairing.",
+                    errorMessage = "Your vault key changed unexpectedly. Check your Mac and try again.",
                 )
             }
             return
@@ -946,7 +968,7 @@ internal class AccountConnectionManager(
                 it.copy(
                     phase = AccountPairingPhase.Idle,
                     busy = false,
-                    errorMessage = "Pairing security check failed (matching code mismatch). Use manual QR pairing.",
+                    errorMessage = "Couldn’t verify the connection to your Mac. Check your vault and try again.",
                 )
             }
             return
@@ -1006,6 +1028,13 @@ internal class AccountConnectionManager(
             return@withLock
         }
 
+        if (poll.requestId != waiting.requestId || poll.vaultId != waiting.vault.id) {
+            autoRetrySuppressedByKeyMismatch = true
+            cancelOtherApprovalPolling()
+            _state.update { it.copy(phase = AccountPairingPhase.Idle, errorMessage = "Unexpected vault response. Try signing in again.") }
+            return@withLock
+        }
+
         when (poll.status.lowercase()) {
             "pending" -> {
                 // Keep waiting until approval, denial, or expiry. No token or health data received.
@@ -1037,6 +1066,9 @@ internal class AccountConnectionManager(
                 }
                 if (isAppForeground && automaticRenewalCount < AccountDiscoveryRetryPolicy.MAX_AUTOMATIC_RENEWALS) {
                     handleExpiredApprovalForRenewal(waiting.vault)
+                } else {
+                    // After a long outage, recheck the primary and its key before retrying.
+                    scheduleDiscoveryRetryIfEligible()
                 }
             }
 
@@ -1045,12 +1077,13 @@ internal class AccountConnectionManager(
                 if (sealed == null) {
                     _state.update {
                         it.copy(
-                            errorMessage = "Approval is missing the encrypted vault enrollment payload.",
+                            errorMessage = "The vault has not sent encrypted credentials yet.",
                         )
                     }
                     return@withLock
                 }
-                cancelApprovalPolling()
+                // The poller itself must finish the durable save, ACK and post-link work.
+                cancelOtherApprovalPolling()
                 completeSealedEnrollment(waiting, session, sealed)
             }
 
@@ -1071,7 +1104,7 @@ internal class AccountConnectionManager(
                         it.copy(
                             phase = AccountPairingPhase.ApprovalExpired(waiting.vault),
                             busy = false,
-                            errorMessage = "Approval claim window ended before credentials were saved. Request approval again.",
+                            errorMessage = "The connection timed out before credentials were saved. Please try again.",
                         )
                     }
                 }
@@ -1120,7 +1153,7 @@ internal class AccountConnectionManager(
                             req.requestId == requestId
                         },
                         statusMessage = if (approve) {
-                            "Phone approved with matching code."
+                            "Phone connected."
                         } else {
                             "Phone request denied."
                         },
@@ -1385,72 +1418,6 @@ internal class AccountConnectionManager(
         )
     }
 
-    /**
-     * Manual QR / 8-character code pairing fallback (spec §6, §13 criterion 11).
-     * Works completely without a Google account or control plane.
-     */
-    suspend fun pairManually(
-        vaultUrl: String,
-        pairingCode: String,
-        expectedVaultPubkey: String? = null,
-    ): Boolean {
-        cancelApprovalPolling()
-        _state.update { it.copy(busy = true, errorMessage = null, statusMessage = null, revokedNotice = null) }
-
-        val existingCreds = runCatching { vaultCredentialsProvider() }.getOrNull()
-        val deviceId = sessionStore.getOrCreateDeviceId(existingCreds?.deviceId)
-        val devicePubkeyHex = runCatching { keyStoreProvider().publicKeyHex() }.getOrElse { err ->
-            _state.update {
-                it.copy(
-                    busy = false,
-                    errorMessage = "Couldn’t access device E2EE key: ${err.message ?: "Keystore error"}",
-                )
-            }
-            return false
-        }
-
-        val result = runCatching {
-            manualPairingClient.completeManualPairing(
-                vaultBaseUrl = vaultUrl,
-                pairingCode = pairingCode,
-                deviceId = deviceId,
-                displayName = deviceDisplayNameProvider(),
-                devicePubkeyHex = devicePubkeyHex,
-                expectedVaultPubkey = expectedVaultPubkey,
-                allowDebugLoopbackHttp = BuildConfig.DEBUG && allowDebugLoopbackHttp,
-            )
-        }
-
-        return result.fold(
-            onSuccess = { creds ->
-                applyVaultCredentials(creds)
-                val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
-                _state.update {
-                    it.copy(
-                        deviceId = creds.deviceId,
-                        pairedVault = creds.toPairedVaultSummary(session),
-                        phase = AccountPairingPhase.Paired,
-                        statusMessage = "Paired manually with E2EE v2.",
-                        errorMessage = null,
-                        busy = false,
-                    )
-                }
-                onVaultLinked(creds)
-                true
-            },
-            onFailure = { err ->
-                if (err is CancellationException) throw err
-                _state.update {
-                    it.copy(
-                        busy = false,
-                        errorMessage = friendlyError(err, "Manual pairing failed."),
-                    )
-                }
-                false
-            },
-        )
-    }
-
     /** Disconnects a manually paired vault locally without deleting workout/health data. */
     fun disconnectManualVaultLocally() {
         cancelApprovalPolling()
@@ -1467,43 +1434,67 @@ internal class AccountConnectionManager(
         }
     }
 
-    fun parseManualQrPayload(raw: String): ManualPairingQrPayload? =
-        manualPairingClient.parseQrPayload(raw)
-
     fun dismissBannerMessages() {
         _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
     /**
      * Called when sync or vault communication reports `401` / `403 device_revoked`.
-     * Stops sync and requires a fresh sign-in + approval (never re-enrolls automatically).
+     * Stops sync and requires a fresh sign-in followed by an explicit reconnect.
      */
     fun handleRevokedByVault() {
         cancelApprovalPolling()
         cancelAllDiscoveryWork()
+        runCatching { sessionStore.requireReconnect() }
+        sessionStore.clearSession()
+        sessionStore.clearPendingAuth()
         applyVaultCredentials(null)
         onVaultUnlinked()
-        val session = runCatching { sessionStore.loadSessionOrNull() }.getOrNull()
-        if (session != null) {
-            runCatching {
-                sessionStore.saveSession(
-                    session.copy(
-                        linkedVaultId = null,
-                        linkedVaultName = null,
-                        linkedVaultPubkeyHex = null,
-                    ),
-                )
-            }
-        }
         _state.update {
             it.copy(
+                signedInUser = null,
                 pairedVault = null,
+                discoveredVault = null,
                 pendingPeerApprovals = emptyList(),
+                accountDevices = emptyList(),
                 phase = AccountPairingPhase.Idle,
-                revokedNotice = "This phone’s pairing was revoked on your Mac vault. Sign in and request a new approval to pair again.",
+                revokedNotice = REVOKED_NOTICE,
+                statusMessage = null,
                 errorMessage = null,
                 busy = false,
             )
+        }
+    }
+
+    /** A relay route change is distinct from a transient offline Mac or a revoked device. */
+    fun handleVaultRoutingChange(statusCode: Int) {
+        if (statusCode == 410) {
+            applyVaultCredentials(null)
+            onVaultUnlinked()
+            sessionStore.loadSessionOrNull()?.let {
+                sessionStore.saveSession(it.copy(linkedVaultId = null, linkedVaultName = null, linkedVaultPubkeyHex = null))
+            }
+            _state.update {
+                it.copy(
+                    pairedVault = null,
+                    discoveredVault = null,
+                    phase = AccountPairingPhase.NoVaultLinked(wasPreviouslyLinked = true),
+                    statusMessage = "Your Mac vault was unlinked. Local workouts stay on this phone.",
+                    busy = false,
+                )
+            }
+            scheduleDiscoveryRetryIfEligible()
+        } else if (statusCode == 409) {
+            pauseVaultSyncWithoutDeletingKeys()
+            _state.update {
+                it.copy(
+                    pairedVault = null,
+                    phase = AccountPairingPhase.Idle,
+                    statusMessage = "Your account now uses a different vault. Review it in Account settings.",
+                    busy = false,
+                )
+            }
+            if (_state.value.isSignedIn) launchForegroundDiscovery { discoverAndReconcileVault() }
         }
     }
 
@@ -1562,6 +1553,9 @@ internal class AccountConnectionManager(
             return
         }
 
+        if (existingCreds.syncPaused || existingCreds.accountVaultId == null) {
+            applyVaultCredentials(existingCreds.copy(syncPaused = false, accountVaultId = discovered.id))
+        }
         // Best-effort attach on Mac Vault over E2EE v2 so Mac Vault knows this device is account-linked.
         runCatching {
             vaultDeviceClientFactory(existingCreds).attachAccount(
@@ -1634,14 +1628,16 @@ internal class AccountConnectionManager(
             return
         }
 
-        val syncUrl = payload.relayUrl?.trim()?.takeIf { it.isNotEmpty() }
-            ?: waiting.vault.relayUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (syncUrl == null) {
+        // Pin the authenticated key and vault id. Only the trusted account origin
+        // determines the destination. Ignore any legacy relay URL in the payload.
+        if (payload.vaultId?.let { it != waiting.vault.id } == true ||
+            !VaultSyncCredentials.isAccountVaultId(waiting.vault.id)
+        ) {
             _state.update {
                 it.copy(
-                    phase = AccountPairingPhase.VaultLanOnlyNoRelay(waiting.vault),
+                    phase = AccountPairingPhase.Idle,
                     busy = false,
-                    errorMessage = "Vault did not provide a relay URL. Use manual pairing on LAN/Tailscale.",
+                    errorMessage = "Couldn’t verify the sync destination. Check your Mac vault and try again.",
                 )
             }
             return
@@ -1649,11 +1645,10 @@ internal class AccountConnectionManager(
 
         val vaultPubkeyHex = AccountCrypto.normalizeX25519PubkeyHex(payload.vaultPubkeyX25519)
         val credentials = VaultSyncCredentials(
-            baseUrl = syncUrl.trimEnd('/'),
+            accountVaultId = waiting.vault.id,
             deviceId = deviceId,
             deviceToken = payload.deviceToken,
             vaultPublicKeyHex = vaultPubkeyHex,
-            allowDebugLoopbackHttp = BuildConfig.DEBUG && allowDebugLoopbackHttp,
         )
 
         runCatching { applyVaultCredentials(credentials) }.onFailure { err ->
@@ -1685,7 +1680,7 @@ internal class AccountConnectionManager(
                 deviceId = deviceId,
                 pairedVault = credentials.toPairedVaultSummary(updatedSession),
                 phase = AccountPairingPhase.Paired,
-                statusMessage = "Paired with ${waiting.vault.deviceName} using E2EE v2.",
+                statusMessage = "Connected to ${waiting.vault.deviceName}. Sync is end-to-end encrypted.",
                 errorMessage = null,
                 busy = false,
             )
@@ -1730,7 +1725,7 @@ internal class AccountConnectionManager(
                     sessionExpired = true,
                     phase = AccountPairingPhase.Paired,
                     busy = false,
-                    errorMessage = "Your Google account session expired. Sign in again to manage your account or approve new phones; encrypted vault sync keeps working.",
+                    errorMessage = "Your Google account session expired. Sign in again to manage your account. Your encrypted vault sync keeps working.",
                 )
             }
         } else {
@@ -1804,7 +1799,7 @@ internal class AccountConnectionManager(
         pollImmediately: Boolean = false,
     ) {
         cancelApprovalPolling()
-        approvalPollJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val myJob = kotlin.coroutines.coroutineContext[Job]
             var first = true
             while (approvalPollJob === myJob && _state.value.phase is AccountPairingPhase.AwaitingApproval) {
@@ -1824,6 +1819,8 @@ internal class AccountConnectionManager(
                 pollApprovalOnce()
             }
         }
+        approvalPollJob = job
+        job.start()
     }
 
     private suspend fun cancelOtherApprovalPolling() {

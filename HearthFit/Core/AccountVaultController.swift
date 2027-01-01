@@ -35,7 +35,6 @@ enum AccountPairingPhase: Equatable, Sendable {
     case signingIn
     case discoveringVault
     case noVaultLinked
-    case relayRequired(vault: AccountVaultSummary)
     case awaitingApproval(PendingApprovalState)
     case approvalDenied(vaultName: String)
     case approvalExpired(vaultName: String)
@@ -64,8 +63,8 @@ enum AccountDiscoveryRetryPolicy {
 
 /// Owns Google account sign-in (`ASWebAuthenticationSession` + PKCE S256), automatic vault
 /// discovery, approval-request polling with locally computed matching key codes, sealed E2EE v2
-/// enrollment completion, paired-phone peer approvals/revocations, sign-out (with unsynced-data
-/// warning), vault switching, unlinking, and manual QR/code fallback.
+/// enrollment completion, device revocation, sign-out (with unsynced-data
+/// warning), vault switching, and unlinking.
 ///
 /// Offline-first invariants:
 /// - Never presents a modal at launch.
@@ -76,7 +75,6 @@ enum AccountDiscoveryRetryPolicy {
 final class AccountVaultController {
     private let controlPlane: AccountControlPlaneClient
     private let pairedVaultClient: PairedVaultAccountClient
-    private let manualPairingClient: ManualVaultPairingClient
     private let sessionStore: any AccountSessionStoring
     private let credentialsStore: any VaultCredentialsStoring
     private let identityStore: any DeviceIdentityStoring
@@ -98,9 +96,6 @@ final class AccountVaultController {
     private(set) var statusMessage: String?
     private(set) var errorMessage: String?
     private(set) var linkedDevices: [AccountDeviceView] = []
-    private(set) var pendingPeerApprovals: [VerifiedPendingPeerApproval] = []
-    private(set) var isLoadingPeerApprovals: Bool = false
-    private(set) var manualPairingState = PairingStateMachine()
     private(set) var consecutiveDiscoveryFailures: Int = 0
     private(set) var consecutivePollFailures: Int = 0
     private(set) var automaticRenewalCount: Int = 0
@@ -115,7 +110,7 @@ final class AccountVaultController {
     private var lastReachability: ReplicaNetworkReachability?
     private var activeCredentials: SyncCredentials?
 
-    /// Hook invoked when this phone completes linking or pairing (Google approval, manual pairing,
+    /// Hook invoked when this phone completes linking or pairing (Google sign-in,
     /// existing-device attachment, or onboarding v2 #84). Used to reconcile AI provider keys.
     var onVaultLinked: ((SyncCredentials) async -> Void)?
     /// Hook invoked immediately when this phone is revoked, signed out, unlinked, or disconnected.
@@ -162,15 +157,13 @@ final class AccountVaultController {
             return "Vault changed · Confirm"
         }
         if case .revoked = phase {
-            return "Revoked · Pair again"
+            return "Removed · Connect again"
         }
+        if case .keyMismatch = phase { return "Sync stopped · Check vault" }
         if case .awaitingApproval(let pending) = phase {
-            return "Waiting · \(pending.matchCode)"
+            return pending.vaultOnline ? "Connecting to Mac vault…" : "Your Mac vault is offline"
         }
-        if !pendingPeerApprovals.isEmpty {
-            let n = pendingPeerApprovals.count
-            return n == 1 ? "1 phone waiting" : "\(n) phones waiting"
-        }
+        if case .noVaultLinked = phase, !accountSessionExpired { return "Waiting for Mac vault" }
         if let session {
             if accountSessionExpired {
                 return "\(session.user.email) · Sign in again"
@@ -181,7 +174,7 @@ final class AccountVaultController {
             return session.user.email
         }
         if isPaired {
-            return "Paired manually"
+            return "Connected"
         }
         return "Not linked · Offline"
     }
@@ -189,7 +182,6 @@ final class AccountVaultController {
     init(
         controlPlane: AccountControlPlaneClient = AccountControlPlaneClient(),
         pairedVaultClient: PairedVaultAccountClient = PairedVaultAccountClient(),
-        manualPairingClient: ManualVaultPairingClient = ManualVaultPairingClient(),
         sessionStore: any AccountSessionStoring = KeychainAccountSessionStore(),
         credentialsStore: any VaultCredentialsStoring = VaultCredentialsStore(),
         identityStore: any DeviceIdentityStoring = KeychainDeviceIdentityStore(),
@@ -207,7 +199,6 @@ final class AccountVaultController {
     ) {
         self.controlPlane = controlPlane
         self.pairedVaultClient = pairedVaultClient
-        self.manualPairingClient = manualPairingClient
         self.sessionStore = sessionStore
         self.credentialsStore = credentialsStore
         self.identityStore = identityStore
@@ -225,12 +216,31 @@ final class AccountVaultController {
         self.activeCredentials = credentialsStore.load()
         syncInitialPhase()
 
+        trainingSync?.onAccountRouteChanged = { [weak self] change in
+            self?.handleAccountRouteChange(change)
+        }
         trainingSync?.onDeviceRevoked = { [weak self] in
             self?.handleLocalDeviceRevoked()
         }
     }
 
+    private static let changedKey = "Your vault’s security key changed. Sync has stopped."
+    private static let removed = "This phone was removed from your account. Your local workouts stay on this iPhone."
+
     private func syncInitialPhase() {
+        switch credentialsStore.syncHold {
+        case .revoked:
+            phase = .revoked(message: Self.removed)
+            return
+        case .changedKey:
+            phase = .keyMismatch(detail: Self.changedKey)
+            return
+        case .changedVault:
+            phase = .keyMismatch(detail: "Your account now uses a different vault. Review it in Settings.")
+            return
+        case nil:
+            break
+        }
         if let creds = activeCredentials {
             let fp = (try? AccountKeyMatching.publicKeyFingerprint(creds.vaultPubkeyHex)) ?? ""
             let isAccountLinked = session?.isAccountLinkedPairing == true
@@ -249,8 +259,9 @@ final class AccountVaultController {
 
     @discardableResult
     func signInWithGoogle() async -> Bool {
+        guard !isBusy else { return false }
         stopApprovalPolling()
-        stopDiscoveryRetries()
+        stopAllDiscoveryWork()
         automaticRenewalCount = 0
         consecutiveDiscoveryFailures = 0
         consecutivePollFailures = 0
@@ -348,7 +359,12 @@ final class AccountVaultController {
             return false
         }
 
-        await discoverVaultAndReconcile(autoRequestApproval: true)
+        guard credentialsStore.syncHold != .revoked else {
+            phase = .revoked(message: Self.removed)
+            return true
+        }
+        if isAppActive { startPathMonitorIfNeeded() }
+        await discoverVaultAndReconcile()
         return true
     }
 
@@ -356,7 +372,7 @@ final class AccountVaultController {
 
     private var isAutoRetryBlockedPhase: Bool {
         switch phase {
-        case .approvalDenied, .revoked, .keyMismatch, .vaultChanged, .relayRequired, .paired:
+        case .approvalDenied, .revoked, .keyMismatch, .vaultChanged, .paired:
             return true
         case .idle, .signingIn, .discoveringVault, .noVaultLinked, .awaitingApproval, .approvalExpired:
             return false
@@ -427,7 +443,7 @@ final class AccountVaultController {
         if case .awaitingApproval = phase { return }
         stopDiscoveryRetries()
         let attempt = max(1, consecutiveDiscoveryFailures)
-        let delaySecs = AccountDiscoveryRetryPolicy.backoffSeconds(attempt: attempt)
+        let delaySecs = min(30, AccountDiscoveryRetryPolicy.backoffSeconds(attempt: attempt))
         discoveryRetryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -457,7 +473,7 @@ final class AccountVaultController {
     /// immediately (within 5 seconds) if no vault was found or a prior discovery failed offline.
     func handleScenePhaseActive() {
         isAppActive = true
-        guard isSignedIn, !isPaired else { return }
+        guard isSignedIn, !isPaired, !isBusy else { return }
         startPathMonitorIfNeeded()
         guard !accountSessionExpired, !isAutoRetryBlockedPhase else { return }
         if lastReachability == .unsatisfied { return }
@@ -473,21 +489,7 @@ final class AccountVaultController {
             return
         }
 
-        if case .approvalExpired = phase {
-            guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else {
-                return
-            }
-            triggerForegroundDiscovery { controller in
-                if let vault = controller.primaryVault {
-                    await controller.handleExpiredApprovalForRenewal(vault: vault)
-                } else {
-                    await controller.discoverVaultAndReconcile(autoRequestApproval: true)
-                }
-            }
-            return
-        }
-
-        // Signed in & unpaired in .idle / .noVaultLinked / .discoveringVault: retry discovery immediately.
+        // After an expired enrollment, re-discover the primary before the next attempt.
         triggerForegroundDiscovery { controller in
             await controller.discoverVaultAndReconcile(autoRequestApproval: true)
         }
@@ -517,7 +519,7 @@ final class AccountVaultController {
                 || consecutivePollFailures > 0
                 || phase == .noVaultLinked
                 || phase == .idle
-            guard shouldRetry, isAppActive, !accountSessionExpired, !isAutoRetryBlockedPhase else {
+            guard shouldRetry, isAppActive, !isBusy, !accountSessionExpired, !isAutoRetryBlockedPhase else {
                 return
             }
             consecutiveDiscoveryFailures = 0
@@ -531,15 +533,6 @@ final class AccountVaultController {
                     // Reuse existing unexpired request & matching code; restart polling immediately.
                     startApprovalPolling(pending: pending, identity: resolveDeviceIdentity())
                 }
-            } else if case .approvalExpired = phase {
-                guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else { return }
-                triggerForegroundDiscovery { controller in
-                    if let vault = controller.primaryVault {
-                        await controller.handleExpiredApprovalForRenewal(vault: vault)
-                    } else {
-                        await controller.discoverVaultAndReconcile(autoRequestApproval: true)
-                    }
-                }
             } else {
                 triggerForegroundDiscovery { controller in
                     await controller.discoverVaultAndReconcile(autoRequestApproval: true)
@@ -552,7 +545,11 @@ final class AccountVaultController {
         guard isSignedIn, !isPaired, !accountSessionExpired else { return }
         guard automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals else {
             phase = .approvalExpired(vaultName: vault.deviceName)
-            statusMessage = "Approval request expired. Request approval from Settings when ready."
+            // The Mac may be asleep for hours. Limit immediate retries, then resume
+            // discovery with backoff so connecting never needs a manual retry.
+            consecutiveDiscoveryFailures += 1
+            statusMessage = "Waiting for your Mac vault. Retrying automatically."
+            scheduleDiscoveryRetryIfEligible()
             return
         }
         automaticRenewalCount += 1
@@ -562,19 +559,24 @@ final class AccountVaultController {
     /// Refreshes account/vault state when the user opens Account & Vault settings.
     /// Performs zero network calls when both signed out and unpaired (offline-first).
     func refreshOnOpen() async {
-        if isSignedIn {
-            if case .awaitingApproval = phase {
-                // Keep active approval polling undisturbed
-            } else {
-                await discoverVaultAndReconcile(autoRequestApproval: false)
-            }
+        guard isSignedIn, !isBusy, !accountSessionExpired, !isRevoked else { return }
+        if case .awaitingApproval = phase { return }
+        await discoverVaultAndReconcile()
+    }
+
+    func connectAgain() async {
+        guard isRevoked else { return }
+        if !isSignedIn || accountSessionExpired {
+            guard await signInWithGoogle() else { return }
         }
-        if isPaired {
-            await refreshPendingPeerApprovals()
-        }
+        credentialsStore.syncHold = nil
+        phase = .idle
+        statusMessage = nil
+        await discoverVaultAndReconcile()
     }
 
     func discoverVaultAndReconcile(autoRequestApproval: Bool = true) async {
+        guard credentialsStore.syncHold != .revoked else { return }
         guard let currentSession = session else {
             restoreNonBusyPhase()
             return
@@ -591,7 +593,7 @@ final class AccountVaultController {
 
         errorMessage = nil
         isBusy = true
-        if !isPaired {
+        if !isPaired, phase != .noVaultLinked {
             phase = .discoveringVault
         }
         defer { isBusy = false }
@@ -625,6 +627,7 @@ final class AccountVaultController {
             return
         }
 
+        guard !Task.isCancelled, session?.sessionId == currentSession.sessionId else { return }
         primaryVault = response.vault
         activeCredentials = credentialsStore.load() ?? activeCredentials
 
@@ -650,7 +653,7 @@ final class AccountVaultController {
                 // Manually paired phone (never linked to account) remains unaffected.
                 let fp = (try? AccountKeyMatching.publicKeyFingerprint(creds.vaultPubkeyHex)) ?? ""
                 phase = .paired(vaultName: nil, vaultFingerprint: fp, accountLinked: false)
-                statusMessage = "Link your Mac vault first to use automatic discovery. Your manual pairing stays active."
+                statusMessage = "Link your Mac vault first to use automatic discovery. Your current connection stays active."
             } else {
                 phase = .noVaultLinked
                 consecutiveDiscoveryFailures += 1
@@ -660,7 +663,6 @@ final class AccountVaultController {
             return
         }
 
-        consecutiveDiscoveryFailures = 0
         stopDiscoveryRetries()
 
         guard let vaultPubkeyHex = try? AccountKeyMatching.canonicalHexPublicKey(vault.vaultPubkeyX25519) else {
@@ -671,15 +673,23 @@ final class AccountVaultController {
         // Case B & C: Phone is already paired
         if let creds = activeCredentials {
             if creds.vaultPubkeyHex.lowercased() == vaultPubkeyHex {
+                if credentialsStore.syncHold != nil {
+                    credentialsStore.syncHold = nil
+                    trainingSync?.refreshCredentialsIfNeeded()
+                }
                 // Case B: Same vault & pinned key -> attach existing device with 0 duplicate devices (Spec §8.3 step 2, §13 criterion 10)
                 await attachExistingPairedPhone(session: currentSession, vault: vault, credentials: creds)
                 await refreshDevicesList()
-                await refreshPendingPeerApprovals()
                 return
             } else {
                 // Case C: Account switched to a DIFFERENT vault -> stop syncing, NEVER switch automatically (Spec §8.5 step 4, §13 criterion 14)
                 stopApprovalPolling()
+                credentialsStore.syncHold = currentSession.linkedVaultId == vault.id ? .changedKey : .changedVault
                 trainingSync?.unpair()
+                if currentSession.linkedVaultId == vault.id {
+                    phase = .keyMismatch(detail: Self.changedKey)
+                    return
+                }
                 let prevFp = (try? AccountKeyMatching.publicKeyFingerprint(creds.vaultPubkeyHex)) ?? "UNKNOWN"
                 phase = .vaultChanged(
                     VaultSwitchPrompt(
@@ -696,16 +706,7 @@ final class AccountVaultController {
         }
 
         // Case D: Unpaired phone discovered a linked primary vault
-        await refreshDevicesList()
         guard autoRequestApproval else { return }
-
-        // Spec §9: If vault has no relay configured (LAN/Tailscale-only), do not auto-enable relay.
-        if vault.relayUrl == nil || vault.relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
-            phase = .relayRequired(vault: vault)
-            statusMessage = "Automatic pairing needs the relay enabled on your Mac vault. You can still pair manually over LAN or Tailscale."
-            return
-        }
-
         await requestApproval(for: vault)
     }
 
@@ -762,7 +763,7 @@ final class AccountVaultController {
     // MARK: - 3. Approval Request, Local Matching Code & Polling (Spec §8.3 steps 3-8)
 
     func requestApproval(for vault: AccountVaultSummary, isAutomaticRenewal: Bool = false) async {
-        guard let currentSession = session else { return }
+        guard let currentSession = session, credentialsStore.syncHold == nil else { return }
         // Never create a duplicate approval request if an unexpired one for this vault is already pending.
         if !isAutomaticRenewal,
            case .awaitingApproval(let existing) = phase,
@@ -802,16 +803,16 @@ final class AccountVaultController {
             errorMessage = AccountAuthError.sessionExpired.localizedDescription
             restoreNonBusyPhase()
             return
-        } catch let authError as AccountAuthError {
-            errorMessage = authError.localizedDescription
-            restoreNonBusyPhase()
-            return
         } catch {
+            guard !Task.isCancelled, session?.sessionId == currentSession.sessionId else { return }
             errorMessage = error.localizedDescription
             restoreNonBusyPhase()
+            consecutiveDiscoveryFailures += 1
+            scheduleDiscoveryRetryIfEligible()
             return
         }
 
+        guard !Task.isCancelled, session?.sessionId == currentSession.sessionId else { return }
         // Security invariant (Spec §8.3 step 4 & §13 criterion 8):
         // Compute match_code locally from our own device key and the discovered vault key;
         // never trust the control plane's match_code alone!
@@ -819,7 +820,7 @@ final class AccountVaultController {
         do {
             let discoveredHex = try AccountKeyMatching.canonicalHexPublicKey(vault.vaultPubkeyX25519)
             let returnedHex = try AccountKeyMatching.canonicalHexPublicKey(created.vaultPubkeyX25519)
-            guard discoveredHex == returnedHex else {
+            guard created.vaultId == vault.id, discoveredHex == returnedHex else {
                 phase = .keyMismatch(detail: "Vault public key changed between discovery and approval request.")
                 return
             }
@@ -835,7 +836,7 @@ final class AccountVaultController {
         }
 
         guard AccountKeyMatching.constantTimeEqual(localMatchCode, created.matchCode) else {
-            phase = .keyMismatch(detail: "Matching key code verification failed. Do not approve this request.")
+            phase = .keyMismatch(detail: "The connection keys could not be verified.")
             return
         }
 
@@ -849,20 +850,11 @@ final class AccountVaultController {
             pollIntervalSeconds: max(1, created.pollIntervalSeconds),
             vaultOnline: vault.online
         )
+        consecutiveDiscoveryFailures = 0
         phase = .awaitingApproval(pending)
-        if !vault.online {
-            statusMessage = "Can't reach your Mac vault right now. Your request stays pending until it expires."
-        }
+        statusMessage = nil
 
         startApprovalPolling(pending: pending, identity: identity)
-    }
-
-    func cancelApprovalRequest() {
-        stopApprovalPolling()
-        stopDiscoveryRetries()
-        statusMessage = nil
-        errorMessage = nil
-        restoreNonBusyPhase()
     }
 
     func stopApprovalPolling() {
@@ -914,8 +906,8 @@ final class AccountVaultController {
             // Detach before renewal so requestApproval's stopApprovalPolling() doesn't self-cancel.
             approvalPollTask = nil
             phase = .approvalExpired(vaultName: pending.vault.deviceName)
-            statusMessage = "Approval request expired. No data was sent."
-            if isAppActive && automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals {
+            statusMessage = "Connection timed out. No data was sent."
+            if isAppActive {
                 await handleExpiredApprovalForRenewal(vault: pending.vault)
             }
             return true
@@ -945,6 +937,7 @@ final class AccountVaultController {
             return false
         } catch {
             consecutivePollFailures += 1
+            statusMessage = "Connection interrupted. Retrying…"
             return false
         }
 
@@ -960,20 +953,27 @@ final class AccountVaultController {
             break
         }
 
+        guard session?.sessionId == currentSession.sessionId else { return true }
+        guard polled.requestId == pending.requestId, polled.vaultId == pending.vault.id else {
+            phase = .keyMismatch(detail: "The connection response did not match this Mac vault.")
+            return true
+        }
+        errorMessage = nil
         switch polled.status {
         case .pending:
+            statusMessage = nil
             return false
         case .denied:
             stopDiscoveryRetries()
             phase = .approvalDenied(vaultName: pending.vault.deviceName)
-            statusMessage = "Approval was denied. No device was enrolled and no data was sent."
+            statusMessage = "The Mac declined the connection. No data was sent."
             return true
         case .expired:
             // Detach before renewal so requestApproval's stopApprovalPolling() doesn't self-cancel.
             approvalPollTask = nil
             phase = .approvalExpired(vaultName: pending.vault.deviceName)
-            statusMessage = "Approval request expired. No device was enrolled and no data was sent."
-            if isAppActive && automaticRenewalCount < AccountDiscoveryRetryPolicy.maxAutomaticRenewals {
+            statusMessage = "Connection timed out. No data was sent."
+            if isAppActive {
                 await handleExpiredApprovalForRenewal(vault: pending.vault)
             }
             return true
@@ -982,12 +982,14 @@ final class AccountVaultController {
                 return true
             }
             phase = .approvalExpired(vaultName: pending.vault.deviceName)
-            statusMessage = "Enrollment window closed before credentials were saved. Request a new approval."
+            statusMessage = "Connection timed out before credentials were saved. Retrying automatically."
+            consecutiveDiscoveryFailures += 1
+            scheduleDiscoveryRetryIfEligible()
             return true
         case .approved:
             guard let sealed = polled.sealedEnrollment else {
                 // Spec §8.3 step 7 & §13 criterion 8: Never enroll without a vault-sealed v2 E2EE payload.
-                phase = .keyMismatch(detail: "Approval did not include a vault-sealed enrollment payload.")
+                phase = .keyMismatch(detail: "The Mac did not send encrypted credentials.")
                 return true
             }
             do {
@@ -1000,19 +1002,13 @@ final class AccountVaultController {
                     expectedMatchCode: pending.matchCode
                 )
                 let vaultPubkeyHex = try AccountKeyMatching.canonicalHexPublicKey(decrypted.vaultPubkeyX25519)
-                let relayString = decrypted.relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    ?? pending.vault.relayUrl?.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let relayString, !relayString.isEmpty,
-                      let baseURL = URL(string: relayString),
-                      VaultEndpointPolicy.isAllowedBaseURL(baseURL)
-                else {
-                    phase = .relayRequired(vault: pending.vault)
-                    errorMessage = "Vault enrollment did not provide a valid HTTPS relay address."
+                guard decrypted.vaultId == nil || decrypted.vaultId == pending.vault.id else {
+                    phase = .keyMismatch(detail: "The encrypted response came from a different Mac vault.")
                     return true
                 }
 
                 let credentials = SyncCredentials(
-                    baseURL: baseURL,
+                    baseURL: controlPlane.baseURL.appending(path: "phone"),
                     deviceId: resolvedIdentity.deviceId,
                     deviceToken: decrypted.deviceToken,
                     vaultPubkeyHex: vaultPubkeyHex,
@@ -1036,12 +1032,6 @@ final class AccountVaultController {
                 // Start normal E2EE v2 sync and upload any offline edits queued before pairing.
                 trainingSync?.configurePairing(credentials: credentials, triggerSync: triggerSyncOnPairing)
 
-                // Acknowledge receipt so control plane scrubs sealed_enrollment from D1.
-                _ = try? await controlPlane.ackApprovalRequest(
-                    sessionToken: currentSession.sessionToken,
-                    requestId: pending.requestId
-                )
-
                 phase = .paired(
                     vaultName: pending.vault.deviceName,
                     vaultFingerprint: pending.vault.verifiedFingerprint,
@@ -1053,6 +1043,12 @@ final class AccountVaultController {
                 consecutivePollFailures = 0
                 automaticRenewalCount = 0
                 statusMessage = "Paired with \(pending.vault.deviceName) using end-to-end encryption."
+                // Set the terminal phase before suspending. Sign-out or revocation can occur during ACK.
+                _ = try? await controlPlane.ackApprovalRequest(
+                    sessionToken: currentSession.sessionToken,
+                    requestId: pending.requestId
+                )
+                guard isPaired, session?.sessionId == currentSession.sessionId else { return true }
                 await onVaultLinked?(credentials)
                 await refreshDevicesList()
                 return true
@@ -1078,6 +1074,7 @@ final class AccountVaultController {
 
         // Remove old pinned vault credentials (all local workouts & pending queue stay on device!).
         credentialsStore.clear()
+        credentialsStore.syncHold = nil
         activeCredentials = nil
         trainingSync?.unpair()
         onVaultUnlinked?()
@@ -1091,63 +1088,7 @@ final class AccountVaultController {
             session = currentSession
         }
 
-        if prompt.newVault.relayUrl == nil || prompt.newVault.relayUrl?.isEmpty == true {
-            phase = .relayRequired(vault: prompt.newVault)
-            statusMessage = "Automatic pairing needs the relay enabled on your new Mac vault."
-            return
-        }
-
         await requestApproval(for: prompt.newVault)
-    }
-
-    // MARK: - 5. Approving / Denying Another Phone (From an Already Paired Phone — Spec §8.3 step 5)
-
-    func refreshPendingPeerApprovals() async {
-        guard let creds = activeCredentials else {
-            pendingPeerApprovals = []
-            return
-        }
-        isLoadingPeerApprovals = true
-        defer { isLoadingPeerApprovals = false }
-        do {
-            pendingPeerApprovals = try await pairedVaultClient.fetchPendingEnrollments(credentials: creds)
-        } catch SyncClientError.deviceRevoked {
-            handleLocalDeviceRevoked()
-        } catch {
-            // Vault may be offline or not running account routes yet; keep existing list clean.
-        }
-    }
-
-    @discardableResult
-    func decidePeerApproval(_ approval: VerifiedPendingPeerApproval, approve: Bool) async -> Bool {
-        guard let creds = activeCredentials else {
-            errorMessage = "Only an already paired phone can approve another phone."
-            return false
-        }
-        isBusy = true
-        errorMessage = nil
-        defer { isBusy = false }
-
-        do {
-            try await pairedVaultClient.decideEnrollment(
-                credentials: creds,
-                requestId: approval.requestId,
-                approve: approve,
-                matchingCode: approve ? approval.localMatchCode : nil
-            )
-            pendingPeerApprovals.removeAll { $0.requestId == approval.requestId }
-            statusMessage = approve
-                ? "Approved \(approval.displayName) with matching code \(approval.localMatchCode)."
-                : "Denied pairing request from \(approval.displayName)."
-            await refreshDevicesList()
-            return true
-        } catch SyncClientError.deviceRevoked {
-            handleLocalDeviceRevoked()
-            return false
-        } catch {
-            errorMessage = "Couldn't send your decision to the Mac vault. Check that your vault is online."
-            return false
-        }
     }
 
     // MARK: - 6. Devices & Revocation (Spec §8.4, §13 criterion 12)
@@ -1212,13 +1153,42 @@ final class AccountVaultController {
         }
 
         if vaultRevoked || controlPlaneRevoked {
-            statusMessage = "Revoked \(device.displayName). Its next sync will fail and it will require a new approval to pair again."
+            statusMessage = "Revoked \(device.displayName). It must sign in again to reconnect."
             await refreshDevicesList()
             return true
         }
 
         errorMessage = "Couldn't revoke \(device.displayName) while offline. Try again when connected."
         return false
+    }
+
+    private func handleAccountRouteChange(_ change: AccountRouteError) {
+        stopApprovalPolling()
+        stopAllDiscoveryWork()
+        onVaultUnlinked?()
+        if change == .replaced {
+            // Preserve the pin until discovery identifies the replacement and
+            // the user explicitly confirms switching to the new vault.
+            credentialsStore.syncHold = .changedVault
+            syncInitialPhase()
+            if isSignedIn {
+                triggerForegroundDiscovery { await $0.discoverVaultAndReconcile() }
+            }
+        } else {
+            credentialsStore.clear()
+            activeCredentials = nil
+            primaryVault = nil
+            if var current = session {
+                current.linkedVaultId = nil
+                current.linkedVaultName = nil
+                current.linkedVaultPubkeyHex = nil
+                current.isAccountLinkedPairing = false
+                _ = sessionStore.save(current)
+                session = current
+            }
+            phase = .noVaultLinked
+            statusMessage = "Your Mac vault was unlinked. Your local workouts stay on this iPhone."
+        }
     }
 
     /// Called when the Mac Vault rejects this phone's sync request with HTTP 401/403 (Spec §8.4, §13 criterion 12).
@@ -1230,20 +1200,15 @@ final class AccountVaultController {
         activeCredentials = nil
         trainingSync?.unpair()
         onVaultUnlinked?()
-        pendingPeerApprovals = []
 
-        if var currentSession = session {
-            currentSession.linkedVaultId = nil
-            currentSession.linkedVaultName = nil
-            currentSession.linkedVaultPubkeyHex = nil
-            currentSession.isAccountLinkedPairing = false
-            _ = sessionStore.save(currentSession)
-            session = currentSession
-        }
-
-        let msg = "This phone was revoked on your Mac vault. Your local workouts stay on this iPhone. Sign in and request approval to pair again."
-        phase = .revoked(message: msg)
-        statusMessage = msg
+        // A revoked phone must authenticate again. Never use a stale session to auto-enroll on launch.
+        sessionStore.clear()
+        session = nil
+        primaryVault = nil
+        linkedDevices = []
+        credentialsStore.syncHold = .revoked
+        phase = .revoked(message: Self.removed)
+        statusMessage = nil
     }
 
     // MARK: - 7. Sign Out & Sign Out Everywhere (Spec §8.4, §13 criterion 13)
@@ -1309,7 +1274,6 @@ final class AccountVaultController {
         activeCredentials = nil
         primaryVault = nil
         linkedDevices = []
-        pendingPeerApprovals = []
         accountSessionExpired = false
         trainingSync?.unpair()
         onVaultUnlinked?()
@@ -1340,7 +1304,6 @@ final class AccountVaultController {
             session = nil
             primaryVault = nil
             linkedDevices = []
-            pendingPeerApprovals = []
             accountSessionExpired = false
 
             if wasAccountLinked {
@@ -1399,7 +1362,6 @@ final class AccountVaultController {
                 activeCredentials = nil
                 trainingSync?.unpair()
                 onVaultUnlinked?()
-                pendingPeerApprovals = []
                 phase = .noVaultLinked
             } else {
                 syncInitialPhase()
@@ -1421,72 +1383,6 @@ final class AccountVaultController {
         }
     }
 
-    // MARK: - 9. Manual QR / Code Pairing Fallback (Spec §6, §8.1, §13 criterion 11)
-
-    /// Completes manual pairing directly against the Mac vault over LAN/Tailscale/relay with
-    /// zero Google account and zero control-plane calls.
-    @discardableResult
-    func pairManually(payload: ManualPairingPayload) async -> Bool {
-        stopApprovalPolling()
-        errorMessage = nil
-        statusMessage = nil
-        isBusy = true
-        defer { isBusy = false }
-
-        manualPairingState.enterCode()
-        guard let token = manualPairingState.beginExchange() else {
-            errorMessage = "A pairing exchange is already in progress."
-            return false
-        }
-
-        let identity = resolveDeviceIdentity()
-        do {
-            let credentials = try await manualPairingClient.pairComplete(
-                payload: payload,
-                deviceId: identity.deviceId,
-                displayName: deviceDisplayNameProvider(),
-                devicePrivateKey: identity.privateKey
-            )
-            guard manualPairingState.completeExchange(generation: token) else {
-                errorMessage = "Pairing expired or was superseded. Please retry with a fresh code."
-                return false
-            }
-            guard credentialsStore.save(credentials) else {
-                errorMessage = "Couldn't store your vault credentials in Keychain."
-                return false
-            }
-            activeCredentials = credentials
-
-            if var currentSession = session {
-                currentSession.isAccountLinkedPairing = false
-                _ = sessionStore.save(currentSession)
-                session = currentSession
-            }
-
-            trainingSync?.configurePairing(credentials: credentials, triggerSync: triggerSyncOnPairing)
-            phase = .paired(
-                vaultName: nil,
-                vaultFingerprint: payload.vaultPubkeyFingerprint,
-                accountLinked: false
-            )
-            statusMessage = "Paired manually with end-to-end encryption."
-            await onVaultLinked?(credentials)
-            return true
-        } catch SyncClientError.vaultPubkeyMismatch {
-            manualPairingState.markFingerprintMismatch()
-            phase = .keyMismatch(detail: "The vault's public key did not match the scanned code.")
-            errorMessage = "Vault public key mismatch. Do not trust this pairing."
-            return false
-        } catch SyncClientError.httpError(410) {
-            manualPairingState.markExpired()
-            errorMessage = "That pairing code expired. Generate a fresh code on your Mac vault."
-            return false
-        } catch {
-            errorMessage = "Couldn't complete manual pairing. Check the URL, code, and network connection."
-            return false
-        }
-    }
-
     /// Disconnects a manual-only pairing locally while keeping all local workouts intact.
     func disconnectManualPairing() {
         stopApprovalPolling()
@@ -1494,7 +1390,6 @@ final class AccountVaultController {
         activeCredentials = nil
         trainingSync?.unpair()
         onVaultUnlinked?()
-        pendingPeerApprovals = []
         phase = session != nil && primaryVault == nil ? .noVaultLinked : .idle
         statusMessage = "Disconnected from Mac vault. Local workouts stay on this iPhone."
     }
@@ -1514,7 +1409,6 @@ final class AccountVaultController {
         activeCredentials = nil
         primaryVault = nil
         linkedDevices = []
-        pendingPeerApprovals = []
         accountSessionExpired = false
         trainingSync?.unpair()
         onVaultUnlinked?()
@@ -1533,6 +1427,10 @@ final class AccountVaultController {
     }
 
     private func restoreNonBusyPhase() {
+        if credentialsStore.syncHold != nil {
+            syncInitialPhase()
+            return
+        }
         if let creds = activeCredentials {
             let fp = (try? AccountKeyMatching.publicKeyFingerprint(creds.vaultPubkeyHex)) ?? ""
             let isLinked = session?.isAccountLinkedPairing == true

@@ -189,18 +189,10 @@ struct HealthDrilldownView: View {
             } else if accountVault.isRevoked {
                 accountActionBanner(
                     title: "This phone was revoked",
-                    detail: "Your local workouts stay on this iPhone. Sign in and request approval to pair again.",
+                    detail: "Your local workouts stay on this iPhone. Sign in with Google again to reconnect.",
                     buttonTitle: "Reconnect",
                     tone: .danger,
                     identifier: "healthv5.banner.revoked"
-                )
-            } else if !accountVault.pendingPeerApprovals.isEmpty {
-                accountActionBanner(
-                    title: "Approve new phone",
-                    detail: "\(accountVault.pendingPeerApprovals.count) phone pairing request(s) waiting for your verification.",
-                    buttonTitle: "Review",
-                    tone: .neutral,
-                    identifier: "healthv5.banner.peerApproval"
                 )
             }
 
@@ -287,7 +279,7 @@ struct HealthDrilldownView: View {
                         Button {
                             accountSheetMode = .automaticAutoSignIn
                         } label: {
-                            Label("Sign in with Google", systemImage: "person.badge.key.fill")
+                            Label(accountVault.isSignedIn ? accountVault.settingsSummary : "Sign in with Google", systemImage: "person.badge.key.fill")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Brand.onAccent)
                                 .padding(.horizontal, 12)
@@ -296,19 +288,6 @@ struct HealthDrilldownView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("healthv5.unpaired.signInWithGoogle")
-
-                        Button {
-                            accountSheetMode = .manual
-                        } label: {
-                            Label("Pair with code", systemImage: "qrcode")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(HealthV5Colors.accent)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 40)
-                                .background(HealthV5Colors.raised, in: Plate(cut: 6))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("healthv5.unpaired.manualPair")
                     }
                 }
             }

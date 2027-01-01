@@ -21,7 +21,7 @@ ACCOUNT_URL="${HEARTH_QA_ACCOUNT_URL:-https://staging-app.hearthfit.app}"
 VAULT_DATA_DIR="${HEARTH_QA_VAULT_DATA_DIR:-${HOME}/Library/Caches/HearthFitQA/test-vault}"
 VAULT_PORT="${HEARTH_QA_VAULT_PORT:-18787}"
 ANDROID_AVD="${HEARTH_QA_ANDROID_AVD:-medium_phone}"
-ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116"
+ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116,131"
 
 RUN_GUARD=1
 RUN_CLOUD=1
@@ -311,7 +311,7 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
     || OVERALL_FAIL=1
 
   run_step "iOS Simulator Debug build (unsigned)" "ios-sim-build" \
-    bash -c "cd '${REPO_ROOT}' && xcodebuild -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build" \
+    bash -c "cd '${REPO_ROOT}' && xcodebuild -jobs 2 -parallel-testing-enabled NO -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' build" \
     || OVERALL_FAIL=1
 
   if [[ "${RUN_IOS_UI}" -eq 1 ]]; then
@@ -338,7 +338,7 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
         fi
         # shellcheck disable=SC2086
         run_step "iOS XCUITest (${SIM_NAME})" "ios-uitest-${SLUG}" \
-          bash -c "cd '${REPO_ROOT}' && HEARTH_ACCOUNT_URL='${ACCOUNT_URL}' xcodebuild -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'platform=iOS Simulator,id=${SIM_UDID}' ${UI_TESTS} test" \
+          bash -c "cd '${REPO_ROOT}' && HEARTH_ACCOUNT_URL='${ACCOUNT_URL}' xcodebuild -jobs 2 -parallel-testing-enabled NO -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'platform=iOS Simulator,id=${SIM_UDID}' ${UI_TESTS} test" \
           || OVERALL_FAIL=1
         if [[ -n "${REC_PID}" ]]; then
           kill -INT "${REC_PID}" 2>/dev/null || true
@@ -346,6 +346,10 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
           if [[ -s "${REC_PATH}" ]]; then
             record_artifact "iOS Regression (${SIM_NAME})" "iOS" "recordings/ios-${SLUG}.mp4"
           fi
+        fi
+        if [[ "${SIM_NAME}" == "iPhone 18 Pro" && "${HEARTH_QA_AUTOLINK:-0}" == 1 ]]; then
+          run_step "iPhone staging auto-link A–E and upgrade" ios-autolink \
+            bash "${SCRIPT_DIR}/run-autolink.sh" ios || OVERALL_FAIL=1
         fi
         if [[ "${KEEP_RUNNING}" -eq 0 ]]; then
           xcrun simctl shutdown "${SIM_UDID}" >/dev/null 2>&1 || true
@@ -362,7 +366,7 @@ fi
 if [[ "${RUN_ANDROID}" -eq 1 ]]; then
   if [[ -d "${ANDROID_SDK}" && -n "${JAVA_HOME:-}" ]]; then
     run_step "Android unit/Robolectric tests & Debug APK (staging URL)" "android-gradle" \
-      bash -c "cd '${REPO_ROOT}/android' && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -Phearth.accountControlPlaneUrl='${ACCOUNT_URL}' --no-daemon --stacktrace" \
+      bash -c "cd '${REPO_ROOT}/android' && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -Phearth.accountControlPlaneUrl='${ACCOUNT_URL}' --daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process --stacktrace" \
       || OVERALL_FAIL=1
 
     run_step "Android release APK build & release hygiene (no staging URL/override)" "android-release-hygiene" \
@@ -408,6 +412,9 @@ if [[ "${RUN_ANDROID}" -eq 1 ]]; then
               adb pull /sdcard/qa-android-smoke.mp4 '${REPORT_DIR}/recordings/android-pixel-api36.mp4' >/dev/null 2>&1 || true
               adb shell rm -f /sdcard/qa-android-smoke.mp4 >/dev/null 2>&1 || true
             fi
+            if [[ '${HEARTH_QA_AUTOLINK:-0}' == 1 ]]; then
+              bash '${SCRIPT_DIR}/run-autolink.sh' android
+            fi
           " || OVERALL_FAIL=1
         if [[ -s "${REPORT_DIR}/recordings/android-pixel-api36.mp4" ]]; then
           record_artifact "Android Pixel API 36 Smoke (Dark & Light)" "Android" "recordings/android-pixel-api36.mp4"
@@ -421,6 +428,17 @@ if [[ "${RUN_ANDROID}" -eq 1 ]]; then
     record_gate "Android tests & emulator" "BLOCKED" "0" "Android SDK (${ANDROID_SDK}) or JAVA_HOME missing"
     OVERALL_FAIL=1
   fi
+fi
+
+if [[ "${HEARTH_QA_AUTOLINK:-0}" != 1 || "$RUN_ANDROID_EMU" != 1 || "$RUN_IOS_UI" != 1 || "$RUN_ANDROID" != 1 || "$RUN_IOS" != 1 ]]; then
+  record_gate "Phone auto-links to the account vault with no codes (A–E)" BLOCKED 0 "Requires both mobile staging suites with HEARTH_QA_AUTOLINK=1"
+fi
+if [[ -n "${HEARTH_QA_RELEASE_CAPTURES:-}" ]]; then
+  run_step "Android release Account and Today screenshots" android-release-captures \
+    python3 "$REPO_ROOT/android/scripts/check-account-screenshots.py" \
+      --account "$HEARTH_QA_RELEASE_CAPTURES/account.png" --today "$HEARTH_QA_RELEASE_CAPTURES/today.png" || OVERALL_FAIL=1
+else
+  record_gate "Android release Account and Today screenshots" BLOCKED 0 "Set HEARTH_QA_RELEASE_CAPTURES to this build's synthetic release captures"
 fi
 
 # 7. Web read-only probe (staging + production read-only health/security headers)

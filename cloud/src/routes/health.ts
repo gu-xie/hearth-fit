@@ -226,7 +226,7 @@ function showHealth(data, view) {
     const title = el("h1",{tabindex:"-1"},view.page);
     left.append(text(view.page === "Workouts" ? workouts.length + " in your vault" :
       view.page === "Trends" ? "Health history" : "Last 7 days · " + shortDate(days.at(-7).date) + " – " + shortDate(days.at(-1).date),"eyebrow"),title);
-    heading.append(left,text("●  " + data.name + " · Read-only","online"));
+    heading.append(left,text("●  Vault connected · " + data.name + " · Read-only","online"));
     content.append(heading);
     if (view.page === "Health") overview(content);
     if (view.page === "Trends") trends(content);

@@ -105,3 +105,25 @@ One-time setup steps for real Google sign-in on staging:
 python3 -m unittest discover -s scripts/qa -p 'test_*.py' -v
 shellcheck scripts/qa/*.sh
 ```
+
+### #131 phone auto-links to the account vault with no codes
+
+Run the release gate with `HEARTH_QA_AUTOLINK=1` on dedicated synthetic devices.
+The host needs staging D1 write access in Wrangler and a disposable staging
+allowlist identity supplied in `HEARTH_QA_SYNTHETIC_EMAIL` (a reserved
+`qa-*` address under example.invalid, absent from D1 before the run).
+Never supply an existing user or change an owner's allowlist for the gate.
+For a focused rerun with one approved device booted use
+`scripts/qa/run-autolink.sh ios` or `scripts/qa/run-autolink.sh android`.
+Run sequentially. The local broker uses a new identity per run and deletes it
+on shutdown. Only Google is simulated. The real S256 challenge binds the
+single-use callback, and the clients exchange it with the staging Worker.
+A synthetic in-memory Mac registers via loopback and serves encrypted sync.
+
+Run B first (offline history, Google, wait, then register), then A (fresh),
+C and E (returning with data), and verify a second sync with the previous
+credential format. D checks new web sessions before and after registration.
+Missing synthetic allowlist access prevents a passing D result. Also verify
+the Google account chooser separately with an authorized synthetic identity.
+Use `HEARTH_QA_RELEASE_CAPTURES` for the directory of synthetic release
+`account.png` and `today.png` captures from this candidate with defaults.

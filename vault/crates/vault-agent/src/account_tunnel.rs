@@ -83,6 +83,7 @@ pub async fn run_account_tunnel_with_shutdown(
 ) {
     tokio::select! {
         _ = crate::dashboard::run(&state) => {},
+        _ = crate::phone_relay::run(&state) => {},
         _ = control_loop(router, state.clone(), shutdown_rx) => {},
     }
 }
@@ -178,6 +179,9 @@ async fn control_loop(router: Router, state: AppState, mut shutdown_rx: watch::R
                         continue;
                     }
                     state.account.set_connection_status("connected");
+                    for id in summary.linked_phones {
+                        state.emit_event("device_paired", serde_json::json!({ "device_id": id, "via": "account" }));
+                    }
                     if summary.new_approval_requests > 0 || summary.applied_remote_revocations > 0 {
                         state.emit_event(
                             "account_state_changed",

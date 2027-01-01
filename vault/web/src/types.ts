@@ -224,6 +224,7 @@ export interface DeviceInfo {
   revoked_at: string | null;
   last_ack_at: string | null;
   account_linked?: boolean;
+  linked_at?: string;
 }
 
 export interface DevicesResponse {
@@ -234,18 +235,9 @@ export interface DevicesResponse {
 
 export type AccountLinkPhase =
   | "unlinked"
-  | "pending_link"
   | "awaiting_local_confirmation"
   | "active"
   | "replaced";
-
-export interface PendingLinkPublicView {
-  code: string;
-  verify_url: string;
-  vault_name: string;
-  expires_at: string;
-  created_at: string;
-}
 
 export interface LinkedAccountInfo {
   vault_id: string;
@@ -275,6 +267,7 @@ export interface PendingEnrollmentPublicView {
 }
 
 export interface AccountStatusResponse {
+  google_sign_in?: { phase: "idle" | "pending" | "registering" | "replace" | "failed"; device_name?: string };
   phase: AccountLinkPhase;
   lan_only: boolean;
   control_plane_url: string;
@@ -282,27 +275,12 @@ export interface AccountStatusResponse {
   vault_name: string;
   vault_pubkey_x25519: string;
   vault_key_fingerprint: string;
-  pending_link: PendingLinkPublicView | null;
   linked_account: LinkedAccountInfo | null;
   pending_enrollments: PendingEnrollmentPublicView[];
   pending_revocations_count: number;
   account_linked_device_ids: string[];
   replaced_at: string | null;
   replaced_reason: string | null;
-}
-
-export interface StartLinkResult {
-  code: string;
-  verify_url: string;
-  expires_at: string;
-  vault_key_fingerprint: string;
-}
-
-export interface PollLinkOutcome {
-  status: "pending" | "expired" | "awaiting_local_confirmation" | "already_linked";
-  code?: string;
-  expires_at?: string;
-  account?: LinkedAccountInfo;
 }
 
 export interface RevokeDeviceOutcome {

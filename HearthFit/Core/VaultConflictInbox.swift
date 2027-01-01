@@ -174,7 +174,7 @@ actor VaultConflictInbox {
         guard !busy else { throw Failure.busy }
         guard VaultEndpointPolicy.isAllowedBaseURL(baseURL) else { throw Failure.invalidRequest }
 
-        let token = credentials.deviceToken
+        let token = credentials.transportBearer
         guard !token.isEmpty else { throw Failure.invalidRequest }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)

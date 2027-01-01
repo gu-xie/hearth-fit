@@ -168,55 +168,22 @@ export interface LogoutEverywhereResponse {
 // Mac Vault Linking & Discovery
 // ============================================================================
 
-/** `POST /api/v1/vaults/pair/init` request body (sent by unauthenticated Mac Vault). */
-export interface VaultPairInitRequest {
-  device_name: string;
-  /** Standard base64-encoded 32-byte X25519 public key. */
-  vault_pubkey_x25519: string;
-  /** Optional HTTPS relay base URL if relay sync is enabled on the vault. */
-  relay_url?: string | null;
-  os?: VaultOs;
-  app_version?: string;
-}
-
-/** `POST /api/v1/vaults/pair/init` response body (201 Created). */
-export interface VaultPairInitResponse {
-  /** 8-character code formatted `XXXX-XXXX` (10-minute TTL, single-use). */
+/** POST /api/v1/vaults/register after native Google OAuth + S256. */
+export interface VaultRegisterRequest {
   code: string;
-  /** Opaque secret used by the vault to poll `/pair/poll`. */
-  poll_token: string;
-  /** Browser URL the vault opens so the owner can review and explicitly confirm. */
-  verification_url: string;
-  /** Deterministic fingerprint `XXXX-XXXX` of `vault_pubkey_x25519`. */
-  vault_pubkey_fingerprint: string;
-  expires_at: string;
-  poll_interval_seconds: number;
-}
-
-/** `GET /api/v1/vaults/pair/preview?code=XXXX-XXXX` response body. */
-export interface VaultPairPreviewResponse {
-  code_normalized: string;
+  code_verifier: string;
+  redirect_uri: string;
   device_name: string;
-  os: VaultOs;
+  vault_pubkey_x25519: string;
   app_version: string;
-  vault_pubkey_x25519: string;
-  vault_pubkey_fingerprint: string;
-  relay_url: string | null;
-  expires_at: string;
-  existing_primary_vault: {
-    id: string;
-    device_name: string;
-    vault_pubkey_fingerprint: string;
-    created_at: string;
-  } | null;
+  replace_vault_id?: string;
 }
 
-/** `POST /api/v1/vaults/pair/confirm` request body (requires signed-in session). */
-export interface VaultPairConfirmRequest {
-  code: string;
-  device_name?: string;
-  replace_primary?: boolean;
-  expected_primary_vault_id?: string;
+/** GET /api/v1/vaults/hub, web cookies only. */
+export interface VaultHubResponse {
+  vault: { id: string; name: string; version: string; online: boolean; last_seen_at: string | null;
+    capabilities: { start_update: false } } | null;
+  devices: { id: string; name: string; platform: PhoneEcosystem; linked_at: string }[];
 }
 
 /** Vault metadata stored by the control plane (no health data, no token hash). */
@@ -235,33 +202,12 @@ export interface VaultSummary {
   created_at: string;
 }
 
-/** `POST /api/v1/vaults/pair/confirm` response body. */
-export interface VaultPairConfirmResponse {
-  ok: true;
+export interface VaultRegisterResponse {
+  status: "linked";
+  vault_token: string;
   vault: VaultSummary;
-  replaced_vault_id: string | null;
+  account: { user_id: string; google_sub: string; email: string; display_name: string };
 }
-
-/** `POST /api/v1/vaults/pair/poll` request body. */
-export interface VaultPairPollRequest {
-  poll_token: string;
-}
-
-/** `POST /api/v1/vaults/pair/poll` response body (pending or linked). */
-export type VaultPairPollResponse =
-  | { status: "pending" }
-  | {
-      status: "linked";
-      /** Returned ONCE; stored by the Mac Vault in macOS Keychain. */
-      vault_token: string;
-      vault: VaultSummary;
-      account: {
-        user_id: string;
-        google_sub: string;
-        email: string;
-        display_name: string;
-      };
-    };
 
 /** `GET /api/v1/vaults/primary` response body. */
 export interface PrimaryVaultResponse {
@@ -276,6 +222,7 @@ export interface ListVaultsResponse {
 
 /** `POST /api/v1/vaults/self/heartbeat` request body (Vault Bearer auth). */
 export interface VaultHeartbeatRequest {
+  relay_devices?: { device_id: string; bearer_hash: string }[];
   device_name?: string;
   app_version?: string;
   relay_url?: string | null;
@@ -364,6 +311,9 @@ export interface AckApprovalRequestResponse {
 
 /** Pending phone approval request delivered to the Mac Vault. */
 export interface VaultPendingApprovalRequest {
+  account_sub: string;
+  session_id: string;
+  auto_approve: true;
   request_id: string;
   device_id: string;
   ecosystem: PhoneEcosystem;
@@ -382,6 +332,7 @@ export interface VaultListApprovalRequestsResponse {
 
 /** `POST /api/v1/vaults/self/approval-requests/:requestId/approve` request body (Vault Bearer auth). */
 export interface VaultApproveRequestBody {
+  relay_bearer_hash?: string;
   approved_by: ApprovalActor;
   approving_device_id?: string | null;
   sealed_enrollment: SealedEnrollmentEnvelope;

@@ -62,7 +62,7 @@ internal object VaultDebugLaunchConfig {
 
         if (url != null && deviceId != null && token != null && pubkey != null) {
             val parsed = VaultSyncCredentials(
-                baseUrl = url,
+                debugBaseUrl = url,
                 deviceId = deviceId,
                 deviceToken = token,
                 vaultPublicKeyHex = pubkey,

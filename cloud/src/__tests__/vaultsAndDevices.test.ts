@@ -5,10 +5,10 @@ import { SECURE_SESSION_COOKIE_NAME } from "../routes/auth";
 import {
   createTestD1,
   linkPrimaryVault,
+  macGrant,
   makeEnv,
   makeOAuthClient,
   makeSealedEnrollment,
-  OWNER_EMAIL,
   OWNER_IDENTITY,
   signInMobile,
   signInWeb,
@@ -32,341 +32,46 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     await dispose();
   });
 
-  it("completes 8-char 10-min single-use Mac vault link flow and stores only hashes (criterion 5, 16)", async () => {
-    let nowMs = Date.parse("2026-12-31T19:00:00.000Z");
-    const app = createApp({
-      oauthClient: makeOAuthClient(OWNER_IDENTITY),
-      now: () => nowMs,
-    });
+  it("binds a single-use Mac handoff to PKCE, loopback, expiry and one primary", async () => {
+    let now = Date.now();
+    const app = createApp({ oauthClient: makeOAuthClient(OWNER_IDENTITY), now: () => now });
     const env = makeEnv(db);
-    const web = await signInWeb(app, env);
-
-    // 1. Mac vault calls /pair/init
-    const initRes = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/init",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          device_name: "Home Mac mini",
-          vault_pubkey_x25519: TEST_VAULT_PUBKEY_A,
-          relay_url: "https://relay.hearthfit.app",
-          os: "macos",
-          app_version: "0.2.0",
-        }),
-      },
-      env,
-    );
-    expect(initRes.status).toBe(201);
-    const init = (await initRes.json()) as {
-      code: string;
-      poll_token: string;
-      verification_url: string;
-      vault_pubkey_fingerprint: string;
-      expires_at: string;
-    };
-    expect(init.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    expect(init.vault_pubkey_fingerprint).toBe("0230-5F7B");
-    expect(init.verification_url).toContain(`/vault/pair?code=${encodeURIComponent(init.code)}`);
-
-    // Pairing code and poll_token are stored hashed in D1 (no plaintext).
-    const codeRows = await db
-      .prepare("SELECT code_hash, temp_secret_hash FROM vault_pairing_codes")
-      .all<{ code_hash: string; temp_secret_hash: string }>();
-    expect(codeRows.results).toHaveLength(1);
-    expect(codeRows.results[0].code_hash).toBe(await sha256Hex(init.code));
-    expect(codeRows.results[0].temp_secret_hash).toBe(await sha256Hex(init.poll_token));
-
-    // Unauthenticated confirm links nothing (401).
-    const unauthConfirm = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code: init.code }),
-      },
-      env,
-    );
-    expect(unauthConfirm.status).toBe(401);
-
-    // Poll before confirmation returns pending (no vault_token).
-    const pendingPoll = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/poll",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ poll_token: init.poll_token }),
-      },
-      env,
-    );
-    expect(pendingPoll.status).toBe(200);
-    expect(await pendingPoll.json()).toEqual({ status: "pending" });
-
-    // Preview shows vault name & fingerprint without consuming the code.
-    const previewRes = await app.request(
-      `https://app.hearthfit.app/api/v1/vaults/pair/preview?code=${encodeURIComponent(init.code)}`,
-      { headers: { cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}` } },
-      env,
-    );
-    expect(previewRes.status).toBe(200);
-    const preview = (await previewRes.json()) as {
-      device_name: string;
-      vault_pubkey_fingerprint: string;
-      existing_primary_vault: unknown;
-    };
-    expect(preview).toMatchObject({
-      device_name: "Home Mac mini",
-      vault_pubkey_fingerprint: "0230-5F7B",
-      existing_primary_vault: null,
-    });
-
-    // Confirm while signed in.
-    const confirmRes = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-          origin: "https://app.hearthfit.app",
-        },
-        body: JSON.stringify({ code: init.code }),
-      },
-      env,
-    );
-    expect(confirmRes.status).toBe(200);
-
-    // Re-confirming the same code fails (single-use).
-    const reConfirm = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-          origin: "https://app.hearthfit.app",
-        },
-        body: JSON.stringify({ code: init.code }),
-      },
-      env,
-    );
-    expect(reConfirm.status).toBe(404);
-
-    // Poll once receives vault_token + Google sub & email.
-    const linkedPoll = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/poll",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ poll_token: init.poll_token }),
-      },
-      env,
-    );
-    expect(linkedPoll.status).toBe(200);
-    const linked = (await linkedPoll.json()) as {
-      status: string;
-      vault_token: string;
-      account: { google_sub: string; email: string };
-    };
-    expect(linked.status).toBe("linked");
-    expect(linked.vault_token).toMatch(/^hfv_[0-9a-f]{64}$/);
-    expect(linked.account).toMatchObject({
-      google_sub: OWNER_IDENTITY.sub,
-      email: OWNER_EMAIL,
-    });
-
-    // Vault token is stored only as SHA-256 hash in D1.
-    const vaultRow = await db
-      .prepare("SELECT token_hash FROM vaults")
-      .first<{ token_hash: string }>();
-    expect(vaultRow?.token_hash).toBe(await sha256Hex(linked.vault_token));
-
-    // Second poll returns 404 (single-use credential delivery).
-    const secondPoll = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/poll",
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ poll_token: init.poll_token }),
-      },
-      env,
-    );
-    expect(secondPoll.status).toBe(404);
-
-    // Expired pairing code (>10 min) fails preview & confirm.
-    const expInit = (await (
-      await app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/init",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            device_name: "Expired Mac",
-            vault_pubkey_x25519: TEST_VAULT_PUBKEY_B,
-          }),
-        },
-        env,
-      )
-    ).json()) as { code: string; poll_token: string };
-
-    nowMs += 10 * 60 * 1000 + 1000; // 10m01s
-    const expConfirm = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-          origin: "https://app.hearthfit.app",
-        },
-        body: JSON.stringify({ code: expInit.code }),
-      },
-      env,
-    );
-    expect(expConfirm.status).toBe(404);
+    const cookie = (await signInWeb(app, env)).sessionCookieValue!;
+    const grant = () => macGrant(app, env, cookie);
+    const register = (data: object) => app.request("https://app.hearthfit.app/api/v1/vaults/register", {
+      method: "POST", body: JSON.stringify({device_name:"Test Mac", app_version:"0.2.2",
+        vault_pubkey_x25519:TEST_VAULT_PUBKEY_A, relay_url:null, ...data}),
+    }, env);
+    const first = await grant();
+    expect((await register({...first, code_verifier: "x".repeat(64)})).status).toBe(400);
+    expect((await register({...first, redirect_uri:"http://127.0.0.1:56789/callback"})).status).toBe(400);
+    const valid = await register(first);
+    const linked = await valid.json() as {vault_token:string;vault:{id:string;relay_url:string}};
+    expect(linked.vault.relay_url).toBe("https://app.hearthfit.app/phone/" + linked.vault.id);
+    expect((await register(first)).status).toBe(400);
+    expect(await db.prepare("SELECT token_hash FROM vaults").first("token_hash")).toBe(await sha256Hex(linked.vault_token));
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM vault_pairing_codes").first("n")).toBe(0);
+    const again = await linkPrimaryVault(app, env, cookie);
+    expect(again.vaultId).toBe(linked.vault.id);
+    expect(again.vaultToken).not.toBe(linked.vault_token);
+    const expired = await grant();
+    now += 121000;
+    expect((await register(expired)).status).toBe(400);
+    const second = {vault_pubkey_x25519:TEST_VAULT_PUBKEY_B};
+    expect((await register({...await grant(), ...second})).status).toBe(409);
+    expect((await register({...await grant(), ...second, replace_vault_id:"stale"})).status).toBe(409);
+    expect((await register({...await grant(), ...second, replace_vault_id:again.vaultId})).status).toBe(200);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM vaults WHERE is_primary=1").first("n")).toBe(1);
   });
 
-  it("enforces one active primary vault under concurrency and requires explicit replacement confirmation (criteria 6, 14)", async () => {
+  it("never allows a simultaneous second Mac to take over", async () => {
     const app = createApp({ oauthClient: makeOAuthClient(OWNER_IDENTITY) });
     const env = makeEnv(db);
-    const web = await signInWeb(app, env);
-
-    // Create two pairing codes for two different Macs.
-    const initA = (await (
-      await app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/init",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ device_name: "Mac A", vault_pubkey_x25519: TEST_VAULT_PUBKEY_A }),
-        },
-        env,
-      )
-    ).json()) as { code: string; poll_token: string };
-
-    const initB = (await (
-      await app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/init",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ device_name: "Mac B", vault_pubkey_x25519: TEST_VAULT_PUBKEY_B }),
-        },
-        env,
-      )
-    ).json()) as { code: string; poll_token: string };
-
-    // Fire two concurrent confirms without replace_primary.
-    const [resA, resB] = await Promise.all([
-      app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-            origin: "https://app.hearthfit.app",
-          },
-          body: JSON.stringify({ code: initA.code }),
-        },
-        env,
-      ),
-      app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-            origin: "https://app.hearthfit.app",
-          },
-          body: JSON.stringify({ code: initB.code }),
-        },
-        env,
-      ),
-    ]);
-
-    const statuses = [resA.status, resB.status].sort();
-    expect(statuses).toEqual([200, 409]);
-
-    const activeCount = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM vaults WHERE is_primary = 1 AND revoked_at IS NULL")
-      .first<{ cnt: number }>();
-    expect(activeCount?.cnt).toBe(1);
-
-    // Poll whichever succeeded to get its token and ID.
-    const winnerCode = resA.status === 200 ? initA : initB;
-    const loserCode = resA.status === 200 ? initB : initA;
-    const winnerPoll = (await (
-      await app.request(
-        "https://app.hearthfit.app/api/v1/vaults/pair/poll",
-        {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ poll_token: winnerCode.poll_token }),
-        },
-        env,
-      )
-    ).json()) as { vault_token: string; vault: { id: string } };
-
-    // Attempting replacement with wrong expected_primary_vault_id fails (409).
-    const wrongExpected = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-          origin: "https://app.hearthfit.app",
-        },
-        body: JSON.stringify({
-          code: loserCode.code,
-          replace_primary: true,
-          expected_primary_vault_id: "vault-stale-id",
-        }),
-      },
-      env,
-    );
-    expect(wrongExpected.status).toBe(409);
-
-    // Explicit replacement with matching expected_primary_vault_id succeeds and revokes old vault.
-    const replaceRes = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web.sessionCookieValue}`,
-          origin: "https://app.hearthfit.app",
-        },
-        body: JSON.stringify({
-          code: loserCode.code,
-          replace_primary: true,
-          expected_primary_vault_id: winnerPoll.vault.id,
-        }),
-      },
-      env,
-    );
-    expect(replaceRes.status).toBe(200);
-    const replaceData = (await replaceRes.json()) as { replaced_vault_id: string };
-    expect(replaceData.replaced_vault_id).toBe(winnerPoll.vault.id);
-
-    // Old vault's next heartbeat is rejected (401) so it clears its account link.
-    const oldHb = await app.request(
-      "https://app.hearthfit.app/api/v1/vaults/self/heartbeat",
-      {
-        method: "POST",
-        headers: { authorization: `Bearer ${winnerPoll.vault_token}` },
-      },
-      env,
-    );
-    expect(oldHb.status).toBe(401);
-
-    // Still strictly one active primary vault in D1.
-    const activeAfterReplace = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM vaults WHERE is_primary = 1 AND revoked_at IS NULL")
-      .first<{ cnt: number }>();
-    expect(activeAfterReplace?.cnt).toBe(1);
+    const cookie = (await signInWeb(app, env)).sessionCookieValue!;
+    const results = await Promise.allSettled([TEST_VAULT_PUBKEY_A,TEST_VAULT_PUBKEY_B]
+      .map(pubkey => linkPrimaryVault(app,env,cookie,{pubkey})));
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM vaults WHERE is_primary=1").first("n")).toBe(1);
   });
 
   it("brokers phone discovery, key-matching approval, vault-sealed enrollment, and blocks unapproved or raw-token enrollment (criteria 7, 8, 9, 10)", async () => {
@@ -417,13 +122,13 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     );
     expect(discRes.status).toBe(200);
     const disc = (await discRes.json()) as {
-      vault: { id: string; online: boolean; vault_pubkey_x25519: string; relay_url: string };
+      vault: { id: string; online: boolean; vault_pubkey_x25519: string; relay_url: null };
     };
     expect(disc.vault).toMatchObject({
       id: vault.vaultId,
       online: true,
       vault_pubkey_x25519: TEST_VAULT_PUBKEY_A,
-      relay_url: "https://relay.hearthfit.app",
+      relay_url: null,
     });
 
     // Phone submits approval request (receives NO device token).
@@ -581,6 +286,8 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     expect(pollAfterAck.status).toBe("completed");
     expect(pollAfterAck.sealed_enrollment).toBeNull();
 
+    const denied = await signInMobile(app, env, { platform:"android", deviceId:"android-denied" });
+    const expired = await signInMobile(app, env, { platform:"android", deviceId:"android-expired" });
     // Denied request enrolls nothing.
     const deniedReq = (await (
       await app.request(
@@ -589,7 +296,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${phone.sessionToken}`,
+            authorization: `Bearer ${denied.sessionToken}`,
           },
           body: JSON.stringify({
             vault_id: vault.vaultId,
@@ -615,7 +322,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     const pollDenied = (await (
       await app.request(
         `https://app.hearthfit.app/api/v1/devices/approval-requests/${deniedReq.request_id}`,
-        { headers: { authorization: `Bearer ${phone.sessionToken}` } },
+        { headers: { authorization: `Bearer ${denied.sessionToken}` } },
         env,
       )
     ).json()) as { status: string; sealed_enrollment: unknown };
@@ -623,13 +330,14 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     expect(pollDenied.sealed_enrollment).toBeNull();
 
     // Existing paired phone attachment is idempotent (0 duplicate rows) and rejects key overwrite.
+    const legacy = await signInMobile(app, env, { platform:"ios", deviceId:"iphone-legacy" });
     const attach1 = await app.request(
       "https://app.hearthfit.app/api/v1/devices/attach",
       {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${phone.sessionToken}`,
+          authorization: `Bearer ${legacy.sessionToken}`,
         },
         body: JSON.stringify({
           vault_id: vault.vaultId,
@@ -648,7 +356,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${phone.sessionToken}`,
+          authorization: `Bearer ${legacy.sessionToken}`,
         },
         body: JSON.stringify({
           vault_id: vault.vaultId,
@@ -667,7 +375,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${phone.sessionToken}`,
+          authorization: `Bearer ${legacy.sessionToken}`,
         },
         body: JSON.stringify({
           vault_id: vault.vaultId,
@@ -694,7 +402,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${phone.sessionToken}`,
+            authorization: `Bearer ${expired.sessionToken}`,
           },
           body: JSON.stringify({
             vault_id: vault.vaultId,

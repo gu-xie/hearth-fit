@@ -3,9 +3,6 @@
 //! request intake with matching key code (`docs/ACCOUNT_API.md` §2.2), and remote vault
 //! replacement cleanup.
 
-use axum::routing::post;
-use axum::{Json, Router};
-use chrono::{Duration, Utc};
 use futures_util::{SinkExt, StreamExt};
 use pulsebridge_core::db::Database;
 use pulsebridge_core::e2ee::E2eeKeypair;
@@ -96,50 +93,7 @@ async fn outbound_account_tunnel_handles_enrollment_and_remote_replacement() {
             .await;
     });
 
-    // 2. Mock HTTP control-plane listener for /pair/init and /pair/poll (`docs/ACCOUNT_API.md` §5).
-    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let http_addr = http_listener.local_addr().unwrap();
-    let base_url = format!("http://{http_addr}");
-
-    let ws_url_for_poll = ws_url.clone();
-    let cp_router = Router::new()
-        .route(
-            "/api/v1/vaults/pair/init",
-            post(|| async move {
-                Json(json!({
-                    "code": "WXYZ-2345",
-                    "poll_token": "test-ws-poll-aaaa",
-                    "verification_url": "https://app.hearthfit.app/vault/pair?code=WXYZ-2345",
-                    "expires_at": (Utc::now() + Duration::minutes(10)).to_rfc3339(),
-                }))
-            }),
-        )
-        .route(
-            "/api/v1/vaults/pair/poll",
-            post(move || {
-                let ws_u = ws_url_for_poll.clone();
-                async move {
-                    Json(json!({
-                        "status": "linked",
-                        "vault_token": "test-ws-cred-aaaa",
-                        "relay_ws_url": ws_u,
-                        "vault": {
-                            "id": "vault-ws-01",
-                            "device_name": "WS Test Vault"
-                        },
-                        "account": {
-                            "user_id": "usr-ws-001",
-                            "google_sub": "google-sub-ws-001",
-                            "email": "vault-test@example.com"
-                        }
-                    }))
-                }
-            }),
-        );
-
-    let cp_handle = tokio::spawn(async move {
-        let _ = axum::serve(http_listener, cp_router).await;
-    });
+    let base_url = format!("http://{ws_addr}");
 
     // 3. Spin up vault state + outbound account tunnel.
     let tmp = tempfile::tempdir().unwrap();
@@ -168,9 +122,16 @@ async fn outbound_account_tunnel_handles_enrollment_and_remote_replacement() {
         shutdown_rx,
     ));
 
-    // Link, poll, and confirm locally -> persists token in 0600 store and activates outbound tunnel!
-    let _ = state.account.start_link().await.unwrap();
-    let _ = state.account.poll_link_once().await.unwrap();
+    // Restore a link saved by the previous release, including its optional WebSocket.
+    paths.save_account_link_token("test-ws-cred-aaaa").unwrap();
+    state.vault.set("account.link_state", &json!({
+        "phase":"awaiting_local_confirmation",
+        "linked": {
+            "vault_id": "vault-ws-01", "google_sub": "google-sub-ws-001",
+            "email":"synthetic", "relay_ws_url":ws_url, "linked_at":chrono::Utc::now().to_rfc3339(),
+            "local_confirmed":false, "auto_phone_requests_enabled":false
+        }
+    }).to_string()).unwrap();
     assert!(paths.account_link_token_path.exists());
     let _ = state.account.confirm_local_link(None, None).unwrap();
 
@@ -217,5 +178,4 @@ async fn outbound_account_tunnel_handles_enrollment_and_remote_replacement() {
     let _ = shutdown_tx.send(true);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel_handle).await;
     ws_handle.abort();
-    cp_handle.abort();
 }

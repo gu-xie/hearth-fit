@@ -6,6 +6,10 @@ Built for seamlessly switching between **iPhone Duo + Apple Watch Ultra 3** and 
 
 ---
 
+## Connect a phone
+
+Choose **Continue with Google** in Hearth Fit Vault and finish signing in through your browser. Sign in on your phone with the same Google account. The phone connects automatically when the Mac is online. To remove a phone, open **Vault & Devices** and choose **Revoke Access**. Existing pairings retain their keys, credentials and data.
+
 ## Architecture Overview
 
 The **Mac mini Vault** is the encrypted, user-owned local system of record, paired with thin read-only native phone agents and an optional unified web dashboard:
@@ -23,12 +27,12 @@ flowchart TB
         UI["Overview · Dedupe & Triage Inbox\nComparison Studio · Minute-by-Minute Interval Audit"]
     end
 
-    subgraph Edge["Transport (Cloudflare Worker + VaultRelayDO / LAN or Tailscale)"]
-        RELAY["Hibernatable phone relay\nCanonical feed: mandatory v2 E2EE phone sync path only\n(never routed via dashboard path)"]
+    subgraph Edge["Account Worker and phone relay"]
+        RELAY["Account-routed phone sync\nCanonical feed: mandatory v2 E2EE phone sync path only\n(never routed via dashboard path)"]
     end
 
     subgraph Mac["Mac Mini — User-Owned Vault (Rust Menu Bar .app)"]
-        TRAY["Menu Bar App (tao + tray-icon + wry)\nStatus, Primary Watch toggle, Pair QR, Launch at Login"]
+        TRAY["Menu Bar App (tao + tray-icon + wry)\nGoogle sign-in, Devices, Launch at Login"]
         CORE["In-Process Axum API + SSE\ncrates/core · crates/dedupe · crates/reconcile · crates/compare"]
         KC["macOS Keychain (SQLCipher Master Key, Device Keys, Relay Token)"]
         DB[("SQLCipher AES-256 Schema v6 (WAL, Local APFS SSD)")]
@@ -67,7 +71,7 @@ flowchart TB
 | **Mac Menu Bar Vault** | Rust (`crates/core`, `crates/dedupe`, `crates/reconcile`, `crates/compare`, `crates/server`, `crates/vault-agent`) | SQLCipher AES-256 Schema v6 WAL storage, macOS Keychain, v2 authenticated E2EE, multi-source deduplication, local health summaries, conflict resolution, menu bar `.app`, LaunchAgent |
 | **Read-only web dashboard** | Account Worker (`../cloud/`) | Allowlisted Google sign-in. Summaries transit Cloudflare over TLS. See [the account contract](../docs/ACCOUNT_API.md#56-read-only-dashboard-transport). |
 | **Local owner dashboard** | React 19 + TypeScript + Vite (`web/`) | Optional owner-authenticated LAN/Tailscale analytics dashboard (separate from the E2EE canonical phone feed) |
-| **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket phone relay + optional direct LAN/Tailscale + edge enforcement keeping `/api/v1/sync/canonical/*` strictly on the E2EE phone sync path |
+| **Relay & Edge** | Account Worker + phone relay (`../cloud/`) | Outbound WebSocket for v2 E2EE phone sync. The existing relay stays available for older clients |
 | **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | Read-only HealthKit authorization (`toShare: []`), observers, anchored queries, opt-in sleep/HRV/RHR, durable SQLite queue, legacy mirror identity preservation, Hearth Fit compatibility, and E2EE canonical feed client (zero HealthKit writes or deletions) |
 | **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | Read-only Health Connect permissions (zero `WRITE_*` permissions), `WorkManager`, per-type `getChanges()`, opt-in sleep/HRV/RHR, durable Room queue, foreground `ExerciseRouteRequestContract()` consent flow, and E2EE canonical feed client |
 

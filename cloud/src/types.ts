@@ -70,16 +70,6 @@ export interface VaultAuthContext {
   user: AccountUserView;
 }
 
-export interface VaultPairingCodePreview {
-  id: string;
-  device_name: string;
-  os: VaultOs;
-  app_version: string;
-  vault_pubkey_x25519: string;
-  relay_url: string | null;
-  expires_at: string;
-}
-
 export interface MobileAuthCodeRecord {
   id: string;
   user_id: string;

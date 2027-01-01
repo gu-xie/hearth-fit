@@ -32,6 +32,8 @@ pub enum ControlPlaneError {
         code: Option<String>,
         message: String,
     },
+    #[error("another vault is already linked")]
+    ExistingVault { id: String, device_name: String },
     #[error("invalid control plane response: {0}")]
     InvalidResponse(String),
 }
@@ -46,40 +48,7 @@ impl ControlPlaneError {
     }
 }
 
-/// `POST /api/v1/vaults/pair/init` request (`docs/ACCOUNT_API.md` §5.1).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VaultLinkInitRequest {
-    pub device_name: String,
-    /// Standard base64-encoded 32-byte X25519 public key.
-    pub vault_pubkey_x25519: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relay_url: Option<String>,
-    pub os: String,
-    pub app_version: String,
-}
-
-/// `POST /api/v1/vaults/pair/init` response (`docs/ACCOUNT_API.md` §5.1).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VaultLinkInitResponse {
-    pub code: String,
-    #[serde(alias = "poll_secret")]
-    pub poll_token: String,
-    pub expires_at: String,
-    #[serde(default)]
-    pub poll_interval_seconds: Option<u64>,
-    #[serde(default, alias = "verify_url", alias = "link_url")]
-    pub verification_url: Option<String>,
-    #[serde(default)]
-    pub vault_pubkey_fingerprint: Option<String>,
-}
-
-/// `POST /api/v1/vaults/pair/poll` request (`docs/ACCOUNT_API.md` §5.4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VaultLinkPollRequest {
-    pub poll_token: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Deserialize)]
 pub struct ControlPlaneVaultSummary {
     pub id: String,
     #[serde(default)]
@@ -99,66 +68,25 @@ pub struct ControlPlaneAccountInfo {
     pub display_name: Option<String>,
 }
 
-/// `POST /api/v1/vaults/pair/poll` response (`docs/ACCOUNT_API.md` §5.4).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VaultLinkPollResponse {
-    pub status: String, // "pending" | "linked" | "confirmed" | "expired"
-    #[serde(default)]
-    pub expires_at: Option<String>,
-    #[serde(default)]
-    pub vault_id: Option<String>,
-    #[serde(default)]
-    pub vault: Option<ControlPlaneVaultSummary>,
-    #[serde(default, alias = "link_credential", alias = "link_token")]
-    pub vault_token: Option<String>,
-    #[serde(default)]
-    pub account: Option<ControlPlaneAccountInfo>,
-    #[serde(default)]
-    pub google_sub: Option<String>,
-    #[serde(default)]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub display_name: Option<String>,
-    #[serde(default, alias = "tunnel_url", alias = "ws_url")]
-    pub relay_ws_url: Option<String>,
+/// A one-time Mac PKCE grant produces a vault credential, never a mobile session.
+#[derive(Deserialize)]
+pub(crate) struct VaultRegistration {
+    pub status: String,
+    pub vault: ControlPlaneVaultSummary,
+    pub vault_token: String,
+    pub account: ControlPlaneAccountInfo,
 }
 
-impl VaultLinkPollResponse {
-    pub fn resolved_vault_id(&self) -> Option<String> {
-        self.vault
-            .as_ref()
-            .map(|v| v.id.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                self.vault_id
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-            })
-    }
-
-    pub fn resolved_account(&self) -> Option<ControlPlaneAccountInfo> {
-        if let Some(ref acct) = self.account {
-            return Some(acct.clone());
-        }
-        let sub = self.google_sub.as_ref()?.trim().to_string();
-        let email = self.email.as_ref()?.trim().to_string();
-        if sub.is_empty() || email.is_empty() {
-            return None;
-        }
-        Some(ControlPlaneAccountInfo {
-            user_id: None,
-            google_sub: sub,
-            email,
-            display_name: self.display_name.clone(),
-        })
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayDevice {
+    pub device_id: String,
+    pub bearer_hash: String,
 }
 
 /// `POST /api/v1/vaults/self/heartbeat` request (`docs/ACCOUNT_API.md` §5.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultHeartbeatRequest {
+    pub relay_devices: Vec<RelayDevice>,
     pub device_name: String,
     pub app_version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +110,12 @@ pub struct VaultHeartbeatResponse {
 /// `GET /api/v1/vaults/self/approval-requests` item (`docs/ACCOUNT_API.md` §6.4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlPlanePendingApprovalRequest {
+    #[serde(default)]
+    pub account_sub: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub auto_approve: bool,
     pub request_id: String,
     pub device_id: String,
     pub ecosystem: String,
@@ -218,6 +152,7 @@ pub struct SealedEnrollmentWire {
 /// `POST /api/v1/vaults/self/approval-requests/:requestId/approve` request (`docs/ACCOUNT_API.md` §6.4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultApproveRequestBody {
+    pub relay_bearer_hash: String,
     pub approved_by: String, // "vault" | "paired_device"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approving_device_id: Option<String>,
@@ -257,7 +192,14 @@ pub struct VaultListRevocationsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct ExistingVault {
+    id: String,
+    device_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ErrorEnvelope {
+    existing_vault: Option<ExistingVault>,
     #[serde(default)]
     code: Option<String>,
     #[serde(default)]
@@ -295,17 +237,6 @@ impl ControlPlaneClient {
         &self.base_url
     }
 
-    pub fn derive_verify_url(&self, code: &str, explicit: Option<&str>) -> String {
-        if let Some(raw) = explicit {
-            if let Ok(parsed) = Url::parse(raw) {
-                if matches!(parsed.scheme(), "https" | "http") {
-                    return parsed.to_string();
-                }
-            }
-        }
-        format!("{}/vault/pair?code={}", self.base_url, code)
-    }
-
     pub fn derive_ws_url(&self, explicit: Option<&str>) -> Option<String> {
         explicit
             .map(str::trim)
@@ -313,25 +244,11 @@ impl ControlPlaneClient {
             .map(str::to_string)
     }
 
-    pub async fn init_vault_link(
+    pub(crate) async fn register_vault(
         &self,
-        req: &VaultLinkInitRequest,
-    ) -> Result<VaultLinkInitResponse, ControlPlaneError> {
-        self.post_json("/api/v1/vaults/pair/init", None, req).await
-    }
-
-    pub async fn poll_vault_link(
-        &self,
-        req: &VaultLinkPollRequest,
-    ) -> Result<VaultLinkPollResponse, ControlPlaneError> {
-        match self.post_json("/api/v1/vaults/pair/poll", None, req).await {
-            Ok(resp) => Ok(resp),
-            // Per docs/ACCOUNT_API.md §5.4: 404 means unknown, expired, or already consumed.
-            Err(ControlPlaneError::HttpStatus { status: 404, message, .. }) => {
-                Err(ControlPlaneError::Expired(message))
-            }
-            Err(other) => Err(other),
-        }
+        registration: &impl Serialize,
+    ) -> Result<VaultRegistration, ControlPlaneError> {
+        self.post_json("/api/v1/vaults/register", None, registration).await
     }
 
     pub async fn heartbeat(
@@ -475,6 +392,14 @@ impl ControlPlaneClient {
         }
 
         let err_env = serde_json::from_slice::<ErrorEnvelope>(&resp_bytes).ok();
+        if status == StatusCode::CONFLICT && path == "/api/v1/vaults/register" {
+            if let Some(existing) = err_env.as_ref().and_then(|e| e.existing_vault.as_ref()) {
+                return Err(ControlPlaneError::ExistingVault {
+                    id: existing.id.clone(),
+                    device_name: existing.device_name.clone(),
+                });
+            }
+        }
         let code = err_env.as_ref().and_then(|e| e.code.clone());
         let message = err_env
             .as_ref()

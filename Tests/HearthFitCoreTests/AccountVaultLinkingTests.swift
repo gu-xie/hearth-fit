@@ -17,6 +17,7 @@ private final class InMemoryAccountSessionStore: AccountSessionStoring, @uncheck
 }
 
 private final class InMemoryVaultCredentialsStore: VaultCredentialsStoring, @unchecked Sendable {
+    var syncHold: VaultSyncHold?
     var stored: SyncCredentials?
     func load() -> SyncCredentials? { stored }
     @discardableResult func save(_ credentials: SyncCredentials) -> Bool {
@@ -127,7 +128,7 @@ private func makeTestSyncController(credentialsStore: InMemoryVaultCredentialsSt
         store: store,
         healthV5: healthV5,
         credentials: credentialsStore.load(),
-        credentialsProvider: { credentialsStore.load() },
+        credentialsProvider: { credentialsStore.syncHold == nil ? credentialsStore.load() : nil },
         queueStore: TrainingSyncQueueStore.forLogURL(logURL),
         localChangeDebounceNanoseconds: 0
     )
@@ -274,11 +275,11 @@ struct AccountVaultLinkingTests {
 
     // MARK: Criteria 7, 8, 9, 16: Full Discovery, Local Match Code, Sealed E2EE Enrollment, Zero Leaks
 
-    @Test("Sign-in -> discover vault -> pending approval -> vault-sealed v2 E2EE enrollment -> ack -> sync, with zero leaks")
+    @Test("Google auto-links without a configured relay, authenticates sealed enrollment and starts sync")
     @MainActor
     func testAutomaticDiscoveryApprovalAndSealedEnrollment() async throws {
         let vaultKey = E2EECrypto.generateKeypair()
-        let vault = sampleVaultSummary(vaultKey: vaultKey)
+        let vault = sampleVaultSummary(vaultKey: vaultKey, relayUrl: nil)
         let sessionStore = InMemoryAccountSessionStore()
         let credStore = InMemoryVaultCredentialsStore()
         let identityStore = InMemoryDeviceIdentityStore(deviceId: "iphone-fresh-1")
@@ -309,7 +310,7 @@ struct AccountVaultLinkingTests {
                 deviceId: "iphone-fresh-1",
                 deviceToken: "raw-vault-device-token-secret-256bit",
                 vaultPubkeyX25519: vault.vaultPubkeyX25519,
-                relayUrl: "https://relay.hearthfit.app",
+                relayUrl: "https://ignored.invalid",
                 vaultId: vault.id,
                 matchingCode: expectedMatchCode,
                 approvedAt: "2026-12-31T19:01:00.000Z"
@@ -415,7 +416,7 @@ struct AccountVaultLinkingTests {
         #expect(savedCreds.deviceId == "iphone-fresh-1")
         #expect(savedCreds.deviceToken == "raw-vault-device-token-secret-256bit")
         #expect(savedCreds.vaultPubkeyHex == (try AccountKeyMatching.canonicalHexPublicKey(vault.vaultPubkeyX25519)))
-        #expect(savedCreds.baseURL.absoluteString == "https://relay.hearthfit.app")
+        #expect(savedCreds.baseURL.absoluteString == "https://app.hearthfit.app/phone")
         #expect(sync.isConfigured == true)
 
         // Criteria 9 & 16: Verify zero health values, zero raw device tokens, zero private keys, and zero session tokens in URLs.
@@ -549,109 +550,6 @@ struct AccountVaultLinkingTests {
         }
     }
 
-    // MARK: Criterion 7 & 8: Already-Paired Phone Approves/Denies Another Phone via v2 E2EE
-
-    @Test("Already-paired phone fetches pending enrollments over v2 E2EE, computes match code locally, and sends E2EE decision")
-    @MainActor
-    func testPairedPhoneApprovesAnotherPhoneOverE2EE() async throws {
-        let vaultKey = E2EECrypto.generateKeypair()
-        let pairedPhoneKey = E2EECrypto.generateKeypair()
-        let newPhoneKey = E2EECrypto.generateKeypair()
-        let vaultPubHex = E2EECrypto.hexEncode(vaultKey.publicKey.rawRepresentation)
-        let vaultPubB64 = vaultKey.publicKey.rawRepresentation.base64EncodedString()
-        let newPhonePubB64 = newPhoneKey.publicKey.rawRepresentation.base64EncodedString()
-        let requestId = "par-peer-1"
-        let expectedCode = try AccountKeyMatching.matchingCode(
-            requestId: requestId,
-            deviceId: "iphone-duo-2",
-            devicePubkey: newPhonePubB64,
-            vaultPubkey: vaultPubB64
-        )
-
-        let existingCreds = SyncCredentials(
-            baseURL: URL(string: "https://relay.hearthfit.app")!,
-            deviceId: "iphone-existing-1",
-            deviceToken: "existing-paired-token",
-            vaultPubkeyHex: vaultPubHex,
-            devicePrivateKey: pairedPhoneKey
-        )
-        let credStore = InMemoryVaultCredentialsStore()
-        credStore.save(existingCreds)
-
-        let receivedDecision = TestBox<[String: String]?>(nil)
-        let pairedClient = PairedVaultAccountClient { req in
-            let path = req.url!.path
-            if req.httpMethod == "GET" && path == "/api/v1/sync/account/pending-enrollments" {
-                #expect(req.value(forHTTPHeaderField: "x-pulsebridge-e2ee") == "1")
-                let plain = jsonData([
-                    "vault_pubkey_x25519": vaultPubB64,
-                    "pending_enrollments": [[
-                        "request_id": requestId,
-                        "device_id": "iphone-duo-2",
-                        "ecosystem": "ios",
-                        "display_name": "iPhone Duo",
-                        "device_pubkey_x25519": newPhonePubB64,
-                        "matching_code": "000-000", // Intentionally wrong server value; phone MUST compute locally!
-                        "created_at": "2026-12-31T19:00:00.000Z",
-                        "expires_at": "2026-12-31T19:10:00.000Z",
-                        "status": "pending"
-                    ]]
-                ])
-                let env = try E2EECrypto.sealAuthenticated(
-                    senderPrivateKey: vaultKey,
-                    recipientPubkeyHex: E2EECrypto.hexEncode(pairedPhoneKey.publicKey.rawRepresentation),
-                    deviceId: existingCreds.deviceId,
-                    method: "GET",
-                    path: path,
-                    plaintext: plain
-                )
-                return (try JSONEncoder().encode(env), httpResponse(url: req.url!, status: 200))
-            }
-            if req.httpMethod == "POST" && path == "/api/v1/sync/account/enrollments/\(requestId)/decision" {
-                #expect(req.value(forHTTPHeaderField: "Content-Type") == "application/vnd.pulsebridge.e2ee+json")
-                let reqEnv = try JSONDecoder().decode(E2EEEnvelope.self, from: req.httpBody!)
-                let decrypted = try E2EECrypto.openAuthenticated(
-                    recipientPrivateKey: vaultKey,
-                    expectedSenderPubkeyHex: E2EECrypto.hexEncode(pairedPhoneKey.publicKey.rawRepresentation),
-                    method: "POST",
-                    path: path,
-                    envelope: reqEnv
-                )
-                receivedDecision.value = try JSONDecoder().decode([String: String].self, from: decrypted)
-                let reply = try E2EECrypto.sealAuthenticated(
-                    senderPrivateKey: vaultKey,
-                    recipientPubkeyHex: E2EECrypto.hexEncode(pairedPhoneKey.publicKey.rawRepresentation),
-                    deviceId: existingCreds.deviceId,
-                    method: "POST",
-                    path: path,
-                    plaintext: jsonData(["ok": true])
-                )
-                return (try JSONEncoder().encode(reply), httpResponse(url: req.url!, status: 200))
-            }
-            return (Data(), httpResponse(url: req.url!, status: 404))
-        }
-
-        let controller = AccountVaultController(
-            pairedVaultClient: pairedClient,
-            sessionStore: InMemoryAccountSessionStore(),
-            credentialsStore: credStore,
-            identityStore: InMemoryDeviceIdentityStore(),
-            webAuthLauncher: MockWebAuthLauncher()
-        )
-
-        await controller.refreshPendingPeerApprovals()
-        #expect(controller.pendingPeerApprovals.count == 1)
-        let item = try #require(controller.pendingPeerApprovals.first)
-        // Must display locally computed match code, NOT the spoofed "000-000"!
-        #expect(item.localMatchCode == expectedCode)
-
-        let approved = await controller.decidePeerApproval(item, approve: true)
-        #expect(approved == true)
-        #expect(controller.pendingPeerApprovals.isEmpty)
-        #expect(receivedDecision.value?["decision"] == "approve")
-        #expect(receivedDecision.value?["matching_code"] == expectedCode)
-    }
-
     // MARK: Criterion 10: Existing Paired Phones Keep Pairing, Keys & Queued Changes
 
     @Test("Already paired phone upgrading to Google sign-in attaches existing device with 0 duplicate devices and 0 lost queued edits")
@@ -739,61 +637,99 @@ struct AccountVaultLinkingTests {
         #expect(store.log.dayPlanOverride?.kind == .cardio)
     }
 
-    // MARK: Criterion 11: Manual QR/Code Pairing Fallback & Offline Use Without Google
-
-    @Test("Manual QR and deep-link pairing works without Google account or control plane")
-    @MainActor
-    func testManualPairingFallbackOfflineControlPlane() async throws {
-        let vaultKey = E2EECrypto.generateKeypair()
-        let vaultPubHex = E2EECrypto.hexEncode(vaultKey.publicKey.rawRepresentation)
-        let qrJSON = """
-        {"url":"https://vault.example.ts.net","code":"ABCD1234","vault_pubkey_x25519":"\(vaultPubHex)"}
-        """
-        let deepLink = "hearthfit://pair?url=https://vault.example.ts.net&code=ABCD1234&pubkey=\(vaultPubHex)"
-
-        let parsedJSON = try #require(ManualPairingPayload.parse(qrString: qrJSON))
-        let parsedLink = try #require(ManualPairingPayload.parse(qrString: deepLink))
-        #expect(parsedJSON == parsedLink)
-
-        let credStore = InMemoryVaultCredentialsStore()
-        let (store, healthV5, sync) = makeTestSyncController(credentialsStore: credStore)
-        defer { _ = (store, healthV5); sync.stop() }
-        // Control plane is completely down; manual pairing must still succeed!
-        let downControlPlane = AccountControlPlaneClient(baseURL: URL(string: "https://app.hearthfit.app")!) { _ in
-            throw URLError(.notConnectedToInternet)
-        }
-        let manualClient = ManualVaultPairingClient { req in
-            #expect(req.url?.absoluteString == "https://vault.example.ts.net/api/v1/devices/pair/complete")
-            let resp = jsonData([
-                "device_id": "iphone-manual-1",
-                "device_token": "manual-device-token",
-                "vault_pubkey_x25519": vaultPubHex
-            ])
-            return (resp, httpResponse(url: req.url!, status: 200))
-        }
-
-        let controller = AccountVaultController(
-            controlPlane: downControlPlane,
-            manualPairingClient: manualClient,
-            sessionStore: InMemoryAccountSessionStore(),
-            credentialsStore: credStore,
-            identityStore: InMemoryDeviceIdentityStore(deviceId: "iphone-manual-1"),
-            webAuthLauncher: MockWebAuthLauncher(),
-            trainingSync: sync,
-            triggerSyncOnPairing: false
+    @Test("Account sync routes only a derived bearer and keeps the E2EE path independent of the relay")
+    func testAccountSyncRoute() async throws {
+        let origin = try #require(URL(string: "https://staging-app.hearthfit.app/phone"))
+        let credentials = SyncCredentials(
+            baseURL: origin, deviceId: "fixture-phone", deviceToken: "fixture-device-token",
+            vaultPubkeyHex: E2EECrypto.hexEncode(E2EECrypto.generateKeypair().publicKey.rawRepresentation),
+            devicePrivateKey: E2EECrypto.generateKeypair()
         )
-
-        let ok = await controller.pairManually(payload: parsedJSON)
-        #expect(ok == true)
-        #expect(controller.isSignedIn == false)
-        #expect(controller.isPaired == true)
-        #expect(credStore.load()?.deviceToken == "manual-device-token")
-        #expect(sync.isConfigured == true)
+        let requests = CapturedRequests()
+        let client = PairedReplicaVault(credentials: credentials) { req in
+            requests.record(req)
+            return (Data(), httpResponse(url: req.url!, status: 503))
+        }
+        _ = try? await client.trainingPull(sinceRevision: 123)
+        let req = try #require(requests.requests.first)
+        #expect(req.url?.absoluteString == "https://staging-app.hearthfit.app/phone/api/v1/sync/training/pull?since_revision=123")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer 881c17203f8bbbac39240883729b0e729086f24dea81e6f21be4f2310199bd5d")
+        #expect(req.value(forHTTPHeaderField: "x-pulsebridge-e2ee") == "1")
     }
 
-    // MARK: Criterion 12: Revocation Stops Sync & Requires New Approval
+    @Test("Legacy URL migration retains the training cursor and exact queued edits")
+    @MainActor
+    func testLegacyQueueMigration() throws {
+        let creds = SyncCredentials(
+            baseURL: AccountControlPlaneConfig.syncRoute,
+            deviceId: "fixture-phone", deviceToken: "fixture-token",
+            vaultPubkeyHex: E2EECrypto.hexEncode(E2EECrypto.generateKeypair().publicKey.rawRepresentation),
+            devicePrivateKey: E2EECrypto.generateKeypair()
+        )
+        let (store, _, recorder) = makeTestSyncController(credentialsStore: InMemoryVaultCredentialsStore())
+        store.save { $0.dayPlanOverride = DayPlanOverride(date: "2026-12-31", kind: .cardio) }
+        recorder.stop()
+        let queue = TrainingSyncQueueStore.forLogURL(store.logURL)
+        var state = try queue.load()
+        let pin = "\(creds.deviceId)|\(creds.vaultPubkeyHex)"
+        state.pairedVaultFingerprint = "https://retired.invalid|" + pin
+        state.hasCompletedInitialSync = true
+        state.lastPulledRevision = 64
+        state.inFlightBatch = InFlightTrainingBatch(
+            batchId: "fixture-batch", clientSentAt: "2026-12-31T19:00:00.000Z", mutations: state.pendingMutations
+        )
+        state.pendingMutations = []
+        try queue.save(state)
+        let coordinator = TrainingSyncCoordinator(
+            store: store, vault: PairedReplicaVault(credentials: creds), queueStore: queue, vaultFingerprint: pin
+        )
+        #expect(coordinator.lastPulledRevision == 64)
+        #expect(coordinator.hasCompletedInitialSync)
+        #expect(coordinator.inFlightBatch == state.inFlightBatch)
+        #expect(try queue.load().pairedVaultFingerprint == pin)
+    }
 
-    @Test("Revoking a phone on the Mac vault stops its sync on 403 and requires a fresh approval")
+    @Test("A changed security key for the same vault ID stops sync across foreground without offering a switch")
+    @MainActor
+    func testSameVaultKeyChange() async throws {
+        let sessions = InMemoryAccountSessionStore()
+        let saved = InMemoryVaultCredentialsStore()
+        let originalPin = E2EECrypto.hexEncode(E2EECrypto.generateKeypair().publicKey.rawRepresentation)
+        let replacement = sampleVaultSummary(vaultKey: E2EECrypto.generateKeypair())
+        saved.save(SyncCredentials(
+            baseURL: AccountControlPlaneConfig.syncRoute, deviceId: "fixture-phone", deviceToken: "fixture-token",
+            vaultPubkeyHex: originalPin, devicePrivateKey: E2EECrypto.generateKeypair()
+        ))
+        sessions.save(StoredAccountSession(
+            baseURL: "https://staging-app.hearthfit.app", sessionToken: "test-session", sessionId: "test-id",
+            expiresAt: "2027-01-14T19:00:00.000Z", user: sampleUser(), linkedVaultId: replacement.id,
+            linkedVaultPubkeyHex: originalPin, isAccountLinkedPairing: true
+        ))
+        let (store, health, sync) = makeTestSyncController(credentialsStore: saved)
+        defer { _ = (store, health); sync.stop() }
+        let client = AccountControlPlaneClient { req in
+            #expect(req.url?.path == "/api/v1/vaults/primary")
+            let payload = try JSONEncoder().encode(PrimaryVaultResponse(vault: replacement, reason: nil))
+            return (payload, httpResponse(url: req.url!, status: 200))
+        }
+        let controller = AccountVaultController(
+            controlPlane: client, sessionStore: sessions, credentialsStore: saved,
+            webAuthLauncher: MockWebAuthLauncher(), trainingSync: sync
+        )
+        await controller.discoverVaultAndReconcile()
+        guard case .keyMismatch = controller.phase else {
+            Issue.record("Expected changed-key warning")
+            return
+        }
+        sync.refreshCredentialsIfNeeded()
+        #expect(!sync.isConfigured)
+        #expect(!controller.needsVaultSwitchConfirmation)
+        #expect(saved.load()?.vaultPubkeyHex == originalPin)
+    }
+
+    // MARK: Revocation requires explicit reconnection
+
+    @Test("Revoking a phone stops its sync on 403 and requires explicit reconnection")
     @MainActor
     func testRevocationStopsSyncAndClearsCredentials() async throws {
         let vaultKey = E2EECrypto.generateKeypair()
@@ -845,6 +781,14 @@ struct AccountVaultLinkingTests {
         #expect(credStore.load() == nil)
         #expect(controller.isPaired == false)
         #expect(controller.isRevoked == true)
+        #expect(credStore.syncHold == .revoked)
+        let relaunched = AccountVaultController(
+            sessionStore: InMemoryAccountSessionStore(), credentialsStore: credStore,
+            webAuthLauncher: MockWebAuthLauncher()
+        )
+        relaunched.handleScenePhaseActive()
+        #expect(relaunched.isRevoked)
+        #expect(!relaunched.isSignedIn)
         // Local workouts/gym remain preserved on the phone!
         #expect(store.log.gym?.name == "Test Gym")
     }
@@ -1207,7 +1151,7 @@ struct AccountVaultLinkingTests {
         #expect(credStore.load() != nil)
     }
 
-    @Test("Onboarding v2: discovery retries with backoff on foreground and reconnect, reuses unexpired code, caps renewals at 3, stops on denial")
+    @Test("Onboarding v2: discovery retries with backoff on foreground and reconnect, reuses unexpired code, rediscovers after 3 immediate renewals, stops on denial")
     @MainActor
     func discoveryRetriesBackoffForegroundReconnectAndRenewalLimits() async throws {
         // 1. Verify exponential backoff schedule (2, 4, 8, 16, 32, 60, 60)
@@ -1221,7 +1165,7 @@ struct AccountVaultLinkingTests {
 
         let vaultKey = Curve25519.KeyAgreement.PrivateKey()
         let vaultPubB64 = vaultKey.publicKey.rawRepresentation.base64EncodedString()
-        let vault = sampleVaultSummary(id: "vault-retry-1", name: "Studio Mac", vaultKey: vaultKey)
+        let vault = sampleVaultSummary(id: "vault-retry-1", name: "Studio Mac", vaultKey: vaultKey, relayUrl: nil)
 
         let sessionStore = InMemoryAccountSessionStore()
         _ = sessionStore.save(StoredAccountSession(
@@ -1374,7 +1318,7 @@ struct AccountVaultLinkingTests {
         #expect(createApprovalCalls.value == 4) // 1 initial + 3 automatic renewals
         #expect(seenCodes.count >= 2)
 
-        // 4th expiry MUST NOT auto-renew: stays in .approvalExpired even after foreground return!
+        // 4th expiry backs off. Foregrounding should reconnect after a long Mac outage.
         controller.stopApprovalPolling()
         approvalStatus.value = .expired
         guard case .awaitingApproval(let fourthPending) = controller.phase else {
@@ -1383,15 +1327,15 @@ struct AccountVaultLinkingTests {
         }
         _ = await controller.pollApprovalOnce(pending: fourthPending)
         #expect(controller.phase == AccountPairingPhase.approvalExpired(vaultName: vault.deviceName))
+        #expect(createApprovalCalls.value == 4)
+        approvalStatus.value = .pending
+        let discoveryBeforeWake = discoveryCalls.value
         controller.handleScenePhaseInactive()
         controller.handleScenePhaseActive()
         await controller.waitForDiscoveryRetry()
-        #expect(createApprovalCalls.value == 4)
-        #expect(controller.phase == AccountPairingPhase.approvalExpired(vaultName: vault.deviceName))
+        #expect(discoveryCalls.value == discoveryBeforeWake + 1)
 
-        // 7. Explicit user retry resets renewal counter; denial stops all automatic retries!
-        approvalStatus.value = .pending
-        await controller.requestApproval(for: vault)
+        // 7. Rediscovery resets the renewal counter. Denial stops automatic retries.
         #expect(controller.automaticRenewalCount == 0)
         #expect(createApprovalCalls.value == 5)
         approvalStatus.value = .denied

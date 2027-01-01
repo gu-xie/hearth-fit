@@ -184,8 +184,14 @@ class TrainingSyncQueueStore(
         persistOrFailClosedLocked(_state, keepOnFailure = _state)
     }
 
+    /** Change a legacy routing identity to the same pairing's pinned key without reseeding. */
+    fun migrateVaultIdentity(previous: String, current: String) = synchronized(lock) {
+        if (_state.vaultIdentity != previous || _queueError != null) return@synchronized
+        persistOrFailClosedLocked(_state.copy(vaultIdentity = current), keepOnFailure = _state)
+    }
+
     /**
-     * Reconciles the persisted Vault pairing identity (`baseUrl|deviceId`).
+     * Reconciles the persisted vault key and device identity.
      * When pairing switches to a different Vault/device pairing, resets cursor state for the new
      * Vault while preserving any queued local edits (resetting their `baseRevision` to 0 so they
      * upload cleanly to the new Vault).

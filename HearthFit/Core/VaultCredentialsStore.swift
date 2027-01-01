@@ -26,7 +26,8 @@ enum VaultEndpointPolicy {
 /// Returns `nil` when unpaired so the app remains 100% offline-first with zero network calls.
 struct VaultCredentialsStore: Sendable {
     private struct StoredPayload: Codable {
-        let baseURL: String
+        // Decode the pre-account schema once. Never use or write the legacy address.
+        var baseURL: String?
         let deviceId: String
         let deviceToken: String
         let vaultPubkeyHex: String
@@ -44,6 +45,14 @@ struct VaultCredentialsStore: Sendable {
         self.account = account
     }
 
+    // Keep the pinned key available for re-verification without allowing any
+    // of the independent sync clients to restart on the next foreground event.
+    private var holdKey: String { service + "." + account + ".sync-hold" }
+    var syncHold: VaultSyncHold? {
+        get { UserDefaults.standard.string(forKey: holdKey).flatMap(VaultSyncHold.init(rawValue:)) }
+        nonmutating set { UserDefaults.standard.set(newValue?.rawValue, forKey: holdKey) }
+    }
+
     func load() -> SyncCredentials? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -56,22 +65,33 @@ struct VaultCredentialsStore: Sendable {
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         guard status == errSecSuccess,
               let data = item as? Data,
-              let payload = try? JSONDecoder().decode(StoredPayload.self, from: data)
+              var payload = try? JSONDecoder().decode(StoredPayload.self, from: data)
         else {
             return nil
         }
-        return Self.decodeCredentials(
-            baseURLString: payload.baseURL,
+        let credentials = Self.decodeCredentials(
+            baseURLString: AccountControlPlaneConfig.syncRoute.absoluteString,
             deviceId: payload.deviceId,
             deviceToken: payload.deviceToken,
             vaultPubkeyHex: payload.vaultPubkeyHex,
             devicePrivateKeyHex: payload.devicePrivateKeyHex
         )
+        if credentials != nil, payload.baseURL != nil {
+            // Update in place. A failed migration must leave the original keys usable.
+            payload.baseURL = nil
+            if let migrated = try? JSONEncoder().encode(payload) {
+                let match = [kSecClass as String: kSecClassGenericPassword,
+                             kSecAttrService as String: service,
+                             kSecAttrAccount as String: account] as [String: Any]
+                _ = SecItemUpdate(match as CFDictionary, [kSecValueData as String: migrated] as CFDictionary)
+            }
+        }
+        return credentials
     }
 
     @discardableResult
     func save(_ credentials: SyncCredentials) -> Bool {
-        guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL),
+        guard credentials.baseURL == AccountControlPlaneConfig.syncRoute,
               !credentials.deviceId.isEmpty,
               !credentials.deviceToken.isEmpty,
               !credentials.vaultPubkeyHex.isEmpty
@@ -79,7 +99,7 @@ struct VaultCredentialsStore: Sendable {
             return false
         }
         let payload = StoredPayload(
-            baseURL: credentials.baseURL.absoluteString,
+            baseURL: nil,
             deviceId: credentials.deviceId,
             deviceToken: credentials.deviceToken,
             vaultPubkeyHex: credentials.vaultPubkeyHex,
@@ -91,7 +111,8 @@ struct VaultCredentialsStore: Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(baseQuery as CFDictionary)
+        let status = SecItemUpdate(baseQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
         var addQuery = baseQuery
         addQuery[kSecValueData as String] = data
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -99,6 +120,7 @@ struct VaultCredentialsStore: Sendable {
     }
 
     func clear() {
+        syncHold = nil
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -114,6 +136,7 @@ struct VaultCredentialsStore: Sendable {
         store: VaultCredentialsStore = VaultCredentialsStore(),
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> SyncCredentials? {
+        guard store.syncHold == nil else { return nil }
         #if DEBUG
         if let debugCredentials = debugLaunchCredentials(environment: environment) {
             return debugCredentials

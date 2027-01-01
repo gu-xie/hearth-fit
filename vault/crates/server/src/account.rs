@@ -2,9 +2,12 @@
 //! vault replacement, and unlink state machine (spec §8.1, §8.3–§8.5, §9, §12, §13),
 //! aligned with `docs/ACCOUNT_API.md`.
 
+mod google;
+pub use google::GoogleSignInStatus;
+
 use crate::control_plane::{
-    ControlPlaneClient, ControlPlaneError, DeviceRevokedReport, SealedEnrollmentWire,
-    VaultApproveRequestBody, VaultHeartbeatRequest, VaultLinkInitRequest, VaultLinkPollRequest,
+    ControlPlaneClient, ControlPlaneError, DeviceRevokedReport, RelayDevice, SealedEnrollmentWire,
+    VaultApproveRequestBody, VaultHeartbeatRequest,
     DEFAULT_CONTROL_PLANE_URL,
 };
 use anyhow::{anyhow, bail, Result};
@@ -32,7 +35,6 @@ const SECRET_KEY_PENDING_ENROLLMENTS: &str = "account.pending_enrollments";
 const SECRET_KEY_LINKED_DEVICES: &str = "account.linked_devices";
 const SECRET_KEY_PENDING_REVOCATIONS: &str = "account.pending_revocations";
 
-const MAX_LINK_CODE_TTL_SECS: i64 = 600; // 10 minutes (spec §8.1)
 const MAX_ENROLLMENT_TTL_SECS: i64 = 600; // 10 minutes (spec §8.3)
 const ENROLLMENT_RETRY_WINDOW_SECS: i64 = 600; // 10 minutes retryable sealed result (spec §12)
 const MAX_STORED_ENROLLMENTS: usize = 32;
@@ -91,20 +93,16 @@ impl AccountCredentialStore for InMemoryCredentialStore {
 
 #[derive(Debug, Error)]
 pub enum AccountError {
-    #[error("Vault is in LAN/Tailscale-only mode; automatic pairing requires the relay. Use manual 5-minute pairing instead.")]
+    #[error("Google sign-in is disabled in local-only mode.")]
     LanOnlyMode,
     #[error("Vault is not linked to a Google account")]
     NotLinked,
     #[error("Vault is already linked to a Google account; unlink first")]
     AlreadyLinked,
-    #[error("No pending Google account link in progress")]
-    NoPendingLink,
     #[error("Local account confirmation on the Mac is required before automatic phone requests are enabled")]
     LocalConfirmationRequired,
     #[error("Account mismatch: {0}")]
     AccountMismatch(String),
-    #[error("Pending link code expired; start linking again")]
-    LinkCodeExpired,
     #[error("Enrollment request not found")]
     EnrollmentNotFound,
     #[error("Enrollment request expired")]
@@ -128,21 +126,11 @@ pub enum AccountError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountLinkPhase {
+    #[serde(alias = "pending_link")]
     Unlinked,
-    PendingLink,
     AwaitingLocalConfirmation,
     Active,
     Replaced,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingVaultLink {
-    pub code: String,
-    pub poll_secret: String,
-    pub verify_url: String,
-    pub vault_name: String,
-    pub expires_at: String,
-    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,8 +155,6 @@ pub struct LinkedAccountInfo {
 pub struct AccountLinkState {
     pub phase: AccountLinkPhase,
     #[serde(default)]
-    pub pending_link: Option<PendingVaultLink>,
-    #[serde(default)]
     pub linked: Option<LinkedAccountInfo>,
     #[serde(default)]
     pub replaced_at: Option<String>,
@@ -180,7 +166,6 @@ impl Default for AccountLinkState {
     fn default() -> Self {
         Self {
             phase: AccountLinkPhase::Unlinked,
-            pending_link: None,
             linked: None,
             replaced_at: None,
             replaced_reason: None,
@@ -232,7 +217,7 @@ pub struct SealedEnrollmentPayload {
     pub device_id: String,
     pub device_token: String,
     pub vault_pubkey_x25519: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_url: Option<String>,
     pub vault_id: String,
     pub matching_code: String,
@@ -277,15 +262,6 @@ pub struct IncomingEnrollmentRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PendingLinkPublicView {
-    pub code: String,
-    pub verify_url: String,
-    pub vault_name: String,
-    pub expires_at: String,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingEnrollmentPublicView {
     pub request_id: String,
     pub device_id: String,
@@ -302,6 +278,8 @@ pub struct PendingEnrollmentPublicView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountStatusResponse {
+    #[serde(default)]
+    pub google_sign_in: GoogleSignInStatus,
     pub phase: AccountLinkPhase,
     pub lan_only: bool,
     pub control_plane_url: String,
@@ -309,37 +287,12 @@ pub struct AccountStatusResponse {
     pub vault_name: String,
     pub vault_pubkey_x25519: String,
     pub vault_key_fingerprint: String,
-    pub pending_link: Option<PendingLinkPublicView>,
     pub linked_account: Option<LinkedAccountInfo>,
     pub pending_enrollments: Vec<PendingEnrollmentPublicView>,
     pub pending_revocations_count: usize,
     pub account_linked_device_ids: Vec<String>,
     pub replaced_at: Option<String>,
     pub replaced_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StartLinkResult {
-    pub code: String,
-    pub verify_url: String,
-    pub expires_at: String,
-    pub vault_key_fingerprint: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum PollLinkOutcome {
-    Pending {
-        code: String,
-        expires_at: String,
-    },
-    Expired,
-    AwaitingLocalConfirmation {
-        account: LinkedAccountInfo,
-    },
-    AlreadyLinked {
-        account: LinkedAccountInfo,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +395,7 @@ pub struct AccountTunnelDesiredConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ControlPlaneSyncSummary {
     pub new_approval_requests: usize,
+    pub linked_phones: Vec<String>,
     pub applied_remote_revocations: usize,
     pub drained_local_revocations: usize,
     pub vault_replaced: bool,
@@ -624,7 +578,12 @@ fn is_expired_at(expires_at: &str, now: DateTime<Utc>) -> bool {
     parse_rfc3339(expires_at).is_none_or(|dt| dt <= now)
 }
 
-fn constant_time_hash_eq(a: &str, b: &str) -> bool {
+/// Domain separation keeps both the phone credential and its stored digest off the wire.
+pub(crate) fn relay_bearer(token_hash: &str) -> String {
+    sha256_hex(format!("hearthfit-relay-v1:{token_hash}").as_bytes())
+}
+
+pub(crate) fn constant_time_hash_eq(a: &str, b: &str) -> bool {
     let ah = sha256_hex(a.trim().as_bytes());
     let bh = sha256_hex(b.trim().as_bytes());
     let ab = ah.as_bytes();
@@ -641,6 +600,7 @@ fn constant_time_hash_eq(a: &str, b: &str) -> bool {
 
 #[derive(Clone)]
 pub struct AccountLinkService {
+    sign_in: Arc<Mutex<google::SignIn>>,
     db: Arc<Mutex<Database>>,
     vault: Arc<EncryptedSqlVault>,
     e2ee: E2eeKeypair,
@@ -676,6 +636,7 @@ impl AccountLinkService {
             vault,
             e2ee,
             credential_store,
+            sign_in: Default::default(),
             control_plane: Arc::new(RwLock::new(ControlPlaneClient::new(resolved_url))),
             vault_name: Arc::new(RwLock::new(vault_name)),
             lan_only: Arc::new(RwLock::new(lan_only)),
@@ -829,19 +790,7 @@ impl AccountLinkService {
         &self,
         now: DateTime<Utc>,
     ) -> Result<(AccountLinkState, Vec<PendingPhoneEnrollment>)> {
-        let mut link_state = self.load_link_state()?;
-        if link_state.phase == AccountLinkPhase::PendingLink {
-            let expired = link_state
-                .pending_link
-                .as_ref()
-                .is_none_or(|p| is_expired_at(&p.expires_at, now));
-            if expired {
-                link_state.phase = AccountLinkPhase::Unlinked;
-                link_state.pending_link = None;
-                self.save_link_state(&link_state)?;
-            }
-        }
-
+        let link_state = self.load_link_state()?;
         let mut enrollments = self.load_enrollments()?;
         let mut changed = false;
         for item in &mut enrollments {
@@ -901,15 +850,8 @@ impl AccountLinkService {
             })
             .collect();
 
-        let pending_link = link_state.pending_link.map(|p| PendingLinkPublicView {
-            code: p.code,
-            verify_url: p.verify_url,
-            vault_name: p.vault_name,
-            expires_at: p.expires_at,
-            created_at: p.created_at,
-        });
-
         Ok(AccountStatusResponse {
+            google_sign_in: self.google_sign_in_status(),
             phase: link_state.phase,
             lan_only: self.is_lan_only(),
             control_plane_url: self.client().base_url().to_string(),
@@ -917,7 +859,6 @@ impl AccountLinkService {
             vault_name: self.vault_name(),
             vault_pubkey_x25519: vault_pubkey,
             vault_key_fingerprint: fingerprint,
-            pending_link,
             linked_account: link_state.linked,
             pending_enrollments,
             pending_revocations_count: pending_revocations.len(),
@@ -933,231 +874,7 @@ impl AccountLinkService {
             .unwrap_or(false)
     }
 
-    /// Initiates Mac vault linking (`docs/ACCOUNT_API.md` §5.1, spec §8.1 steps 1–2):
-    /// requests an 8-character code valid for at most 10 minutes from the control plane
-    /// and prepares the `app.hearthfit.app` verification URL.
-    pub async fn start_link(&self) -> Result<StartLinkResult, AccountError> {
-        if self.is_lan_only() {
-            return Err(AccountError::LanOnlyMode);
-        }
-        let now = Utc::now();
-        let (current, _) = self.expire_stale_state(now)?;
-        if matches!(
-            current.phase,
-            AccountLinkPhase::Active | AccountLinkPhase::AwaitingLocalConfirmation
-        ) {
-            return Err(AccountError::AlreadyLinked);
-        }
-
-        let vault_pubkey_b64 = BASE64.encode(self.e2ee.public_bytes());
-        let fingerprint = compute_vault_key_fingerprint(&vault_pubkey_b64)?;
-        let vault_name = self.vault_name();
-        let client = self.client();
-        let os = if cfg!(target_os = "macos") {
-            "macos"
-        } else if cfg!(target_os = "windows") {
-            "windows"
-        } else {
-            "linux"
-        };
-
-        let resp = client
-            .init_vault_link(&VaultLinkInitRequest {
-                device_name: vault_name.clone(),
-                vault_pubkey_x25519: vault_pubkey_b64,
-                relay_url: None,
-                os: os.to_string(),
-                app_version: self.version.clone(),
-            })
-            .await?;
-
-        let norm_code = normalize_pairing_code(&resp.code);
-        if norm_code.len() != 8 {
-            return Err(AccountError::ControlPlane(
-                ControlPlaneError::InvalidResponse(
-                    "control plane returned a link code that is not 8 characters".to_string(),
-                ),
-            ));
-        }
-        let formatted_code = format!("{}-{}", &norm_code[..4], &norm_code[4..]);
-        if resp.poll_token.trim().is_empty() {
-            return Err(AccountError::ControlPlane(
-                ControlPlaneError::InvalidResponse(
-                    "control plane omitted poll_token".to_string(),
-                ),
-            ));
-        }
-
-        let max_exp = now + Duration::seconds(MAX_LINK_CODE_TTL_SECS);
-        let effective_exp = parse_rfc3339(&resp.expires_at)
-            .map(|dt| dt.min(max_exp))
-            .unwrap_or(max_exp);
-        let expires_at = effective_exp.to_rfc3339();
-        let verify_url =
-            client.derive_verify_url(&formatted_code, resp.verification_url.as_deref());
-
-        let next_state = AccountLinkState {
-            phase: AccountLinkPhase::PendingLink,
-            pending_link: Some(PendingVaultLink {
-                code: formatted_code.clone(),
-                poll_secret: resp.poll_token,
-                verify_url: verify_url.clone(),
-                vault_name,
-                expires_at: expires_at.clone(),
-                created_at: now.to_rfc3339(),
-            }),
-            linked: None,
-            replaced_at: None,
-            replaced_reason: None,
-        };
-        self.save_link_state(&next_state)?;
-        if let Ok(db) = self.db.lock() {
-            let _ = db.append_audit(
-                "info",
-                "account",
-                "Started Google account link flow (8-char code issued; awaiting browser confirmation)",
-            );
-        }
-
-        Ok(StartLinkResult {
-            code: formatted_code,
-            verify_url,
-            expires_at,
-            vault_key_fingerprint: fingerprint,
-        })
-    }
-
-    /// Polls the control plane once for completion of an in-progress link code (`docs/ACCOUNT_API.md` §5.4).
-    /// When linked, persists the one-time `vault_token` in macOS Keychain (or mode-0600 store),
-    /// records the linked Google `sub`/email locally, and enters `AwaitingLocalConfirmation`
-    /// without enabling automatic phone requests until the owner confirms locally on the Mac.
-    pub async fn poll_link_once(&self) -> Result<PollLinkOutcome, AccountError> {
-        let now = Utc::now();
-        let (state, _) = self.expire_stale_state(now)?;
-        if let Some(ref linked) = state.linked {
-            if state.phase == AccountLinkPhase::Active {
-                return Ok(PollLinkOutcome::AlreadyLinked {
-                    account: linked.clone(),
-                });
-            }
-            if state.phase == AccountLinkPhase::AwaitingLocalConfirmation {
-                return Ok(PollLinkOutcome::AwaitingLocalConfirmation {
-                    account: linked.clone(),
-                });
-            }
-        }
-        let Some(pending) = state.pending_link.clone() else {
-            return Err(AccountError::NoPendingLink);
-        };
-        if is_expired_at(&pending.expires_at, now) {
-            self.save_link_state(&AccountLinkState::default())?;
-            return Ok(PollLinkOutcome::Expired);
-        }
-
-        let client = self.client();
-        let poll_res = client
-            .poll_vault_link(&VaultLinkPollRequest {
-                poll_token: pending.poll_secret.clone(),
-            })
-            .await;
-
-        // A first-run window or the tray can cancel or replace the code while
-        // the browser check is in flight. Never revive a superseded link.
-        let latest = self.load_link_state()?;
-        if latest.pending_link.as_ref().map(|link| &link.poll_secret) != Some(&pending.poll_secret) {
-            return Err(AccountError::NoPendingLink);
-        }
-        let resp = match poll_res {
-            Ok(r) => r,
-            Err(ControlPlaneError::Expired(_)) => {
-                self.save_link_state(&AccountLinkState::default())?;
-                return Ok(PollLinkOutcome::Expired);
-            }
-            Err(err) => return Err(AccountError::ControlPlane(err)),
-        };
-
-        match resp.status.trim().to_ascii_lowercase().as_str() {
-            "pending" => Ok(PollLinkOutcome::Pending {
-                code: pending.code,
-                expires_at: resp.expires_at.unwrap_or(pending.expires_at),
-            }),
-            "expired" | "cancelled" | "denied" => {
-                self.save_link_state(&AccountLinkState::default())?;
-                Ok(PollLinkOutcome::Expired)
-            }
-            "linked" | "confirmed" => {
-                let vault_token = resp
-                    .vault_token
-                    .clone()
-                    .map(|s| Zeroizing::new(s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        AccountError::ControlPlane(ControlPlaneError::InvalidResponse(
-                            "control plane confirmed link without vault_token".to_string(),
-                        ))
-                    })?;
-                let acct = resp.resolved_account().ok_or_else(|| {
-                    AccountError::ControlPlane(ControlPlaneError::InvalidResponse(
-                        "control plane confirmed link without Google sub/email".to_string(),
-                    ))
-                })?;
-                let vault_id = resp
-                    .resolved_vault_id()
-                    .unwrap_or_else(|| format!("vault-{}", uuid::Uuid::new_v4()));
-
-                let stored_in_keychain = self
-                    .credential_store
-                    .save_account_link_token(vault_token.as_str())?;
-
-                let linked_info = LinkedAccountInfo {
-                    vault_id,
-                    google_sub: acct.google_sub,
-                    email: acct.email,
-                    display_name: acct.display_name,
-                    relay_ws_url: resp.relay_ws_url,
-                    linked_at: now.to_rfc3339(),
-                    local_confirmed: false,
-                    local_confirmed_at: None,
-                    auto_phone_requests_enabled: false,
-                    stored_in_keychain,
-                };
-
-                let next = AccountLinkState {
-                    phase: AccountLinkPhase::AwaitingLocalConfirmation,
-                    pending_link: None,
-                    linked: Some(linked_info.clone()),
-                    replaced_at: None,
-                    replaced_reason: None,
-                };
-                self.save_link_state(&next)?;
-
-                if let Ok(db) = self.db.lock() {
-                    let _ = db.append_audit(
-                        "info",
-                        "account",
-                        "Received one-time vault link credential (stored securely); awaiting local Mac confirmation before enabling automatic phone pairing",
-                    );
-                }
-                Ok(PollLinkOutcome::AwaitingLocalConfirmation {
-                    account: linked_info,
-                })
-            }
-            other => Err(AccountError::ControlPlane(
-                ControlPlaneError::InvalidResponse(format!("unexpected poll status: {other}")),
-            )),
-        }
-    }
-
-    pub fn cancel_pending_link(&self) -> Result<(), AccountError> {
-        let state = self.load_link_state()?;
-        if state.phase == AccountLinkPhase::PendingLink {
-            self.save_link_state(&AccountLinkState::default())?;
-        }
-        Ok(())
-    }
-
-    /// Local confirmation on the Mac (spec §8.1 step 4) before enabling automatic phone requests
-    /// and starting the outbound control-plane connection.
+    /// Allow a Mac registered before the upgrade to complete its previous local confirmation.
     pub fn confirm_local_link(
         &self,
         expected_google_sub: Option<&str>,
@@ -1214,6 +931,24 @@ impl AccountLinkService {
         Ok(out)
     }
 
+    fn relay_devices(&self) -> Result<Vec<RelayDevice>, ControlPlaneError> {
+        let db = self.db.lock().map_err(|_| ControlPlaneError::Unreachable("vault busy".into()))?;
+        let read = || -> rusqlite::Result<Vec<RelayDevice>> {
+            let mut stmt = db.conn().prepare(
+                "SELECT id, api_token_hash FROM devices WHERE revoked_at IS NULL AND e2ee_public_key_hex IS NOT NULL AND api_token_hash IS NOT NULL"
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let digest: String = row.get(1)?;
+                Ok(RelayDevice {
+                    device_id: row.get(0)?,
+                    bearer_hash: sha256_hex(relay_bearer(&digest).as_bytes()),
+                })
+            })?;
+            rows.collect()
+        };
+        read().map_err(|_| ControlPlaneError::Unreachable("device lookup failed".into()))
+    }
+
     /// Outbound HTTPS control-plane sync cycle (`docs/ACCOUNT_API.md` §5.5, §6.4, §6.6, §7):
     /// sends heartbeat, pulls pending phone approval requests (computing `match_code` locally),
     /// enforces remote revocations + ACKs them, and drains offline-queued local revocations.
@@ -1230,9 +965,10 @@ impl AccountLinkService {
             .heartbeat(
                 cfg.link_token.as_str(),
                 &VaultHeartbeatRequest {
+                    relay_devices: self.relay_devices()?,
                     device_name: self.vault_name(),
                     app_version: self.version.clone(),
-                    relay_url: None,
+                    relay_url: Some(self.phone_relay_url(&cfg.vault_id)),
                 },
             )
             .await;
@@ -1261,6 +997,28 @@ impl AccountLinkService {
                     .collect();
                 for req in requests {
                     let is_new = !existing_ids.contains(&req.request_id);
+                    if req.auto_approve {
+                        // Only this authenticated HTTPS poll may attest a live mobile session.
+                        // Never infer account ownership from the locally selected account.
+                        if linked_sub.is_empty() || req.account_sub != linked_sub
+                            || !req.session_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+                            || !req.expires_at.as_deref().and_then(parse_rfc3339).is_some_and(|t| t > Utc::now())
+                        {
+                            continue;
+                        }
+                        let id = req.device_id.clone();
+                        match self.enroll_same_account_phone(req, &cfg).await {
+                            Ok(true) => summary.linked_phones.push(id),
+                            Ok(false) => {}
+                            Err(err) if err.is_vault_replaced() => {
+                                let _ = self.handle_remote_vault_replaced(&err.to_string());
+                                summary.vault_replaced = true;
+                                return Ok(summary);
+                            }
+                            Err(_) => {} // A pending delivery is retried on the next poll.
+                        }
+                        continue;
+                    }
                     let intake = IncomingEnrollmentRequest {
                         request_id: req.request_id,
                         device_id: req.device_id,
@@ -1321,6 +1079,57 @@ impl AccountLinkService {
         }
 
         Ok(summary)
+    }
+
+    async fn enroll_same_account_phone(
+        &self,
+        req: crate::control_plane::ControlPlanePendingApprovalRequest,
+        cfg: &AccountTunnelDesiredConfig,
+    ) -> Result<bool, ControlPlaneError> {
+        let Some(current) = self.desired_tunnel_config().ok().flatten() else {
+            return Ok(false);
+        };
+        if current.vault_id != cfg.vault_id || current.link_token != cfg.link_token {
+            return Ok(false);
+        }
+        // Re-deliver a cached ciphertext after an ambiguous network failure. Minting a
+        // second token could strand a phone which received the first response.
+        if let Ok(EnrollmentResultLookup::Approved { device_id, sealed_enrollment, .. }) =
+            self.fetch_enrollment_result(&req.request_id, &req.device_pubkey_x25519)
+        {
+            if device_id != req.device_id || !self.is_device_account_linked(&device_id) {
+                return Ok(false);
+            }
+            let Some(device) = self.relay_devices()?.into_iter().find(|d| d.device_id == device_id) else {
+                return Ok(false);
+            };
+            let body = VaultApproveRequestBody {
+                relay_bearer_hash: device.bearer_hash,
+                approved_by: "vault".into(),
+                approving_device_id: None,
+                sealed_enrollment: to_sealed_enrollment_wire(&self.e2ee, &sealed_enrollment),
+            };
+            self.client().approve_request(&req.request_id, cfg.link_token.as_str(), &body).await?;
+            return Ok(true);
+        }
+        let intake = IncomingEnrollmentRequest {
+            request_id: req.request_id,
+            device_id: req.device_id,
+            platform: req.ecosystem,
+            display_name: req.display_name,
+            watch_name: None,
+            device_pubkey_x25519: req.device_pubkey_x25519,
+            account_sub: req.account_sub,
+            session_id: req.session_id,
+            expires_at: req.expires_at,
+        };
+        let Ok(EnrollmentIntakeOutcome::Pending { request_id, matching_code, .. }) =
+            self.receive_enrollment_request(intake)
+        else {
+            return Ok(false);
+        };
+        Ok(self.approve_enrollment(&request_id, Some(&matching_code), "account")
+            .await.is_ok_and(|result| result.control_plane_notified))
     }
 
     /// Processes an incoming phone enrollment request forwarded by the control plane (spec §8.3).
@@ -1491,7 +1300,7 @@ impl AccountLinkService {
                 "info",
                 "account",
                 &format!(
-                    "Pending phone enrollment request for {} ({}) — awaiting local approval",
+                    "Received phone enrollment request for {} ({})",
                     display_name,
                     ecosystem.as_str()
                 ),
@@ -1627,7 +1436,7 @@ impl AccountLinkService {
             device_id: target.device_id.clone(),
             device_token: raw_token.to_string(),
             vault_pubkey_x25519: vault_pubkey,
-            relay_url: linked.relay_ws_url.clone(),
+            relay_url: None,
             vault_id: linked.vault_id.clone(),
             matching_code: target.matching_code.clone(),
             approved_at: now_iso.clone(),
@@ -1668,6 +1477,7 @@ impl AccountLinkService {
         let control_plane_notified = match self.credential_store.load_account_link_token()? {
             Some(link_token) => {
                 let body = VaultApproveRequestBody {
+                    relay_bearer_hash: sha256_hex(relay_bearer(&token_hash).as_bytes()),
                     approved_by: wire_actor,
                     approving_device_id,
                     sealed_enrollment: sealed_wire,
@@ -1680,6 +1490,12 @@ impl AccountLinkService {
                     Ok(()) => true,
                     Err(ControlPlaneError::VaultReplaced(msg)) => {
                         let _ = self.handle_remote_vault_replaced(&msg);
+                        false
+                    }
+                    Err(ControlPlaneError::HttpStatus { status: 400..=499, .. } | ControlPlaneError::Expired(_))
+                        if approved_by == "account" =>
+                    {
+                        let _ = self.revoke_device_local_only(&target.device_id, "enrollment_rejected", "account");
                         false
                     }
                     Err(err) => {
@@ -2135,7 +1951,6 @@ impl AccountLinkService {
         let now = Utc::now().to_rfc3339();
         self.save_link_state(&AccountLinkState {
             phase: AccountLinkPhase::Replaced,
-            pending_link: None,
             linked: None,
             replaced_at: Some(now),
             replaced_reason: Some(reason.to_string()),

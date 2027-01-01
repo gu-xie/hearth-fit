@@ -2,47 +2,22 @@ import { Hono } from "hono";
 import {
   base64Decode,
   computePublicKeyFingerprint,
-  generatePairingCode,
-  normalizePairingCode,
+  pkceS256Challenge,
+  timingSafeEqual,
   parseX25519PublicKey,
   randomHex,
   sha256Hex,
 } from "../crypto";
 import {
   DevicePubkeyConflictError,
-  ExistingPrimaryVaultError,
   toAccountDeviceView,
   toVaultSummary,
 } from "../store";
-import type { ApprovalActor, SealedEnrollmentEnvelope, VaultOs } from "../types";
+import type { ApprovalActor, SealedEnrollmentEnvelope, VaultHubResponse } from "../types";
 import type { AppEnv } from "./auth";
-import { publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
+import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
 
-export const VAULT_PAIR_TTL_SECONDS = 10 * 60; // 10 minutes
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
-
-function parseVaultOs(raw: unknown): VaultOs {
-  if (raw === "linux") return "linux";
-  if (raw === "windows") return "windows";
-  return "macos";
-}
-
-function parseOptionalHttpsUrl(raw: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (raw === undefined || raw === null || raw === "") {
-    return { ok: true, value: null };
-  }
-  if (typeof raw !== "string") return { ok: false };
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: null };
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:") return { ok: false };
-    if (parsed.username || parsed.password) return { ok: false };
-    return { ok: true, value: trimmed.replace(/\/+$/, "") };
-  } catch {
-    return { ok: false };
-  }
-}
 
 function validateSealedEnrollment(
   raw: unknown,
@@ -116,272 +91,70 @@ export function createVaultsRouter() {
   const router = new Hono<AppEnv>();
 
   // --------------------------------------------------------------------------
-  // Mac Vault Linking: /pair/init, /pair/preview, /pair/confirm, /pair/poll
-  // --------------------------------------------------------------------------
-
-  router.post("/pair/init", async (c) => {
-    let body: {
-      device_name?: unknown;
-      vault_pubkey_x25519?: unknown;
-      relay_url?: unknown;
-      os?: unknown;
-      app_version?: unknown;
-    };
-    try {
-      body = (await c.req.json()) as typeof body;
-    } catch {
-      return c.json({ error: "invalid JSON body", code: "invalid_json" }, 400);
+  router.post("/register", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+    const key = parseX25519PublicKey(body?.vault_pubkey_x25519);
+    if (!body || !key || typeof body.device_name !== "string" || !body.device_name.trim() ||
+        typeof body.app_version !== "string" || typeof body.redirect_uri !== "string" ||
+        !isMacRedirect(body.redirect_uri) || typeof body.code !== "string" ||
+        typeof body.code_verifier !== "string" || !isValidPkceVerifier(body.code_verifier)) {
+      return c.json({ code: "invalid_request" }, 400);
     }
-
-    const parsedPubkey = parseX25519PublicKey(body.vault_pubkey_x25519);
-    if (!parsedPubkey) {
-      return c.json(
-        {
-          error: "vault_pubkey_x25519 must be a valid base64-encoded 32-byte X25519 public key",
-          code: "invalid_vault_pubkey",
-        },
-        400,
-      );
+    const store = c.get("store");
+    const now = c.get("now")();
+    const iso = new Date(now).toISOString();
+    const grant = await store.findValidMobileAuthCode(await sha256Hex(body.code), iso);
+    if (!grant || grant.redirect_uri !== body.redirect_uri ||
+        !timingSafeEqual(grant.code_challenge, await pkceS256Challenge(body.code_verifier)) ||
+        !(await store.consumeMobileAuthCode(grant.id, iso))) {
+      return c.json({ code: "invalid_grant" }, 400);
     }
-
-    const relayResult = parseOptionalHttpsUrl(body.relay_url);
-    if (!relayResult.ok) {
-      return c.json(
-        { error: "relay_url must be a valid https:// URL when provided", code: "invalid_relay_url" },
-        400,
-      );
-    }
-
-    const deviceName =
-      typeof body.device_name === "string" && body.device_name.trim()
-        ? body.device_name.trim().slice(0, 80)
-        : "Hearth Fit Mac Vault";
-    const os = parseVaultOs(body.os);
-    const appVersion =
-      typeof body.app_version === "string" ? body.app_version.trim().slice(0, 32) : "";
-
-    const code = generatePairingCode();
-    const pollToken = randomHex(32);
-    const [codeHash, tempSecretHash, fingerprint] = await Promise.all([
-      sha256Hex(code),
-      sha256Hex(pollToken),
-      computePublicKeyFingerprint(parsedPubkey.canonicalBase64),
-    ]);
-
-    const nowMs = c.get("now")();
-    const nowIso = new Date(nowMs).toISOString();
-    const expiresAt = new Date(nowMs + VAULT_PAIR_TTL_SECONDS * 1000).toISOString();
-
-    await c.get("store").createVaultPairingCode({
-      codeHash,
-      tempSecretHash,
-      deviceName,
-      os,
-      appVersion,
-      vaultPubkeyX25519: parsedPubkey.canonicalBase64,
-      relayUrl: relayResult.value,
-      expiresAt,
-      nowIso,
+    const user = await store.findUserById(grant.user_id);
+    if (!user) return c.json({ code: "account_not_found" }, 404);
+    const raw = VAULT_TOKEN_PREFIX + randomHex(32);
+    const vault = await store.registerVault({
+      userId: user.id, publicKey: key.canonicalBase64, now: iso,
+      deviceName: body.device_name.trim().slice(0, 80), appVersion: body.app_version.trim().slice(0, 32),
+      tokenHash: await sha256Hex(raw), origin: publicBaseUrl(c.env),
+      replaceId: typeof body.replace_vault_id === "string" ? body.replace_vault_id : undefined,
     });
-
-    const base = publicBaseUrl(c.env);
-    return c.json(
-      {
-        code,
-        poll_token: pollToken,
-        verification_url: `${base}/vault/pair?code=${encodeURIComponent(code)}`,
-        vault_pubkey_fingerprint: fingerprint,
-        expires_at: expiresAt,
-        poll_interval_seconds: 2,
-      },
-      201,
-    );
+    if (!vault) {
+      const prior = await store.findPrimaryVaultForUser(user.id);
+      return c.json({ code: "existing_primary_vault", error: "Your account already has a vault",
+        existing_vault: prior && { id: prior.id, device_name: prior.device_name,
+          vault_pubkey_fingerprint: await computePublicKeyFingerprint(prior.vault_pubkey_x25519) } }, 409);
+    }
+    return c.json({ status: "linked", vault_token: raw, vault: await toVaultSummary(vault, now),
+      account: { user_id: user.id, google_sub: user.google_sub, email: user.email, display_name: user.display_name } });
   });
 
-  router.get("/pair/preview", requireSession, async (c) => {
-    const session = c.get("session")!;
-    const rawCode = c.req.query("code") ?? "";
-    const normalized = normalizePairingCode(rawCode);
-    if (!normalized) {
-      return c.json(
-        { error: "valid pairing code (XXXX-XXXX) is required", code: "invalid_pairing_code" },
-        400,
-      );
-    }
-
-    const nowIso = new Date(c.get("now")()).toISOString();
-    const codeHash = await sha256Hex(normalized);
-    const [preview, existingPrimary] = await Promise.all([
-      c.get("store").previewVaultPairingCode(codeHash, nowIso),
-      c.get("store").findPrimaryVaultForUser(session.user.id),
-    ]);
-
-    if (!preview) {
-      return c.json(
-        { error: "pairing code is invalid, expired, or already claimed", code: "pairing_code_not_found" },
-        404,
-      );
-    }
-
-    const [fingerprint, existingFp] = await Promise.all([
-      computePublicKeyFingerprint(preview.vault_pubkey_x25519),
-      existingPrimary
-        ? computePublicKeyFingerprint(existingPrimary.vault_pubkey_x25519)
-        : Promise.resolve(null),
-    ]);
-
-    return c.json({
-      code_normalized: normalized,
-      device_name: preview.device_name,
-      os: preview.os,
-      app_version: preview.app_version,
-      vault_pubkey_x25519: preview.vault_pubkey_x25519,
-      vault_pubkey_fingerprint: fingerprint,
-      relay_url: preview.relay_url,
-      expires_at: preview.expires_at,
-      existing_primary_vault: existingPrimary
-        ? {
-            id: existingPrimary.id,
-            device_name: existingPrimary.device_name,
-            vault_pubkey_fingerprint: existingFp!,
-            created_at: existingPrimary.created_at,
-          }
-        : null,
-    });
+  router.get("/hub", requireSession, async (c) => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web") return c.json({ code: "web_session_required" }, 403);
+    const store = c.get("store");
+    const primary = await store.findPrimaryVaultForUser(user.id);
+    if (!primary) return c.json({ vault: null, devices: [] });
+    const v = await toVaultSummary(primary, c.get("now")());
+    const devices = (await store.listDevicesForUser(user.id))
+      .filter(d => d.vault_id === v.id && !d.revoked_at)
+      .map(d => ({ id: d.id, name: d.display_name, platform: d.ecosystem, linked_at: d.created_at }));
+    return c.json({ vault: { id: v.id, name: v.device_name, version: v.app_version, online: v.online,
+      last_seen_at: v.last_seen_at, capabilities: { start_update: false } }, devices } satisfies VaultHubResponse);
   });
 
-  router.post("/pair/confirm", requireSession, async (c) => {
-    const session = c.get("session")!;
-    let body: {
-      code?: unknown;
-      device_name?: unknown;
-      replace_primary?: unknown;
-      expected_primary_vault_id?: unknown;
-    };
-    try {
-      body = (await c.req.json()) as typeof body;
-    } catch {
-      return c.json({ error: "invalid JSON body", code: "invalid_json" }, 400);
-    }
-
-    const normalized = typeof body.code === "string" ? normalizePairingCode(body.code) : "";
-    if (!normalized) {
-      return c.json(
-        { error: "valid pairing code (XXXX-XXXX) is required", code: "invalid_pairing_code" },
-        400,
-      );
-    }
-    const deviceNameOverride =
-      typeof body.device_name === "string" && body.device_name.trim()
-        ? body.device_name.trim().slice(0, 80)
-        : undefined;
-    const replacePrimary = body.replace_primary === true;
-    const expectedPrimaryVaultId =
-      typeof body.expected_primary_vault_id === "string" && body.expected_primary_vault_id.trim()
-        ? body.expected_primary_vault_id.trim()
-        : undefined;
-
-    const nowMs = c.get("now")();
-    const nowIso = new Date(nowMs).toISOString();
-    const codeHash = await sha256Hex(normalized);
-
-    let confirmed;
-    try {
-      confirmed = await c.get("store").confirmVaultPairingCode({
-        codeHash,
-        userId: session.user.id,
-        deviceNameOverride,
-        replacePrimary,
-        expectedPrimaryVaultId,
-        nowIso,
-      });
-    } catch (err) {
-      if (err instanceof ExistingPrimaryVaultError) {
-        const existingFp = err.existingVault
-          ? await computePublicKeyFingerprint(err.existingVault.vault_pubkey_x25519)
-          : null;
-        return c.json(
-          {
-            error: err.message,
-            code: err.code,
-            ...(err.existingVault
-              ? {
-                  existing_vault: {
-                    id: err.existingVault.id,
-                    device_name: err.existingVault.device_name,
-                    vault_pubkey_fingerprint: existingFp!,
-                  },
-                }
-              : {}),
-          },
-          409,
-        );
-      }
-      throw err;
-    }
-
-    if (!confirmed) {
-      return c.json(
-        { error: "pairing code is invalid, expired, or already claimed", code: "pairing_code_not_found" },
-        404,
-      );
-    }
-
-    const summary = await toVaultSummary(confirmed.vault, nowMs, c.env?.RELAY_PUBLIC_URL);
-    return c.json({
-      ok: true,
-      vault: summary,
-      replaced_vault_id: confirmed.replacedVaultId,
-    });
+  router.post("/hub/devices/:id/revoke", requireSession, async (c) => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web") return c.json({ code: "web_session_required" }, 403);
+    const store = c.get("store");
+    const primary = await store.findPrimaryVaultForUser(user.id);
+    const target = (await store.listDevicesForUser(user.id))
+      .find(d => d.id === c.req.param("id") && d.vault_id === primary?.id && !d.revoked_at);
+    if (!target) return c.json({ code: "device_not_found" }, 404);
+    await store.revokeDeviceFromAccount({ userId: user.id, deviceId: target.device_id,
+      nowIso: new Date(c.get("now")()).toISOString(), source: "account_session" });
+    return c.json({ ok: true });
   });
 
-  router.post("/pair/poll", async (c) => {
-    let body: { poll_token?: unknown };
-    try {
-      body = (await c.req.json()) as typeof body;
-    } catch {
-      return c.json({ error: "invalid JSON body", code: "invalid_json" }, 400);
-    }
-
-    const pollToken = typeof body.poll_token === "string" ? body.poll_token.trim() : "";
-    if (!pollToken) {
-      return c.json({ error: "poll_token is required", code: "invalid_request" }, 400);
-    }
-
-    const nowMs = c.get("now")();
-    const nowIso = new Date(nowMs).toISOString();
-    const tempSecretHash = await sha256Hex(pollToken);
-    const rawVaultToken = `${VAULT_TOKEN_PREFIX}${randomHex(32)}`;
-    const newTokenHash = await sha256Hex(rawVaultToken);
-
-    const result = await c.get("store").pollAndConsumeVaultPairingCode({
-      tempSecretHash,
-      newTokenHash,
-      nowIso,
-    });
-
-    if (result.status === "not_found") {
-      return c.json({ error: "pairing code expired or not found", code: "not_found" }, 404);
-    }
-    if (result.status === "pending") {
-      return c.json({ status: "pending" }, 200);
-    }
-
-    const summary = await toVaultSummary(result.vault, nowMs, c.env?.RELAY_PUBLIC_URL);
-    return c.json({
-      status: "linked",
-      vault_token: rawVaultToken,
-      vault: summary,
-      account: {
-        user_id: result.user.id,
-        google_sub: result.user.google_sub,
-        email: result.user.email,
-        display_name: result.user.display_name,
-      },
-    });
-  });
-
-  // --------------------------------------------------------------------------
   // Account-authenticated Vault Discovery & Unlink
   // --------------------------------------------------------------------------
 
@@ -442,8 +215,8 @@ export function createVaultsRouter() {
     if (!primary) {
       return c.json({ vault: null, reason: "no_vault_linked" as const });
     }
-    const summary = await toVaultSummary(primary, nowMs, c.env?.RELAY_PUBLIC_URL);
-    return c.json({ vault: summary });
+    const summary = await toVaultSummary(primary, nowMs);
+    return c.json({ vault: { ...summary, relay_url: null } });
   });
 
   router.get("/", requireSession, async (c) => {
@@ -453,7 +226,7 @@ export function createVaultsRouter() {
     const summaries = await Promise.all(
       vaults.map((v) => toVaultSummary(v, nowMs, c.env?.RELAY_PUBLIC_URL)),
     );
-    return c.json({ vaults: summaries });
+    return c.json({ vaults: summaries.map(v => ({ ...v, relay_url: null })) });
   });
 
   router.delete("/:id", requireSession, async (c) => {
@@ -477,6 +250,17 @@ export function createVaultsRouter() {
   // Vault-authenticated Self Routes (Bearer hfv_... ONLY)
   // --------------------------------------------------------------------------
 
+  router.get("/self/phone", requireVaultBearer, async (c) => {
+    if (!c.req.url.startsWith("https://") || c.req.header("Origin") !== undefined ||
+        c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.json({ code: "vault_socket_required" }, 403);
+    const ns = c.env.WEB_RELAY;
+    if (!ns) return c.json({ code: "relay_unavailable" }, 503);
+    const digest = await sha256Hex(c.req.header("authorization")!.replace(/^Bearer\s+/i, "").trim());
+    return ns.get(ns.idFromName("phone:" + digest)).fetch("https://internal/phone/connect", {
+      headers: { Upgrade: "websocket" },
+    });
+  });
+
   router.get("/self/web", requireVaultBearer, async (c) => {
     if (!c.req.url.startsWith("https://") || c.req.header("Origin") !== undefined ||
         c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
@@ -490,7 +274,7 @@ export function createVaultsRouter() {
 
   router.post("/self/heartbeat", requireVaultBearer, async (c) => {
     const auth = c.get("vaultAuth")!;
-    let body: { device_name?: unknown; app_version?: unknown; relay_url?: unknown } = {};
+    let body: { device_name?: unknown; app_version?: unknown; relay_devices?: unknown } = {};
     const contentLength = c.req.header("content-length");
     if (contentLength !== "0") {
       try {
@@ -503,16 +287,14 @@ export function createVaultsRouter() {
       }
     }
 
-    let relayUrl: string | null | undefined;
-    if ("relay_url" in body) {
-      const parsed = parseOptionalHttpsUrl(body.relay_url);
-      if (!parsed.ok) {
-        return c.json(
-          { error: "relay_url must be a valid https:// URL when provided", code: "invalid_relay_url" },
-          400,
-        );
+    const relayUrl = publicBaseUrl(c.env) + "/phone/" + auth.vault.id;
+    if (body.relay_devices !== undefined) {
+      if (!Array.isArray(body.relay_devices) || body.relay_devices.length > 64 ||
+          body.relay_devices.some(d => !d || typeof d.device_id !== "string" || !d.device_id ||
+            typeof d.bearer_hash !== "string" || !/^[a-f0-9]{64}$/.test(d.bearer_hash))) {
+        return c.json({ code: "invalid_relay_devices" }, 400);
       }
-      relayUrl = parsed.value;
+      await c.get("store").publishRoutes(auth.vault.id, body.relay_devices);
     }
 
     const deviceName =
@@ -647,6 +429,11 @@ export function createVaultsRouter() {
       );
     }
 
+    if (typeof body.relay_bearer_hash === "string" && /^[a-f0-9]{64}$/.test(body.relay_bearer_hash)) {
+      await c.get("store").publishRoutes(auth.vault.id, [
+        { device_id: result.device.device_id, bearer_hash: body.relay_bearer_hash },
+      ]);
+    }
     const deviceView = await toAccountDeviceView(result.device);
     return c.json({
       ok: true,

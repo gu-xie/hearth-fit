@@ -98,6 +98,19 @@ internal class AccountSessionStore(
         }
     }
 
+    // This non-secret marker intentionally survives account/session removal.
+    // A fresh login alone must never silently undo remote device revocation.
+    private val reconnectFile = File(sessionFile.parentFile, "account-reconnect-required")
+    val requiresReconnect: Boolean get() = reconnectFile.exists()
+
+    fun requireReconnect() = synchronized(lock) {
+        writeAtomicOwnerOnly(reconnectFile, byteArrayOf(1))
+    }
+
+    fun allowReconnect(): Boolean = synchronized(lock) {
+        !requiresReconnect || reconnectFile.delete()
+    }
+
     fun savePendingAuth(request: PendingMobileAuthRequest) = synchronized(lock) {
         val plaintext = accountStoreJson.encodeToString(request).toByteArray(StandardCharsets.UTF_8)
         try {

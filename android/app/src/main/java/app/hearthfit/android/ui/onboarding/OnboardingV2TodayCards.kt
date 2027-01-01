@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.hearthfit.android.ui.theme.Brand
@@ -143,13 +142,9 @@ internal fun OnboardingV2BodyweightQuickLogCard(
 @Composable
 internal fun OnboardingV2PendingApprovalCard(
     vaultName: String,
-    matchCode: String,
     onDismiss: () -> Unit,
-    onManualPair: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val digits = matchCode.filter(Char::isDigit)
-    val formatted = if (digits.length == 6) "${digits.take(3)}  ${digits.drop(3)}" else matchCode
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -169,7 +164,7 @@ internal fun OnboardingV2PendingApprovalCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Approve this phone on $vaultName",
+                    text = "Connecting to $vaultName",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = Brand.text,
                     modifier = Modifier.weight(1f),
@@ -182,39 +177,11 @@ internal fun OnboardingV2PendingApprovalCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Matching code", style = MaterialTheme.typography.bodySmall, color = Brand.secondary)
-                Text(
-                    text = formatted,
-                    style = MaterialTheme.typography.titleSmall.tabular.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = Brand.text,
-                    modifier = Modifier.testTag("today.pendingApproval.code"),
-                )
-            }
-
             Text(
-                text = "Retrying silently in the background. You can keep logging workouts locally until approved.",
+                text = "Sync starts automatically when your Mac is online. You can keep logging workouts on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Brand.secondary,
             )
-
-            OutlinedButton(
-                onClick = onManualPair,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, Brand.separator),
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 40.dp)
-                    .testTag("today.pendingApproval.manualPair"),
-            ) {
-                Text("Pair with QR or code", color = Brand.text)
-            }
         }
     }
 }
@@ -257,7 +224,7 @@ internal fun OnboardingV2UpgradeLinkGoogleCard(
             }
 
             Text(
-                text = "Your existing manual pairing still works. Link Google anytime to discover your Mac vault across devices.",
+                text = "Your current connection keeps working. Link Google anytime to discover your Mac vault across devices.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Brand.secondary,
             )

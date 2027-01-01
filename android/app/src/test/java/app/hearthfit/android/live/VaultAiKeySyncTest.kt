@@ -143,7 +143,7 @@ class VaultAiKeySyncTest {
             val token = "tok_${deviceId}_synthetic"
             devices[deviceId] = DeviceRecord(deviceId = deviceId, token = token, keypair = kp)
             val creds = VaultSyncCredentials(
-                baseUrl = "https://relay.example.com",
+                debugBaseUrl = "https://relay.example.com",
                 deviceId = deviceId,
                 deviceToken = token,
                 vaultPublicKeyHex = vaultPubHex,

@@ -52,7 +52,7 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
       oauth_scopes: ["openid", "email", "profile"],
       session_ttl_days: 14,
       mobile_code_ttl_seconds: 120,
-      vault_pair_code_ttl_seconds: 600,
+      vault_pair_code_ttl_seconds: 0,
       approval_request_ttl_seconds: 600,
     });
   });
@@ -85,11 +85,12 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
     expect(expired.status).toBe(401);
   });
 
-  it("serves CSP-clean /vault/pair and / account pages with zero inline scripts or styles", async () => {
+  it("serves CSP-clean dashboard and account pages with zero inline scripts or styles", async () => {
     const app = createApp();
     const env = makeEnv(db);
 
-    for (const path of ["/", "/account", "/vault/pair?code=ABCD-2345"]) {
+    expect((await app.request("https://app.hearthfit.app/vault/pair", {}, env)).status).toBe(303);
+    for (const path of ["/", "/account"]) {
       const res = await app.request(`https://app.hearthfit.app${path}`, {}, env);
       expect(res.status).toBe(200);
       expect(res.headers.get("content-security-policy")).toBe(STRICT_CSP);
@@ -118,6 +119,7 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
       "mobile_auth_codes",
       "oauth_states",
       "phone_approval_requests",
+      "phone_routes",
       "sessions",
       "users",
       "vault_pairing_codes",

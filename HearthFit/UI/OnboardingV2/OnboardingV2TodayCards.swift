@@ -108,76 +108,6 @@ struct OnboardingV2BodyweightQuickLogCard: View {
     }
 }
 
-/// Dismissible pending-approval card meant to sit strictly AFTER Wake & Workout on Today.
-struct OnboardingV2PendingApprovalCard: View {
-    let vaultName: String
-    let matchCode: String
-    let onDismiss: () -> Void
-    let onManualPair: () -> Void
-
-    private var formattedCode: String {
-        let digits = matchCode.filter(\.isNumber)
-        return digits.count == 6 ? "\(digits.prefix(3))  \(digits.suffix(3))" : matchCode
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Text("Approve this phone on \(vaultName)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Brand.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button("Hide", action: onDismiss)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Brand.secondary)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 32)
-                    .background(Brand.raised, in: RoundedRectangle(cornerRadius: 8))
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("today.pendingApproval.dismiss")
-            }
-
-            HStack {
-                Text("Matching code")
-                    .font(.caption)
-                    .foregroundStyle(Brand.secondary)
-                Spacer()
-                Text(formattedCode)
-                    .font(.subheadline.weight(.bold).monospaced())
-                    .monospacedDigit()
-                    .foregroundStyle(Brand.text)
-                    .accessibilityIdentifier("today.pendingApproval.code")
-            }
-
-            Text("Retrying silently in the background. You can keep logging workouts locally until approved.")
-                .font(.caption)
-                .foregroundStyle(Brand.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button(action: onManualPair) {
-                Text("Pair with QR or code")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Brand.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .background(Brand.raised, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Brand.separator, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("today.pendingApproval.manualPair")
-        }
-        .padding(14)
-        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Brand.caution.opacity(0.45), lineWidth: 1)
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("today.stop.pendingApproval")
-    }
-}
-
 /// One-time dismissible upgrade card for existing manually paired users only (criteria 22 & 23).
 struct OnboardingV2UpgradeLinkGoogleCard: View {
     let onLinkGoogle: () -> Void
@@ -201,7 +131,7 @@ struct OnboardingV2UpgradeLinkGoogleCard: View {
                     .accessibilityIdentifier("today.upgradeLinkGoogle.dismiss")
             }
 
-            Text("Your existing manual pairing still works. Link Google anytime to discover your Mac vault across devices.")
+            Text("Your existing connection still works. Link Google anytime to discover your Mac vault across devices.")
                 .font(.caption)
                 .foregroundStyle(Brand.secondary)
                 .fixedSize(horizontal: false, vertical: true)

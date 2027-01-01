@@ -9,9 +9,7 @@ import type {
   DiagnosticsResponse,
   OverviewResponse,
   PolicyResponse,
-  PollLinkOutcome,
   RevokeDeviceOutcome,
-  StartLinkResult,
   TriageResponse,
   VaultHealth,
 } from "./types";
@@ -126,40 +124,21 @@ export const api = {
       body: JSON.stringify({ primary_watch_id, note }),
     }),
   getDevices: () => req<DevicesResponse>("/api/v1/devices"),
-  initPairing: () =>
-    req<{
-      code: string;
-      expires_at: string;
-      expires_in_sec: number;
-      vault_pubkey_x25519: string;
-    }>("/api/v1/devices/pair/init", { method: "POST", body: "{}" }),
   revokeDevice: (deviceId: string) =>
     req<RevokeDeviceOutcome>(
       `/api/v1/devices/${encodeURIComponent(deviceId)}/revoke`,
       { method: "POST", body: "{}" },
     ),
   getAccountStatus: () => req<AccountStatusResponse>("/api/v1/account/status"),
-  startAccountLink: () =>
-    req<StartLinkResult>("/api/v1/account/link/init", { method: "POST", body: "{}" }),
-  pollAccountLink: () =>
-    req<PollLinkOutcome>("/api/v1/account/link/poll", { method: "POST", body: "{}" }),
-  cancelAccountLink: () =>
-    req<{ ok: boolean }>("/api/v1/account/link/cancel", { method: "POST", body: "{}" }),
+  startGoogleSignIn: (replace = false) =>
+    req<{ url: string }>("/api/v1/account/google/start", { method: "POST", body: JSON.stringify({ replace }) }),
+  cancelGoogleSignIn: () =>
+    req<{ ok: boolean }>("/api/v1/account/google/cancel", { method: "POST", body: "{}" }),
   confirmAccountLink: (expected_google_sub?: string, expected_email?: string) =>
     req<{ ok: boolean }>("/api/v1/account/confirm", {
       method: "POST",
       body: JSON.stringify({ expected_google_sub, expected_email }),
     }),
-  approveEnrollment: (requestId: string, matching_code?: string) =>
-    req<{ request_id: string; device_id: string; matching_code: string; control_plane_notified: boolean }>(
-      `/api/v1/account/enrollments/${encodeURIComponent(requestId)}/approve`,
-      { method: "POST", body: JSON.stringify({ matching_code }) },
-    ),
-  denyEnrollment: (requestId: string, reason?: string) =>
-    req<{ request_id: string; device_id: string; control_plane_notified: boolean }>(
-      `/api/v1/account/enrollments/${encodeURIComponent(requestId)}/deny`,
-      { method: "POST", body: JSON.stringify({ reason }) },
-    ),
   unlinkAccount: () =>
     req<{ ok: boolean; revoked_account_devices: string[] }>("/api/v1/account/unlink", {
       method: "POST",

@@ -37,6 +37,7 @@ impl Default for RelayRuntimeStatus {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) phone_relay: bool,
     pub db: Arc<Mutex<Database>>,
     pub vault: Arc<EncryptedSqlVault>,
     pub e2ee: E2eeKeypair,
@@ -152,6 +153,7 @@ impl AppState {
         let (events_tx, _) = broadcast::channel(128);
         let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
+            phone_relay: false,
             db: db_arc,
             vault,
             e2ee,

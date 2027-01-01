@@ -314,7 +314,7 @@ class AndroidTrainingSyncControllerTest {
         val scope = CoroutineScope(SupervisorJob())
         try {
             val creds = VaultSyncCredentials(
-                baseUrl = "https://vault.invalid/",
+                debugBaseUrl = "https://vault.invalid/",
                 deviceId = deviceId,
                 deviceToken = "emu-token",
                 vaultPublicKeyHex = vaultKeypair.publicHex(),
@@ -545,14 +545,14 @@ class AndroidTrainingSyncControllerTest {
         val scope = CoroutineScope(SupervisorJob())
         try {
             val credsA = VaultSyncCredentials(
-                baseUrl = "https://vault.invalid/",
+                debugBaseUrl = "https://vault.invalid/",
                 deviceId = deviceIdA,
                 deviceToken = "tok-a",
                 vaultPublicKeyHex = vaultKey.publicHex(),
                 debugPrivateKeyHex = keyA.copySecretBytes().joinToString("") { "%02x".format(it) },
             )
             val credsB = VaultSyncCredentials(
-                baseUrl = "https://vault.invalid/",
+                debugBaseUrl = "https://vault.invalid/",
                 deviceId = deviceIdB,
                 deviceToken = "tok-b",
                 vaultPublicKeyHex = vaultKey.publicHex(),
@@ -632,7 +632,7 @@ class AndroidTrainingSyncControllerTest {
         val phoneKeypair = E2eeKeypair.generate()
         val vaultKeypair = E2eeKeypair.generate()
         val creds = VaultSyncCredentials(
-            baseUrl = "https://vault.invalid/",
+            debugBaseUrl = "https://vault.invalid/",
             deviceId = "android-resilience",
             deviceToken = "tok",
             vaultPublicKeyHex = vaultKeypair.publicHex(),
@@ -811,7 +811,7 @@ class AndroidTrainingSyncControllerTest {
         val (store, _) = seededStore("unpaired-reseed")
         val queueFile = File(folder.root, "unpaired-reseed.sync-queue.json")
         val creds = VaultSyncCredentials(
-            baseUrl = "https://vault.invalid/",
+            debugBaseUrl = "https://vault.invalid/",
             deviceId = deviceId,
             deviceToken = "tok",
             vaultPublicKeyHex = vaultKeypair.publicHex(),

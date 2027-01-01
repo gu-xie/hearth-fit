@@ -33,11 +33,8 @@ use tower::ServiceExt;
 
 #[derive(Default)]
 struct MockControlPlaneState {
-    before_poll_reply: Option<Box<dyn FnOnce() + Send>>,
-    next_code: String,
-    poll_token: String,
-    confirmed: bool,
-    expired: bool,
+    registrations: Vec<Value>,
+    heartbeat: Value,
     vault_revoked: bool,
     vault_id: String,
     vault_token: String,
@@ -79,70 +76,21 @@ async fn spawn_mock_control_plane(
 ) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new()
         .route(
-            "/api/v1/vaults/pair/init",
-            post(|State(st): State<Arc<Mutex<MockControlPlaneState>>>, Json(body): Json<Value>| async move {
-                // Verify base64 pubkey per docs/ACCOUNT_API.md §5.1.
-                let pub_b64 = body["vault_pubkey_x25519"].as_str().unwrap_or("");
-                assert_eq!(BASE64.decode(pub_b64).unwrap().len(), 32);
-                let g = st.lock().unwrap();
-                let exp = (Utc::now() + Duration::minutes(10)).to_rfc3339();
-                (
-                    StatusCode::CREATED,
-                    Json(json!({
-                        "code": g.next_code,
-                        "poll_token": g.poll_token,
-                        "verification_url": format!("https://app.hearthfit.app/vault/pair?code={}", g.next_code),
-                        "expires_at": exp,
-                        "poll_interval_seconds": 2,
-                    })),
-                )
-            }),
-        )
-        .route(
-            "/api/v1/vaults/pair/poll",
+            "/api/v1/vaults/register",
             post(|State(st): State<Arc<Mutex<MockControlPlaneState>>>, Json(body): Json<Value>| async move {
                 let mut g = st.lock().unwrap();
-                if let Some(hook) = g.before_poll_reply.take() {
-                    hook();
-                }
-                if body["poll_token"].as_str() != Some(g.poll_token.as_str()) {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({ "code": "not_found", "error": "unknown poll token" })),
-                    );
-                }
-                if g.expired {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(json!({ "code": "not_found", "error": "expired" })),
-                    );
-                }
-                if !g.confirmed {
-                    return (StatusCode::OK, Json(json!({ "status": "pending" })));
-                }
-                (
-                    StatusCode::OK,
-                    Json(json!({
-                        "status": "linked",
-                        "vault_token": g.vault_token,
-                        "vault": {
-                            "id": g.vault_id,
-                            "device_name": "Mac mini Synthetic Vault"
-                        },
-                        "account": {
-                            "user_id": "usr-test-001",
-                            "google_sub": g.google_sub,
-                            "email": g.email,
-                            "display_name": "Synthetic Owner"
-                        }
-                    })),
-                )
+                g.registrations.push(body);
+                Json(json!({
+                    "status": "linked", "vault_token": g.vault_token, "vault": { "id": g.vault_id },
+                    "account": { "google_sub": g.google_sub, "email": g.email }
+                }))
             }),
         )
         .route(
             "/api/v1/vaults/self/heartbeat",
-            post(|State(st): State<Arc<Mutex<MockControlPlaneState>>>, headers: HeaderMap, Json(_body): Json<Value>| async move {
-                let g = st.lock().unwrap();
+            post(|State(st): State<Arc<Mutex<MockControlPlaneState>>>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                let mut g = st.lock().unwrap();
+                g.heartbeat = body;
                 if let Err(err) = check_vault_bearer(&g, &headers) {
                     return err;
                 }
@@ -294,10 +242,6 @@ async fn spawn_mock_control_plane(
 
 fn default_mock_state() -> Arc<Mutex<MockControlPlaneState>> {
     Arc::new(Mutex::new(MockControlPlaneState {
-        next_code: "ABCD-EF23".to_string(),
-        poll_token: "test-poll-aaaa".to_string(),
-        confirmed: false,
-        expired: false,
         vault_revoked: false,
         vault_id: "vault-primary-01".to_string(),
         vault_token: "test-vault-cred-aaaa".to_string(),
@@ -367,64 +311,41 @@ async fn owner_get(app: &Router, owner_tok: &str, uri: &str) -> (StatusCode, Val
 }
 
 #[tokio::test]
-async fn cancelling_during_browser_confirmation_does_not_restore_the_pending_link() {
-    let mock = default_mock_state();
-    let (url, server) = spawn_mock_control_plane(mock.clone()).await;
-    let (state, _) = make_test_state(url, false);
-    state.account.start_link().await.unwrap();
-    let account = state.account.clone();
-    mock.lock().unwrap().confirmed = true;
-    mock.lock().unwrap().before_poll_reply = Some(Box::new(move || {
-        account.cancel_pending_link().unwrap();
-    }));
-    assert!(matches!(
-        state.account.poll_link_once().await,
-        Err(AccountError::NoPendingLink)
-    ));
+async fn cancelling_google_sign_in_retires_the_attempt() {
+    let (state, _) = make_test_state("http://127.0.0.1:8787".into(), false);
+    let previous = state.account.start_google_sign_in(false).await.unwrap();
+    state.account.cancel_google_sign_in();
+    assert!(state.account.pending_google_url().is_none());
+    let next = state.account.start_google_sign_in(false).await.unwrap();
+    assert_ne!(previous, next);
+    tokio::task::yield_now().await;
+    assert_eq!(state.account.pending_google_url(), Some(next));
     assert_eq!(state.account.status().unwrap().phase, AccountLinkPhase::Unlinked);
     assert!(state.account.desired_tunnel_config().unwrap().is_none());
-    server.abort();
+    state.account.cancel_google_sign_in();
 }
 
-async fn link_and_confirm_vault(
-    app: &Router,
-    owner_tok: &str,
-    mock_state: &Arc<Mutex<MockControlPlaneState>>,
+fn restore_legacy_link(
+    state: &AppState,
+    credentials: &InMemoryCredentialStore,
+    mock: &Arc<Mutex<MockControlPlaneState>>,
+    confirmed: bool,
 ) {
-    let (st, init_json) = owner_post(app, owner_tok, "/api/v1/account/link/init", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(init_json["code"], "ABCD-EF23");
-    assert!(init_json["verify_url"]
-        .as_str()
-        .unwrap()
-        .contains("code=ABCD-EF23"));
-
-    let (st, poll1) = owner_post(app, owner_tok, "/api/v1/account/link/poll", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(poll1["status"], "pending");
-
-    mock_state.lock().unwrap().confirmed = true;
-
-    let (st, poll2) = owner_post(app, owner_tok, "/api/v1/account/link/poll", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(poll2["status"], "awaiting_local_confirmation");
-    assert_eq!(poll2["account"]["email"], "owner@example.com");
-    assert_eq!(poll2["account"]["local_confirmed"], false);
-    assert_eq!(poll2["account"]["auto_phone_requests_enabled"], false);
-
-    let (st, conf) = owner_post(
-        app,
-        owner_tok,
-        "/api/v1/account/confirm",
-        json!({
-            "expected_google_sub": "google-sub-test-001",
-            "expected_email": "owner@example.com"
-        }),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(conf["account"]["local_confirmed"], true);
-    assert_eq!(conf["account"]["auto_phone_requests_enabled"], true);
+    // An encrypted 0.2.1 link survives even though its old registration routes are gone.
+    let g = mock.lock().unwrap();
+    credentials.save_account_link_token(&g.vault_token).unwrap();
+    state.vault.set("account.link_state", &json!({
+        "phase":"awaiting_local_confirmation",
+        "linked":{
+            "vault_id":g.vault_id, "google_sub":g.google_sub, "email":g.email,
+            "linked_at": Utc::now().to_rfc3339(), "local_confirmed":false,
+            "auto_phone_requests_enabled":false
+        }
+    }).to_string()).unwrap();
+    if confirmed {
+        let linked = state.account.confirm_local_link(Some(&g.google_sub), Some(&g.email)).unwrap();
+        assert!(linked.local_confirmed && linked.auto_phone_requests_enabled);
+    }
 }
 
 fn sample_push_batch(batch_id: &str, origin_id: &str) -> PushBatchRequest {
@@ -473,14 +394,7 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
 
-    // 1. Start link & poll until awaiting local confirmation.
-    let (st, init_json) = owner_post(&app, &owner_tok, "/api/v1/account/link/init", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(init_json["code"], "ABCD-EF23");
-    mock_state.lock().unwrap().confirmed = true;
-    let (st, poll_json) = owner_post(&app, &owner_tok, "/api/v1/account/link/poll", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(poll_json["status"], "awaiting_local_confirmation");
+    restore_legacy_link(&state, &cred_store, &mock_state, false);
 
     // Link credential is stored securely in credential store (macOS Keychain in production) and NEVER leaked in status JSON.
     assert_eq!(
@@ -693,25 +607,14 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
 }
 
 #[tokio::test]
-async fn enrollment_deny_and_expire_enroll_nothing_and_link_code_expiry_links_nothing() {
+async fn enrollment_deny_and_expire_enroll_nothing() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
-    let (state, _) = make_test_state(cp_url, false);
+    let (state, cred_store) = make_test_state(cp_url, false);
     let owner_tok = state.owner_token.clone();
     let app = build_router(state.clone());
 
-    // 1. Link code expiry (404 from /pair/poll) links nothing.
-    let (st, _) = owner_post(&app, &owner_tok, "/api/v1/account/link/init", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    mock_state.lock().unwrap().expired = true;
-    let (st, poll_exp) = owner_post(&app, &owner_tok, "/api/v1/account/link/poll", json!({})).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(poll_exp["status"], "expired");
-    assert_eq!(state.account.status().unwrap().phase, AccountLinkPhase::Unlinked);
-
-    // 2. Link & confirm normally.
-    mock_state.lock().unwrap().expired = false;
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     // 3. Denied enrollment request enrolls nothing.
     let denied_phone_kp = E2eeKeypair::generate();
@@ -791,12 +694,12 @@ async fn enrollment_deny_and_expire_enroll_nothing_and_link_code_expiry_links_no
 async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_rejection() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
-    let (state, _) = make_test_state(cp_url, false);
+    let (state, cred_store) = make_test_state(cp_url, false);
     let owner_tok = state.owner_token.clone();
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
 
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     // Pair Phone 1 (approver) via manual pairing.
     let (_, init_json) = owner_post(&app, &owner_tok, "/api/v1/devices/pair/init", json!({})).await;
@@ -973,12 +876,12 @@ async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_reje
 async fn revoke_works_locally_when_control_plane_offline_and_drains_on_reconnect() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
-    let (state, _) = make_test_state(cp_url, false);
+    let (state, cred_store) = make_test_state(cp_url, false);
     let owner_tok = state.owner_token.clone();
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
 
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     let phone_kp = E2eeKeypair::generate();
     state
@@ -1080,7 +983,7 @@ async fn revoke_works_locally_when_control_plane_offline_and_drains_on_reconnect
 async fn existing_paired_phone_upgrade_creates_zero_duplicates_and_manual_fallback_works() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
-    let (state, _) = make_test_state(cp_url, false);
+    let (state, cred_store) = make_test_state(cp_url, false);
     let owner_tok = state.owner_token.clone();
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
@@ -1143,7 +1046,25 @@ async fn existing_paired_phone_upgrade_creates_zero_duplicates_and_manual_fallba
     assert_eq!(p1_resp.status(), StatusCode::OK);
 
     // 2. Link & confirm Mac vault to Google account.
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
+
+    // The first heartbeat publishes the old phone's scoped route before it signs in.
+    // The database, phone credential and pinned key stay unchanged.
+    state.account.sync_with_control_plane_once().await.unwrap();
+    use pulsebridge_core::e2ee::sha256_hex;
+    let digest = sha256_hex(existing_token.as_bytes());
+    let bearer = sha256_hex(format!("hearthfit-relay-v1:{digest}").as_bytes());
+    assert_eq!(mock_state.lock().unwrap().heartbeat["relay_devices"], json!([{
+        "device_id": "iphone_legacy_1", "bearer_hash": sha256_hex(bearer.as_bytes())
+    }]));
+    let legacy_pull = pulsebridge_server::routes::phone_relay_router(state.clone())
+        .oneshot(Request::builder()
+            .uri("/api/v1/sync/training/pull?since_revision=0")
+            .header("authorization", format!("Bearer {bearer}"))
+            .body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(legacy_pull.status(), StatusCode::OK);
+    let encrypted: E2eeEnvelope = serde_json::from_value(read_json(legacy_pull).await).unwrap();
+    open_authenticated_envelope(&existing_kp, &vault_pub, "GET", "/api/v1/sync/training/pull", &encrypted).unwrap();
 
     // 3. Existing phone upgrades via v2 E2EE `/api/v1/sync/account/attach` -> 0 duplicates, keeps existing key/token!
     let attach_env = seal_authenticated_envelope(
@@ -1265,7 +1186,7 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
 
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     // 1. Pair 1 manual phone (never linked to Google account) and 1 account-linked phone.
     let (_, init_json) = owner_post(&app, &owner_tok, "/api/v1/devices/pair/init", json!({})).await;
@@ -1415,9 +1336,8 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
     {
         let mut g = mock_state.lock().unwrap();
         g.vault_revoked = false;
-        g.confirmed = false;
     }
-    link_and_confirm_vault(&app, &owner_tok, &mock_state).await;
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
     let (st, _) = owner_post(&app, &owner_tok, "/api/v1/account/unlink", json!({ "confirm": false })).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, unlink_json) =
@@ -1431,7 +1351,7 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
     let (lan_state, _) = make_test_state(cp_url, true);
     let lan_owner = lan_state.owner_token.clone();
     let lan_app = build_router(lan_state);
-    let (st, lan_err) = owner_post(&lan_app, &lan_owner, "/api/v1/account/link/init", json!({})).await;
+    let (st, lan_err) = owner_post(&lan_app, &lan_owner, "/api/v1/account/google/start", json!({})).await;
     assert_eq!(st, StatusCode::PRECONDITION_FAILED);
     assert_eq!(lan_err["code"], "lan_only_mode");
     let (st, manual_init) =
@@ -1440,4 +1360,103 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
     assert_eq!(manual_init["code"].as_str().unwrap().len(), 9);
 
     cp_handle.abort();
+}
+
+#[tokio::test]
+async fn google_pkce_to_automatic_enrollment_and_encrypted_relay_pull() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use pulsebridge_core::e2ee::sha256_hex;
+    use sha2::{Digest, Sha256};
+    use url::Url;
+    let mock = default_mock_state();
+    let (url, server) = spawn_mock_control_plane(mock.clone()).await;
+    let (state, _) = make_test_state(url, false);
+    let start = Url::parse(&state.account.start_google_sign_in(false).await.unwrap()).unwrap();
+    let args: std::collections::HashMap<_, _> = start.query_pairs().into_owned().collect();
+    assert_eq!(args["platform"], "macos");
+    assert_eq!(args["code_challenge_method"], "S256");
+    assert!(!args.contains_key("code_verifier"));
+    let redirect = Url::parse(&args["redirect_uri"]).unwrap();
+    assert_eq!(redirect.host_str(), Some("127.0.0.1"));
+    let redirect = &redirect;
+    let callback = |nonce: String| async move {
+        let tcp = tokio::net::TcpStream::connect(redirect.authority()).await.unwrap();
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tcp)).await.unwrap();
+        tokio::spawn(conn);
+        let req = Request::builder().uri(format!("/callback?code=synthetic&state={nonce}"))
+            .header("host", redirect.authority()).body(Body::empty()).unwrap();
+        sender.send_request(req).await.unwrap().status()
+    };
+    assert_eq!(callback("invalid".into()).await, StatusCode::BAD_REQUEST);
+    assert!(mock.lock().unwrap().registrations.is_empty());
+    let mut signal = state.account.subscribe_tunnel_signal();
+    assert_eq!(callback(args["state"].clone()).await, StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(5), signal.changed()).await.unwrap().unwrap();
+    assert_eq!(state.account.status().unwrap().phase, AccountLinkPhase::Active);
+    let registration = mock.lock().unwrap().registrations[0].clone();
+    assert_eq!(registration["redirect_uri"], args["redirect_uri"]);
+    assert_eq!(registration["vault_pubkey_x25519"], BASE64.encode(state.e2ee.public_bytes()));
+    assert_eq!(args["code_challenge"], URL_SAFE_NO_PAD.encode(Sha256::digest(
+        registration["code_verifier"].as_str().unwrap().as_bytes()
+    )));
+    let phone = E2eeKeypair::generate();
+    let subject = mock.lock().unwrap().google_sub.clone();
+    let valid = json!({
+        "request_id":"qa-auto","device_id":"qa-phone","session_id":"qa-session",
+        "ecosystem":"ios","display_name":"Staging phone",
+        "device_pubkey_x25519":BASE64.encode(phone.public_bytes()),
+        "auto_approve":true, "account_sub":subject,
+        "expires_at":(Utc::now() + Duration::minutes(2)).to_rfc3339(),
+    });
+    for (key, bad) in [("account_sub", json!("other")), ("session_id", Value::Null),
+                       ("expires_at", json!("2020-01-01T00:00:00Z"))] {
+        let mut invalid = valid.clone();
+        invalid[key] = bad;
+        mock.lock().unwrap().pending_requests_to_serve = vec![invalid];
+        assert!(state.account.sync_with_control_plane_once().await.unwrap().linked_phones.is_empty());
+        assert!(!state.account.is_device_account_linked("qa-phone"));
+    }
+    mock.lock().unwrap().pending_requests_to_serve = vec![valid.clone()];
+    assert_eq!(state.account.sync_with_control_plane_once().await.unwrap().linked_phones, ["qa-phone"]);
+    let approval = mock.lock().unwrap().approvals_received[0].clone();
+    let wire: SealedEnrollmentWire = serde_json::from_value(approval["sealed_enrollment"].clone()).unwrap();
+    let opened = open_enrollment_wire_on_phone(&phone, &state.e2ee.public_hex(), "qa-auto", "qa-phone", &wire).unwrap();
+    assert!(opened.relay_url.is_none());
+    let digest = sha256_hex(opened.device_token.as_bytes());
+    let bearer = sha256_hex(format!("hearthfit-relay-v1:{digest}").as_bytes());
+    assert_eq!(approval["relay_bearer_hash"], sha256_hex(bearer.as_bytes()));
+    assert!(!approval.to_string().contains(&opened.device_token));
+
+    // A lost response retries the original ciphertext. A different key cannot replace this binding.
+    state.account.sync_with_control_plane_once().await.unwrap();
+    assert_eq!(mock.lock().unwrap().approvals_received[1], approval);
+    let mut substitution = valid;
+    substitution["request_id"] = json!("other");
+    substitution["device_pubkey_x25519"] = json!(BASE64.encode(E2eeKeypair::generate().public_bytes()));
+    mock.lock().unwrap().pending_requests_to_serve = vec![substitution];
+    state.account.sync_with_control_plane_once().await.unwrap();
+    assert_eq!(mock.lock().unwrap().approvals_received.len(), 2);
+    let heartbeat = mock.lock().unwrap().heartbeat.clone();
+    assert_eq!(heartbeat["relay_devices"][0]["bearer_hash"], approval["relay_bearer_hash"]);
+    assert!(!heartbeat.to_string().contains(&digest));
+    assert!(!heartbeat.to_string().contains(&bearer));
+    let relay = pulsebridge_server::routes::phone_relay_router(state.clone());
+    let get = |token: &str| Request::builder()
+        .uri("/api/v1/sync/training/pull?since_revision=0")
+        .header("authorization", format!("Bearer {token}"))
+        .header("x-pulsebridge-relayed", "1")
+        .body(Body::empty()).unwrap();
+    let response = relay.clone().oneshot(get(&bearer)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/vnd.pulsebridge.e2ee+json");
+    let envelope: E2eeEnvelope = serde_json::from_value(read_json(response).await).unwrap();
+    let plain = open_authenticated_envelope(&phone, &state.e2ee.public_hex(), "GET", "/api/v1/sync/training/pull", &envelope).unwrap();
+    assert!(serde_json::from_slice::<Value>(&plain).unwrap()["workouts"].is_array());
+    for credential in [&digest, &opened.device_token] {
+        assert_eq!(relay.clone().oneshot(get(credential)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(build_router(state.clone()).oneshot(get(&bearer)).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    state.account.revoke_device_with_account_sync("qa-phone", "removed", "mac_vault").await.unwrap();
+    assert_eq!(relay.oneshot(get(&bearer)).await.unwrap().status(), StatusCode::FORBIDDEN);
+    server.abort();
 }

@@ -105,7 +105,6 @@ internal fun HealthV5Screen(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit = {},
-    onOpenVaultAccount: () -> Unit = {},
     onResolveVaultConflict: (VaultConflict, VaultChoice) -> Unit = { _, _ -> },
     onRefreshConflicts: () -> Unit = {},
     onTriageDecision: (UnifiedWorkout, String) -> Unit = { _, _ -> },
@@ -191,7 +190,6 @@ internal fun HealthV5Screen(
                         onCoreChange = onCoreChange,
                         onPermissions = onPermissions,
                         onSignInWithGoogle = onSignInWithGoogle,
-                        onOpenVaultAccount = onOpenVaultAccount,
                         onRefreshConflicts = onRefreshConflicts,
                         bottomPadding = bottomPadding,
                     )
@@ -250,7 +248,6 @@ internal fun HealthV5Screen(
                                                 onCoreChange = onCoreChange,
                                                 onPermissions = onPermissions,
                                                 onSignInWithGoogle = onSignInWithGoogle,
-                                                onOpenVaultAccount = onOpenVaultAccount,
                                                 onRefreshConflicts = onRefreshConflicts,
                                             )
 
@@ -405,7 +402,6 @@ private fun HealthWideOverviewLayout(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit,
-    onOpenVaultAccount: () -> Unit,
     onRefreshConflicts: () -> Unit,
     bottomPadding: Dp,
 ) {
@@ -437,7 +433,6 @@ private fun HealthWideOverviewLayout(
                     onCoreChange = onCoreChange,
                     onPermissions = onPermissions,
                     onSignInWithGoogle = onSignInWithGoogle,
-                    onOpenVaultAccount = onOpenVaultAccount,
                     onRefreshConflicts = onRefreshConflicts,
                 )
             }
@@ -583,7 +578,6 @@ private fun HealthOverviewContent(
     onCoreChange: ((HealthViewState) -> HealthViewState) -> Unit,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit = {},
-    onOpenVaultAccount: () -> Unit = {},
     onRefreshConflicts: () -> Unit = {},
 ) {
     val isEmptyState = !state.core.missingPermission &&
@@ -725,7 +719,6 @@ private fun HealthOverviewContent(
             vaultConnected = state.vaultConnected,
             onPermissions = onPermissions,
             onSignInWithGoogle = onSignInWithGoogle,
-            onOpenVaultAccount = onOpenVaultAccount,
         )
     }
 
@@ -873,7 +866,6 @@ private fun EmptyFirstRunCard(
     vaultConnected: Boolean,
     onPermissions: () -> Unit,
     onSignInWithGoogle: () -> Unit,
-    onOpenVaultAccount: () -> Unit,
 ) {
     val colors = rememberHealthColors()
     val onboardingState = LocalOnboardingV2Store.current?.state?.collectAsState()?.value
@@ -900,7 +892,7 @@ private fun EmptyFirstRunCard(
             text = if (suppressVaultPrompts) {
                 "Allow read-only Health Connect signals to see sleep, heart data, and readiness locally on this phone. Hearth Fit reads only and never writes back."
             } else {
-                "Sign in with Google to find your Mac vault automatically, pair manually with a code, or allow read-only Health Connect signals. Hearth Fit reads only and never writes back."
+                "Sign in with Google to find your Mac vault automatically, or allow read-only Health Connect signals. Hearth Fit reads only and never writes back."
             },
             style = HealthType.caption,
             color = Brand.secondary,
@@ -916,12 +908,6 @@ private fun EmptyFirstRunCard(
                     onClick = onSignInWithGoogle,
                     style = ActionChipStyle.Primary,
                     testTag = "health.emptyCard.signInGoogle",
-                )
-                ActionChip(
-                    text = "Manual pairing",
-                    onClick = onOpenVaultAccount,
-                    style = ActionChipStyle.Tonal,
-                    testTag = "health.emptyCard.manualPair",
                 )
             }
             ActionChip(

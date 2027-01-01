@@ -60,21 +60,22 @@ export const DASHBOARD_JS = `
       }
 
       if (data.state === "unlinked") {
-        title.textContent = "Link your Mac vault";
+        title.textContent = "Set up your Mac vault";
+        root.append(el("a", {className:"btn btn-primary", href:"https://github.com/gu-xie/hearth-fit/releases/download/vault-m5-3/Hearth-Fit-Vault-0.2.1-build3-arm64.dmg"}, "Download Hearth Fit Vault"));
         root.append(rail([
+          ["Install", "Open the download and drag Hearth Fit Vault into Applications."],
           ["On your Mac", "Open Hearth Fit Vault and choose Continue with Google. Already using it offline? Choose Link to Google account in the menu bar."],
-          ["In your browser", "Check the code and confirm the link. Return to your Mac to confirm your account."]
+          ["In your browser", "Choose Connect, then sign in on your phone with the same Google account."]
         ]));
         root.append(el("p", null, "Data stored only on an offline phone isn’t visible on the web."));
-        root.append(el("a", {className:"btn", href:"/vault/pair"}, "Enter a vault code"));
       } else if (data.state === "online") {
         title.textContent = "Vault dashboard";
-        root.append(el("p", {className:"status-ok"}, "Online · Read-only"));
+        root.append(el("p", {className:"status-ok"}, "Vault connected · Read-only"));
         const rows = [[data.name, "Last connected " + new Date(data.lastSeen).toLocaleString()]];
         for (const phone of data.phones) {
           rows.push([phone.name, phone.platform === "ios" ? "iPhone" : "Android"]);
         }
-        if (!data.phones.length) rows.push(["No connected phones", "Sign in on your phone and approve it on your Mac."]);
+        if (!data.phones.length) rows.push(["No connected phones", "Sign in with the same Google account on your phone."]);
         root.append(rail(rows));
       } else {
         const offline = data.state === "offline";

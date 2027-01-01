@@ -518,7 +518,7 @@ class VaultTrendsClientTest {
 
             // Paired -> live VaultTrendsClient wired through the same E2EE credentials
             val creds = VaultSyncCredentials(
-                baseUrl = "https://vault.invalid/",
+                debugBaseUrl = "https://vault.invalid/",
                 deviceId = deviceId,
                 deviceToken = "pair-token",
                 vaultPublicKeyHex = vaultKeypair.publicHex(),

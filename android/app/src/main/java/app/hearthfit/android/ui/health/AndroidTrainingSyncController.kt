@@ -64,6 +64,7 @@ internal class AndroidTrainingSyncController(
     private val queueStoreOverride: TrainingSyncQueueStore? = null,
     private val onSyncSucceeded: (suspend () -> Unit)? = null,
     private val onDeviceRevoked: (() -> Unit)? = null,
+    private val onVaultRoutingChanged: ((Int) -> Unit)? = null,
 ) {
     val isConfigured: Boolean
         get() = transport != null
@@ -88,6 +89,8 @@ internal class AndroidTrainingSyncController(
     private var activeWaiters = ArrayList<CompletableDeferred<Result<Long>>>()
     private var pendingWaiters = ArrayList<CompletableDeferred<Result<Long>>>()
     private var localDebounceJob: Job? = null
+    private var offlineRetry: Job? = null
+    @Volatile private var closed = false
     private var queueErrorCollectorJob: Job? = null
 
     private val _openConflicts = MutableStateFlow<List<UnifiedConflict>>(emptyList())
@@ -163,7 +166,7 @@ internal class AndroidTrainingSyncController(
      * Fires a coalesced asynchronous sync pass on [scope] (`Dispatchers.IO`).
      */
     fun triggerSyncAsync(trigger: TrainingSyncTrigger): Job? {
-        if (!isConfigured) return null
+        if (!isConfigured || closed) return null
         return scope.launch(Dispatchers.IO) {
             syncNow(trigger)
         }
@@ -207,6 +210,17 @@ internal class AndroidTrainingSyncController(
                     val syncOutcome = runCatching { activeCoordinator.sync() }
                     _pendingMutationCount.value = activeCoordinator.queueStore.totalQueuedCount
 
+                    synchronized(triggerStateLock) {
+                        offlineRetry?.cancel()
+                        offlineRetry = null
+                        if (!closed && syncOutcome.exceptionOrNull() is VaultOfflineException) {
+                            offlineRetry = scope.launch(Dispatchers.IO) {
+                                delay(15_000)
+                                triggerSyncAsync(TrainingSyncTrigger.Reconnect)
+                            }
+                        }
+                    }
+
                     syncOutcome.onSuccess { rev ->
                         _lastSyncedRevision.value = rev
                         _lastSyncedAt.value = now()
@@ -217,6 +231,8 @@ internal class AndroidTrainingSyncController(
                             ?: "Training sync failed"
                         if (err is VaultSyncRevokedException) {
                             onDeviceRevoked?.invoke()
+                        } else if (err is VaultSyncRoutingException) {
+                            onVaultRoutingChanged?.invoke(err.statusCode)
                         }
                     }
 
@@ -229,7 +245,7 @@ internal class AndroidTrainingSyncController(
                     // to push/pull conflict records when no inbox is configured or refresh failed.
                     var inboxError: String? = null
                     var inboxRefreshedAuthoritatively = false
-                    if (!activeCoordinator.queueStore.isFailedClosed) {
+                    if (!closed && !activeCoordinator.queueStore.isFailedClosed && syncOutcome.exceptionOrNull() !is VaultOfflineException) {
                         conflictInbox?.let { inbox ->
                             runCatching { inbox.refresh() }
                                 .onSuccess { inboxRefreshedAuthoritatively = true }
@@ -353,6 +369,9 @@ internal class AndroidTrainingSyncController(
 
     fun close() {
         synchronized(triggerStateLock) {
+            closed = true
+            offlineRetry?.cancel()
+            offlineRetry = null
             localDebounceJob?.cancel()
             localDebounceJob = null
         }
@@ -401,6 +420,7 @@ internal class AndroidTrainingSyncController(
             zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
             onSyncSucceeded: (suspend () -> Unit)? = null,
             onDeviceRevoked: (() -> Unit)? = null,
+            onVaultRoutingChanged: ((Int) -> Unit)? = null,
         ): AndroidTrainingSyncController {
             if (credentials == null || !credentials.isValid) {
                 return AndroidTrainingSyncController(
@@ -435,7 +455,7 @@ internal class AndroidTrainingSyncController(
                     )
                 }
 
-                val tokenProvider = { credentials.deviceToken }
+                val tokenProvider = { credentials.relayBearer }
                 val trainingClient = VaultTrainingSyncClient(
                     base = baseUrl,
                     deviceToken = tokenProvider,
@@ -481,10 +501,11 @@ internal class AndroidTrainingSyncController(
                     now = now,
                     localChangeDebounceMs = localChangeDebounceMs,
                     applyOnStoreThread = applyOnStoreThread,
-                    vaultIdentity = "${credentials.baseUrl.trimEnd('/')}|${credentials.deviceId}",
+                    vaultIdentity = credentials.queueIdentity,
                     queueStoreOverride = queueStoreOverride,
                     onSyncSucceeded = onSyncSucceeded,
                     onDeviceRevoked = onDeviceRevoked,
+                    onVaultRoutingChanged = onVaultRoutingChanged,
                 )
             }.getOrElse { err ->
                 AndroidTrainingSyncController(

@@ -271,7 +271,7 @@ struct VaultAIKeysClient: VaultAIKeysTransporting {
         let media = "application/vnd.pulsebridge.e2ee+json"
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.httpMethod = method
-        req.setValue("Bearer \(credentials.deviceToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(credentials.transportBearer)", forHTTPHeaderField: "Authorization")
         req.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         req.setValue(media, forHTTPHeaderField: "Accept")
         if let plaintext {

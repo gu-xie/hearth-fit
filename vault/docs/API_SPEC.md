@@ -1,6 +1,7 @@
 # PulseBridge v2 — Sync, E2EE & Dashboard API Specification
 
 Base paths:
+- **Account phone relay:** `https://app.hearthfit.app/phone/api/v1` routes to the account’s primary vault over its outbound WebSocket. The two paths below remain for local administration and installed clients.
 - **Local / Tailscale Direct:** `http://127.0.0.1:8787/api/v1` (or `https://pulsebridge.<tailnet>.ts.net/api/v1`)
 - **Cloudflare Relay:** `https://pulsebridge.<account>.workers.dev/api/v1` (forwarded over `VaultRelayDO` persistent WebSocket directly into the Mac mini Vault's in-process Axum router)
 
@@ -10,10 +11,13 @@ All responses send `Cache-Control: no-store`. Health payloads and credentials ar
 
 ## 1. Authentication & Application-Layer E2EE
 
-### 1.1 Device Pairing (`POST /api/v1/devices/pair/init` & `/complete`)
-1. Mac Vault generates an ephemeral 8-character code (`XXXX-XXXX`, 5-minute TTL) and displays a QR payload `{ relay_url, code, vault_pubkey_x25519 }`.
-2. Phone submits `{ code, device_id, ecosystem, display_name, device_pubkey_x25519 }` to `POST /api/v1/devices/pair/complete`.
-3. Vault verifies the hashed code (single-use, constant-time), mints a 256-bit bearer token (storing only its SHA-256 hash), binds `(device_id, ecosystem, device_pubkey_x25519)` server-side, and returns `{ device_token, vault_pubkey_x25519 }`.
+### 1.1 Google account linking
+
+The Mac starts a system browser session via the local owner-authenticated `POST /api/v1/account/google/start` endpoint. Its response contains the browser URL. The Mac binds a temporary loopback callback and keeps the PKCE verifier in memory. A successful callback redeems the single-use grant at the [account Worker](../../docs/ACCOUNT_API.md), stores the vault credential and activates the outbound connection. A different existing primary vault requires explicit confirmation and a fresh grant. The Mac exposes progress in `GET /api/v1/account/status` under `google_sign_in`. Use `POST /api/v1/account/google/cancel` to abandon a pending sign-in.
+
+The Worker verifies the mobile session and supplies its subject and session ID on the vault’s authenticated poll. The vault checks the subject, active link, expiry and device key before sealing the enrollment to the phone. The sealed response omits the relay address. Active device keys cannot be overwritten. The legacy device pairing routes remain for compatibility with previously installed clients. The Mac UI offers only Google linking.
+
+The account relay uses a separate device-scoped bearer. With `H` denoting lowercase SHA-256 hex over UTF-8 bytes, a phone sends `H("hearthfit-relay-v1:" + H(device_token))`. The Mac sends only its hash to the Worker when publishing a route. A dedicated in-process router resolves the scoped bearer against local token hashes. Direct and legacy transports retain the original bearer scheme. The relay strips `/phone` before dispatch, so E2EE authentication binds the canonical `/api/v1/…` path. Heartbeats publish routes for previously paired devices without rotating credentials.
 
 ### 1.2 Authenticated v2 E2EE Sync Envelope (Phone Agents ↔ Mac Vault)
 Phone sync endpoints over the Cloudflare relay—and **all** training sync/conflict endpoints (`/api/v1/sync/training/*`, `/api/v1/sync/conflicts*`) and canonical phone feed endpoints (`/api/v1/sync/canonical/*`) on every transport (LAN and relay)—require a sender-authenticated **v2 E2EE Envelope** (`Content-Type: application/vnd.pulsebridge.e2ee+json`):
@@ -34,7 +38,7 @@ Phone sync endpoints over the Cloudflare relay—and **all** training sync/confl
 
 ## 2. Read-Only Health & Training Phone Sync Endpoints
 
-Every phone request requires `Authorization: Bearer <device_token>`. The server resolves `(device_id, ecosystem)` exclusively from the token and rejects contradictory body fields (`403`). Phones operate in **read-only health mode**: they ingest opt-in health observations into the Mac mini Vault and perform **zero writes, updates, or deletions** in Apple Health or Health Connect.
+Every phone request requires the appropriate `Authorization: Bearer` credential from §1.1. The server resolves `(device_id, ecosystem)` exclusively from the token and rejects contradictory body fields (`403`). Phones operate in **read-only health mode**: they ingest opt-in health observations into the Mac mini Vault and perform **zero writes, updates, or deletions** in Apple Health or Health Connect.
 
 ### 2.1 `POST /api/v1/sync/push`
 Idempotent by `batch_id` and `(ecosystem, origin_record_id)`:
