@@ -138,6 +138,8 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
 
   const privacyText = privacyHtml.replace(/\s+/g, " ");
   assert.match(privacyText, /Phone sync stays end-to-end encrypted/i);
+  const syncHistory = "When two phones edit the same field offline, the latest edit wins. Your encrypted Mac vault retains both values in its sync history.";
+  assert.equal(privacyText.split(syncHistory).length - 1, 1, "Explain offline edit history exactly once");
   assert.match(privacyText, /Web dashboard summaries are not end-to-end encrypted/i);
   assert.match(privacyText, /over TLS through Cloudflare and the Hearth relay\. Both can read the summaries in transit/i);
   assert.match(privacyHtml, /Mac Vault/i);
