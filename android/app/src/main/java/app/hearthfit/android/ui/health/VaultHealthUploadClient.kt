@@ -2,6 +2,7 @@ package app.hearthfit.android.ui.health
 
 import android.util.Log
 import app.hearthfit.android.BuildConfig
+import app.hearthfit.android.platform.HistoryProgress
 import app.hearthfit.android.platform.HEALTH_CONNECT_ECOSYSTEM
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
 import app.hearthfit.android.platform.RawActivitySampleDto
@@ -29,6 +30,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -729,9 +732,7 @@ internal class VaultHealthUploadClient(
         .followSslRedirects(false)
         .build()
 
-    private val healthUploadEndpoint = base.newBuilder()
-        .addPathSegments("api/v1/sync/canonical/health")
-        .build()
+    private val syncBase = base
 
     private val sleepDetailEndpoint = base.newBuilder()
         .addPathSegments("api/v1/sync/canonical/health/sleep")
@@ -753,51 +754,61 @@ internal class VaultHealthUploadClient(
         batchId: String = UUID.randomUUID().toString(),
     ): Result<VaultHealthUploadAck> = withContext(Dispatchers.IO) {
         runCatching {
-            val payloadJson = encodeCanonicalHealthIngestPayload(
-                batch = batch,
-                batchId = batchId,
-                consentedRoutes = consentedRoutes,
-                defaultZoneId = zoneIdProvider(),
+            validateHealthUploadBatch(batch, consentedRoutes)
+            batch.workoutPush(batchId)?.let { payload ->
+                val ack = postEncrypted(VAULT_WORKOUT_PUSH_PATH, payload)
+                require(vaultHealthUploadJson.parseToJsonElement(ack).jsonObject["batch_id"]?.jsonPrimitive?.content == batchId)
+            }
+            val health = batch.copy(
+                rawWorkouts = emptyList(),
+                tombstones = batch.tombstones.filterNot { it.recordTypeKey == "exercise_session" },
             )
-            val sealed = e2eeCodec.seal("POST", VAULT_CANONICAL_HEALTH_PATH, payloadJson.encodeToByteArray())
-            val token = deviceToken().also {
-                require(it.isNotBlank()) { "Device token must not be blank" }
+            if (health.totalRecordCount == 0 && health.tombstones.isEmpty() && consentedRoutes.isEmpty()) {
+                return@runCatching VaultHealthUploadAck()
             }
-            val request = Request.Builder()
-                .url(healthUploadEndpoint)
-                .post(sealed.toRequestBody(e2eeMediaType))
-                .header("Authorization", "Bearer $token")
-                .header("X-Device-Id", deviceId)
-                .header("x-pulsebridge-e2ee", "1")
-                .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                .build()
+            val payload = encodeCanonicalHealthIngestPayload(health, batchId, consentedRoutes, zoneIdProvider())
+            val ack = postEncrypted(VAULT_CANONICAL_HEALTH_PATH, payload)
+            require("vault_revision" in vaultHealthUploadJson.parseToJsonElement(ack).jsonObject)
+            vaultHealthUploadJson.decodeFromString<VaultHealthUploadAck>(ack).also { require(it.readOnlyHealth) }
+        }
+    }
 
-            logSafe("upload_start ${batch.safeCountSummary()} routes=${consentedRoutes.size}")
+    private fun postEncrypted(path: String, payload: String): String {
+        val sealed = e2eeCodec.seal("POST", path, payload.encodeToByteArray())
+        return executeEncrypted(
+            Request.Builder().url(endpoint(path)).post(sealed.toRequestBody(e2eeMediaType)), path,
+        )
+    }
 
-            http.newCall(request).execute().use { response ->
-                val statusCode = response.code
-                if (!response.isSuccessful) {
-                    logSafe("upload_http_error status=$statusCode ${batch.safeCountSummary()}")
-                    throw IOException("Vault health upload failed ($statusCode)")
-                }
-                val contentType = response.header("Content-Type").orEmpty()
-                if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
-                    throw IOException(
-                        "Expected v2 E2EE response ($PULSEBRIDGE_E2EE_MEDIA_TYPE), got '$contentType'",
-                    )
-                }
-                val rawBody = response.body?.bytes()
-                    ?: throw IOException("Missing vault health upload response body")
-                val decrypted = e2eeCodec.open("POST", VAULT_CANONICAL_HEALTH_PATH, rawBody).decodeToString()
-                val ack = vaultHealthUploadJson.decodeFromString<VaultHealthUploadAck>(decrypted)
-                logSafe(
-                    "upload_ok status=$statusCode rev=${ack.vaultRevision} " +
-                        "accepted(sleep=${ack.acceptedSleep}, hrv=${ack.acceptedHrv}, rhr=${ack.acceptedRhr}, " +
-                        "hr=${ack.acceptedHeartRate}, vitals=${ack.acceptedVitals}, body=${ack.acceptedBody}, " +
-                        "activity=${ack.acceptedActivity})",
-                )
-                ack
-            }
+    private fun endpoint(path: String) = syncBase.newBuilder().addPathSegments(path.removePrefix("/")).build()
+
+    internal fun historyFeed(today: LocalDate): HistoryFeed {
+        val url = endpoint(VAULT_FEED_PATH).newBuilder()
+            .addQueryParameter("date", today.toString())
+            .addQueryParameter("tz_offset_minutes", (today.atStartOfDay(zoneIdProvider()).offset.totalSeconds / 60).toString())
+            .build()
+        val json = executeEncrypted(Request.Builder().url(url).get(), VAULT_FEED_PATH)
+        return vaultHealthUploadJson.decodeFromString<HistoryFeed>(json).also { require(it.readOnlyHealth) }
+    }
+
+    internal fun historyTrends(from: LocalDate, through: LocalDate, goal: Int): Map<LocalDate, VaultTrendDay> {
+        val json = executeCanonicalHealthGet(
+            endpoint(VAULT_CANONICAL_TRENDS_PATH), VAULT_CANONICAL_TRENDS_PATH, from, through, goal / 60.0,
+        )
+        val header = vaultHealthUploadJson.parseToJsonElement(json).jsonObject
+        require(header["from"]?.jsonPrimitive?.content == from.toString() &&
+            header["through"]?.jsonPrimitive?.content == through.toString() && "days" in header)
+        return parseVaultTrendsPayload(json, from, through)
+    }
+
+    internal fun reportHistory(progress: HistoryProgress) {
+        if (syncBase.encodedPath.trimEnd('/') != "/phone") return
+        val request = Request.Builder().url(endpoint("/history-progress"))
+            .header("Authorization", authorization())
+            .post(vaultHealthUploadJson.encodeToString(progress).toRequestBody("application/json".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Progress unavailable (${response.code})")
         }
     }
 
@@ -883,13 +894,17 @@ internal class VaultHealthUploadClient(
             urlBuilder.addQueryParameter("sleep_goal_hours", formatSleepGoalHours(sleepGoalHours))
         }
 
-        val token = deviceToken().also {
-            require(it.isNotBlank()) { "Device token must not be blank" }
-        }
-        val request = Request.Builder()
-            .url(urlBuilder.build())
-            .get()
-            .header("Authorization", "Bearer $token")
+        return executeEncrypted(Request.Builder().url(urlBuilder.build()).get(), canonicalPath)
+    }
+
+    private fun authorization(): String {
+        val token = deviceToken().also { require(it.isNotBlank()) }
+        return "Bearer $token"
+    }
+
+    private fun executeEncrypted(builder: Request.Builder, canonicalPath: String): String {
+        val request = builder
+            .header("Authorization", authorization())
             .header("X-Device-Id", deviceId)
             .header("x-pulsebridge-e2ee", "1")
             .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
@@ -899,7 +914,10 @@ internal class VaultHealthUploadClient(
             val statusCode = response.code
             if (!response.isSuccessful) {
                 logSafe("fetch_http_error path=$canonicalPath status=$statusCode")
-                throw IOException("Vault canonical health GET failed ($statusCode)")
+                if (statusCode == 401 || statusCode == 403) {
+                    throw VaultSyncRevokedException(statusCode, "Health sync authorization failed")
+                }
+                throw IOException("Vault health sync failed ($statusCode)")
             }
             val contentType = response.header("Content-Type").orEmpty()
             if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
@@ -909,7 +927,7 @@ internal class VaultHealthUploadClient(
             }
             val rawBody = response.body?.bytes()
                 ?: throw IOException("Missing canonical health response body")
-            return e2eeCodec.open("GET", canonicalPath, rawBody).decodeToString()
+            return e2eeCodec.open(request.method, canonicalPath, rawBody).decodeToString()
         }
     }
 

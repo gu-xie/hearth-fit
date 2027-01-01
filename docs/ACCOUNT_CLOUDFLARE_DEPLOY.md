@@ -80,7 +80,7 @@ Copy the returned `database_id` UUID from Wrangler's output and replace the plac
 
 ## Step 4: Apply D1 Migrations
 
-Apply both account migrations, including `0002_oauth_states.sql` for single-use OAuth state, before updating the Worker. The `dashboard-v1` Durable Object migration registers the live relay class. It stores no health data.
+Apply all account migrations through 0004, including `0002_oauth_states.sql` for single-use OAuth state, before updating the Worker. The `dashboard-v1` Durable Object migration registers the live relay class. It stores no health data.
 
 ```bash
 cd cloud
@@ -117,7 +117,7 @@ Secret descriptions:
 
 Optional non-secret configuration variable (`cloud/wrangler.jsonc` under `env.production.vars`):
 - `PUBLIC_URL`: `"https://app.hearthfit.app"`
-- The Worker assigns the account relay route. Apply migration 0003 before deploying and update the Mac before distributing the new phones.
+- The Worker assigns the account relay route. Apply migrations 0003 and 0004 before deploying and update the Mac before distributing the new phones.
 - `SESSION_TTL_DAYS`: `"14"`
 
 ---

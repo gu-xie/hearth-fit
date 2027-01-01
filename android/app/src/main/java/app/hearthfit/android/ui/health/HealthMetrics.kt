@@ -48,6 +48,7 @@ internal data class Night(
     val restingBpm: Int? = null,
 )
 
+@kotlinx.serialization.Serializable
 internal data class HrvKey(val deviceId: String, val method: HrvMethod)
 
 internal data class VaultReadinessComponents(

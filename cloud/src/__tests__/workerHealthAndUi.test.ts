@@ -121,6 +121,7 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
       "phone_approval_requests",
       "phone_routes",
       "sessions",
+      "transfer_progress",
       "users",
       "vault_pairing_codes",
       "vaults",

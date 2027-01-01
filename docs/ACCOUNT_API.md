@@ -364,3 +364,31 @@ When an already manually-paired phone signs in with Google and verifies that `va
 ## 7. Setup order
 
 An offline install makes no account requests. Google sign-in remains available from Settings with existing data. With no vault, poll while foregrounded and rediscover on resume. With an offline Mac, retain local writes and retry. Keep the original phone identity through upgrades and drop any legacy address. A revoked device stays offline until the person chooses **Connect again**. See the permanent A–E checks in `scripts/qa`.
+
+## Full history and device progress (#131)
+
+The mobile client sends consented data using the v2 sync routes through
+`/phone`. It persists a separate source cursor after the authenticated
+acknowledgement for each batch. The Vault deduplicates by origin and returns
+the canonical winners. The encrypted feed adds `earliest_history_date`
+(YYYY-MM-DD in the requested offset, absent or null for no history). A
+reader pages trends and sleep in windows of up to 90 days back to that
+date and uses the feed's canonical workouts. The encrypted daily cache is
+scoped to the paired identity and cleared on sign-out or removal.
+
+### POST /phone/history-progress
+
+Use the same scoped relay bearer and `application/json` with exactly
+`{"completed":12,"total":51,"finished":false}`. These are aggregate transfer
+counts, in records on Apple devices or days on Android. Both counts must
+be nonnegative integers, completed cannot exceed total, and finished
+requires equality. Requests are limited to 256 bytes. No dates, health
+values, record IDs or per-type breakdowns are accepted. A successful report
+returns 204. The account service stores only the latest counters for an
+active enrollment. A revoked device gets 403. A failed progress report
+does not invalidate a Vault acknowledgement.
+
+Each linked device in the authenticated hub now has `history`, either null
+or those three fields. The hub refreshes every five seconds. Device progress
+is operational metadata visible to the service over TLS. The encrypted
+health payloads never pass through this endpoint.

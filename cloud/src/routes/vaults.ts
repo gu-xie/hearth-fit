@@ -135,9 +135,11 @@ export function createVaultsRouter() {
     const primary = await store.findPrimaryVaultForUser(user.id);
     if (!primary) return c.json({ vault: null, devices: [] });
     const v = await toVaultSummary(primary, c.get("now")());
+    const progress = await store.deviceProgress(v.id);
     const devices = (await store.listDevicesForUser(user.id))
       .filter(d => d.vault_id === v.id && !d.revoked_at)
-      .map(d => ({ id: d.id, name: d.display_name, platform: d.ecosystem, linked_at: d.created_at }));
+      .map(d => ({ id: d.id, name: d.display_name, platform: d.ecosystem, linked_at: d.created_at,
+        history: progress.get(d.id) ?? null }));
     return c.json({ vault: { id: v.id, name: v.device_name, version: v.app_version, online: v.online,
       last_seen_at: v.last_seen_at, capabilities: { start_update: false } }, devices } satisfies VaultHubResponse);
   });

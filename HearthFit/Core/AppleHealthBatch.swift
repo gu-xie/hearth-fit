@@ -203,3 +203,18 @@ struct AppleHealthBatch {
         }
     }
 }
+
+extension AppleCursor {
+    /// Construct the next cursor on a copy. In particular, a failed sleep
+    /// upload must not advance the interval index or suppress the retry.
+    func uploading(_ records: [AppleObservation], removed: [UUID], kind: AppleReadType,
+                   anchor: Data, sourceRevision: Int, using transport: AppleVaultTransport) async throws -> Self {
+        var next = self
+        let batch = try AppleHealthBatch(kind: kind, observations: records, removed: removed,
+                                         cursor: &next, sourceRevision: sourceRevision)
+        try await batch.send(using: transport)
+        try Task.checkCancellation()
+        next.acknowledge(anchor: anchor, count: records.count + removed.count, kind: kind)
+        return next
+    }
+}

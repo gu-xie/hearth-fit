@@ -87,16 +87,23 @@ struct HearthFitApp: App {
             pathMonitor: SystemReplicaPathMonitor(),
             deviceDisplayNameProvider: { deviceName }
         )
+        let healthImport = AppleHealthImport(trends: trainingSync, healthV5: healthV5)
+        healthImport.history.onRevoked = { [weak accountVault] in
+            accountVault?.handleLocalDeviceRevoked()
+        }
         liveAccess.coordinator.onDeviceRevoked = { [weak accountVault] in
             accountVault?.handleLocalDeviceRevoked()
         }
-        accountVault.onVaultLinked = { [weak liveAccess] creds in
+        accountVault.onVaultLinked = { [weak liveAccess, weak healthImport] creds in
+            healthImport?.vaultLinked()
             _ = await liveAccess?.onVaultLinked(credentials: creds)
         }
-        accountVault.onVaultUnlinked = { [weak liveAccess] in
+        accountVault.onVaultUnlinked = { [weak liveAccess, weak healthImport] in
+            healthImport?.vaultUnlinked()
             liveAccess?.clearVaultCache()
         }
-        trainingSync.onSyncSucceeded = { [weak liveAccess] creds in
+        trainingSync.onSyncSucceeded = { [weak liveAccess, weak healthImport] creds in
+            healthImport?.didSyncVault()
             await liveAccess?.syncIfPaired(credentials: creds)
         }
         let onboarding = OnboardingV2Store(defaults: Self.healthV5Defaults)
@@ -114,7 +121,7 @@ struct HearthFitApp: App {
         _store = State(initialValue: store)
         _liveAccess = State(initialValue: liveAccess)
         _healthV5 = State(initialValue: healthV5)
-        _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync, healthV5: healthV5))
+        _healthImport = State(initialValue: healthImport)
         _trainingSync = State(initialValue: trainingSync)
         _accountVault = State(initialValue: accountVault)
         _appearanceStore = State(initialValue: appearanceStore)

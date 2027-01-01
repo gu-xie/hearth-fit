@@ -182,6 +182,13 @@
       "name": "Release screenshot policy",
       "platforms": "Android",
       "description": "Capture Android release Account and Today with the default setting and run android/scripts/check-account-screenshots.py. Verify opt-in blocking."
+    },
+    {
+      "id": "rc-perm-131-merged-history",
+      "source": "#131 §7",
+      "name": "Full encrypted backfill and merged read-back",
+      "platforms": "iPhone 18 Pro, Duo, Android, Mac test vault, staging hub",
+      "description": "Use one year of synthetic Apple data and seven overlapping Android days. Verify history permission fallback, consent, phone and hub progress, kill and resume after an acknowledged batch, offline vault recovery and no duplicates on replay. Verify the same 365 days and winning workouts on both phones offline. Check cache removal on sign-out and revoke. Require five successful runs per platform."
     }
   ],
   "regression_flows": [

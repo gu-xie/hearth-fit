@@ -5,6 +5,7 @@ import {
   randomHex,
 } from "./crypto";
 import type {
+  TransferProgress,
   AccountDeviceRecord,
   AccountDeviceView,
   AccountUserView,
@@ -220,6 +221,8 @@ export interface AccountControlPlaneStore {
   // Mac Vault pairing & registry
   registerVault(params: RegisterVault): Promise<VaultRecord | null>;
   activeRoute(vaultId: string): Promise<string | null>;
+  reportProgress(hash: string, counts: TransferProgress): Promise<void>;
+  deviceProgress(vaultId: string): Promise<Map<string, TransferProgress>>;
   phoneRoute(hash: string): Promise<string | number>;
   publishRoutes(vaultId: string, devices: {device_id: string; bearer_hash: string}[]): Promise<void>;
   enrollmentAllowed(userId: string, since: string): Promise<boolean>;
@@ -652,6 +655,27 @@ export class D1AccountStore implements AccountControlPlaneStore {
     await this.db.batch(devices.map(d => this.db.prepare(`INSERT INTO phone_routes (vault_id,device_id,bearer_hash)
         VALUES (?,?,?) ON CONFLICT(vault_id,device_id) DO UPDATE SET bearer_hash=excluded.bearer_hash
         WHERE phone_routes.bearer_hash <> excluded.bearer_hash`).bind(vaultId, d.device_id, d.bearer_hash)));
+  }
+
+  async reportProgress(hash: string, counts: TransferProgress) {
+    // Re-check the route and active enrollment in the write. An unattached
+    // legacy device can continue syncing but has no row on the account hub.
+    await this.db.prepare(`INSERT INTO transfer_progress(enrollment_id,completed,total,finished)
+      SELECT d.id, ?, ?, ? FROM phone_routes r
+      JOIN vaults v ON v.id=r.vault_id AND v.is_primary=1 AND v.revoked_at IS NULL
+      JOIN account_devices d ON d.vault_id=v.id AND d.user_id=v.user_id AND d.device_id=r.device_id
+      WHERE r.bearer_hash=? AND d.revoked_at IS NULL
+      ON CONFLICT(enrollment_id) DO UPDATE SET completed=excluded.completed,
+        total=excluded.total,finished=excluded.finished`)
+      .bind(counts.completed, counts.total, Number(counts.finished), hash).run();
+  }
+
+  async deviceProgress(vaultId: string) {
+    const rows = await this.db.prepare(`SELECT p.* FROM transfer_progress p
+      JOIN account_devices d ON d.id=p.enrollment_id WHERE d.vault_id=? AND d.revoked_at IS NULL`)
+      .bind(vaultId).all<{ enrollment_id: string; completed: number; total: number; finished: number }>();
+    return new Map(rows.results.map(p => [p.enrollment_id,
+      { completed: p.completed, total: p.total, finished: p.finished === 1 }]));
   }
 
   async phoneRoute(hash: string) {

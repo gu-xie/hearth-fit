@@ -1,0 +1,244 @@
+import CryptoKit
+import Foundation
+import PulseBridgeKit
+import Testing
+@testable import HearthFitCore
+
+private struct HistoryFixture: Sendable {
+    let vault = E2EECrypto.generateKeypair()
+    let device = E2EECrypto.generateKeypair()
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }
+
+    func credentials(_ base: String = "https://staging-app.hearthfit.app/phone") -> SyncCredentials {
+        SyncCredentials(baseURL: URL(string: base)!, deviceId: "fixture", deviceToken: "synthetic",
+                        vaultPubkeyHex: E2EECrypto.hexEncode(vault.publicKey.rawRepresentation),
+                        devicePrivateKey: device)
+    }
+
+    func respond(_ request: URLRequest, with payload: [String: Any]) throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        #expect(url.path.hasPrefix("/phone/api/v1/sync/"))
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + credentials().transportBearer)
+        #expect(request.value(forHTTPHeaderField: "x-pulsebridge-e2ee") == "1")
+        let path = String(url.path.dropFirst("/phone".count))
+        let envelope = try E2EECrypto.sealAuthenticated(
+            senderPrivateKey: vault, recipientPubkeyHex: E2EECrypto.hexEncode(device.publicKey.rawRepresentation),
+            deviceId: "fixture", method: try #require(request.httpMethod), path: path,
+            plaintext: JSONSerialization.data(withJSONObject: payload))
+        return (try JSONEncoder().encode(envelope), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+    }
+
+    func reader(incomplete: Bool = false) -> VaultHistoryReader {
+        let transport = AppleVaultTransport(credentials: credentials()) { request in
+            let url = try #require(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let format = VaultTrendsDateFormat.self
+            #expect(request.httpMethod == "GET")
+            var response: [String: Any] = ["vault_revision": 8, "read_only_health": true]
+            if url.path.hasSuffix("/feed") {
+                let winner: [String: Any] = [
+                    "id": "winner-1", "start_ms": 1_798_718_400_000 as Int64, "duration_ms": 1800000,
+                    "subtype": "walking", "primary_source_label": "Health Connect",
+                    "source_keys": ["apple_health", "health_connect"], "attached_reviews": ["ignored"]
+                ]
+                response["canonical_workouts"] = [winner, winner]
+                response["earliest_history_date"] = "2026-01-01"
+            } else {
+                let start = try #require(query.first { $0.name == "from" }?.value)
+                let end = try #require(query.first { $0.name == "through" }?.value)
+                var date = try #require(format.parseDay(start, calendar: calendar))
+                let last = try #require(format.parseDay(end, calendar: calendar))
+                response["from"] = start
+                response["through"] = end
+                response["tz_offset_minutes"] = 0
+                response["sleep_goal_hours"] = 8
+                response["is_estimate"] = true
+                var days: [[String: Any]] = []
+                while date <= last {
+                    let key = format.formatDay(date, calendar: calendar)
+                    var row: [String: Any] = ["date": key]
+                    if url.path.hasSuffix("/trends") {
+                        row["steps"] = key < "2026-12-25" ? 1000 : 2000
+                    } else {
+                        #expect(url.path.hasSuffix("/health/sleep"))
+                        row["naps"] = []
+                        if key == "2026-01-01" {
+                            let session: [String: Any] = ["start_ms": date.healthMilliseconds,
+                                "end_ms": date.healthMilliseconds + 900000, "asleep_duration_ms": 900000]
+                            row["main_sleep"] = session
+                            row["naps"] = [session]
+                        }
+                    }
+                    days.append(row)
+                    date = calendar.date(byAdding: .day, value: 1, to: date)!
+                }
+                #expect((1...90).contains(days.count))
+                if incomplete && start == "2026-01-01" { days.removeLast() }
+                response["days"] = days
+            }
+            return try respond(request, with: response)
+        }
+        return VaultHistoryReader(transport: transport, calendar: calendar)
+    }
+}
+
+struct VaultHistoryTests {
+    @Test func fullYearUsesCanonicalWinnersAndRetainsOldSleep() async throws {
+        let fixture = HistoryFixture()
+        let end = try #require(VaultTrendsDateFormat.parseDay("2026-12-31", calendar: fixture.calendar))
+        let snapshot = try await fixture.reader().read(through: end)
+        #expect(snapshot.days.count == 365)
+        #expect(Set(snapshot.days.map(\.id)).count == 365)
+        #expect(snapshot.days.first?.id == "2026-12-31")
+        #expect(snapshot.days.last?.id == "2026-01-01")
+        #expect(snapshot.days.filter { $0.summary.steps == 2000 }.count == 7)
+        #expect(snapshot.days.last?.mainSleep?.asleepDurationMs == 900000)
+        #expect(snapshot.days.last?.naps.count == 1)
+        #expect(snapshot.days.flatMap(\.workouts).map(\.primarySourceLabel) == ["Health Connect"])
+        await #expect(throws: VaultTrendsError.invalidResponse) {
+            try await fixture.reader(incomplete: true).read(through: end)
+        }
+    }
+
+    @Test @MainActor func offlineSnapshotIsAuthenticatedScopedAndClearedOnRevocation() async throws {
+        let fixture = HistoryFixture()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = VaultHistoryCache(file: folder.appending(path: "test.sealed"))
+        let end = try #require(VaultTrendsDateFormat.parseDay("2026-12-31", calendar: fixture.calendar))
+        let snapshot = try await fixture.reader().read(through: end)
+        try cache.save(snapshot, using: fixture.credentials())
+        let bytes = try Data(contentsOf: cache.file)
+        #expect(bytes.range(of: Data("Health Connect".utf8)) == nil)
+        #expect(bytes.range(of: Data("2026-01-01".utf8)) == nil)
+        #expect(throws: (any Error).self) { try cache.load(using: HistoryFixture().credentials()) }
+        let store = VaultHistoryStore(cache: cache)
+        store.restore(using: fixture.credentials())
+        let offline = AppleVaultTransport(credentials: fixture.credentials()) { _ in throw URLError(.notConnectedToInternet) }
+        await store.refresh(using: offline).value
+        #expect(store.snapshot == snapshot)
+        #expect(store.unavailable)
+        let revoked = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
+        }
+        var revokedCalled = false
+        store.onRevoked = { revokedCalled = true }
+        await store.refresh(using: revoked).value
+        #expect(revokedCalled)
+        #expect(store.snapshot == nil)
+        #expect(!FileManager.default.fileExists(atPath: cache.file.path))
+        try cache.save(snapshot, using: fixture.credentials())
+        store.restore(using: fixture.credentials())
+        let pending = store.refresh(using: fixture.reader().transport)
+        store.clear()
+        await pending.value
+        #expect(store.snapshot == nil)
+        #expect(!FileManager.default.fileExists(atPath: cache.file.path))
+    }
+
+    @Test func progressOnlyGoesToAccountPhoneAndContainsCountsOnly() async throws {
+        let fixture = HistoryFixture()
+        var stream = HistoryProgress(total: 370)
+        stream.acknowledge(250)
+        let valid = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            let url = try #require(request.url)
+            #expect(url.path == "/phone/history-progress")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + fixture.credentials().transportBearer)
+            let json = try #require(try JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
+            #expect(Set(json.keys) == ["completed", "total", "finished"])
+            #expect(json["completed"] as? Int == 250)
+            #expect(json["total"] as? Int == 370)
+            #expect(json["finished"] as? Bool == false)
+            return (Data(), HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)!)
+        }
+        try await valid.report(stream)
+        for base in ["https://vault.example.test/phone", "https://app.hearthfit.app/phone/other",
+                     "https://app.hearthfit.app", "http://app.hearthfit.app/phone", "https://app.hearthfit.app/phone?x=1"] {
+            let invalid = AppleVaultTransport(credentials: fixture.credentials(base)) { _ in
+                Issue.record("Progress escaped the account route")
+                throw AppleImportError.rejected
+            }
+            try await invalid.report(stream)
+        }
+    }
+
+    @Test func interruptedUploadRetriesFromLastAuthenticatedReceipt() async throws {
+        let fixture = HistoryFixture()
+        let credentials = fixture.credentials()
+        let record = AppleObservation(kind: .stepCount, id: "stable-origin", device: "synthetic-device", product: nil,
+                                      source: "test.source", start: Date(timeIntervalSince1970: 1600000000),
+                                      end: Date(timeIntervalSince1970: 1600000060), zone: fixture.calendar.timeZone,
+                                      manual: false, payload: .quantity(123))
+        var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+        cursor.history = HistoryProgress(total: 2)
+        cursor.acknowledge(anchor: Data([1]), count: 1, kind: .stepCount)
+        let checkpoint = try JSONEncoder().encode(cursor)
+        let rejected = AppleVaultTransport(credentials: credentials) { request in
+            try fixture.respond(request, with: ["read_only_health": true, "accepted_activity": 0])
+        }
+        await #expect(throws: AppleImportError.rejected) {
+            try await cursor.uploading([record], removed: [], kind: .stepCount, anchor: Data([2]),
+                                       sourceRevision: 1, using: rejected)
+        }
+        #expect(cursor.anchor == Data([1]))
+        #expect(cursor.history?.completed == 1)
+        let retry = AppleVaultTransport(credentials: credentials) { request in
+            let body = try #require(request.httpBody)
+            #expect(body.range(of: Data("stable-origin".utf8)) == nil)
+            let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: body)
+            #expect(envelope.version == 2)
+            let plaintext = try E2EECrypto.openAuthenticated(
+                recipientPrivateKey: fixture.vault,
+                expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
+                method: "POST", path: "/api/v1/sync/canonical/health", envelope: envelope)
+            let json = try #require(try JSONSerialization.jsonObject(with: plaintext) as? [String: Any])
+            let rows = try #require(json["activity_samples"] as? [[String: Any]])
+            #expect(rows.first?["origin_record_id"] as? String == record.id)
+            // Server committed the first attempt before the receipt was lost.
+            return try fixture.respond(request, with: ["read_only_health": true, "ignored_stale": 1])
+        }
+        let restored = try JSONDecoder().decode(AppleCursor.self, from: checkpoint)
+        let next = try await restored.uploading([record], removed: [], kind: .stepCount, anchor: Data([2]),
+                                                sourceRevision: 1, using: retry)
+        #expect(next.anchor == Data([2]))
+        #expect(next.history?.completed == 2)
+    }
+
+    @Test func legacyMigrationResumeAndIncrementalAnchorsAreIndependent() throws {
+        var old = AppleCursor.start(bound: nil, previous: nil)
+        old.anchor = Data([42])
+        let legacy = try JSONDecoder().decode(AppleCursor.self, from: JSONEncoder().encode(old))
+        var cursor = AppleCursor.fullHistory(bound: nil, previous: legacy)
+        #expect(cursor.since == .distantPast)
+        #expect(cursor.anchor == nil)
+        cursor.history = HistoryProgress(total: 300)
+        cursor.acknowledge(anchor: Data([1]), count: 250, kind: .heartRate)
+        let checkpoint = try JSONEncoder().encode(cursor)
+        let restored = try JSONDecoder().decode(AppleCursor.self, from: checkpoint)
+        var resumed = AppleCursor.fullHistory(bound: nil, previous: restored)
+        let reset = resumed.prepareOneTimeCardioBackfill(for: .heartRate)
+        #expect(!reset)
+        #expect(resumed.anchor == Data([1]))
+        #expect(resumed.history?.completed == 250)
+        let restricted = AppleCursor.fullHistory(bound: Date(timeIntervalSince1970: 1), previous: restored)
+        #expect(restricted.anchor == nil)
+        resumed.acknowledge(anchor: Data([2]), count: 50, kind: .heartRate)
+        #expect(resumed.history?.finished == false)
+        resumed.acknowledge(anchor: Data([3]), count: 0, kind: .heartRate)
+        #expect(resumed.history?.finished == true)
+        resumed.acknowledge(anchor: Data([4]), count: 4, kind: .heartRate)
+        #expect(resumed.history?.completed == 300)
+        #expect(resumed.anchor == Data([4]))
+        let streams: [AppleReadType: HistoryProgress] = [.heartRate: resumed.history!, .stepCount: cursor.history!]
+        #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate, .stepCount])?.completed == 550)
+        #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate, .stepCount])?.finished == false)
+        #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate])?.finished == true)
+        #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate], queueReady: false)?.finished == false)
+        #expect(HistoryProgress.aggregate(streams, kinds: [.heartRate, .workout]) == nil)
+    }
+}

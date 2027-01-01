@@ -353,6 +353,8 @@ pub struct CanonicalTrendsResponse {
 pub struct CanonicalFeedResponse {
     pub vault_revision: i64,
     pub read_only_health: bool,
+    /// Inclusive lower bound for history pages in the caller's offset, null for an empty Vault.
+    pub earliest_history_date: Option<NaiveDate>,
     pub canonical_workouts: Vec<CanonicalWorkout>,
     pub health_summary: HealthSummary,
     pub triage_items: Vec<TriageItem>,
@@ -2055,6 +2057,38 @@ pub(crate) fn build_health_summary_input(
     })
 }
 
+/// The summary's sample window is only a baseline lookback. Query live source minima
+/// independently, including metrics that don't contribute to the daily summary.
+/// Sleep belongs to its wake day. Normalize RFC3339 offsets before comparing times.
+fn earliest_history_date(
+    db: &Database,
+    snapshot: &EngineStateSnapshot,
+    tz_offset_minutes: i32,
+) -> Result<Option<NaiveDate>> {
+    let first_sample_ms: Option<i64> = db.conn().query_row(
+        "SELECT MIN(ts_ms) FROM (
+            SELECT MIN(end_ms) AS ts_ms FROM raw_sleep_sessions WHERE is_deleted = 0
+            UNION ALL SELECT MIN(recorded_at_ms) FROM raw_hrv_samples WHERE is_deleted = 0
+            UNION ALL SELECT MIN(recorded_at_ms) FROM raw_rhr_samples WHERE is_deleted = 0
+            UNION ALL SELECT MIN(recorded_at_ms) FROM raw_vital_samples WHERE is_deleted = 0
+            UNION ALL SELECT MIN(recorded_at_ms) FROM raw_body_samples WHERE is_deleted = 0
+            UNION ALL SELECT MIN(unixepoch(sample_time)) * 1000 FROM raw_hr_samples WHERE is_deleted = 0
+            UNION ALL SELECT MIN(unixepoch(start_time)) * 1000 FROM raw_activity_samples WHERE is_deleted = 0
+        )",
+        [],
+        |row| row.get(0),
+    )?;
+    // Include completed training sessions and every live workout source, even
+    // when the winning record of an overlap starts after local midnight.
+    Ok(snapshot
+        .source_records
+        .values()
+        .map(|workout| workout.start_ms)
+        .chain(first_sample_ms)
+        .min()
+        .map(|ms| date_from_timestamp_ms(ms, tz_offset_minutes)))
+}
+
 /// Assembles the deterministic canonical feed payload for an enrolled phone.
 /// Both phones receive identical canonical workouts, §11 health summaries, triage items,
 /// orphaned reviews, and open/resolved triage conflicts.
@@ -2089,6 +2123,11 @@ pub fn build_canonical_feed(
     Ok(CanonicalFeedResponse {
         vault_revision,
         read_only_health: true,
+        earliest_history_date: earliest_history_date(
+            db,
+            engine.state_snapshot(),
+            tz_offset_minutes,
+        )?,
         canonical_workouts,
         health_summary,
         triage_items,
@@ -2331,6 +2370,68 @@ mod tests {
     use super::*;
     use crate::db::MasterKey;
     use crate::dedupe_bridge::{get_canonical_triage_items, get_canonical_workouts};
+
+    #[test]
+    fn history_bound_includes_each_health_family_and_drops_deleted_samples() {
+        use serde_json::json;
+
+        let key = MasterKey::from_bytes([0x39; 32]);
+        let mut db = Database::open_in_memory(&key).unwrap();
+        let date = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+        let ms = date
+            .and_hms_opt(0, 15, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        let local = "2024-02-29T19:15:00-05:00";
+        for (family, mut sample) in [
+            (
+                "sleep_sessions",
+                json!({
+                    "start_ms": ms - 3_600_000, "end_ms": ms, "asleep_duration_ms": 3_600_000
+                }),
+            ),
+            ("hrv_samples", json!({"method": "sdnn", "value_ms": 55})),
+            ("rhr_samples", json!({"bpm": 58})),
+            (
+                "vital_samples",
+                json!({"metric_type": "oxygen_saturation", "value": 98}),
+            ),
+            (
+                "body_samples",
+                json!({"metric_type": "body_mass", "value": 70}),
+            ),
+            (
+                "heart_rate_samples",
+                json!({"sample_time": local, "bpm": 72}),
+            ),
+            (
+                "activity_samples",
+                json!({
+                    "metric_type": "steps", "int_value": 0,
+                    "start_time": local, "end_time": "2024-03-01T00:20:00Z"
+                }),
+            ),
+        ] {
+            sample["origin_record_id"] = json!(family);
+            sample["recorded_date"] = json!(date);
+            sample["recorded_at_ms"] = json!(ms);
+            for deleted in [false, true] {
+                sample["is_deleted"] = json!(deleted);
+                let request = serde_json::from_value(json!({(family): [sample]})).unwrap();
+                ingest_canonical_health_batch(&mut db, "android", "watch", &request).unwrap();
+                for (offset, expected) in [(0, date), (-30, date.pred_opt().unwrap())] {
+                    let feed =
+                        build_canonical_feed(&db, date + Duration::days(365), offset, 8.0).unwrap();
+                    assert_eq!(
+                        feed.earliest_history_date,
+                        (!deleted).then_some(expected),
+                        "{family}"
+                    );
+                }
+            }
+        }
+    }
 
     fn seed_two_review_workouts(db: &mut Database) -> (RecordKey, RecordKey) {
         let now = "2026-12-30T20:00:00Z";

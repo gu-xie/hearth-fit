@@ -39,17 +39,15 @@ internal data class LocalHealthUploadConsent(
     @SerialName("expected_account_vault_pubkey_hex") val expectedAccountVaultPubkeyHex: String? = null,
 ) {
     fun allowsUpload(vaultPubkeyHex: String): Boolean {
-        if (!localReadEnabled) return false
+        if (!localReadEnabled || offlineOnlyNoUpload) return false
         val normalized = vaultPubkeyHex.trim().lowercase()
         if (normalized.isEmpty()) return false
         val consented = consentedVaultPubkeyHex?.trim()?.lowercase()
-        if (consented != null && consented == normalized) return true
-        if (offlineOnlyNoUpload && !pendingAccountVaultUpload) return false
         if (pendingAccountVaultUpload) {
             val expected = expectedAccountVaultPubkeyHex?.trim()?.lowercase()
             return expected.isNullOrEmpty() || expected == normalized
         }
-        return false
+        return consented == normalized
     }
 
     fun resolvingForApprovedPairing(vaultPubkeyHex: String): LocalHealthUploadConsent {
@@ -135,6 +133,11 @@ internal class LocalHealthConnectStore(
         explicitNulls = false
     }
 
+    @Volatile private var activeConsent: LocalHealthUploadConsent? = null
+    var onConsentChanged: () -> Unit = {}
+
+    fun allowsUpload(key: String): Boolean = (activeConsent ?: snapshotData().consent).allowsUpload(key)
+
     fun snapshotData(): LocalHealthConnectStoreData = synchronized(lock) {
         readLocked()
     }
@@ -145,12 +148,13 @@ internal class LocalHealthConnectStore(
             val updated = transform(current.consent)
             writeLocked(current.copy(consent = updated))
             updated
-        }
+        }.also { onConsentChanged() }
 
     fun grantLocalReadOnlyOfflineConsent(): LocalHealthUploadConsent = updateConsent {
         it.copy(
             localReadEnabled = true,
             offlineOnlyNoUpload = true,
+            consentedVaultPubkeyHex = null,
             pendingAccountVaultUpload = false,
             expectedAccountVaultPubkeyHex = null,
         )
@@ -172,6 +176,7 @@ internal class LocalHealthConnectStore(
         if (resolved != current.consent) {
             writeLocked(current.copy(consent = resolved))
         }
+        activeConsent = resolved
         resolved.allowsUpload(vaultPubkeyHex)
     }
 
@@ -252,9 +257,6 @@ internal class LocalHealthConnectStore(
             val base = current.consent.copy(localReadEnabled = true)
             if (pairedVaultPubkeyHex == null && base.consentedVaultPubkeyHex == null && !base.pendingAccountVaultUpload) {
                 base.copy(offlineOnlyNoUpload = true)
-            } else if (pairedVaultPubkeyHex != null && !base.offlineOnlyNoUpload && base.consentedVaultPubkeyHex == null && !base.pendingAccountVaultUpload) {
-                // Existing paired user upgrading: preserve automatic upload to their paired vault.
-                base.copy(consentedVaultPubkeyHex = pairedVaultPubkeyHex.trim().lowercase())
             } else {
                 base
             }
@@ -336,13 +338,14 @@ internal class LocalHealthConnectStore(
     suspend fun syncPendingToVault(
         vaultPubkeyHex: String,
         now: Instant = Instant.now(),
+        filter: suspend (HealthConnectVaultSyncBatch) -> HealthConnectVaultSyncBatch = { it },
         uploadBatch: suspend (HealthConnectVaultSyncBatch) -> Result<VaultHealthUploadAck>,
     ): Result<LocalHealthSyncOutcome> {
         val allowed = resolvePendingConsentForPairing(vaultPubkeyHex)
         if (!allowed) {
             return Result.success(LocalHealthSyncOutcome(uploadedRecordCount = 0, skippedDueToConsent = true))
         }
-        val pending = buildPendingUploadBatch(vaultPubkeyHex = vaultPubkeyHex, now = now)
+        val pending = filter(buildPendingUploadBatch(vaultPubkeyHex = vaultPubkeyHex, now = now))
         val count = pending.totalRecordCount + pending.tombstones.size
         if (count == 0) {
             return Result.success(LocalHealthSyncOutcome(uploadedRecordCount = 0, skippedDueToConsent = false))
@@ -370,6 +373,7 @@ internal class LocalHealthConnectStore(
     )
 
     fun clear() = synchronized(lock) {
+        activeConsent = null
         if (file.exists()) {
             file.delete()
         }
@@ -391,6 +395,7 @@ internal class LocalHealthConnectStore(
             file.writeText(json.encodeToString(data), Charsets.UTF_8)
             tmp.delete()
         }
+        activeConsent = data.consent
     }
 }
 
