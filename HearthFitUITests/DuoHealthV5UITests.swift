@@ -41,15 +41,19 @@ final class DuoHealthV5UITests: XCTestCase {
         // so the default-launch test never flakes near 6 PM or midnight.
         let app = launchApp(extraArgs: ["-healthv5-clock", "2026-06-15T20:30"])
 
-        let windowWidth = app.windows.firstMatch.frame.width
-        try XCTSkipUnless(windowWidth >= 720, "Duo wide test requires a >=720pt screen (got \(windowWidth)pt)")
+        try XCTSkipUnless(app.isWideWindow, "Requires an unfolded window")
 
-        app.finishSetup("Full gym", requireReview: false, openFullView: false)
+        let offline = app.buttons["onboarding.choice.offline"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 8))
+        offline.tap()
+        let skip = app.buttons["onboarding.health.notNow"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
 
         // 1. Duo Today lands directly on the 45%/55% Day Rail split view by default
         let wideTabs = app.otherElements["wideTabs"]
         XCTAssertTrue(wideTabs.waitForExistence(timeout: 6))
-        let leading = app.scrollViews["duo.today.leading"]
+        let leading = app.otherElements["duo.today.leading"]
         let trailing = app.scrollViews["duo.today.trailing"]
         XCTAssertTrue(leading.waitForExistence(timeout: 5))
         XCTAssertTrue(trailing.waitForExistence(timeout: 5))
@@ -57,9 +61,8 @@ final class DuoHealthV5UITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["today.title"].exists)
 
         // Clock-driven header date, evening dayMode, and suppressed morning reminder at night
-        let dateSubtitle = app.staticTexts["today.dateSubtitle"]
-        XCTAssertTrue(dateSubtitle.waitForExistence(timeout: 4))
-        XCTAssertEqual(dateSubtitle.label, "Monday, Jun 15 · Evening")
+        XCTAssertTrue(leading.staticTexts["Monday, Jun 15"].exists)
+        XCTAssertTrue(leading.staticTexts["8:30 PM"].exists)
         XCTAssertFalse(app.staticTexts["today.reminder.headline"].exists)
 
         // Live evening clock automatically defaults right pane to Tomorrow preview WITHOUT requiring a completed workout

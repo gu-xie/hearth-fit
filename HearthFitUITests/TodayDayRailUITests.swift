@@ -54,10 +54,23 @@ final class TodayDayRailUITests: XCTestCase {
             let rail = launchV5(state: state, reminderPrompt: "show", clock: "2026-06-16T08:15", storeID: id)
             let verdict = rail.staticTexts["today.wake.headline"]
             assertUnobstructed(rail, anchor: verdict)
+            let wide = rail.isWideWindow
+            XCTAssertEqual(rail.otherElements["duo.today.split"].exists, wide)
+            XCTAssertLessThan(verdict.frame.maxY, rail.workoutTabFrame.minY)
             if state == "permission" || state == "empty" {
                 let prompt = rail.staticTexts[state == "permission" ? "Sleep and heartbeat access is off" : "Connect your Mac mini"]
                 XCTAssertTrue(prompt.waitForExistence(timeout: 3))
-                XCTAssertGreaterThan(prompt.frame.minY, verdict.frame.maxY)
+                if wide {
+                    XCTAssertGreaterThan(prompt.frame.minX, verdict.frame.maxX)
+                } else {
+                    XCTAssertGreaterThan(prompt.frame.minY, verdict.frame.maxY)
+                }
+                if state == "permission" {
+                    let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+                    image.name = "today-permission.png"
+                    image.lifetime = .keepAlways
+                    add(image)
+                }
             }
             rail.terminate()
         }

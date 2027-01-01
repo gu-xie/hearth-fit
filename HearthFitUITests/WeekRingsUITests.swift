@@ -4,19 +4,22 @@ import XCTest
 final class WeekRingsUITests: XCTestCase {
     func testWeekAndDatedPastFeed() {
         continueAfterFailure = false
-        #if compiler(>=6.4) && targetEnvironment(simulator)
-        let angle = XCUIDevice.shared.hinge?.angle
-        defer { if let angle { XCUIDevice.shared.hinge?.angle = angle } }
-        XCUIDevice.shared.hinge?.angle = .pi
-        #endif
         for theme in ["light", "dark"] {
             let app = makeApp(theme: theme)
             app.launch()
             if !app.buttons["day.0"].waitForExistence(timeout: 2) { app.buttons["Week"].tap() }
             XCTAssertTrue(app.buttons["day.0"].waitForExistence(timeout: 10))
             let date = app.staticTexts["week.timeline.date"]
-            let wide = app.windows.firstMatch.frame.width >= 720
-            if wide { XCTAssertTrue(date.label.contains("15")) }
+            let wide = app.isWideWindow
+            if wide {
+                let today = app.buttons["day.4"]
+                XCTAssertTrue(date.waitForExistence(timeout: 5))
+                XCTAssertTrue(today.isSelected)
+                XCTAssertEqual(date.label, "Thursday, Oct 15")
+                XCTAssertGreaterThan(date.frame.minX, app.buttons["day.6"].frame.maxX)
+            } else {
+                XCTAssertFalse(date.exists)
+            }
             capture("week-" + theme)
             XCTAssertTrue(app.buttons["day.0"].label.contains("Sunday"))
             XCTAssertTrue(app.buttons["day.1"].label.contains("37 active minutes"))
@@ -42,11 +45,6 @@ final class WeekRingsUITests: XCTestCase {
 
     func testAccessibleStackAndFoldedWidth() {
         continueAfterFailure = false
-        #if compiler(>=6.4) && targetEnvironment(simulator)
-        let angle = XCUIDevice.shared.hinge?.angle
-        defer { if let angle { XCUIDevice.shared.hinge?.angle = angle } }
-        XCUIDevice.shared.hinge?.angle = 0
-        #endif
         for stacked in [false, true] {
             let app = makeApp(theme: "light")
             if stacked {
@@ -58,7 +56,7 @@ final class WeekRingsUITests: XCTestCase {
             XCTAssertTrue(first.waitForExistence(timeout: 6))
             let second = app.buttons["day.1"]
             XCTAssertEqual(second.frame.minY > first.frame.maxY, stacked)
-            capture(stacked ? "week-accessible" : "week-compact")
+            capture(stacked ? "week-accessible" : (app.isWideWindow ? "week-wide" : "week-compact"))
             for index in 0..<7 {
                 let cell = app.buttons["day." + String(index)]
                 XCTAssertGreaterThanOrEqual(cell.frame.width, 44)

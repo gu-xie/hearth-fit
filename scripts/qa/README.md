@@ -18,6 +18,18 @@ Reports and synthetic-only screen recordings are written **outside the public re
 └── screenshots/
 ```
 
+## Duo window checks
+
+With the iPhone Duo simulator booted, pass the path to its bound `agent-device` executable. The driver must support `fold closed` and `fold open`. The caller owns simulator shutdown.
+
+```bash
+./scripts/qa/run-duo-layouts.sh "$DUO_DRIVER"
+```
+
+This builds once and runs Account, Today launch and Week in both poses. The unfolded run also covers the default evening split after offline onboarding. Each run checks the window against the requested layout at the 720 pt breakpoint. The Week test checks that today's ring is selected and its date opens to the right before tapping another day. The result bundles include Today and Week PNGs.
+
+For a manual run, position the simulator before each test run and prefix `xcodebuild test` with `TEST_RUNNER_HEARTH_EXPECT_LAYOUT=compact` or `TEST_RUNNER_HEARTH_EXPECT_LAYOUT=wide`. Without a requested layout the tests follow the current window. A compact run alone does not verify the unfolded split.
+
 ## Safety Invariants
 
 1. **Production Vault Isolation:** `run-rc.sh` validates `--vault-data-dir` and refuses to run if it resolves to or inside `~/Library/Application Support/PulseBridgeVault`.
