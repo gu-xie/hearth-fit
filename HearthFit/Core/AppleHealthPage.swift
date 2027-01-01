@@ -3,16 +3,20 @@ import HealthKit
 
 enum AppleImportError: Error { case invalidSample, interrupted, rejected }
 
-struct AppleHealthPage {
+struct AppleHealthPage: Sendable {
+    func observations(for kind: AppleReadType) async throws -> [AppleObservation] {
+        try samples.map { try AppleObservation(kind: kind, sample: $0) }
+    }
+
     let samples: [HKSample]
     let removed: [UUID]
     let anchor: Data
 
-    static func read(store: HKHealthStore, type: HKSampleType, since: Date, after: Data?, limit: Int = 250) async throws -> Self {
+    static func read(store: HKHealthStore, type: HKSampleType, since: Date, after: Data?, limit: Int = 250, until: Date? = nil, partitioned: Bool = false) async throws -> Self {
         let anchor = try after.flatMap {
             try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
         }
-        let predicate = HKQuery.predicateForSamples(withStart: since, end: nil)
+        let predicate = HKQuery.predicateForSamples(withStart: since, end: until, options: partitioned ? .strictStartDate : [])
         return try await withCheckedThrowingContinuation { continuation in
             let query = HKAnchoredObjectQuery(type: type, predicate: predicate, anchor: anchor, limit: limit) {
                 _, additions, deletions, next, error in
@@ -111,6 +115,13 @@ struct HistoryProgress: Codable, Equatable, Sendable {
         // anchored page proves we have reached the current end of the stream.
         finished = count == 0
         total = finished ? completed : max(total, completed)
+    }
+
+    static func combine(_ active: [Self], expected: Int) -> Self? {
+        guard !active.isEmpty else { return nil }
+        return Self(completed: active.reduce(0) { $0 + $1.completed },
+                    total: active.reduce(0) { $0 + $1.total },
+                    finished: active.count == expected && active.allSatisfy(\.finished))
     }
 
     static func aggregate(_ streams: [AppleReadType: Self], kinds: [AppleReadType], queueReady: Bool = true) -> Self? {

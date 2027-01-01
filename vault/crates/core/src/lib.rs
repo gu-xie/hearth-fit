@@ -1,3 +1,4 @@
+pub mod daily_preview;
 pub mod backup;
 pub mod canonical_triage;
 pub mod cardio_backfill;

@@ -1,0 +1,91 @@
+import Foundation
+
+enum HistoryPhase: String, Codable, Sendable {
+    case recent, history, samples, finishing, complete
+
+    var title: String {
+        switch self {
+        case .recent: "Last 90 days"
+        case .history: "Older history"
+        case .samples: "Detailed samples"
+        case .finishing: "Finishing sync"
+        case .complete: "History synced"
+        }
+    }
+}
+
+struct BackfillLane: Hashable, Sendable {
+    enum Window: String, Codable, Sendable {
+        case all, recent, older, year, previous, archive
+        func bounds(pivot: Date) -> (start: Date?, end: Date?) {
+            func ago(_ days: Int) -> Date { pivot.addingTimeInterval(-Double(days) * 86400) }
+            switch self {
+            case .all: return (nil, nil)
+            case .recent: return (ago(90), nil)
+            case .older: return (nil, ago(90))
+            case .year: return (ago(365), ago(90))
+            case .previous: return (ago(1095), ago(365))
+            case .archive: return (nil, ago(1095))
+            }
+        }
+    }
+    let kind: AppleReadType
+    let window: Window
+
+    static func raw(_ kind: AppleReadType) -> Bool {
+        kind == .heartRate || kind.family == "activity_samples"
+    }
+
+    static func phases(_ kinds: [AppleReadType]) -> [(HistoryPhase, [BackfillLane])] {
+        let priority: [AppleReadType] = [.workout, .sleepAnalysis, .restingHeartRate,
+                                        .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD]
+        let first = priority.filter(kinds.contains) + kinds.filter { !priority.contains($0) && !raw($0) }
+        let rawKinds = kinds.filter(raw)
+        return [(.recent, first.map { Self(kind: $0, window: .recent) }),
+                (.history, first.map { Self(kind: $0, window: .older) }),
+                (.samples, rawKinds.map { Self(kind: $0, window: .recent) }),
+                (.samples, [Window.year, .previous, .archive].flatMap { window in
+                    rawKinds.map { Self(kind: $0, window: window) }
+                })]
+    }
+
+    static func pageSize(_ kind: AppleReadType) -> Int {
+        switch kind {
+        case .workout: 100
+        case .sleepAnalysis, .route: 250
+        default: 2000
+        }
+    }
+}
+
+/// One protected replacement per receipt, including both sleep windows' shared aliases.
+/// Each lane is ordered. Other lanes may finish while this one awaits a response.
+struct HistoryLedger: Codable, Sendable {
+    let pivot: Date
+    let bound: Date?
+    var windows: [String: AppleCursor] = [:]
+    var sleep: AppleSleepIndex?
+
+    func cursor(_ window: BackfillLane.Window) -> AppleCursor {
+        var cursor = windows[window.rawValue] ?? AppleCursor.fullHistory(bound: bound, previous: nil)
+        if let lower = window.bounds(pivot: pivot).start { cursor.since = max(lower, cursor.since) }
+        cursor.sleep = sleep
+        return cursor
+    }
+
+    mutating func commit(_ cursor: AppleCursor, for window: BackfillLane.Window) {
+        var stored = cursor
+        sleep = stored.sleep
+        stored.sleep = nil
+        windows[window.rawValue] = stored
+    }
+
+    func progress(for kind: AppleReadType) -> HistoryProgress? {
+        let expected = BackfillLane.raw(kind) ? 4 : 2
+        return HistoryProgress.combine(windows.values.compactMap(\.history), expected: expected)
+    }
+
+    var inventory: AppleInventory {
+        windows.values.reduce(into: AppleInventory()) { $0.merge($1.inventory) }
+    }
+}
