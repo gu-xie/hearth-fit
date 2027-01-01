@@ -21,11 +21,14 @@ type Read = {
 // One tagged Mac per vault. Only in-flight resolvers live here. No report
 // storage, replay, or browser credentials on the socket.
 export class DashboardRelay {
-  private updates?: UpdateRelay;
-  private phone?: PhoneRelay;
+  private updates: UpdateRelay;
+  private phone: PhoneRelay;
   private pending = new Map<string, Read>();
 
-  constructor(private readonly ctx: DurableObjectState) {}
+  constructor(private readonly ctx: DurableObjectState) {
+    this.updates = new UpdateRelay(ctx);
+    this.phone = new PhoneRelay(ctx);
+  }
 
   private active() {
     return this.ctx.getWebSockets("dashboard").find(s => s.readyState === WebSocket.OPEN);
@@ -62,15 +65,20 @@ export class DashboardRelay {
   }
 
   webSocketClose(socket: WebSocket, code: number) {
-    console.info("dashboard socket closed", code);
+    if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
+    if (this.ctx.getTags(socket).includes("dashboard")) console.info("dashboard socket closed", code);
     this.disconnect(socket);
   }
 
   webSocketError(socket: WebSocket) {
+    if (this.ctx.getTags(socket).includes("phone")) return this.phone.disconnect(socket);
     this.disconnect(socket);
   }
 
   webSocketMessage(socket: WebSocket, data: string | ArrayBuffer) {
+    const tags = this.ctx.getTags(socket);
+    if (tags.includes("phone")) return this.phone.message(socket, data);
+    if (tags.includes("updates")) return this.updates.message(socket, data);
     if (typeof data !== "string" || data.length > 8_000_000) return;
     try {
       const { id, state, report } = JSON.parse(data);
@@ -99,8 +107,8 @@ export class DashboardRelay {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
-    if (path.startsWith("/updates/")) return (this.updates ??= new UpdateRelay()).fetch(request);
-    if (path.startsWith("/phone/")) return (this.phone ??= new PhoneRelay()).fetch(request);
+    if (path.startsWith("/updates/")) return this.updates.fetch(request);
+    if (path.startsWith("/phone/")) return this.phone.fetch(request);
     if (path === "/connect" && request.headers.get("Upgrade") === "websocket") {
       const [client, mac] = Object.values(new WebSocketPair());
       for (const old of this.ctx.getWebSockets("dashboard")) this.disconnect(old);

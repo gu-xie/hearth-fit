@@ -1,3 +1,4 @@
+import { connectRelay } from "../relaySocket";
 import { analyticsHeader, parseSelector } from "../analyticsReport";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -332,9 +333,7 @@ export function createVaultsRouter() {
     const ns = c.env.WEB_RELAY;
     if (!ns) return c.json({ code: "relay_unavailable" }, 503);
     const digest = await sha256Hex(c.req.header("authorization")!.replace(/^Bearer\s+/i, "").trim());
-    return ns.get(ns.idFromName("updates:" + digest)).fetch("https://internal/updates/connect", {
-      headers: { Upgrade: "websocket" },
-    });
+    return connectRelay(ns, "updates", digest);
   });
 
   router.get("/self/phone", requireVaultBearer, async (c) => {
@@ -343,9 +342,7 @@ export function createVaultsRouter() {
     const ns = c.env.WEB_RELAY;
     if (!ns) return c.json({ code: "relay_unavailable" }, 503);
     const digest = await sha256Hex(c.req.header("authorization")!.replace(/^Bearer\s+/i, "").trim());
-    return ns.get(ns.idFromName("phone:" + digest)).fetch("https://internal/phone/connect", {
-      headers: { Upgrade: "websocket" },
-    });
+    return connectRelay(ns, "phone", digest);
   });
 
   router.get("/self/web", requireVaultBearer, async (c) => {

@@ -1,3 +1,4 @@
+import { activeSocket, replaceSocket } from "./relaySocket";
 import type { VaultUpdate } from "./contract";
 
 const version = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
@@ -26,43 +27,32 @@ function status(data: unknown): VaultUpdate | null {
 // Lives only for the lifetime of one Mac credential's outbound socket.
 // The browser can accept an offer but cannot supply a command, version or URL.
 export class UpdateRelay {
-  private socket?: WebSocket;
-  private update: VaultUpdate | null = null;
+  constructor(private readonly ctx: DurableObjectState) {}
 
-  private disconnect(socket: WebSocket) {
-    if (this.socket !== socket) return;
-    this.socket = undefined;
-    this.update = null;
-    try { socket.close(); } catch { /* disconnected */ }
+  message(mac: WebSocket, data: string | ArrayBuffer) {
+    // Only the validated, small version/offer tuple lives on this socket.
+    if (mac === activeSocket(this.ctx, "updates")) mac.serializeAttachment(status(data));
   }
 
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
     if (path === "/updates/connect" && request.headers.get("Upgrade") === "websocket") {
-      if (this.socket) this.disconnect(this.socket);
-      const [client, mac] = Object.values(new WebSocketPair());
-      this.socket = mac;
-      mac.accept();
-      mac.addEventListener("close", () => this.disconnect(mac));
-      mac.addEventListener("error", () => this.disconnect(mac));
-      mac.addEventListener("message", event => {
-        if (this.socket === mac) this.update = status(event.data);
-      });
-      return new Response(null, { status:101, webSocket:client });
+      return replaceSocket(this.ctx, "updates");
     }
-    if (path === "/updates/status") return Response.json(this.update);
+    const mac = activeSocket(this.ctx, "updates");
+    const update: VaultUpdate | null = mac?.deserializeAttachment() ?? null;
+    if (path === "/updates/status") return Response.json(update);
     if (path !== "/updates/start" || request.method !== "POST") return new Response(null,{status:404});
-    const mac = this.socket;
     if (!mac || mac.readyState !== WebSocket.OPEN) return new Response(null,{status:503});
-    if (!this.update?.offer || request.headers.get("If-Match") !== this.update.offer) {
+    if (!update?.offer || request.headers.get("If-Match") !== update.offer) {
       return new Response(null,{status:409});
     }
-    this.update = { ...this.update, offer:null, available_version:null };
+    mac.serializeAttachment({ ...update, offer:null, available_version:null });
     try {
       mac.send('{"type":"trigger_update"}');
       return new Response(null,{status:202});
     } catch {
-      this.disconnect(mac);
+      try { mac.close(); } catch { /* disconnected */ }
       return new Response(null,{status:503});
     }
   }

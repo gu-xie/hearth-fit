@@ -104,6 +104,25 @@ describe("automatic enrollment, device relay and hub", () => {
     } finally { socket.close(); }
   });
 
+  it("returns retryable unavailability when the relay duration budget is exhausted", async () => {
+    const {env,mac,approve,credential} = await setup();
+    expect((await approve()).status).toBe(200);
+    env.WEB_RELAY = {
+      idFromName: () => ({}),
+      get: () => ({fetch: async () => { throw new Error("Exceeded allowed duration in Durable Objects free tier."); }}),
+    } as unknown as DurableObjectNamespace;
+    const response = await app.request(origin + "/phone/api/v1/sync/canonical/health", {
+      method:"POST", headers:{authorization:"Bearer " + credential, "content-type":"application/vnd.pulsebridge.e2ee+json"},
+      body:JSON.stringify({version:2,device_id:"fixture",ephemeral_pubkey_b64:TEST_DEVICE_PUBKEY_A,
+        nonce_b64:btoa("0".repeat(24)),ciphertext_b64:btoa("x".repeat(32))}),
+    },env);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe("");
+    for (const route of ["phone","updates"]) {
+      expect((await app.request(api + "vaults/self/" + route, {headers:{...mac,Upgrade:"websocket"}},env)).status).toBe(503);
+    }
+  });
+
   it("limits enrollment attempts", async () => {
     const {request} = await setup();
     for(let i=1;i<12;i++) expect((await request()).status).toBe(201);

@@ -1,3 +1,4 @@
+import { activeSocket, replaceSocket } from "./relaySocket";
 import type { Context } from "hono";
 import { base64Decode, base64Encode, sha256Hex } from "./crypto";
 import type { AppEnv } from "./routes/auth";
@@ -44,13 +45,19 @@ export async function routePhone(c: Context<AppEnv>) {
     if (!envelope(bytes)) return error(415);
     body = base64Encode(bytes);
   }
-  const response = await ns.get(ns.idFromName("phone:" + route.tokenHash)).fetch("https://internal/phone/send", {
-    method: "POST", body: JSON.stringify({
-      type: "http_request", request_id: crypto.randomUUID(), method: req.method, path, query: url.search,
-      headers: { authorization: auth, "x-pulsebridge-e2ee": "1", "content-type": media },
-      body_base64: body,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await ns.get(ns.idFromName("phone:" + route.tokenHash)).fetch("https://internal/phone/send", {
+      method: "POST", body: JSON.stringify({
+        type: "http_request", request_id: crypto.randomUUID(), method: req.method, path, query: url.search,
+        headers: { authorization: auth, "x-pulsebridge-e2ee": "1", "content-type": media },
+        body_base64: body,
+      }),
+    });
+  } catch {
+    // A failed Durable Object call has no receipt. Keep the page retryable.
+    return offline();
+  }
   const current = await store.phoneRoute(hash);
   if (typeof current === "number" || current.tokenHash !== route.tokenHash ||
       current.enrollmentId !== route.enrollmentId) return error(403);
@@ -68,54 +75,48 @@ export async function routePhone(c: Context<AppEnv>) {
 // A separate Durable Object instance per live vault credential. The phone
 // connection has no access to the dashboard socket, owner routes or storage.
 export class PhoneRelay {
-  private mac?: WebSocket;
-  private pending = new Map<string, (response: Response) => void>();
+  constructor(private readonly ctx: DurableObjectState) {}
+  private pending = new Map<string, { mac: WebSocket; finish: (response: Response) => void }>();
 
-  private disconnect(socket: WebSocket) {
-    if (this.mac !== socket) return;
-    this.mac = undefined;
-    for (const finish of this.pending.values()) finish(offline());
+  disconnect(socket: WebSocket) {
+    for (const {mac, finish} of this.pending.values()) if (mac === socket) finish(offline());
     try { socket.close(); } catch { /* already closed */ }
+  }
+
+  message(mac: WebSocket, data: string | ArrayBuffer) {
+    if (typeof data !== "string" || data.length > (24 << 20)) return;
+    try {
+      const frame = JSON.parse(data);
+      const pending = this.pending.get(frame.request_id);
+      if (!pending || pending.mac !== mac || frame.type !== "http_response") return;
+      if (Number.isInteger(frame.status) && frame.status >= 400 && frame.status < 600) {
+        return pending.finish(error(frame.status));
+      }
+      const bytes = base64Decode(frame.body_base64);
+      if (frame.status !== 200 || !isEncrypted(frame.headers?.["content-type"]) || !bytes || !envelope(bytes)) {
+        return pending.finish(error(502));
+      }
+      pending.finish(new Response(new Uint8Array(bytes), { headers: { "Content-Type": media, "Cache-Control": "no-store" } }));
+    } catch { /* Never log frames or credentials. */ }
   }
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/phone/connect" && request.headers.get("Upgrade") === "websocket") {
-      const [client, mac] = Object.values(new WebSocketPair());
-      if (this.mac) this.disconnect(this.mac);
-      this.mac = mac;
-      mac.accept();
-      mac.addEventListener("close", () => this.disconnect(mac));
-      mac.addEventListener("error", () => this.disconnect(mac));
-      mac.addEventListener("message", ({ data }) => {
-        if (mac !== this.mac || typeof data !== "string" || data.length > (24 << 20)) return;
-        try {
-          const frame = JSON.parse(data);
-          const finish = this.pending.get(frame.request_id);
-          if (!finish || frame.type !== "http_response") return;
-          if (Number.isInteger(frame.status) && frame.status >= 400 && frame.status < 600) {
-            return finish(error(frame.status));
-          }
-          const bytes = base64Decode(frame.body_base64);
-          if (frame.status !== 200 || !isEncrypted(frame.headers?.["content-type"]) || !bytes || !envelope(bytes)) {
-            return finish(error(502));
-          }
-          finish(new Response(new Uint8Array(bytes), { headers: { "Content-Type": media, "Cache-Control": "no-store" } }));
-        } catch { /* Never log frames or credentials. */ }
-      });
-      return new Response(null, { status: 101, webSocket: client });
+      for (const {finish} of this.pending.values()) finish(offline());
+      return replaceSocket(this.ctx, "phone");
     }
     const frame = await request.text();
-    const mac = this.mac;
+    const mac = activeSocket(this.ctx, "phone");
     if (path !== "/phone/send" || !mac || this.pending.size >= 12) return offline();
     const id = JSON.parse(frame).request_id;
     return new Promise(resolve => {
-      const timeout = setTimeout(() => this.pending.get(id)?.(offline()), 22000);
-      this.pending.set(id, response => {
+      const timeout = setTimeout(() => this.pending.get(id)?.finish(offline()), 22000);
+      this.pending.set(id, { mac, finish: response => {
         clearTimeout(timeout);
         this.pending.delete(id);
         resolve(response);
-      });
+      }});
       try { mac.send(frame); } catch { this.disconnect(mac); }
     });
   }
