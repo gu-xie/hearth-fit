@@ -9,7 +9,11 @@
 //! - Requires sender-authenticated v2 E2EE (`application/vnd.pulsebridge.e2ee+json`) on ALL POST requests (both LAN and relay; rejects plaintext with `415 e2ee_required`).
 //! - ALWAYS seals success responses as Vault-authenticated v2 E2EE envelopes (NEVER returns plaintext JSON).
 
-use crate::routes::{authenticate_device, json_err, reject_plaintext_e2ee_headers, AuthedDevice};
+use crate::reports::{Report, ReportError};
+use crate::routes::{
+    authenticate_mandatory_e2ee_device, authenticate_read_e2ee_device, json_err,
+    reject_dashboard_or_owner_access, reject_plaintext_e2ee_headers, seal_phone_report, AuthedDevice,
+};
 use crate::state::AppState;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -64,52 +68,6 @@ pub fn device_routes() -> Router<AppState> {
             "/api/v1/sync/canonical/debug/health-inventory",
             get(canonical_debug_health_inventory_get),
         )
-}
-
-fn reject_dashboard_or_owner_access(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
-    if headers.contains_key("x-pulsebridge-owner-token") {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            "dashboard_path_forbidden",
-            "Canonical phone feed cannot be accessed with owner/dashboard credentials",
-        ));
-    }
-    if let Some(bearer) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-    {
-        if state.verify_owner_token(bearer.trim()) {
-            return Err(json_err(
-                StatusCode::FORBIDDEN,
-                "dashboard_path_forbidden",
-                "Canonical phone feed cannot be accessed with owner/dashboard credentials",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn authenticate_canonical_device(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<(AuthedDevice, String), Response> {
-    reject_dashboard_or_owner_access(state, headers)?;
-    let dev = authenticate_device(state, headers)?;
-    let Some(pubkey) = dev
-        .e2ee_pubkey_hex
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-    else {
-        return Err(json_err(
-            StatusCode::FORBIDDEN,
-            "missing_device_pubkey",
-            "Enrolled device must have a verified X25519 public key for canonical E2EE sync",
-        ));
-    };
-    Ok((dev, pubkey))
 }
 
 fn decode_mandatory_e2ee_v2<T: serde::de::DeserializeOwned>(
@@ -203,6 +161,25 @@ fn encode_mandatory_e2ee_v2<T: Serialize>(
     }
 }
 
+async fn phone_report<T: Serialize + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    device: AuthedDevice,
+    key: Report,
+    path: &'static str,
+    error: &'static str,
+    read: impl FnOnce(&pulsebridge_core::db::Database) -> anyhow::Result<T> + Send + 'static,
+) -> Response {
+    let result = state.phone_reports.query(key, move |db| {
+        read(db).map_err(|e| ReportError(StatusCode::INTERNAL_SERVER_ERROR, error, e.to_string()))
+    }).await;
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(error) => return error.into_response(),
+    };
+    seal_phone_report(state, headers, device, path, bytes).await
+}
+
 #[derive(Deserialize, Default)]
 struct CanonicalFeedQuery {
     #[serde(default)]
@@ -225,7 +202,7 @@ async fn canonical_feed_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -256,29 +233,13 @@ async fn canonical_feed_get(
         None => DEFAULT_SLEEP_GOAL_HOURS,
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_canonical_feed(&db, target_date, tz_offset_minutes, sleep_goal_hours) {
-        Ok(feed) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/feed",
-            &feed,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_feed_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Feed(target_date, tz_offset_minutes, sleep_goal_hours.to_bits()),
+        "/api/v1/sync/canonical/feed",
+        "canonical_feed_failed",
+        move |db| build_canonical_feed(db, target_date, tz_offset_minutes, sleep_goal_hours),
+    ).await
 }
 
 #[derive(Deserialize, Default)]
@@ -408,7 +369,7 @@ async fn canonical_trends_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -421,29 +382,13 @@ async fn canonical_trends_get(
         Err(resp) => return resp,
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_canonical_trends(&db, from, through, tz_offset_minutes, sleep_goal_hours) {
-        Ok(trends) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/trends",
-            &trends,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_trends_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Trends(from, through, tz_offset_minutes, sleep_goal_hours.to_bits()),
+        "/api/v1/sync/canonical/trends",
+        "canonical_trends_failed",
+        move |db| build_canonical_trends(db, from, through, tz_offset_minutes, sleep_goal_hours),
+    ).await
 }
 
 async fn canonical_health_sleep_get(
@@ -458,7 +403,7 @@ async fn canonical_health_sleep_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -471,29 +416,13 @@ async fn canonical_health_sleep_get(
         Err(resp) => return resp,
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_canonical_health_sleep(&db, from, through, tz_offset_minutes, sleep_goal_hours) {
-        Ok(payload) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/health/sleep",
-            &payload,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_health_sleep_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Sleep(from, through, tz_offset_minutes, sleep_goal_hours.to_bits()),
+        "/api/v1/sync/canonical/health/sleep",
+        "canonical_health_sleep_failed",
+        move |db| build_canonical_health_sleep(db, from, through, tz_offset_minutes, sleep_goal_hours),
+    ).await
 }
 
 async fn canonical_health_hrv_get(
@@ -508,7 +437,7 @@ async fn canonical_health_hrv_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -521,29 +450,13 @@ async fn canonical_health_hrv_get(
         Err(resp) => return resp,
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_canonical_health_hrv(&db, from, through, tz_offset_minutes) {
-        Ok(payload) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/health/hrv",
-            &payload,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_health_hrv_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Hrv(from, through, tz_offset_minutes),
+        "/api/v1/sync/canonical/health/hrv",
+        "canonical_health_hrv_failed",
+        move |db| build_canonical_health_hrv(db, from, through, tz_offset_minutes),
+    ).await
 }
 
 async fn canonical_health_rhr_get(
@@ -558,7 +471,7 @@ async fn canonical_health_rhr_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -571,29 +484,13 @@ async fn canonical_health_rhr_get(
         Err(resp) => return resp,
     };
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_canonical_health_rhr(&db, from, through, tz_offset_minutes) {
-        Ok(payload) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/health/rhr",
-            &payload,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_health_rhr_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Rhr(from, through, tz_offset_minutes),
+        "/api/v1/sync/canonical/health/rhr",
+        "canonical_health_rhr_failed",
+        move |db| build_canonical_health_rhr(db, from, through, tz_offset_minutes),
+    ).await
 }
 
 async fn canonical_debug_health_inventory_get(
@@ -607,7 +504,7 @@ async fn canonical_debug_health_inventory_get(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, _) = match authenticate_read_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -622,29 +519,13 @@ async fn canonical_debug_health_inventory_get(
         );
     }
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "lock_error",
-            "DB lock failed",
-        );
-    };
-
-    match build_debug_health_inventory(&db) {
-        Ok(payload) => encode_mandatory_e2ee_v2(
-            &state,
-            &dev,
-            &peer_pub,
-            "GET",
-            "/api/v1/sync/canonical/debug/health-inventory",
-            &payload,
-        ),
-        Err(e) => json_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "canonical_debug_inventory_failed",
-            e.to_string(),
-        ),
-    }
+    phone_report(
+        state, headers, dev,
+        Report::Inventory,
+        "/api/v1/sync/canonical/debug/health-inventory",
+        "canonical_debug_inventory_failed",
+        build_debug_health_inventory,
+    ).await
 }
 
 async fn canonical_triage_post(
@@ -659,7 +540,7 @@ async fn canonical_triage_post(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -730,7 +611,7 @@ async fn canonical_triage_resolve_post(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -797,7 +678,7 @@ async fn daily_preview_post(
             "Vault sync is paused",
         );
     }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
+    let (dev, peer_pub) = match authenticate_mandatory_e2ee_device(&state, &headers) {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -851,7 +732,7 @@ async fn canonical_health_post(
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     let decoder = state.clone();
     let decoded = tokio::task::spawn_blocking(move || {
-        let (device, peer) = authenticate_canonical_device(&decoder, &headers)?;
+        let (device, peer) = authenticate_read_e2ee_device(&decoder, &headers)?;
         let req: CanonicalHealthIngestRequest = decode_mandatory_e2ee_v2(
             &decoder, &device, &peer, &headers, "POST", HEALTH_PATH, &body,
         )?;
@@ -1019,7 +900,9 @@ mod admission_tests {
     #[tokio::test]
     async fn admission_is_bounded_and_rechecks_revocation_before_writing() {
         let key = MasterKey::from_bytes([7; 32]);
-        let db = Database::open_in_memory(&key).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.db");
+        let db = Database::open_file(&path, &key).unwrap();
         let public = E2eeKeypair::generate().public_hex();
         db.conn().execute(
             "INSERT INTO devices (id, ecosystem, device_tier, display_name, watch_name,
@@ -1027,10 +910,10 @@ mod admission_tests {
              VALUES ('test','ios','phone','Fixture','Fixture',?1,?2,datetime('now'))",
             rusqlite::params![sha256_hex(b"test-fixture"), public],
         ).unwrap();
-        let state = AppState::new(db, &key, None, None, false).unwrap();
+        let state = AppState::new(db, &key, Some(path), None, false).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, "Bearer test-fixture".parse().unwrap());
-        let (dev, peer) = authenticate_canonical_device(&state, &headers).unwrap();
+        let (dev, peer) = authenticate_read_e2ee_device(&state, &headers).unwrap();
         let slots = state.decode_slots.clone().try_acquire_many_owned(4).unwrap();
         let unauth = canonical_health_post(State(state.clone()), HeaderMap::new(), Bytes::new()).await;
         assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
@@ -1039,10 +922,19 @@ mod admission_tests {
         drop(slots);
         let writer = state.ingest_gate.clone().try_acquire_owned().unwrap();
         assert!(state.ingest_gate.clone().try_acquire_owned().is_err());
+        // Pin the preflight reader to the old pairing. Only the writer sees
+        // the revocation, so reusing preflight authorization would accept it.
+        state.auth_db.lock().unwrap().conn()
+            .execute_batch("BEGIN; SELECT id FROM devices;").unwrap();
         state.db.lock().unwrap().conn().execute(
             "UPDATE devices SET revoked_at=datetime('now') WHERE id='test'", [],
         ).unwrap();
-        let response = ingest_health(state, headers, dev, peer, Default::default());
+        let response = ingest_health(state.clone(), headers, dev, peer, Default::default());
+        let reader = state.auth_db.lock().unwrap();
+        assert!(reader.conn().query_row(
+            "SELECT revoked_at IS NULL FROM devices", [], |r| r.get::<_, bool>(0),
+        ).unwrap());
+        reader.conn().execute_batch("ROLLBACK").unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         drop(writer);
     }

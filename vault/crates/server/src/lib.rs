@@ -5,6 +5,7 @@ pub mod ai_keys;
 pub mod ai_keys_routes;
 pub mod canonical_feed_routes;
 pub mod control_plane;
+mod reports;
 pub mod routes;
 pub mod seed;
 pub mod state;

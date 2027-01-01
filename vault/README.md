@@ -121,3 +121,23 @@ pnpm --dir cloud typecheck && pnpm --dir cloud test
 # iOS Swift core tests
 swift test --package-path bridges/ios/PulseBridgeKit
 ```
+
+### Upload latency release gate
+
+Run from the repository root on the target Mac. The test creates a temporary
+SQLCipher WAL database and uses only synthetic heart-rate samples. It needs
+several GB of free space and no account, device, live vault or network relay.
+
+```bash
+HEARTHFIT_QA_ROWS=4800000 cargo test --locked --release --manifest-path vault/Cargo.toml -p pulsebridge-server --lib uploads_during_dashboard_refresh_and_phone_unlock -- --nocapture
+```
+
+The test sends 2,400 encrypted pages through the in-process phone relay router.
+Every five seconds it requests three local dashboard refreshes, an analytics v2
+overview and an authenticated phone pull to simulate unlock. Six concurrent
+trends requests share a SQLite scan held open across the first two refreshes.
+The run fails on a missing receipt, a non-200 response, an upload taking two
+seconds or more, or a stored record count mismatch. The printed worst time
+includes envelope creation and receipt verification. The separate
+`slow_reports_leave_room_for_upload_and_auth_frames` test covers WebSocket
+admission. These measurements exclude WAN latency and OS unlock time.
