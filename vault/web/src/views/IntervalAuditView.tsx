@@ -3,6 +3,7 @@ import { SourceMark } from "../components/SourceMark";
 import type { AuditResponse, PolicyResponse } from "../types";
 
 interface IntervalAuditViewProps {
+  reportingDate: string;
   audit: AuditResponse;
   policy: PolicyResponse;
   sprintUnpaired: boolean;
@@ -17,6 +18,7 @@ interface MinutePair {
 }
 
 export function IntervalAuditView({
+  reportingDate,
   audit,
   policy,
   sprintUnpaired,
@@ -25,12 +27,20 @@ export function IntervalAuditView({
   const [selectedMinuteIdx, setSelectedMinuteIdx] = useState(0);
   const [switching, setSwitching] = useState(false);
 
+  const wrongDate = audit.date != null && audit.date !== reportingDate;
+  const warning = audit.date == null
+    ? "This Vault only returns a fixed 15-minute demo window. Update Vault to audit the full reporting day."
+    : wrongDate ? "Vault returned a different reporting date. Its minute readings are hidden." : null;
+
   const minutes: MinutePair[] = useMemo(() => {
+    if (wrongDate) return [];
     const byTime = new Map<string, { apple: number; fitbit: number }>();
     for (const row of audit.raw_dual_minutes) {
       const start = Date.parse(row.start_time);
       if (!Number.isFinite(start)) continue;
-      const minute = new Date(start - 6 * 3600_000).toISOString().slice(11, 16);
+      const local = new Date(start - 6 * 3600_000).toISOString();
+      if (local.slice(0, 10) !== reportingDate) continue;
+      const minute = local.slice(11, 16);
       const entry = byTime.get(minute) ?? { apple: 0, fitbit: 0 };
       if (row.ecosystem === "ios") entry.apple += row.steps ?? 0;
       else entry.fitbit += row.steps ?? 0;
@@ -44,7 +54,7 @@ export function IntervalAuditView({
         fitbitSteps: vals.fitbit,
         delta: vals.fitbit - vals.apple,
       }));
-  }, [audit.raw_dual_minutes]);
+  }, [audit.raw_dual_minutes, reportingDate, wrongDate]);
 
   const minuteRange = minutes.length > 1
     ? `${minutes[0].minuteLabel}–${minutes[minutes.length - 1].minuteLabel}`
@@ -129,12 +139,12 @@ export function IntervalAuditView({
           <div>
             <h2 className="card-title">Minute-by-Minute Step Comparison</h2>
             {minuteRange && (
-              <p className="card-subtitle" data-testid="audit-minute-range">{audit.date} · {minuteRange} CST</p>
+              <p className="card-subtitle" data-testid="audit-minute-range">{reportingDate} · {minuteRange} CST</p>
             )}
             <p className="card-subtitle" data-testid="audit-walk-totals">
               {minutes.length
                 ? `iOS ${totalAppleWalk.toLocaleString()} steps vs Android ${totalFitbitWalk.toLocaleString()} steps (Δ ${totalFitbitWalk - totalAppleWalk})`
-                : `${audit.date} · No minute readings available.`}
+                : warning ? `Reporting date · ${reportingDate}` : `${reportingDate} · No minute readings available.`}
             </p>
           </div>
           {activeMinute && (
@@ -145,6 +155,7 @@ export function IntervalAuditView({
           )}
         </div>
 
+        {warning && <p className="banner attention" role="status">{warning}</p>}
         <div className="table-scroll">
           <div className="minute-bars" role="group" aria-label="Minute-by-minute step bars">
             {minutes.map((m, idx) => (

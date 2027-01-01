@@ -196,7 +196,8 @@ export interface RawDualMinute {
 }
 
 export interface AuditResponse {
-  date: string;
+  // Vault 0.2.3 omits the date and always returns a fixed demo window.
+  date?: string;
   intervals: CanonicalInterval[];
   raw_dual_minutes: RawDualMinute[];
 }

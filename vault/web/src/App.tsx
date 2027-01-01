@@ -42,7 +42,7 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
   const [triage, setTriage] = useState<TriageResponse | null>(null);
   const [comparisons, setComparisons] = useState<ComparisonSummary[]>([]);
   const [compDetail, setCompDetail] = useState<ComparisonDetail | null>(null);
-  const [audit, setAudit] = useState<AuditResponse | null>(null);
+  const [audit, setAudit] = useState<{ reportingDate: string; data: AuditResponse } | null>(null);
   const [policy, setPolicy] = useState<PolicyResponse | null>(null);
   const [devices, setDevices] = useState<DevicesResponse | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
@@ -74,7 +74,7 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
       setOverview(ov);
       setTriage(tr);
       setComparisons(cmps.comparisons);
-      setAudit(aud);
+      setAudit({ reportingDate, data: aud });
       setPolicy(pol);
       setDevices(devs);
       setDiagnostics(diag);
@@ -369,8 +369,9 @@ export function App({ showDevices = false }: { showDevices?: boolean }) {
             <TriageView triage={triage} onDecision={handleTriageDecision} />
           ) : tab === "audit" && audit && policy ? (
             <IntervalAuditView
-              key={audit.date}
-              audit={audit}
+              key={audit.reportingDate}
+              reportingDate={audit.reportingDate}
+              audit={audit.data}
               policy={policy}
               sprintUnpaired={sprintUnpaired}
               onSwitchPolicy={handleSwitchPolicy}

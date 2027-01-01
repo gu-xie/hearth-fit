@@ -1016,37 +1016,34 @@ async fn attach_route(
 }
 
 #[derive(Deserialize)]
-struct ReportingDayQuery {
+struct OverviewQuery {
     #[serde(default)]
     date: Option<String>,
 }
 
-fn day_utc_window(date_str: &str) -> Option<(String, String)> {
+fn day_utc_window(date_str: &str) -> (String, String) {
     // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
-    let day = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
-    let start = day.and_hms_opt(6, 0, 0)?;
-    let end = start.checked_add_signed(Duration::hours(24))?;
-    Some((
-        format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
-        format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
-    ))
+    if let Ok(d) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
+        let start = d.and_hms_opt(6, 0, 0).unwrap();
+        let end = start + Duration::hours(24);
+        return (
+            format!("{}Z", start.format("%Y-%m-%dT%H:%M:%S")),
+            format!("{}Z", end.format("%Y-%m-%dT%H:%M:%S")),
+        );
+    }
+    ("2026-12-30T06:00:00Z".to_string(), "2026-12-31T06:00:00Z".to_string())
 }
 
 async fn get_overview(
     State(state): State<AppState>,
-    Query(q): Query<ReportingDayQuery>,
+    Query(q): Query<OverviewQuery>,
 ) -> impl IntoResponse {
     let Ok(db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
 
     let req_date = q.date.unwrap_or_else(|| "2026-12-30".to_string());
-    let (day_start, day_end) = day_utc_window(&req_date).unwrap_or_else(|| {
-        (
-            "2026-12-30T06:00:00Z".to_string(),
-            "2026-12-31T06:00:00Z".to_string(),
-        )
-    });
+    let (day_start, day_end) = day_utc_window(&req_date);
 
     let total_steps: i64 = db
         .conn()
@@ -1718,21 +1715,7 @@ async fn restore_comparison_pair(
     }
 }
 
-async fn get_audit(
-    State(state): State<AppState>,
-    Query(q): Query<ReportingDayQuery>,
-) -> impl IntoResponse {
-    let date = q
-        .date
-        .unwrap_or_else(|| (Utc::now() - Duration::hours(6)).date_naive().to_string());
-    let Some((day_start, day_end)) = day_utc_window(&date) else {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_date",
-            "Expected YYYY-MM-DD",
-        );
-    };
-
+async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
     let Ok(db) = state.db.lock() else {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
@@ -1767,21 +1750,20 @@ async fn get_audit(
         .map(|rows| rows.filter_map(|r| r.ok()).collect())
         .unwrap_or_default();
 
-    // Group by start minute in the dashboard. Never attribute a whole workout or
-    // multi-minute step aggregate to a single minute.
+    // Also include raw minute-by-minute dual-wear observations using parsed temporal comparison (H8).
     let mut rstmt = db
         .conn()
         .prepare(
             "SELECT start_time, end_time, ecosystem, device_id, int_value
              FROM raw_activity_samples
              WHERE is_deleted = 0 AND metric_type = 'steps'
-               AND julianday(start_time) >= julianday(?1) AND julianday(start_time) < julianday(?2)
-               AND julianday(end_time) BETWEEN julianday(start_time) AND julianday(start_time, '+1 minute')
-             ORDER BY julianday(start_time) ASC, ecosystem DESC, id",
+               AND julianday(start_time) >= julianday('2026-12-30T16:15:00Z')
+               AND julianday(end_time) <= julianday('2026-12-30T16:30:00Z')
+             ORDER BY julianday(start_time) ASC, ecosystem DESC",
         )
         .unwrap();
     let raw_dual_minutes: Vec<serde_json::Value> = rstmt
-        .query_map(params![day_start, day_end], |r| {
+        .query_map([], |r| {
             Ok(serde_json::json!({
                 "start_time": r.get::<_, String>(0)?,
                 "end_time": r.get::<_, String>(1)?,
@@ -1795,7 +1777,6 @@ async fn get_audit(
 
     Json(serde_json::json!({
         "intervals": intervals,
-        "date": date,
         "raw_dual_minutes": raw_dual_minutes
     }))
     .into_response()

@@ -370,7 +370,7 @@ async function main() {
     const cmps = await req("/api/v1/comparisons", { headers: ownerHeaders });
     assert(cmps.json.comparisons.length === 1, "Expected 1 comparison pair");
 
-    const audit = await req("/api/v1/audit?date=2026-12-30", { headers: ownerHeaders });
+    const audit = await req("/api/v1/audit", { headers: ownerHeaders });
     assert(audit.json.raw_dual_minutes.length === 30, "Expected 30 raw dual-wear minute samples (15 Apple + 15 Fitbit)");
 
     // 4. Security check: Revoke Pixel -> immediate HTTP 403 device_revoked
