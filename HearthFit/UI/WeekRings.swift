@@ -114,7 +114,7 @@ struct WeekRings: View {
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selected)
-            Text("▬ Strength     ┅ Cardio     ◯ Full ring = strain target")
+            Text("▬ Strength     ┅ Cardio or light activity     ◯ Full ring = strain target")
                 .font(.caption).foregroundStyle(Brand.secondary).frame(maxWidth: .infinity)
         }
     }

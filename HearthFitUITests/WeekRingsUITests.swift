@@ -24,6 +24,8 @@ final class WeekRingsUITests: XCTestCase {
             XCTAssertTrue(app.buttons["day.0"].label.contains("Sunday"))
             XCTAssertTrue(app.buttons["day.1"].label.contains("37 active minutes"))
             XCTAssertTrue(app.buttons["day.2"].label.contains("28 active minutes"))
+            XCTAssertTrue(app.buttons["day.2"].label.contains("Rest"))
+            XCTAssertFalse(app.buttons["day.2"].label.localizedCaseInsensitiveContains("cardio"))
             let mixed = app.buttons["day.3"]
             XCTAssertTrue(mixed.label.contains("2 sessions"), mixed.label)
             app.buttons["week.dismiss"].tap()

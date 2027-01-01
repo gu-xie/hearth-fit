@@ -138,7 +138,7 @@ enum TodayTimelineLiveAdapter {
             starts["load:\(item.id)"] = start
             cards.append(TodayPastFeedCardModel(
                 id: "load:\(item.id)",
-                kind: isStrength ? .strengthSession : .cardioWorkout,
+                kind: .synced(item),
                 timestampLabel: start.map { formatClock($0, calendar: calendar) } ?? "Today",
                 sourceLabel: sourceDisplay,
                 title: item.title,
@@ -172,7 +172,7 @@ enum TodayTimelineLiveAdapter {
             let isStrength = item.kind == .hearthFitSession || workout?.activity == .strength || workout?.activity == .core
             cards.append(TodayPastFeedCardModel(
                 id: item.id,
-                kind: isStrength ? .strengthSession : (item.kind == .importedWorkout ? .cardioWorkout : .activityBlock),
+                kind: isStrength ? .strengthSession : (item.kind == .importedWorkout ? .imported(item.importedActivity) : .activityBlock),
                 timestampLabel: formatClock(item.time, calendar: calendar),
                 sourceLabel: item.sourceName,
                 title: item.title,

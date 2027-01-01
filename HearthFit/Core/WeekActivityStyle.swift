@@ -41,7 +41,7 @@ struct WeekRingModel {
     let day: WeekActivityDay
     let suggestion: WeekActivity?
     var activity: WeekActivity? { suggestion ?? day.activity }
-    var glyph: String { day.kind == .light ? "◌" : activity?.glyph ?? "—" }
+    var glyph: String { activity?.glyph ?? "—" }
     var title: String { suggestion != nil ? "Suggested" : day.kind.rawValue }
     struct Caption {
         let activity: WeekActivity
@@ -52,14 +52,17 @@ struct WeekRingModel {
     var captions: [Caption] {
         if day.sessions.isEmpty { return activity.map { [Caption(activity: $0, text: glyph + " " + $0.rawValue)] } ?? [] }
         return day.sessions.map { session in
-            let glyph = session.walk ? "◌" : session.activity.glyph
+            let glyph = session.activity == .rest ? "◌" : session.activity.glyph
             return Caption(activity: session.activity, text: glyph + " " + session.name)
         }
     }
     var percent: Int { day.total > 0 ? Int((100 * day.strength / day.total).rounded()) : 0 }
-    var shares: String { "\(percent)% strength · \(100 - percent)% cardio" }
+    var shares: String {
+        let label = day.cardioActivity == .rest ? "light activity" : "cardio"
+        return "\(percent)% strength · \(100 - percent)% \(label)"
+    }
     var amount: String {
-        if day.kind == .light || day.kind == .cardio { return day.minutes > 0 ? "\(day.minutes) min" : "—" }
+        if day.kind == .cardio || day.kind == .rest { return day.minutes > 0 ? "\(day.minutes) min" : "—" }
         return day.sets > 0 ? "\(day.sets) sets" : "—"
     }
     var metric: String { day.sessions.count > 1 ? "\(day.sessions.count) sessions" : amount }

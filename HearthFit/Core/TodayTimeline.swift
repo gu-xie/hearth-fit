@@ -168,6 +168,7 @@ struct TodayTimelineItem: Equatable, Identifiable, Sendable {
     let strainContribution: Double
     let sessionId: UUID?
     let importedWorkoutId: UUID?
+    var importedActivity: WeekActivity? = nil
 }
 
 /// Complete Today data-layer snapshot: scorecard rings + time-ordered completed items.
@@ -273,7 +274,8 @@ enum TodayTimelineBuilder {
                 keyMetric: formatImportedKeyMetric(workout, unit: unit),
                 strainContribution: strain,
                 sessionId: nil,
-                importedWorkoutId: workout.id
+                importedWorkoutId: workout.id,
+                importedActivity: WeekActivity(workout: workout)
             ))
         }
 

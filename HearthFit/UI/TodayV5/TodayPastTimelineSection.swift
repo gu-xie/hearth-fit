@@ -9,13 +9,13 @@ struct TodayPastTimelineSection: View {
     let onSelectCard: (TodayPastFeedCardModel) -> Void
     let onQuickMerge: (String) -> Void
 
-    var heading = "EARLIER TODAY · RESETS MIDNIGHT"
+    var heading: String? = nil
 
     var body: some View {
         if !presentation.pastFeedItems.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(heading)
+                    Text(heading ?? "EARLIER TODAY · \(presentation.dayKind.rawValue.uppercased())")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .tracking(0.6)
                         .foregroundStyle(HealthV5Colors.secondary)
@@ -45,7 +45,7 @@ struct TodayPastTimelineSection: View {
         case .sleep: "moon.fill"
         case .cardioWorkout: "figure.run"
         case .strengthSession: "dumbbell.fill"
-        case .activityBlock, .steps: "figure.walk"
+        case .activityBlock, .lightActivity, .steps: "figure.walk"
         }
     }
 
@@ -54,7 +54,7 @@ struct TodayPastTimelineSection: View {
         case .sleep: HealthV5Colors.sleepRem
         case .cardioWorkout: HealthV5Colors.loadCardio
         case .strengthSession: HealthV5Colors.push
-        case .activityBlock, .steps: HealthV5Colors.loadSteps
+        case .activityBlock, .lightActivity, .steps: HealthV5Colors.loadSteps
         }
     }
 
@@ -82,7 +82,8 @@ struct TodayPastTimelineSection: View {
             .accessibilityHidden(true)
 
             Button {
-                if card.kind == .cardioWorkout, let id = card.workoutID.flatMap(UUID.init(uuidString:)),
+                if card.kind == .cardioWorkout || card.kind == .lightActivity,
+                   let id = card.workoutID.flatMap(UUID.init(uuidString:)),
                    let workout = store.health.workouts.first(where: { $0.id == id && $0.activity.isCardio }) {
                     navigation.open(workout, from: "today")
                 } else {
@@ -112,7 +113,7 @@ struct TodayPastTimelineSection: View {
                     }
 
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(card.title)
+                        Text(card.kind == .lightActivity ? "\(card.title) · Light activity" : card.title)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(HealthV5Colors.text)
                             .multilineTextAlignment(.leading)
