@@ -179,7 +179,12 @@ export interface VaultRegisterRequest {
   replace_vault_id?: string;
 }
 
-export interface TransferProgress { completed: number; total: number; finished: boolean }
+export interface TransferProgress {
+  completed: number; total: number; finished: boolean;
+  phase?: "recent" | "history" | "samples" | "finishing" | "complete";
+  percent?: number;
+  etaSeconds?: number;
+}
 
 /** GET /api/v1/vaults/hub, web cookies only. */
 export interface VaultHubResponse {

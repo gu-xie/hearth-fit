@@ -95,7 +95,7 @@ final class AppleHealthImport {
     private var refreshTask: Task<Void, Never>?
     private var reportTask: Task<Void, Never>?
     private var lastReport: Date?
-    private var streamProgress: [AppleReadType: HistoryProgress] = [:]
+    private var pace = WindowPace()
     private(set) var progress: HistoryProgress?
     private(set) var enabled = false
     private(set) var localReadEnabled = false
@@ -246,11 +246,9 @@ final class AppleHealthImport {
                let ledger = try? JSONDecoder().decode(HistoryLedger.self, from: bytes) {
                 ledgers[kind] = ledger
                 inventory[kind] = ledger.inventory
-                streamProgress[kind] = ledger.progress(for: kind)
             } else if let bytes = try? Data(contentsOf: file),
                let cursor = try? JSONDecoder().decode(AppleCursor.self, from: bytes) {
                 inventory[kind] = cursor.inventory
-                streamProgress[kind] = cursor.history
             }
         }
     }
@@ -356,7 +354,7 @@ final class AppleHealthImport {
         ledgers.removeAll()
         failedLanes.removeAll()
         phase = .recent
-        streamProgress.removeAll()
+        pace = WindowPace()
         progress = nil
         scope = nil
         routeConsent = false
@@ -490,6 +488,9 @@ final class AppleHealthImport {
         let first: [AppleReadType] = [.sleepAnalysis, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate]
         let kinds = first + AppleReadType.standard.filter { !first.contains($0) }
         if enabled {
+            pace = WindowPace()
+            phase = .recent
+            publishProgress(force: true)
             let needsPreview = DailyPreview.kinds.contains {
                 !access.disabled.contains($0) && ledgers[$0]?.windows["recent"]?.history?.finished != true
             }
@@ -497,6 +498,7 @@ final class AppleHealthImport {
             for (stage, lanes) in BackfillLane.phases(AppleReadType.standard) {
                 guard !Task.isCancelled else { return }
                 phase = stage
+                publishProgress(force: true)
                 await run(lanes)
                 guard !Task.isCancelled else { return }
                 publishProgress(force: true)
@@ -510,6 +512,7 @@ final class AppleHealthImport {
                 }
             }
             phase = .finishing
+            publishProgress(force: true)
         } else {
             for type in kinds {
                 guard !Task.isCancelled else { return }
@@ -606,8 +609,8 @@ final class AppleHealthImport {
         let kinds = AppleReadType.standard.filter { !access.disabled.contains($0) && !denied.contains($0) }
         let previous = progress
         let queueReady = finishedQueue || previous?.finished == true
-        progress = HistoryProgress.aggregate(streamProgress, kinds: kinds,
-                                             queueReady: queueReady && failed.isDisjoint(with: kinds))
+        progress = HistoryProgress.windowed(ledgers: ledgers, kinds: kinds, phase: phase,
+            queueReady: queueReady && failed.isDisjoint(with: kinds), pace: &pace, now: .now)
         guard let progress, force || previous != progress,
               force || progress.finished || lastReport.map({ Date().timeIntervalSince($0) >= 5 }) != false else { return }
         lastReport = .now
@@ -756,11 +759,9 @@ final class AppleHealthImport {
                 try JSONEncoder().encode(latest).write(to: file.appendingPathExtension("windows"), options: options)
                 ledgers[kind] = latest
                 inventory[kind] = latest.inventory
-                streamProgress[kind] = latest.progress(for: kind)
             } else {
                 try JSONEncoder().encode(current).write(to: file, options: options)
                 inventory[kind] = current.inventory
-                streamProgress[kind] = current.history
             }
         }
         let runningCardioBackfill = credentials == nil

@@ -53,3 +53,31 @@ import Testing
     #expect(!wake.finish() == true)
     #expect(wake.scheduled)
 }
+
+@Test func estimatesExcludeUnacknowledgedWindowsAndNeverFinishEarly() throws {
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    var pace = WindowPace()
+    var ledger = HistoryLedger(pivot: start, bound: nil)
+    func snapshot(_ seconds: Double, ready: Bool = false) throws -> HistoryProgress {
+        try #require(HistoryProgress.windowed(ledgers: [.workout: ledger], kinds: [.workout], phase: .history,
+            queueReady: ready, pace: &pace, now: start.addingTimeInterval(seconds)))
+    }
+    let initial = try snapshot(0)
+    #expect(initial.percent == 0)
+    #expect(initial.etaSeconds == nil)
+    var cursor = ledger.cursor(.recent)
+    cursor.history = HistoryProgress(total: 0)
+    cursor.acknowledge(anchor: Data([1]), count: 10, kind: .workout)
+    cursor.acknowledge(anchor: Data([2]), count: 0, kind: .workout)
+    ledger.commit(cursor, for: .recent)
+    let half = try snapshot(30)
+    #expect(half.percent == 50)
+    #expect(half.etaSeconds == 30)
+    #expect(half.completed == 10)
+    let wire = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(half)) as? [String: Any])
+    #expect(Set(wire.keys) == ["completed", "total", "finished", "phase", "percent", "etaSeconds"])
+    ledger.commit(cursor, for: .older)
+    #expect(try snapshot(60).percent == 99)
+    let done = try snapshot(61, ready: true)
+    #expect(done.finished && done.percent == 100 && done.etaSeconds == nil)
+}
