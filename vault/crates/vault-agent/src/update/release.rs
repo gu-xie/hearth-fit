@@ -190,7 +190,7 @@ impl Update {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
@@ -210,6 +210,39 @@ mod tests {
                 },
             ],
         }
+    }
+
+    // Local release metadata only. Never authorize a test release with the
+    // distribution key. Exercise the same selector and digest check as download.
+    pub(in crate::update) fn signed_offer(version: &str, bytes: &[u8]) -> Result<Update> {
+        let key = |seed: [u8; 32]| Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let trusted = key(rand::random());
+        let other = key(rand::random());
+        let hash = digest::digest(&digest::SHA256, bytes);
+        let select_signed = |signer: &Ed25519KeyPair| {
+            let mut candidate = release(version, true);
+            candidate.assets[0].size = bytes.len();
+            select(
+                vec![candidate],
+                Channel::PreRelease,
+                trusted.public_key().as_ref(),
+                |tag| {
+                    let mut message = format!("{tag}/{NAME}\npre-release\n").into_bytes();
+                    message.extend_from_slice(hash.as_ref());
+                    Ok([signer.sign(&message).as_ref(), hash.as_ref()].concat())
+                },
+            )
+        };
+        assert!(select_signed(&other).is_err(), "wrong signer accepted");
+        let offer = select_signed(&trusted)?.context("missing signed update")?;
+        offer.validate(bytes)?;
+        Ok(offer)
+    }
+
+    #[test]
+    fn signed_archive_requires_the_expected_signer() {
+        let offer = signed_offer("9.1.0", b"fixture").unwrap();
+        assert!(offer.validate(b"changed").is_err());
     }
 
     #[test]
