@@ -1045,7 +1045,7 @@ struct HealthDrilldownView: View {
                 : "Private replica mismatch waiting for vault confirmation"
         }
         if hasDeviceConflict {
-            return "Offline device conflict waiting for your choice"
+            return "Review possible duplicate workouts"
         }
         if snapshot.openAlertCount == 1 {
             return "1 overlapping workout waiting for review"

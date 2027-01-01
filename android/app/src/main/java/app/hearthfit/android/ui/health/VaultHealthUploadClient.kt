@@ -924,13 +924,11 @@ internal class VaultHealthUploadClient(
                 if (statusCode == 401 || statusCode == 403) {
                     throw VaultSyncRevokedException(statusCode, "Health sync authorization failed")
                 }
-                throw IOException("Vault health sync failed ($statusCode)")
+                throw VaultHttpException(statusCode)
             }
             val contentType = response.header("Content-Type").orEmpty()
             if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
-                throw IOException(
-                    "Expected v2 E2EE response ($PULSEBRIDGE_E2EE_MEDIA_TYPE), got '$contentType'",
-                )
+                throw VaultProtocolException()
             }
             val rawBody = response.body?.bytes()
                 ?: throw IOException("Missing canonical health response body")

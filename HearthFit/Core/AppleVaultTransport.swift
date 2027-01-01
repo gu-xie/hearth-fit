@@ -1,6 +1,24 @@
 import Foundation
 import PulseBridgeKit
 
+enum BatchEncoding {
+    static let maxPlaintext = 8 << 20
+    static let maxEnvelope = 2 << 20
+
+    static func encode(_ body: Data) throws -> Data {
+        guard body.count <= maxPlaintext else { throw BatchSizeError.tooLarge }
+        guard body.count >= 4096 else { return body }
+        let compressed = try (body as NSData).compressed(using: .zlib) as Data
+        guard compressed.count + 8 < body.count else { return body }
+        var framed = Data("HFZ1".utf8)
+        withUnsafeBytes(of: UInt32(body.count).bigEndian) { framed.append(contentsOf: $0) }
+        framed.append(compressed)
+        return framed
+    }
+}
+
+enum BatchSizeError: Error { case tooLarge }
+
 struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
     var send: PairedVaultTrendsClient.Transport = { try await URLSession.shared.data(for: $0) }
@@ -33,25 +51,36 @@ struct AppleVaultTransport: Sendable {
         }
     }
 
-    func perform(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> Data {
+    func perform(path: String, body: Data? = nil, query: [URLQueryItem] = [], compress: Bool = true) async throws -> Data {
         let method = body == nil ? "GET" : "POST"
         let media = "application/vnd.pulsebridge.e2ee+json"
         var request = try authorizedRequest(path: path, query: query)
         request.httpMethod = method
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.setValue(media, forHTTPHeaderField: "Accept")
+        var compressed = false
+        let batch = path == "/api/v1/sync/canonical/health" || path == "/api/v1/sync/push"
         if let body {
+            let payload = batch && compress ? try BatchEncoding.encode(body) : body
+            compressed = payload.count < body.count
             request.setValue(media, forHTTPHeaderField: "Content-Type")
             let envelope = try E2EECrypto.sealAuthenticated(
                 senderPrivateKey: credentials.devicePrivateKey, recipientPubkeyHex: credentials.vaultPubkeyHex,
-                deviceId: credentials.deviceId, method: method, path: path, plaintext: body)
-            request.httpBody = try JSONEncoder().encode(envelope)
+                deviceId: credentials.deviceId, method: method, path: path, plaintext: payload)
+            let wire = try JSONEncoder().encode(envelope)
+            if batch && wire.count > BatchEncoding.maxEnvelope { throw BatchSizeError.tooLarge }
+            request.httpBody = wire
         }
         try Task.checkCancellation()
         let (data, response) = try await send(request)
         try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 401 || status == 403 { throw SyncClientError.deviceRevoked }
+        if status == 413 { throw BatchSizeError.tooLarge }
+        if status == 400 && compressed {
+            // Older vaults reject non-JSON plaintext before applying the batch.
+            return try await perform(path: path, body: body, query: query, compress: false)
+        }
         guard status == 200 else { throw AppleImportError.rejected }
         let envelope = try JSONDecoder().decode(E2EEEnvelope.self, from: data)
         return try E2EECrypto.openAuthenticated(

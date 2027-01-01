@@ -210,9 +210,26 @@ extension AppleCursor {
     func uploading(_ records: [AppleObservation], removed: [UUID], kind: AppleReadType,
                    anchor: Data, sourceRevision: Int, using transport: AppleVaultTransport) async throws -> Self {
         var next = self
-        let batch = try AppleHealthBatch(kind: kind, observations: records, removed: removed,
-                                         cursor: &next, sourceRevision: sourceRevision)
-        try await batch.send(using: transport)
+        var items = records[...]
+        var deletions = removed[...]
+        var limit = max(1, items.count + deletions.count)
+        while !items.isEmpty || !deletions.isEmpty {
+            try Task.checkCancellation()
+            let part = items.prefix(limit)
+            let removedPart = deletions.prefix(limit - part.count)
+            var candidate = next
+            let batch = try AppleHealthBatch(kind: kind, observations: Array(part), removed: Array(removedPart),
+                                             cursor: &candidate, sourceRevision: sourceRevision)
+            do {
+                try await batch.send(using: transport)
+            } catch BatchSizeError.tooLarge where limit > 1 {
+                limit /= 2
+                continue
+            }
+            next = candidate
+            items = items.dropFirst(part.count)
+            deletions = deletions.dropFirst(removedPart.count)
+        }
         try Task.checkCancellation()
         next.acknowledge(anchor: anchor, count: records.count + removed.count, kind: kind)
         return next

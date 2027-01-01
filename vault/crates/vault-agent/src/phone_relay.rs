@@ -90,6 +90,9 @@ async fn serve(state: &AppState, router: &Router, cfg: AccountTunnelDesiredConfi
         .max_message_size(Some(24 << 20));
     let (mut ws, _) = connect_async_with_config(request, Some(config), false).await?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+    // Limit buffered frames and keep ping handling independent of SQL and
+    // envelope work. Responses are correlated by request_id, never FIFO.
+    let mut jobs = tokio::task::JoinSet::<Result<String>>::new();
     let mut last_frame = tokio::time::Instant::now();
     loop {
         let message = tokio::select! {
@@ -98,7 +101,13 @@ async fn serve(state: &AppState, router: &Router, cfg: AccountTunnelDesiredConfi
                 ws.send(Message::Ping(Vec::new().into())).await?;
                 continue;
             },
-            data = ws.next() => match data { Some(msg) => msg?, None => break },
+            completed = jobs.join_next(), if !jobs.is_empty() => {
+                if let Some(response) = completed {
+                    ws.send(Message::Text(response??.into())).await?;
+                }
+                continue;
+            }
+            data = ws.next(), if jobs.len() < 4 => match data { Some(msg) => msg?, None => break },
         };
         last_frame = tokio::time::Instant::now();
         if message.is_close() {
@@ -109,9 +118,13 @@ async fn serve(state: &AppState, router: &Router, cfg: AccountTunnelDesiredConfi
                 matches!(state.account.desired_tunnel_config()?, Some(ref now)
                 if now.vault_id == cfg.vault_id && now.link_token == cfg.link_token)
             );
-            let response = dispatch(router, serde_json::from_str(&text)?).await;
-            ws.send(Message::Text(serde_json::to_string(&response)?.into()))
-                .await?;
+            let router = router.clone();
+            let runtime = tokio::runtime::Handle::current();
+            jobs.spawn_blocking(move || {
+                let frame = serde_json::from_str(&text)?;
+                let response = runtime.block_on(dispatch(&router, frame));
+                Ok(serde_json::to_string(&response)?)
+            });
         }
     }
     Ok(())

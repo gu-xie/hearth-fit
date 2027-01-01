@@ -12,9 +12,9 @@ use pulsebridge_core::migration::{
     ExplicitWorkoutLink, MigrationInput, PhoneTrainingExport, APPLE_REFERENCE_EPOCH_SECONDS,
 };
 use pulsebridge_core::sync_conflicts::{
-    current_vault_revision, pull_training_delta, push_training_batch, resolve_conflict,
-    ConflictKind, ConflictResolutionChoice, DayPlanOverrideUpsertPayload, MutationOutcomeStatus,
-    ResolveConflictRequest, TrainingMutationOp, TrainingSyncMutation, TrainingSyncPushRequest,
+    current_vault_revision, pull_training_delta, push_training_batch,
+    ConflictKind, DayPlanOverrideUpsertPayload, MutationOutcomeStatus,
+    TrainingMutationOp, TrainingSyncMutation, TrainingSyncPushRequest,
 };
 use pulsebridge_core::vault::EncryptedSqlVault;
 use hearth_dedupe::{Ecosystem as DedupeEcosystem, RecordKey};
@@ -1687,29 +1687,21 @@ fn legacy_import_after_sync_assigns_monotonic_global_revisions_and_detects_confl
         },
     )
     .unwrap();
-    assert_eq!(stale_push.conflicts.len(), 2);
+    assert!(stale_push.conflicts.is_empty());
     assert!(stale_push
         .outcomes
         .iter()
         .all(|o| o.status == MutationOutcomeStatus::Conflicted));
-    assert!(stale_push
-        .conflicts
-        .iter()
-        .all(|c| c.conflict_kind == ConflictKind::ConcurrentFieldEdit));
+    let history = pull_training_delta(&db, 2).unwrap();
+    assert!(history.open_conflicts.is_empty());
+    assert_eq!(history.resolved_conflicts.len(), 2);
+    assert!(history.resolved_conflicts.iter().all(|c| {
+        c.conflict_kind == ConflictKind::ConcurrentFieldEdit
+            && c.resolved_value.as_ref() == Some(&c.accepted_value)
+    }));
 
-    // Resolve one conflict and confirm synced client at current_revision can subsequently update cleanly.
-    let res = resolve_conflict(
-        &mut db,
-        &stale_push.conflicts[0].conflict_id,
-        "ios-live-1",
-        "ios",
-        &ResolveConflictRequest {
-            choice: ConflictResolutionChoice::KeepAccepted,
-            custom_value: None,
-        },
-    )
-    .unwrap();
-    let rev_after_res = res.vault_revision;
+    // A synced client can subsequently update cleanly.
+    let rev_after_res = history.current_revision;
     let fresh_push = push_training_batch(
         &mut db,
         "ios-live-1",

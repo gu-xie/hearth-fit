@@ -97,26 +97,16 @@
 
         <section class="legal-section">
           <h2>3. How your data travels</h2>
-          <ul class="legal-list">
-            <li>
-              <strong>Phone sync stays end-to-end encrypted.</strong> Cloudflare and the Hearth relay
-              cannot read the contents of sync messages between your phone and Mac Vault.
-              When two phones edit the same field offline, the latest edit wins. Your encrypted
-              Mac vault retains both values in its sync history.
-            </li>
-            <li>
-              <strong>Web dashboard summaries are not end-to-end encrypted.</strong> When you open
-              the read-only dashboard at <code>app.hearthfit.app</code>, summaries travel over TLS
-              through Cloudflare and the Hearth relay. Both can read the summaries in transit.
-              The overview shows daily sleep durations. Opening a night shares bed and wake times,
-              time offsets, sleep stages, time in bed, the duration goal, a short headline, continuity,
-              naps, recording source labels, overlapping recording durations and 30-day comparisons.
-              Sleep Trends shares up to 90 days of local bed and wake times, offset changes, recording
-              source labels, headlines and total nap time. Overnight vital readings and sleep record
-              identifiers stay off the dashboard. If your browser loses its connection, the open
-              sleep summary can remain visible in memory until you leave or reload the page.
-            </li>
-          </ul>
+          <p>Web summaries, including workout routes, travel over TLS through Cloudflare and the relay, which can read them. Your browser keeps your last snapshot until you sign out or revoke access. Phone sync is end-to-end encrypted.</p>
+          <p>When two phones edit the same field offline, the latest edit wins. Your encrypted Mac vault retains both values in its sync history.</p>
+          <p>
+            The overview shows daily sleep durations. Opening a night shares bed and wake times,
+            time offsets, sleep stages, time in bed, the duration goal, a short headline, continuity,
+            naps, recording source labels, overlapping recording durations and 30-day comparisons.
+            Sleep Trends shares up to 90 days of local bed and wake times, offset changes, recording
+            source labels, headlines and total nap time. Overnight vital readings and sleep record
+            identifiers stay off the dashboard.
+          </p>
         </section>
 
         <section class="legal-section">

@@ -171,6 +171,7 @@ async fn dual_phone_e2ee_offline_union_concurrent_conflicts_and_resolution_propa
     seed_canonical_scenario(&mut db).unwrap();
     let state = AppState::new(db, &key, None, None, false).unwrap();
     let owner_token = state.owner_token.clone();
+    let db_handle = state.db.clone();
     let app = build_router(state);
 
     let ios_phone = pair_phone(&app, &owner_token, "ios-phone-1", "ios", "Synthetic iOS Phone").await;
@@ -481,7 +482,17 @@ async fn dual_phone_e2ee_offline_union_concurrent_conflicts_and_resolution_propa
     )
     .await;
     assert_eq!(and_edit.vault_revision, 5);
-    assert_eq!(and_edit.conflicts.len(), 3);
+    assert_eq!(and_edit.conflicts.len(), 1);
+    assert_eq!(and_edit.conflicts[0].entity_type, "triage_decision");
+    // Seed the equivalent pre-v11 inbox to retain legacy owner and phone
+    // resolution endpoint coverage, including custom values.
+    let count = db_handle.lock().unwrap().conn().execute(
+        "UPDATE sync_conflicts SET status='open', resolved_value_json=NULL,
+         resolved_revision=NULL, resolved_by_device_id=NULL, resolved_at=NULL
+         WHERE resolved_revision=5 AND status='resolved_keep_accepted'",
+        [],
+    ).unwrap();
+    assert_eq!(count, 2);
 
     // BOTH phones pull /api/v1/sync/training/pull AND /api/v1/sync/conflicts over E2EE
     // and observe the EXACT SAME accepted state + 3 open conflicts with BOTH values retained!
@@ -1129,26 +1140,9 @@ async fn dual_phone_e2ee_day_plan_override_roundtrip_and_conflict_safety() {
     )
     .await;
     assert_eq!(push_b4.outcomes[0].status, MutationOutcomeStatus::Conflicted);
-    assert_eq!(push_b4.conflicts.len(), 1);
-    let cid = push_b4.conflicts[0].conflict_id.clone();
+    assert!(push_b4.conflicts.is_empty());
 
-    // Device A resolves conflict in favor of incoming ("rest"), both phones converge.
-    let resolve_resp: ResolveConflictResponse = e2ee_post(
-        &app,
-        &ios_phone,
-        &format!("/api/v1/sync/conflicts/{cid}/resolve"),
-        &ResolveConflictRequest {
-            choice: ConflictResolutionChoice::ApplyIncoming,
-            custom_value: None,
-        },
-    )
-    .await;
-    assert!(resolve_resp.ok);
-    assert_eq!(
-        resolve_resp.conflict.status,
-        ConflictStatus::ResolvedApplyIncoming
-    );
-
+    // Neither legacy phone provided an edit time. Both get the accepted plan.
     let final_a: TrainingSyncPullResponse = e2ee_get(
         &app,
         &ios_phone,
@@ -1166,7 +1160,10 @@ async fn dual_phone_e2ee_day_plan_override_roundtrip_and_conflict_safety() {
     assert_eq!(final_a.day_plan_overrides, final_b.day_plan_overrides);
     assert_eq!(final_a.day_plan_overrides.len(), 1);
     assert_eq!(final_a.day_plan_overrides[0].date, "2026-06-16");
-    assert_eq!(final_a.day_plan_overrides[0].kind, "rest");
+    assert_eq!(final_a.day_plan_overrides[0].kind, "cardio");
+    assert_eq!(final_a.resolved_conflicts[0].incoming_value, json!("rest"));
+    assert_eq!(final_a.resolved_conflicts[0].status, ConflictStatus::ResolvedKeepAccepted);
+    assert!(final_b.open_conflicts.is_empty());
     assert!(final_a.open_conflicts.is_empty());
 
     // 5. Invalid date payload returns HTTP 400 Bad Request over E2EE.
@@ -1430,11 +1427,11 @@ async fn dual_phone_e2ee_offline_sets_killed_retry_conflicts_and_legacy_reimport
     assert_eq!(and_push.outcomes[0].status, MutationOutcomeStatus::Applied);
     assert_eq!(and_push.outcomes[1].status, MutationOutcomeStatus::Conflicted);
     assert_eq!(and_push.outcomes[2].status, MutationOutcomeStatus::Conflicted);
-    assert_eq!(and_push.conflicts.len(), 2);
+    assert!(and_push.conflicts.is_empty());
 
     // 3. Both phones pull + query `/api/v1/sync/conflicts?status=open`:
     //    - All 3 sets exist with ZERO duplicates;
-    //    - Both conflicts (set.reps + day_plan_override.kind) surface on BOTH phones.
+    //    - Both conflicts (set.reps + day_plan_override.kind) are archived on BOTH phones.
     let ios_pull: TrainingSyncPullResponse = e2ee_get(
         &app,
         &ios_phone,
@@ -1451,8 +1448,10 @@ async fn dual_phone_e2ee_offline_sets_killed_retry_conflicts_and_legacy_reimport
     .await;
     assert_eq!(ios_pull.sets.len(), 3);
     assert_eq!(and_pull.sets.len(), 3);
-    assert_eq!(ios_pull.open_conflicts.len(), 2);
-    assert_eq!(and_pull.open_conflicts.len(), 2);
+    assert!(ios_pull.open_conflicts.is_empty());
+    assert_eq!(ios_pull.resolved_conflicts.len(), 2);
+    assert!(and_pull.open_conflicts.is_empty());
+    assert_eq!(and_pull.resolved_conflicts.len(), 2);
 
     let ios_conflicts: ConflictListResponse = e2ee_get(
         &app,
@@ -1468,22 +1467,8 @@ async fn dual_phone_e2ee_offline_sets_killed_retry_conflicts_and_legacy_reimport
         "/api/v1/sync/conflicts",
     )
     .await;
-    assert_eq!(ios_conflicts.open_count, 2);
-    assert_eq!(and_conflicts.open_count, 2);
-
-    // Resolve both conflicts so both phones converge cleanly.
-    for c in &ios_conflicts.conflicts {
-        let _: ResolveConflictResponse = e2ee_post(
-            &app,
-            &ios_phone,
-            &format!("/api/v1/sync/conflicts/{}/resolve", c.conflict_id),
-            &ResolveConflictRequest {
-                choice: ConflictResolutionChoice::KeepAccepted,
-                custom_value: None,
-            },
-        )
-        .await;
-    }
+    assert_eq!(ios_conflicts.open_count, 0);
+    assert_eq!(and_conflicts.open_count, 0);
 
     // 4. Delete day-plan override 2026-08-10 over E2EE.
     let pre_del: TrainingSyncPullResponse = e2ee_get(

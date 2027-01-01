@@ -49,6 +49,7 @@ data class FullTrainingSyncPushRequest(
     @SerialName("batch_id") val batchId: String,
     @SerialName("client_sent_at") val clientSentAt: String? = null,
     val mutations: List<TrainingSyncWireMutation>,
+    @SerialName("field_edits") val fieldEdits: Map<String, Map<String, String>>? = null,
 )
 
 @Serializable
@@ -217,9 +218,31 @@ internal object TrainingLogSyncMapper {
 
     fun parseInstant(raw: String): Instant = Instant.parse(raw)
 
-    /**
-     * Produces typed Vault mutations for every local change between [before] and [after].
-     */
+    // Compare wire fields in both directions so a stale snapshot never claims
+    // a field that only the other phone changed.
+    fun timedDiff(
+        before: TrainingLog,
+        after: TrainingLog,
+        revisions: Map<String, Long>,
+        cursor: Long,
+        at: Instant,
+    ): List<QueuedTrainingMutation> {
+        val today = at.atZone(ZoneId.systemDefault()).toLocalDate()
+        val edits = diffLogs(before, after, revisions, cursor, today)
+        if (edits.isEmpty()) return edits
+        val previous = diffLogs(after, before, revisions, cursor, today).associateBy { it.entityKey }
+        return edits.map { edit ->
+            val prior = previous[edit.entityKey]
+            val fields = if (prior?.opKind == edit.opKind && edit.opKind != "upsert_day_plan_override") {
+                edit.op.keys.filter { prior.op[it] != edit.op[it] }
+            } else null
+            edit.copy(
+                changedFields = fields,
+                fieldEdits = (fields ?: listOf("*")).associateWith { at.toString() },
+            )
+        }
+    }
+
     fun diffLogs(
         before: TrainingLog,
         after: TrainingLog,
@@ -1070,13 +1093,8 @@ class TrainingSyncCoordinator(
     fun attachToStore() {
         isAttachedToStore = true
         store.onLogCommitted = { before, after ->
-            val today = now().atZone(ZoneId.systemDefault()).toLocalDate()
-            val mutations = TrainingLogSyncMapper.diffLogs(
-                before = before,
-                after = after,
-                entityRevisions = queueStore.entityRevisions,
-                lastPulledRevision = queueStore.lastPulledRevision,
-                today = today,
+            val mutations = TrainingLogSyncMapper.timedDiff(
+                before, after, queueStore.entityRevisions, queueStore.lastPulledRevision, now(),
             )
             if (mutations.isNotEmpty()) {
                 val postSha = TrainingLogSyncMapper.computeLogSha256(after)
@@ -1133,6 +1151,7 @@ class TrainingSyncCoordinator(
                         entityKey = key,
                         baseRevision = baseRev,
                         hasUserEdit = true,
+                        fieldEdits = mapOf("decision" to now().toString()),
                         op = TrainingLogSyncMapper.encodeTriageDecision(
                             iosWorkoutId = iosWorkoutId,
                             androidWorkoutId = androidWorkoutId,
@@ -1224,6 +1243,9 @@ class TrainingSyncCoordinator(
             val request = FullTrainingSyncPushRequest(
                 batchId = batch.batchId,
                 clientSentAt = batch.clientSentAt,
+                fieldEdits = batch.mutations.mapNotNull { m ->
+                    m.fieldEdits?.let { m.mutationId to it }
+                }.toMap().ifEmpty { null },
                 mutations = batch.mutations.map { m ->
                     TrainingSyncWireMutation(
                         mutationId = m.mutationId,
@@ -1273,7 +1295,7 @@ class TrainingSyncCoordinator(
             }
 
             if (response.conflicts.isNotEmpty()) {
-                mergeOpenConflicts(response.conflicts, emptyList())
+                _openConflicts.value = (_openConflicts.value + response.conflicts).filter { it.status == "open" }.distinctBy { it.conflictId }
             }
 
             queueStore.completeInFlightBatch(
@@ -1310,7 +1332,8 @@ class TrainingSyncCoordinator(
             }
         }
 
-        mergeOpenConflicts(payload.openConflicts, payload.resolvedConflicts)
+        // open_conflicts is a complete snapshot. Only resolved_conflicts is cursor-scoped.
+        _openConflicts.value = payload.openConflicts.filter { it.status == "open" }
         queueStore.advancePullCursor(
             newRevision = payload.currentRevision,
             updatedEntityRevisions = updatedRevisions,
@@ -1323,24 +1346,5 @@ class TrainingSyncCoordinator(
 
     fun markConflictResolved(conflictId: String) {
         _openConflicts.value = _openConflicts.value.filterNot { it.conflictId == conflictId }
-    }
-
-    private fun mergeOpenConflicts(
-        incomingOpen: List<TrainingSyncConflictRecord>,
-        incomingResolved: List<TrainingSyncConflictRecord>,
-    ) {
-        val resolvedIds = incomingResolved.map { it.conflictId }.toSet()
-        val byId = LinkedHashMap<String, TrainingSyncConflictRecord>()
-        for (existing in _openConflicts.value) {
-            if (existing.conflictId !in resolvedIds && existing.status == "open") {
-                byId[existing.conflictId] = existing
-            }
-        }
-        for (conflict in incomingOpen) {
-            if (conflict.status == "open" && conflict.conflictId !in resolvedIds) {
-                byId[conflict.conflictId] = conflict
-            }
-        }
-        _openConflicts.value = byId.values.toList()
     }
 }
