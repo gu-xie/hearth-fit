@@ -104,6 +104,7 @@ async fn spawn_mock_control_plane(
                             "google_sub": g.google_sub,
                             "email": g.email,
                         },
+                        "progress": {"completed":10,"total":50,"finished":false},
                         "pending_approval_count": g.pending_requests_to_serve.len(),
                         "pending_revocation_count": g.pending_revocations_to_serve.len(),
                     })),
@@ -348,6 +349,38 @@ fn restore_legacy_link(
     }
 }
 
+#[tokio::test]
+async fn discovery_heartbeat_and_status_complete_while_the_writer_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let key = MasterKey::from_bytes([33; 32]);
+    let db = Database::open_file(&path, &key).unwrap();
+    let mock = default_mock_state();
+    let (url, server) = spawn_mock_control_plane(mock.clone()).await;
+    let credentials = Arc::new(InMemoryCredentialStore::new());
+    let state = AppState::with_account_config(
+        db, &key, Some(path), None, false, credentials.clone(),
+        url, "Test Mac".into(), false,
+    ).unwrap();
+    restore_legacy_link(&state, &credentials, &mock, true);
+    let writer = state.db.clone();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let held = tokio::task::spawn_blocking(move || {
+        let _db = writer.lock().unwrap();
+        started.send(()).unwrap();
+        wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+    });
+    ready.await.unwrap();
+    state.account.sync_with_control_plane_once().await.unwrap();
+    assert!(mock.lock().unwrap().heartbeat.is_object());
+    let status = state.account.status().unwrap();
+    assert_eq!(status.progress.unwrap().completed, 10);
+    release.send(()).unwrap();
+    assert!(held.await.unwrap());
+    server.abort();
+}
+
 fn sample_push_batch(batch_id: &str, origin_id: &str) -> PushBatchRequest {
     PushBatchRequest {
         batch_id: batch_id.to_string(),
@@ -491,6 +524,8 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
     assert_eq!(sync_summary.new_approval_requests, 1);
 
     let status_pending = state.account.status().unwrap();
+    let progress = status_pending.progress.unwrap();
+    assert_eq!((progress.completed, progress.total), (10, 50));
     assert_eq!(status_pending.pending_enrollments.len(), 1);
     assert_eq!(status_pending.pending_enrollments[0].matching_code, expected_code);
 
