@@ -51,7 +51,8 @@ function sleepView() {
   };
   const stageLabel = k => row("stage-name",box("swatch "+k,"span"),strong(names[k]));
   const count = c => !c ? "—" : c.count < 7 ? c.count+" of 7 prior nights available" : "Based on "+c.count+" of 30 nights";
-  const openDay = d => selectSleep(d === today ? "latest" : d);
+  // "latest" skips a nap-only day and can return an earlier main sleep.
+  const openDay = d => selectSleep(d === today && newest?.date === today ? "latest" : d);
   const shell = box("sleep-report");
   const title = el("h1",{tabindex:"-1"},"Sleep");
   const tabs = controls(["Night","Trends"],view.sleepTab,tab=>selectSleep(view.night,tab === "Trends"));
