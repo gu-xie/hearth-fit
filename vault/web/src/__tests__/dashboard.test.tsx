@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { VaultWelcome } from "../views/VaultWelcome";
 import { App } from "../App";
 
 function mockFetch(overrides?: { unpaired?: boolean; triageResolved?: boolean }) {
@@ -594,5 +595,96 @@ describe("PulseBridge Web Dashboard", () => {
     await waitFor(() => {
       expect(screen.getByTestId("ai-key-status-gemini")).toHaveTextContent("Not set");
     });
+  });
+});
+
+describe("Mac vault first launch (#84, criterion 29)", () => {
+  function setup() {
+    mockFetch();
+    const dashboard = window.fetch;
+    let phase = "unlinked";
+    const calls: string[] = [];
+    const pending = { code: "ABCD-2345", verify_url: "http://localhost/vault/pair" };
+    const account = { email: "test account", google_sub: "subject" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      switch (url) {
+        case "/api/v1/account/status":
+          return Response.json({
+            phase, pending_enrollments: [],
+            pending_link: phase === "pending_link" ? pending : null,
+            linked_account: phase === "awaiting_local_confirmation" || phase === "active" ? account : null,
+          });
+        case "/api/v1/account/link/init":
+          phase = "pending_link";
+          return Response.json(pending);
+        case "/api/v1/account/link/cancel":
+          phase = "unlinked";
+          return Response.json({ ok: true });
+        case "/api/v1/account/link/poll":
+          phase = "awaiting_local_confirmation";
+          return Response.json({ status: phase });
+        case "/api/v1/account/confirm":
+          if (phase !== "awaiting_local_confirmation") return new Response(null, { status: 409 });
+          expect(JSON.parse(String(init?.body))).toEqual({
+            expected_google_sub: account.google_sub, expected_email: account.email,
+          });
+          phase = "active";
+          return Response.json({ ok: true });
+        case "/api/v1/devices/pair/init":
+          return Response.json({ code: "PAIR-2345", vault_pubkey_x25519: "public" });
+        default:
+          return dashboard(input, init);
+      }
+    }));
+    const postMessage = vi.fn();
+    vi.stubGlobal("ipc", { postMessage });
+    render(<VaultWelcome />);
+    return { calls, postMessage };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage?.removeItem("hf_theme");
+    document.documentElement.removeAttribute("data-theme");
+  });
+
+  it.each(["light", "dark"])("opens manual pairing without linking in %s", async theme => {
+    const { calls, postMessage } = setup();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Appearance"), { target: { value: theme } });
+    expect(document.documentElement.dataset.theme).toBe(theme);
+    fireEvent.click(screen.getByRole("button", { name: /Use offline/ }));
+    const generate = await screen.findByTestId("init-pairing-btn");
+    expect(generate).toHaveFocus();
+    fireEvent.click(generate);
+    expect(await screen.findByTestId("pairing-code-value")).toHaveTextContent("PAIR-2345");
+    expect(calls.some(url => url.includes("/account/link"))).toBe(false);
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+
+  it("requires the browser link and then explicit local confirmation for the expected account", async () => {
+    const { calls, postMessage } = setup();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
+    fireEvent.click(screen.getByText("Continue with Google"));
+    expect(await screen.findByText("ABCD-2345")).toBeVisible();
+    expect(postMessage).toHaveBeenCalledWith("open-pending-link");
+    const confirm = await screen.findByRole("button", { name: "Confirm on this Mac" }, { timeout: 4000 });
+    expect(calls).not.toContain("/api/v1/account/confirm");
+    expect(screen.queryByTestId("nav-overview")).toBeNull();
+    fireEvent.click(confirm);
+    expect(await screen.findByTestId("nav-overview")).toBeVisible();
+    expect(calls).toContain("/api/v1/account/confirm");
+  });
+
+  it("cancels pending browser approval and retains the offline choice", async () => {
+    const { calls } = setup();
+    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
+    fireEvent.click(screen.getByText("Continue with Google"));
+    fireEvent.click(await screen.findByText("Cancel"));
+    expect(await screen.findByText("Use offline")).toBeVisible();
+    expect(calls).toContain("/api/v1/account/link/cancel");
+    expect(calls).not.toContain("/api/v1/account/confirm");
   });
 });

@@ -212,6 +212,12 @@ impl VaultPaths {
         }
     }
 
+    /// Check before opening SQLCipher, which creates the database on first use.
+    /// An unlinked local vault is still an existing vault, even with no phones.
+    pub fn needs_first_run(&self) -> std::io::Result<bool> {
+        self.db_path.try_exists().map(|exists| !exists)
+    }
+
     pub fn ensure_dir(&self) -> Result<()> {
         fs::create_dir_all(&self.root)
             .with_context(|| format!("creating vault dir {}", self.root.display()))
@@ -1018,6 +1024,31 @@ pub fn render_launch_agent_plist(exe_path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_run_is_per_database_and_never_resets_an_existing_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = VaultPaths::new(dir.path().to_path_buf());
+        paths.ensure_dir().unwrap();
+        assert!(paths.needs_first_run().unwrap());
+        let key = MasterKey::from_hex(&"aa".repeat(32)).unwrap();
+        let db = pulsebridge_core::db::Database::open_file(&paths.db_path, &key).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO devices (id, ecosystem, device_tier, display_name, created_at)
+                 VALUES ('paired', 'ios', 'phone', 'Test phone', CURRENT_TIMESTAMP)",
+                [],
+            )
+            .unwrap();
+        drop(db);
+        assert!(!paths.needs_first_run().unwrap());
+        let db = pulsebridge_core::db::Database::open_file(&paths.db_path, &key).unwrap();
+        let count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM devices WHERE id = 'paired'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn backup_uses_vacuum_into_excludes_plaintext_keys_and_refuses_key_clobber() {

@@ -12,6 +12,7 @@ import type {
 
 interface VaultDevicesDrawerProps {
   open: boolean;
+  focusPairing?: boolean;
   health: VaultHealth | null;
   devices: DevicesResponse | null;
   diagnostics: DiagnosticsResponse | null;
@@ -36,6 +37,7 @@ interface VaultDevicesDrawerProps {
 
 export function VaultDevicesDrawer({
   open,
+  focusPairing,
   health,
   devices,
   diagnostics,
@@ -93,7 +95,7 @@ export function VaultDevicesDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="drawer-panel">
+      <div className="drawer-panel" data-manual-first={focusPairing}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <h2 className="card-title">Mac mini Privacy Vault</h2>
@@ -600,13 +602,14 @@ export function VaultDevicesDrawer({
           )}
         </div>
 
-        <div className="card" style={{ padding: 14 }}>
+        <div className="card manual-pairing" style={{ padding: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
             <div style={{ fontWeight: 600 }}>Pair New Phone (Manual 5-Min Code / QR)</div>
             <button
               type="button"
               className="btn sm primary"
               disabled={busy}
+              autoFocus={focusPairing}
               data-testid="init-pairing-btn"
               onClick={() => {
                 setBusy(true);

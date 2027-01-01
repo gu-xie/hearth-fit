@@ -1,3 +1,4 @@
+import { DASHBOARD_JS } from "./dashboard";
 import { Hono } from "hono";
 import type { AppEnv } from "./auth";
 import {
@@ -17,16 +18,53 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   line-height: 1.5;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 24px;
 }
 main {
   width: min(100%, 560px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border-radius: 18px;
   background: var(--surface);
   border: 1px solid var(--border);
   box-shadow: var(--plate-shadow);
   padding: 28px;
 }
+.entry { background: none; border: 0; box-shadow: none; padding: 0; max-width: 33rem; }
+.entry h1 { font-size: clamp(2rem, 7vw, 2.75rem); letter-spacing: -.04em; line-height: 1.08; margin: 20px 0; }
+.brand, .choice { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.brand { color: var(--muted); }
+.brand span {
+  background: var(--accent); color: var(--on-accent); padding: 4px 6px;
+  font-size: .875rem; font-weight: 800;
+  clip-path: polygon(24% 0, 100% 0, 100% 76%, 76% 100%, 0 100%, 0 24%);
+}
+.rail, .choice {
+  padding: 24px; border: 1px solid var(--border); border-radius: 18px;
+  background: var(--surface); box-shadow: var(--plate-shadow);
+}
+.rail { list-style: none; margin: 0 0 24px; color: var(--muted); }
+.rail li { position: relative; padding-left: 24px; }
+.rail li:not(:last-child) { padding-bottom: 20px; }
+.rail li:not(:last-child)::before {
+  content: ""; position: absolute; left: 5px; top: 12px; height: 100%; border-left: 2px solid var(--muted);
+}
+.rail li::after {
+  content: ""; position: absolute; top: 6px; left: 0; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--surface); border: 2px solid var(--accent);
+}
+.rail strong { display: block; color: var(--accent); font-size: .9375rem; }
+.choice { padding: 20px; font-size: 1.125rem; color: var(--text); text-decoration: none; border-color: var(--muted); }
+.choice::after {
+  content: ""; margin-left: auto; flex-shrink: 0; width: 7px; height: 7px;
+  border: solid var(--muted); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg);
+}
+.choice:hover { background: var(--raised); }
+.actions a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.btn, .card, .theme-switcher, .theme-btn { border-radius: 8px; }
 h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.02em; }
 h2 { margin: 20px 0 8px; font-size: 16px; }
 p { margin: 0 0 14px; color: var(--muted); }
@@ -156,7 +194,7 @@ const ACCOUNT_UI_JS = `
       root.appendChild(el("p", null, "Sign in with Google to review and confirm this Mac Vault link."));
       const next = "/vault/pair" + (code ? "?code=" + encodeURIComponent(code) : "");
       root.appendChild(
-        el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start?next=" + encodeURIComponent(next) }, "Sign in with Google"),
+        el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start?next=" + encodeURIComponent(next) }, "Continue with Google"),
       );
       return;
     }
@@ -260,7 +298,7 @@ const ACCOUNT_UI_JS = `
     }
     if (!auth.ok || !auth.data.authenticated) {
       root.appendChild(el("p", null, "Sign in with Google to manage your linked Mac Vault and paired phones."));
-      root.appendChild(el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start" }, "Sign in with Google"));
+      root.appendChild(el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start" }, "Continue with Google"));
       return;
     }
 
@@ -323,12 +361,14 @@ const ACCOUNT_UI_JS = `
     root.appendChild(actions);
   }
 
-  if (page === "pair") renderPairPage();
+  ${DASHBOARD_JS}
+  if (page === "dashboard") startDashboard();
+  else if (page === "pair") renderPairPage();
   else renderAccountPage();
 })();
 `.trim();
 
-function renderShellHtml(title: string, page: "account" | "pair"): string {
+function renderShellHtml(title: string, page: "account" | "pair" | "dashboard"): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -342,7 +382,7 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
   <script defer src="/account-ui.js"></script>
 </head>
 <body>
-  <main>
+  <main class="${page === "dashboard" ? "entry" : ""}">
     <div id="app" data-page="${page}">Loading…</div>
     <footer>
       <div class="footer-links">
@@ -394,7 +434,7 @@ export function createUiRouter() {
 
   router.get("/", (c) => {
     c.header("Cache-Control", "no-store");
-    return c.html(renderShellHtml("Account", "account"));
+    return c.html(renderShellHtml("Vault dashboard", "dashboard"));
   });
 
   return router;

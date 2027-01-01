@@ -298,6 +298,7 @@ Responses:
 - `200 OK` `{ "status": "linked", "vault_token": "hfv_...", "vault": { ... }, "account": { "user_id", "google_sub", "email", "display_name" } }`: minted **once** and code row deleted immediately; subsequent polls return `404`.
 
 ### 5.5 Vault Discovery, Heartbeat & Unlink
+- `GET /api/v1/vaults/dashboard` (Web session only) returns a read-only view of the session owner’s primary vault. An unlinked account receives `state: "unlinked"`. An offline vault returns `state: "offline"` with its name. An online vault returns `state: "online"`, its name, last heartbeat and the names and platforms of active account-linked phones. This endpoint uses the same 90-second window as primary discovery. Responses are never cached and contain no health records, vault IDs, keys or relay URLs.
 - `GET /api/v1/vaults/primary` (Session auth): Returns `{ "vault": VaultSummary | null, "reason"?: "no_vault_linked" }`. `online` is `true` when `last_seen_at` is within the last 90 seconds.
 - `GET /api/v1/vaults` (Session auth): Lists active and historical vaults for the account page.
 - `POST /api/v1/vaults/self/heartbeat` (Vault Bearer auth): Updates `last_seen_at` (and optional `device_name`, `app_version`, `relay_url`) and returns pending approval/revocation counts. Returns `401 vault_revoked` if the vault was replaced or unlinked so the old Mac Vault clears its account link and revokes account-linked phones.
@@ -393,4 +394,4 @@ When an already manually-paired phone signs in with Google and verifies that `va
   - If unpaired: call `POST /api/v1/devices/approval-requests`, compute `match_code` locally, display it, poll until `approved`, unseal `sealed_enrollment`, verify `vault_pubkey_x25519`, pin key + store `device_token`, and call `/ack`.
 - **Web Dashboard (#66):**
   - Share `https://app.hearthfit.app` and `__Host-hearthfit_session` cookie.
-  - Check `GET /api/v1/auth/status` and `GET /api/v1/vaults/primary` on load.
+  - The web landing page checks `GET /api/v1/vaults/dashboard` on load and retries after five seconds if unreachable. Account management remains at `/account`.

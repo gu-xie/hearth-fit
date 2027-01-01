@@ -1061,6 +1061,12 @@ impl AccountLinkService {
             })
             .await;
 
+        // A first-run window or the tray can cancel or replace the code while
+        // the browser check is in flight. Never revive a superseded link.
+        let latest = self.load_link_state()?;
+        if latest.pending_link.as_ref().map(|link| &link.poll_secret) != Some(&pending.poll_secret) {
+            return Err(AccountError::NoPendingLink);
+        }
         let resp = match poll_res {
             Ok(r) => r,
             Err(ControlPlaneError::Expired(_)) => {

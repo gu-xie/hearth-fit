@@ -375,6 +375,7 @@ pub fn run_gui(
     control_plane_override: Option<String>,
     lan_only_override: bool,
 ) -> Result<()> {
+    let first_run = !demo && paths.needs_first_run()?;
     paths.ensure_dir()?;
     let cfg = paths.load_config()?;
     let port = port_override.unwrap_or(cfg.local_port);
@@ -490,7 +491,12 @@ pub fn run_gui(
     }
 
     let dashboard_url = format!("http://127.0.0.1:{port}/#token={}", state.owner_token);
-    let dashboard_url_win = dashboard_url.clone();
+    let dashboard_url_win = if first_run {
+        format!("{dashboard_url}&welcome=1")
+    } else {
+        dashboard_url.clone()
+    };
+    let panel_account = state.account.clone();
     let mut tray_icon: Option<TrayIcon> = None;
     let mut ui_window: Option<UiWindow> = None;
     let mut snapshot = build_menu_snapshot(&state, port);
@@ -509,7 +515,20 @@ pub fn run_gui(
             .with_theme(None)
             .build(target)
         {
-            if let Ok(webview) = WebViewBuilder::new().with_url(&dashboard_url_win).build(&window) {
+            let account = panel_account.clone();
+            let builder = WebViewBuilder::new()
+                .with_url(&dashboard_url_win)
+                .with_ipc_handler(move |request| {
+                    // Never accept a URL or command from the webview.
+                    if request.body() == "open-pending-link" {
+                        if let Ok(status) = account.status() {
+                            if let Some(link) = status.pending_link {
+                                let _ = Command::new("open").arg(link.verify_url).spawn();
+                            }
+                        }
+                    }
+                });
+            if let Ok(webview) = builder.build(&window) {
                 window.set_visible(true);
                 window.set_focus();
                 *ui_window = Some(UiWindow { window, _webview: webview });
@@ -521,6 +540,9 @@ pub fn run_gui(
         *control_flow = ControlFlow::Wait;
         match event {
             Event::NewEvents(StartCause::Init) => {
+                if first_run {
+                    open_window(target, &mut ui_window);
+                }
                 if let Ok(icon) = load_tray_icon().and_then(|ic| {
                     TrayIconBuilder::new()
                         .with_menu(Box::new(snapshot.menu.clone()))

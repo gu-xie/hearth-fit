@@ -28,10 +28,11 @@ import { type AppearanceMode, useAppearance } from "./theme";
 
 type Tab = "overview" | "triage" | "compare" | "audit";
 
-export function App() {
+export function App({ showManualPairing = false }: { showManualPairing?: boolean }) {
   const [tab, setTab] = useState<Tab>("overview");
   const { appearance, setAppearance } = useAppearance();
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(showManualPairing);
+  const [focusPairing, setFocusPairing] = useState(showManualPairing);
   const [error, setError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
@@ -347,7 +348,8 @@ export function App() {
         diagnostics={diagnostics}
         accountStatus={accountStatus}
         aiKeys={aiKeys}
-        onClose={() => setDrawerOpen(false)}
+        focusPairing={focusPairing}
+        onClose={() => { setDrawerOpen(false); setFocusPairing(false); }}
         onSaveAiKey={async (provider, apiKey) => {
           await api.saveAiKey(provider, apiKey);
           await refreshAll();

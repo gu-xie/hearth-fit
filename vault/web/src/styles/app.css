@@ -592,6 +592,9 @@ select {
   box-shadow: var(--shadow-overlay);
 }
 
+.drawer-panel[data-manual-first="true"] > :first-child { order: -2; }
+.drawer-panel[data-manual-first="true"] > .manual-pairing { order: -1; }
+
 .revoked-card {
   border-color: var(--border-strong);
   background: var(--bg-elevated);
