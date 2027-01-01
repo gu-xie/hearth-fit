@@ -160,8 +160,15 @@ final class TodayTimelineUITests: XCTestCase {
         XCTAssertEqual(headline.label, "Time to recover")
         XCTAssertTrue(app.staticTexts["today.restChip"].exists)
         let walk = app.buttons["today.past.card.load:rest-walk"]
-        app.scrollViews.firstMatch.swipeDown()
-        XCTAssertTrue(app.buttons["today.hero.compactNow"].waitForExistence(timeout: 5))
+        if app.isWideWindow {
+            // The unfolded layout starts at the top of a separate past-feed pane.
+            if !walk.isHittable {
+                app.scrollViews.containing(.button, identifier: walk.identifier).firstMatch.swipeUp()
+            }
+        } else {
+            app.scrollViews.firstMatch.swipeDown()
+            XCTAssertTrue(app.buttons["today.hero.compactNow"].waitForExistence(timeout: 5))
+        }
         XCTAssertTrue(app.staticTexts["today.restChip"].exists)
         XCTAssertTrue(walk.waitForExistence(timeout: 5))
         XCTAssertTrue(walk.label.contains("◌ Walk · 32 min"), walk.label)
