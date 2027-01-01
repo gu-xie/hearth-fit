@@ -486,7 +486,8 @@ select {
 
 .timeline-track {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  overflow-wrap: anywhere;
   gap: 6px;
 }
 
