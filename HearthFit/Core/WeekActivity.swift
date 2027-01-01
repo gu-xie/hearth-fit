@@ -1,0 +1,191 @@
+import Foundation
+
+/// Identity (glyph and theme token) is separate from a day's load classification.
+enum WeekActivity: String, CaseIterable, Sendable {
+    case push = "Push", pull = "Pull", legs = "Legs", upper = "Upper", lower = "Lower"
+    case fullBody = "Full body", cardio = "Cardio", rest = "Rest"
+
+    init(split: Split) {
+        switch split {
+        case .push: self = .push
+        case .pull: self = .pull
+        case .legs: self = .legs
+        case .upper: self = .upper
+        case .lower: self = .lower
+        case .full, .fresh, .light: self = .fullBody
+        }
+    }
+
+    var isStrength: Bool { self != .cardio && self != .rest }
+}
+
+enum WeekDayKind: String, Sendable {
+    case strength = "Strength", cardio = "Cardio", mixed = "Mixed", light = "Light", rest = "Rest"
+    case missing = "No data", planned = "Not logged", ahead = "Ahead"
+}
+
+struct WeekDayReadings {
+    var steps: Int?
+    var activeMinutes: Int?
+    var sleepMinutes: Int?
+    var recovery: Int?
+    var planned = false
+}
+
+struct WeekSession: Equatable, Sendable {
+    let activity: WeekActivity
+    let name: String
+    let minutes: Int
+    let strain: Double
+    var walk = false
+}
+
+struct WeekActivityDay: Identifiable {
+    let date: Date
+    let timeline: TodayTimelineSnapshot
+    let readings: WeekDayReadings
+    let sessions: [WeekSession]
+    let sets: Int
+    let inProgress: Bool
+    let kind: WeekDayKind
+    let strength: Double
+    let cardio: Double
+    let minutes: Int
+
+    var id: Date { date }
+    var total: Double { strength + cardio }
+    var target: Double { TodayScorecardConfig.strainTarget(forRecovery: readings.recovery) }
+    var active: Bool { minutes > 0 || sets > 0 || total > 0 }
+    var activity: WeekActivity? {
+        if kind == .rest { return .rest }
+        if kind == .light || kind == .cardio { return .cardio }
+        return sessions.first { $0.activity.isStrength }?.activity
+    }
+
+    init(timeline: TodayTimelineSnapshot, readings: WeekDayReadings, sessions: [WeekSession],
+         sets: Int, inProgress: Bool = false, future: Bool = false) {
+        self.timeline = timeline
+        date = timeline.dayStart
+        self.readings = readings
+        self.sessions = sessions
+        self.sets = sets
+        self.inProgress = inProgress
+        strength = sessions.filter { $0.activity.isStrength }.reduce(0) { $0 + $1.strain }
+        cardio = sessions.filter { $0.activity == .cardio }.reduce(0) { $0 + $1.strain }
+            + Double(max(0, readings.steps ?? 0)) / 1000
+        minutes = max(readings.activeMinutes ?? 0, sessions.reduce(0) { $0 + $1.minutes })
+        kind = WeekClassifier.classify(strength: strength, cardio: cardio, minutes: minutes,
+            sessions: sessions, readings: readings, future: future)
+    }
+}
+
+enum WeekClassifier {
+    static let dominantShare = 0.60
+    static let lightMinutes = 20
+    static let cardioLoad = 3.0
+    static let recoveryFloor = 40
+    static let historyDays = 14
+
+    static func classify(strength: Double, cardio: Double, minutes: Int, sessions: [WeekSession],
+                         readings: WeekDayReadings, future: Bool = false) -> WeekDayKind {
+        if future { return .ahead }
+        let lifting = sessions.contains { $0.activity.isStrength }
+        let aerobic = sessions.contains { $0.activity == .cardio }
+        if lifting && aerobic { return .mixed }
+        if aerobic && sessions.allSatisfy(\.walk) { return .light }
+        if sessions.isEmpty && strength + cardio == 0 && minutes == 0 &&
+            readings.steps == nil && readings.activeMinutes == nil &&
+            readings.sleepMinutes == nil && readings.recovery == nil {
+            return readings.planned ? .planned : .missing
+        }
+        let total = strength + cardio
+        if total > 0 && strength >= dominantShare * total { return .strength }
+        if total > 0 && cardio >= dominantShare * total && (aerobic || cardio >= cardioLoad) { return .cardio }
+        if strength > 0 && cardio > 0 && max(strength, cardio) < dominantShare * total { return .mixed }
+        if lifting { return .strength }
+        if aerobic { return .cardio }
+        return minutes >= lightMinutes ? .light : .rest
+    }
+
+    /// Learn transitions only between adjacent recorded days. Missing days never imply rest.
+    static func suggest(history: [WeekDayKind], recovery: Int?, nextSplit: Split) -> WeekActivity? {
+        if let recovery, recovery < recoveryFloor { return .rest }
+        let days = history.suffix(historyDays)
+        let training = WeekActivity(split: nextSplit)
+        guard let last = days.last, days.filter({ $0.isRecorded }).count >= 3 else { return nil }
+        let matches = zip(days, days.dropFirst()).compactMap { previous, next in
+            previous == last && previous.isRecorded && next.isRecorded ? next : nil
+        }
+        // Prefer the most recent transition on ties.
+        let counts = Dictionary(grouping: matches, by: { $0 }).mapValues(\.count)
+        let prediction = matches.reversed().max { counts[$0, default: 0] < counts[$1, default: 0] }
+        switch prediction {
+        case .rest: return .rest
+        case .cardio, .light: return .cardio
+        default: return training
+        }
+    }
+}
+
+extension WeekDayKind {
+    var isRecorded: Bool { self != .missing && self != .planned && self != .ahead }
+}
+
+struct WeekActivitySummary {
+    let days: [WeekActivityDay]
+    let suggestion: WeekActivity?
+    let selectedDate: Date?
+    var activeDays: Int { days.count(where: \.active) }
+
+    init(at date: Date, now: Date, sessions: [TrainingSession], active: TrainingSession? = nil,
+         imports: [HealthWorkout], readings: [Date: WeekDayReadings] = [:], nextSplit: Split,
+         calendar: Calendar = .current) {
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
+        let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+        let current = dates.contains(today)
+        let recent = current ? (0..<WeekClassifier.historyDays).compactMap {
+            calendar.date(byAdding: .day, value: -$0, to: today)
+        }.reversed().map { $0 } : []
+        let range = Set(dates + recent)
+        let all = sessions + [active].compactMap { $0 }
+        let byDay = Dictionary(grouping: all) { calendar.startOfDay(for: $0.finishedAt ?? $0.startedAt) }
+        let visible = HealthWorkout.visible(imports, at: now)
+        let standalone = HealthMatches(sessions: all, imports: visible).standalone
+        let byStart = Dictionary(grouping: standalone) { calendar.startOfDay(for: $0.startedAt) }
+        var result: [Date: WeekActivityDay] = [:]
+        for day in range {
+            let future = day > today
+            let local = future ? [] : byDay[day, default: []]
+            let workouts = future ? [] : byStart[day, default: []]
+            let signals = future ? WeekDayReadings() : readings[day, default: WeekDayReadings()]
+            let timeline = TodayTimelineBuilder.build(now: day == today ? now : day, sessions: local,
+                importedWorkouts: workouts, stepsToday: signals.steps, calendar: calendar)
+            var entries = timeline.pastItems.compactMap { item -> WeekSession? in
+                if let session = local.first(where: { $0.id == item.sessionId }) {
+                    let type = WeekActivity(split: session.plan.split)
+                    return WeekSession(activity: type, name: type.rawValue,
+                        minutes: Int((session.elapsed / 60).rounded()), strain: item.strainContribution)
+                }
+                guard let workout = workouts.first(where: { $0.id == item.importedWorkoutId }) else { return nil }
+                let lifting = workout.activity == .strength || workout.activity == .core
+                let walk = workout.activity == .walk
+                return WeekSession(activity: lifting ? .fullBody : .cardio,
+                    name: walk ? "Walk" : (lifting ? "Strength" : String(describing: workout.activity).capitalized),
+                    minutes: Int((workout.duration / 60).rounded()), strain: item.strainContribution, walk: walk)
+            }
+            let running = day == today && active != nil
+            if running, let active, active.completed.isEmpty {
+                let type = WeekActivity(split: active.plan.split)
+                entries.append(WeekSession(activity: type, name: type.rawValue, minutes: 0, strain: 0))
+            }
+            result[day] = WeekActivityDay(timeline: timeline, readings: signals, sessions: entries,
+                sets: local.reduce(0) { $0 + $1.workingSets.count }, inProgress: running, future: future)
+        }
+        let week = dates.compactMap { result[$0] }
+        days = week
+        selectedDate = week.last { $0.active || $0.inProgress }?.date ?? (current ? today : dates.last)
+        suggestion = current ? WeekClassifier.suggest(history: recent.compactMap { result[$0]?.kind },
+            recovery: readings[today]?.recovery, nextSplit: nextSplit) : nil
+    }
+}
