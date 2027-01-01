@@ -1,10 +1,12 @@
 // Inside mountAnalyticsOverview. Dates are already local calendar days from
 // the vault. UTC arithmetic keeps bucketing independent of DST and browser TZ.
-export const MODEL_JS = String.raw`
-const views = {
+export const analyticsViews = {
   overview: "Overview", workouts: "Workouts", strength: "Strength", cardio: "Cardio",
   load: "Training Load", recovery: "Recovery & Sleep", sleep: "Sleep", account: "Account"
 };
+
+export const MODEL_JS = String.raw`
+const views = ${JSON.stringify(analyticsViews)};
 const kinds = {
   strength: ["▲","Strength","Str"], cardio: ["●","Cardio","Card"], mixed: ["◆","Mixed","Mix"],
   light: ["◇","Light","Light"], rest: ["■","Rest","Rest"], missing: ["?","No data","N/A"],

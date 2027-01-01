@@ -36,6 +36,32 @@ describe("account Worker and live read-only relay", () => {
   });
   afterEach(async () => fixture.dispose());
 
+  it("reports an update only for a connected legacy Mac below the analytics release", async () => {
+    const request = () => fixture.mf.dispatchFetch(path, {
+      headers: { cookie, "X-Dashboard-Offset": "0", "X-Dashboard-Prefer": "analytics-v2" },
+    }).then(r => r.json() as Promise<{state:string; analyticsUpdate?:unknown}>);
+    expect(await request()).not.toHaveProperty("analyticsUpdate");
+    const mac = (await open()).webSocket!;
+    mac.accept();
+    let paused = false;
+    mac.addEventListener("message", e => {
+      const {id} = JSON.parse(String(e.data));
+      mac.send(JSON.stringify({id, ...(paused ? {state:"paused"} : syntheticDashboard())}));
+    });
+    try {
+      for (const installed of ["0.1.12", "0.2.3", "0.2.4", "0.2.5", "0.2.10", "1.0.0", "unknown", "0.2"]) {
+        await fixture.db.prepare("UPDATE vaults SET app_version=? WHERE id=?").bind(installed, vaultId).run();
+        const result = await request();
+        expect(result.state).toBe("online");
+        expect(result.analyticsUpdate).toEqual(["0.1.12","0.2.3","0.2.4"].includes(installed)
+          ? {installed,required:"0.2.5"} : undefined);
+      }
+      await fixture.db.prepare("UPDATE vaults SET app_version='0.2.3' WHERE id=?").bind(vaultId).run();
+      paused = true;
+      expect(await request()).toEqual({state:"paused"});
+    } finally { mac.close(); }
+  });
+
   it("negotiates v2 and serializes parallel selectors without forwarding paths, credentials or extra fields", async () => {
     const get = (selector: unknown, extra: Record<string,string> = {}) => fixture.mf.dispatchFetch(path + "?ignored=true", {
       headers: { cookie, "X-Dashboard-Offset": "0", [analyticsHeader]: JSON.stringify(selector), ...extra },
