@@ -1,0 +1,36 @@
+// One browser-local report. Never serialize a Worker response, credential,
+// device name, or progress counters into this store. A matching authenticated
+// response is required to load it, including after reload and in a new tab.
+export const SNAPSHOT_JS = `
+  function snapshot(scope, candidate, valid = () => true) {
+    if (!window.indexedDB) return Promise.resolve();
+    return new Promise(resolve => {
+      const open = indexedDB.open("hearth-dashboard", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("snapshots");
+      open.onerror = () => resolve();
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction("snapshots", "readwrite");
+        const store = tx.objectStore("snapshots");
+        let result;
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = () => resolve();
+        db.close();
+        const get = store.get("latest");
+        get.onsuccess = () => {
+          if (!valid()) return;
+          const old = get.result;
+          if (!scope) { store.clear(); return; }
+          if (old?.scope === scope) result = old;
+          else if (old) store.clear();
+          // Compare and replace in the same transaction across all tabs.
+          if (candidate && (!result || (candidate.synced > result.synced &&
+              candidate.report.vault_revision >= result.report.vault_revision))) {
+            result = { scope, synced:candidate.synced, report:candidate.report };
+            store.put(result,"latest");
+          }
+        };
+      };
+    }).catch(() => undefined); // Storage disabled or full: keep the open view.
+  }
+`;

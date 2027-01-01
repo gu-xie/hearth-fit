@@ -109,6 +109,7 @@ data class TrainingSyncPushRequest(
     @SerialName("batch_id") val batchId: String,
     @SerialName("client_sent_at") val clientSentAt: String? = null,
     val mutations: List<TrainingSyncMutation>,
+    @SerialName("field_edits") val fieldEdits: Map<String, Map<String, String>>? = null,
 )
 
 @Serializable
@@ -212,6 +213,7 @@ class DayPlanOverrideSyncCoordinator(
                     baseRevision = baseRev,
                     hasUserEdit = true,
                     op = op,
+                    fieldEdits = mapOf("kind" to now().toString()),
                 ),
             ),
         )
@@ -259,6 +261,9 @@ class DayPlanOverrideSyncCoordinator(
                 batchId = batch.batchId,
                 clientSentAt = batch.clientSentAt,
                 mutations = wireMutations,
+                fieldEdits = batch.mutations.mapNotNull { m ->
+                    m.fieldEdits?.let { m.mutationId to it }
+                }.toMap().ifEmpty { null },
             )
             val payloadJson = TrainingSyncWireJson.encodeToString(TrainingSyncPushRequest.serializer(), request)
             val responseJson = transport.pushTraining(payloadJson)

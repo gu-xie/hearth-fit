@@ -44,6 +44,7 @@ tray-icon = { version = "0.21", optional = true }
 wry = { version = "0.53", optional = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 hyper.workspace = true
 hyper-util.workspace = true
 url.workspace = true

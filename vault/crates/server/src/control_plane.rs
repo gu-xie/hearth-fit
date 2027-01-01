@@ -93,9 +93,19 @@ pub struct VaultHeartbeatRequest {
     pub relay_url: Option<String>,
 }
 
+/// Aggregate phone transfer counts only. No device or record identifiers.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ImportProgress {
+    pub completed: u64,
+    pub total: u64,
+    pub finished: bool,
+}
+
 /// `POST /api/v1/vaults/self/heartbeat` response (`docs/ACCOUNT_API.md` §5.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultHeartbeatResponse {
+    #[serde(default)]
+    pub progress: Option<ImportProgress>,
     pub ok: bool,
     #[serde(default)]
     pub vault_id: Option<String>,
