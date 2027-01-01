@@ -205,6 +205,14 @@ describe("automatic enrollment, device relay and hub", () => {
     expect(await dashboard()).toMatchObject({state:"offline",progress:counts});
     const heartbeat = await mf.dispatchFetch(api+"vaults/self/heartbeat", {method:"POST",headers:mac,body:"{}"});
     expect(await heartbeat.json()).toMatchObject({progress:counts});
+    const estimate = {...counts, phase:"samples",percent:42,etaSeconds:180};
+    expect((await post(estimate)).status).toBe(204);
+    expect((await read()).devices[0].history).toEqual(estimate);
+    for (const bad of [{...estimate,phase:"custom"}, {...estimate,percent:100},
+        {...estimate,etaSeconds:-1}, {...estimate,etaSeconds:0.5}, {...estimate,extra:"no"}]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    expect(await dashboard()).toMatchObject({state:"offline",progress:estimate});
     const done = {...counts,completed:51,finished:true};
     expect((await post(done)).status).toBe(204);
     const {devices} = await read();

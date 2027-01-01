@@ -14,7 +14,8 @@ const MIGRATION_SQL = readFileSync(
   "utf8",
 ) + "\n" + readFileSync(resolve(process.cwd(), "migrations/0002_oauth_states.sql"), "utf8") + "\n" + readFileSync(resolve(process.cwd(), "migrations/0003_phone_relay.sql"), "utf8") + "\n" +
   readFileSync(resolve(process.cwd(), "migrations/0004_transfer_progress.sql"), "utf8") + "\n" +
-  readFileSync(resolve(process.cwd(), "migrations/0005_device_last_seen.sql"), "utf8");
+  readFileSync(resolve(process.cwd(), "migrations/0005_device_last_seen.sql"), "utf8") + "\n" +
+  readFileSync(resolve(process.cwd(), "migrations/0006_transfer_estimates.sql"), "utf8");
 
 export const OWNER_EMAIL = "owner@example.com";
 export const INTRUDER_EMAIL = "intruder@example.com";

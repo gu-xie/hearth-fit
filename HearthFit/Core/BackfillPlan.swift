@@ -90,3 +90,23 @@ struct HistoryLedger: Codable, Sendable {
         windows.values.reduce(into: AppleInventory()) { $0.merge($1.inventory) }
     }
 }
+
+/// Progress is measured in complete, non-overlapping HealthKit query windows.
+/// This does not require a second scan or assume an exact HealthKit row count.
+struct WindowPace {
+    private var start: Date?
+    private var initial = 0
+
+    mutating func estimate(done: Int, total: Int, now: Date) -> Int? {
+        guard let start, done >= initial else {
+            self.start = now
+            initial = done
+            return nil
+        }
+        let elapsed = now.timeIntervalSince(start)
+        guard done > initial, total > done, elapsed >= 5 else { return nil }
+        let remaining = elapsed * Double(total - done) / Double(done - initial)
+        guard remaining.isFinite, remaining <= 604800 else { return nil }
+        return max(1, Int(remaining.rounded(.up)))
+    }
+}
