@@ -1,7 +1,8 @@
-pub mod daily_preview;
 pub mod backup;
+mod bulk_index;
 pub mod canonical_triage;
 pub mod cardio_backfill;
+pub mod daily_preview;
 pub mod db;
 pub mod dedupe_bridge;
 pub mod e2ee;

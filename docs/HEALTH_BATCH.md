@@ -11,3 +11,9 @@ Both iOS and Android can keep their existing authenticated v2 transport. Only PO
 ## Android Health Connect adoption
 
 Use Deflater with nowrap=true and finish the stream before encrypting. Implement byte-aware page splitting, checkpoint each Health Connect changes token or date window only after its receipt, and schedule the same single-lane drain through WorkManager. Preserve the current permissions and exclusion of routes. A compatibility vector for 500 ASCII A bytes is in the Rust codec test. Current Android JSON uploads remain supported.
+
+### Bulk index lifecycle
+
+For initial heart-rate pages, prefix each unique batch ID with `bulk-v1/`. On a first large page (1,000 rows or more) a vault with at most 250,000 existing points can maintain the same unique identity in timestamp-first order within each ecosystem. Normal time indexes and conflict checks remain active. For larger existing stores, the vault avoids a disruptive initial swap. The file-backed SQLCipher page cache can grow to 128 MiB.
+
+After all pages, send an empty health request with batch ID `finish-bulk-v1`. The encrypted response may include `index_pending: true`. Retry the finish request after three seconds while pending. The vault atomically restores the origin-first index on a maintenance writer. Retain the checkpoint and retry after an interruption or 503. A legacy page or deletion can also trigger restoration. Android can keep the existing JSON protocol until it supports these optional markers.

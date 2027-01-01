@@ -611,7 +611,9 @@ pub(crate) fn apply_extended_health_ingest_in_tx(
             .filter(|s| !s.is_empty())
             .unwrap_or("unknown");
         let meta_json = serialize_metadata_json(&item.metadata)?;
-        let row_id = format!("hr:{ecosystem}:{origin}:{sample_time}");
+        // Keep new primary keys adjacent in a chronological page. Existing
+        // IDs survive upsert and the origin/time identity stays unchanged.
+        let row_id = format!("hr2:{ecosystem}:{sample_time}:{origin}");
 
         tx.prepare_cached(
             "INSERT INTO raw_hr_samples (

@@ -1321,6 +1321,18 @@ pub fn ingest_canonical_health_batch(
                 bail!("vault changed before ingest");
             }
         }
+        let bulk = req
+            .batch_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("bulk-v1/"));
+        if !req.heart_rate_samples.is_empty() || req.batch_id.as_deref() == Some("finish-bulk-v1") {
+            crate::bulk_index::prepare(
+                &tx,
+                bulk,
+                req.heart_rate_samples.len(),
+                req.heart_rate_samples.iter().any(|item| item.is_deleted),
+            )?;
+        }
 
         for item in &req.sleep_sessions {
             let origin = item.origin_record_id.trim();
