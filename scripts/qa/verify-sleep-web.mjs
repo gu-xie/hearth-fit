@@ -157,13 +157,12 @@ try {
       prior<7 ? "—" : "7h 34m");
   }
   fixture = syntheticSleep();
-  const selected = fixture.selected;
-  const n = selected.sleep_night;
+  const n = fixture.selected.sleep_night;
   const {start_ms, end_ms, start_zone_offset_sec, end_zone_offset_sec} = n;
   n.stages = [{start_ms,end_ms:start_ms+600000,stage:"unknown"},
     {start_ms:start_ms+600000,end_ms,stage:"unspecified"}];
   Object.assign(n,{headline:"Close to your sleep goal",awakenings:null,in_bed_ms:null,partial:true});
-  selected.sleep_naps.push({...selected.sleep_naps[0],split_gap_ms:3600000});
+  fixture.selected.sleep_naps.push({...fixture.selected.sleep_naps[0],split_gap_ms:3600000});
   await open();
   for (const label of ["Stages not recorded","Partial stage data","Another sleep period","60m gap",
     "Asleep (unspecified)","Time in bed not recorded","Continuity —"]) {
@@ -181,22 +180,42 @@ try {
   n.end_zone_offset_sec=-18000;
   await open();
   await see("UTC−6 → UTC−5");
+  // Today has a nap, but "latest" still means yesterday's main sleep.
+  fixture = syntheticSleep();
+  const { selected } = fixture;
   selected.sleep_date=selected.days.at(-2).date;
   selected.days.at(-1).sleep=null;
+  fixture.trends.sleep_trends[89] = {nap_ms:selected.sleep_naps[0].asleep_ms};
   await open();
   await see("Last night hasn't synced yet");
   await see("Wed, Oct 14");
-  // Today has a nap, but "latest" still means yesterday's main sleep.
-  fixture.trends.sleep_trends[89] = {nap_ms:32*60000};
-  for (const target of [".night-row", ".day-bar:last-of-type"]) {
+  const napLabel = "Thu, Oct 15 · Nap only · 32m";
+  const napRow = page.locator(".night-row").first();
+  const napBars = page.locator(".sleep-plot .day-bar:last-of-type");
+  for (const showNaps of [false,true]) {
     await click("Trends");
     await see("Schedule consistency");
-    if (await page.getByRole("button",{name:"Show naps",pressed:false}).count()) await click("Show naps");
-    await page.locator(target).first().click();
+    if (showNaps) await click("Show naps");
+    await page.getByRole("button",{name:"Show naps",pressed:showNaps}).waitFor();
+    assert.equal(await napBars.count(),2);
+    for (const bar of await napBars.all()) {
+      assert.equal(await bar.getAttribute("aria-label"),napLabel);
+      // Inspection defaults to today. Move away first to exercise each focus handler.
+      await page.locator(".day-bar:nth-last-of-type(2)").first().focus();
+      assert.match(await page.locator(".inspection").innerText(),/^Wed, Oct 14/);
+      await bar.focus();
+      assert.equal(await page.locator(".inspection").innerText(),napLabel);
+    }
+    const rowText = await napRow.innerText();
+    assert.match(rowText,/Nap only · 32m/);
+    assert.match(rowText,/No overnight sleep/);
+    assert.doesNotMatch(rowText,/No data|Other sleep/);
+    await (showNaps ? napBars.first() : napRow).click();
     await see("No overnight sleep recorded");
     assert.equal(selections.at(-1),"2026-10-15");
     await see("Thu, Oct 15");
     await see("Other sleep");
+    await see("Nap · 32m");
   }
   fixture.selected={...fixture.data.report,sleep_night:{start_ms,end_ms,start_zone_offset_sec,end_zone_offset_sec,stages:n.stages}};
   await open();
