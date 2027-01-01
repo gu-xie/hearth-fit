@@ -58,6 +58,29 @@ describe("account Worker and live read-only relay", () => {
     }
   });
 
+  it("requests one night by header only and rejects additional sleep details", async () => {
+    const socket = (await open()).webSocket!;
+    socket.accept();
+    const get = (night: string) => fixture.mf.dispatchFetch(path, {
+      headers: { cookie, "X-Dashboard-Offset": "0", "X-Dashboard-Night": night },
+    });
+    const { report } = syntheticDashboard();
+    const stage = { start_ms: 100, end_ms: 200, stage: "unknown" };
+    const sleep = { start_ms: 100, end_ms: 200, start_zone_offset_sec: 0, end_zone_offset_sec: null, stages: [stage] };
+    let payload: unknown = sleep;
+    socket.addEventListener("message", ({data}) => {
+      const frame = JSON.parse(String(data));
+      expect(frame).toEqual({ id: expect.any(String), offset: 0, night: "latest" });
+      socket.send(JSON.stringify({ id: frame.id, state: "online", report: {...report, sleep_night: payload} }));
+    });
+    try {
+      expect((await get("2026-02-31")).status).toBe(400);
+      expect(await (await get("latest")).json()).toMatchObject({ state: "online", report: { sleep_night: sleep } });
+      payload = { ...sleep, headline: "private" };
+      expect(await (await get("latest")).json()).toMatchObject({ state: "offline" });
+    } finally { socket.close(); }
+  });
+
   it("clears an in-flight read on socket loss without replay or D1 writes", async () => {
     const connection = await open();
     const socket = connection.webSocket!;

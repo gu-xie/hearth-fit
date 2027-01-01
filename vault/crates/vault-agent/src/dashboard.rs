@@ -25,11 +25,12 @@ use tokio_tungstenite::{
 struct Read {
     id: String,
     offset: i32,
+    night: Option<String>,
 }
 
 // Map each (device, method) to a response-local series number. Never expose
 // source record keys, reviews, routes or the full feed. Preserve canonical display labels.
-fn summary(db: &Database, today: NaiveDate, offset: i32) -> Result<Value> {
+fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) -> Result<Value> {
     // A phone-only preference cannot be inferred by the vault. Use the synced
     // goal when available and the canonical client default otherwise.
     let minutes: Option<String> = db.conn().query_row(
@@ -67,10 +68,29 @@ fn summary(db: &Database, today: NaiveDate, offset: i32) -> Result<Value> {
         }
         Ok(date)
     };
-    let sleep_date = latest(|d| d.sleep_minutes.is_some())?;
     let resting_date = latest(|d| d.resting_bpm.is_some())?;
     let readiness_date = latest(|d| d.readiness.is_some())?;
     let hrv_date = latest(|d| !d.hrv.is_empty())?;
+    let now = Utc::now().timestamp_millis();
+    let today_complete = summaries[&today]
+        .sleep
+        .last_night
+        .as_ref()
+        .is_some_and(|s| s.end_ms <= now);
+    let sleep_date = match night {
+        None => None,
+        Some("latest") => trends
+            .days
+            .iter()
+            .rev()
+            .find(|d| d.sleep_minutes.is_some() && (d.date != today || today_complete))
+            .map(|d| d.date),
+        Some(raw) => {
+            let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")?;
+            ensure!((today - Duration::days(89)..=today).contains(&date));
+            Some(date)
+        }
+    };
     let selected = summaries[&hrv_date]
         .hrv
         .selected
@@ -123,17 +143,53 @@ fn summary(db: &Database, today: NaiveDate, offset: i32) -> Result<Value> {
         .collect();
     let health = &summaries[&today];
     let labels = &summaries[&readiness_date].readiness.sources;
-    let readiness: std::collections::BTreeSet<_> = [&labels.sleep, &labels.hrv, &labels.rhr]
-        .into_iter()
-        .flatten()
-        .collect();
-    Ok(
-        json!({"vault_revision":feed.vault_revision,"days":days,"workouts":workouts,
-        "selected":selected, "sources":{"readiness":readiness,"sleep":summaries[&sleep_date].sleep.sources,"resting":summaries[&resting_date].resting_hr.sources,
+    let readiness: std::collections::BTreeSet<_> =
+        [&labels.hrv, &labels.rhr].into_iter().flatten().collect();
+    let mut report = json!({"vault_revision":feed.vault_revision,"days":days,"workouts":workouts,
+        "selected":selected, "sources":{"readiness":readiness,"resting":summaries[&resting_date].resting_hr.sources,
         "strain":health.strain.sources,"steps":health.daily_activity.sources},
-        "baselines":{"readiness":b.readiness,"sleep":b.sleep_minutes,"strain":b.strain,"resting":b.resting_bpm,
-                     "hrv":hrv,"steps":CanonicalTrendMetricBaseline::from_samples(&steps)}}),
-    )
+        "baselines":{"readiness":b.readiness,"strain":b.strain,"resting":b.resting_bpm,
+                     "hrv":hrv,"steps":CanonicalTrendMetricBaseline::from_samples(&steps)}});
+    if night.is_some() {
+        report["sleep_night"] = Value::Null;
+        if let Some(date) = sleep_date {
+            let selected;
+            let summary = if let Some(summary) = summaries.get(&date) {
+                summary
+            } else {
+                selected = build_canonical_feed(db, date, offset, goal)?;
+                ensure!(selected.vault_revision == feed.vault_revision);
+                &selected.health_summary
+            };
+            if let Some(s) = summary
+                .sleep
+                .last_night
+                .as_ref()
+                .filter(|s| s.end_ms <= now)
+            {
+                if let Some(detail) =
+                    pulsebridge_core::sleep_report::dashboard_night(db, s.start_ms, s.end_ms)?
+                {
+                    let stages: Vec<_> = detail
+                        .stages
+                        .iter()
+                        .map(|x| {
+                            json!({
+                                "start_ms":x.start_ms, "end_ms":x.end_ms, "stage":x.stage
+                            })
+                        })
+                        .collect();
+                    report["sleep_night"] = json!({
+                        "start_ms":s.start_ms, "end_ms":s.end_ms,
+                        "start_zone_offset_sec":detail.start_zone_offset_sec,
+                        "end_zone_offset_sec":detail.end_zone_offset_sec,
+                        "stages":stages
+                    });
+                }
+            }
+        }
+    }
+    Ok(report)
 }
 
 pub(crate) fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool {
@@ -177,7 +233,7 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
             continue;
         };
         ensure!(text.len() < 128);
-        let Read { id, offset } = serde_json::from_str(&text)?;
+        let Read { id, offset, night } = serde_json::from_str(&text)?;
         ensure!(id.len() == 36 && (-720..=840).contains(&offset));
         if !linked(state, &cfg) {
             break;
@@ -194,6 +250,7 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
                     &db,
                     date_from_timestamp_ms(Utc::now().timestamp_millis(), offset),
                     offset,
+                    night.as_deref(),
                 )
             })
             .await??
@@ -239,7 +296,7 @@ mod tests {
         let db = Database::open_in_memory(&MasterKey::from_bytes([27; 32])).unwrap();
         let date = NaiveDate::from_ymd_opt(2026, 10, 15).unwrap();
         db.conn().execute_batch("PRAGMA query_only=ON").unwrap();
-        let report = summary(&db, date, 0).unwrap();
+        let report = summary(&db, date, 0, None).unwrap();
         assert_eq!(report["days"].as_array().unwrap().len(), 90);
         assert_eq!(report["workouts"], json!([]));
         assert_eq!(report["baselines"]["steps"]["days_needed"], 7);
@@ -332,7 +389,26 @@ mod tests {
         ingest_canonical_health_batch(&mut db, "ios", "phone", &batch).unwrap();
         db.conn().execute_batch("PRAGMA query_only=ON").unwrap();
         let phone = build_canonical_feed(&db, today, 0, 9.0).unwrap();
-        let web = summary(&db, today, 0).unwrap();
+        let web = summary(&db, today, 0, Some("latest")).unwrap();
+        let wake = today
+            .and_hms_opt(7, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(
+            web["sleep_night"],
+            json!({
+                "start_ms":wake-28_800_000,"end_ms":wake,
+                "start_zone_offset_sec":null,"end_zone_offset_sec":null,
+                "stages":[{"start_ms":wake-28_800_000,"end_ms":wake,"stage":"unknown"}]
+            })
+        );
+        assert!(web["sources"].get("sleep").is_none());
+        assert!(web["baselines"].get("sleep").is_none());
+        assert_eq!(
+            summary(&db, today, 0, Some("2026-10-14")).unwrap()["sleep_night"]["end_ms"],
+            wake - 86_400_000
+        );
         assert_eq!(web["vault_revision"], phone.vault_revision);
         assert_eq!(
             web["workouts"].as_array().unwrap().len(),
@@ -367,7 +443,8 @@ mod tests {
             .iter()
             .find(|h| h["series"] == web["selected"])
             .unwrap();
-        let tomorrow = summary(&db, today + Duration::days(1), 0).unwrap();
+        let tomorrow = summary(&db, today + Duration::days(1), 0, None).unwrap();
+        assert!(tomorrow.get("sleep_night").is_none());
         assert_eq!(tomorrow["selected"], web["selected"]);
         assert_eq!(tomorrow["sources"]["resting"], web["sources"]["resting"]);
         let selected = health.hrv.selected.unwrap();

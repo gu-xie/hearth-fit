@@ -243,6 +243,8 @@ fi
 
 # 4. Mac Test Vault (isolated --data-dir, never touching ~/Library/Application Support/PulseBridgeVault)
 if [[ "${RUN_VAULT}" -eq 1 ]]; then
+  run_step "Sleep v2 data fixtures, migration and read-only projection (#130)" "sleep-v2-vault" \
+    bash "${SCRIPT_DIR}/verify-sleep-v2.sh" vault || OVERALL_FAIL=1
   run_step "Vault Rust clippy, workspace tests, DST (2000 seeds), protocol E2E" "vault-rust" \
     bash -c "cd '${REPO_ROOT}' && cargo clippy --manifest-path vault/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path vault/Cargo.toml --workspace && cargo test --manifest-path vault/Cargo.toml -p hearth-dedupe --no-default-features && cargo build --release --manifest-path vault/Cargo.toml -p pulsebridge-vault && cargo run --release --manifest-path vault/Cargo.toml -p hearth-dedupe --example dst -- --seeds 2000 && node vault/scripts/e2e-scenarios-protocol.mjs" \
     || OVERALL_FAIL=1

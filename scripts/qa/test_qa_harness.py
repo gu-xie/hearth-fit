@@ -186,6 +186,8 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         checklist_path = Path(__file__).resolve().parent / "checklist.json"
         checklist = json.loads(checklist_path.read_text(encoding="utf-8"))
         perm_ids = {item["id"] for item in checklist["permanent_checks"]}
+        for check in [*range(1, 11), 12]:
+            self.assertIn(f"rc-perm-sleep-v2-{check:02}", perm_ids)
         self.assertIn("rc-perm-pr94-recompute", perm_ids)
         self.assertIn("rc-perm-pr94-readset", perm_ids)
         self.assertIn("rc-perm-91-strain-sum", perm_ids)
@@ -503,6 +505,15 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         res_ok = qa_vault_upgrade.compare_upgrade_snapshots(old_snap, rc1_snap, rc2_snap)
         self.assertTrue(res_ok["passed"], res_ok)
         self.assertEqual(res_ok["schema_migration"], {"old": 8, "rc1": 9, "rc2": 9, "idempotent": True})
+
+        # Production 0.2.1 and the phone relay build both use v9, then sleep migrates once.
+        check = qa_vault_upgrade.compare_upgrade_snapshots
+        stages = (make_snap(9), make_snap(10), make_snap(10))
+        chained = check(*stages, via_snap=make_snap(9))
+        self.assertTrue(chained["passed"], chained)
+        self.assertEqual(chained["schema_migration"], {"old": 9, "via": 9, "rc1": 10, "rc2": 10, "idempotent": True})
+        for changed in [make_snap(10), make_snap(9, sets_count=1), make_snap(9, account_phase="unlinked")]:
+            self.assertFalse(check(*stages, via_snap=changed)["passed"])
 
         # Detect lost account link, lost data, pubkey change, and non-idempotent relaunch.
         rc1_bad = make_snap(schema_ver=9, pubkey="bb" * 32, account_phase="unlinked", sets_count=1, core_sha="1111")

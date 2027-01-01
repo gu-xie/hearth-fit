@@ -1,6 +1,6 @@
 import { UpdateRelay } from "./updateRelay";
 import { PhoneRelay } from "./phoneRelay";
-import { isDashboardReport } from "./dashboardReport";
+import { isDashboardReport, isNightReport } from "./dashboardReport";
 import { STRICT_CSP } from "./security";
 
 const headers = { "Cache-Control": "no-store", "Content-Security-Policy": STRICT_CSP };
@@ -12,12 +12,12 @@ export class DashboardRelay {
   private updates?: UpdateRelay;
   private phone?: PhoneRelay;
   private mac?: WebSocket;
-  private pending = new Map<string, (response: Response) => void>();
+  private pending = new Map<string, { finish: (response: Response) => void; night: boolean }>();
 
   private disconnect(socket: WebSocket) {
     if (this.mac !== socket) return;
     this.mac = undefined;
-    for (const finish of this.pending.values()) finish(offline());
+    for (const { finish } of this.pending.values()) finish(offline());
     try { socket.close(); } catch { /* already disconnected */ }
   }
 
@@ -32,10 +32,11 @@ export class DashboardRelay {
       if (this.mac !== mac || typeof data !== "string" || data.length > 8_000_000) return;
       try {
         const { id, state, report } = JSON.parse(data);
-        const finish = this.pending.get(id);
-        if (!finish) return;
+        const pending = this.pending.get(id);
+        if (!pending) return;
+        const { finish, night } = pending;
         if (state === "paused") finish(Response.json({ state }, { headers }));
-        else if (state === "online" && isDashboardReport(report)) {
+        else if (state === "online" && (night ? isNightReport : isDashboardReport)(report)) {
           finish(Response.json({ state, report }, { headers }));
         } else finish(offline());
       } catch { /* Ignore malformed frames without logging payloads. */ }
@@ -52,15 +53,16 @@ export class DashboardRelay {
     if (path !== "/read" || !mac || this.pending.size >= 8) return offline();
     const offset = Number(request.headers.get("X-Dashboard-Offset"));
     if (!Number.isInteger(offset) || offset < -720 || offset > 840) return offline();
+    const night = request.headers.get("X-Dashboard-Night") ?? undefined;
     const id = crypto.randomUUID();
     return new Promise((resolve) => {
-      const timeout = setTimeout(() => this.pending.get(id)?.(offline()), 6000);
-      this.pending.set(id, response => {
+      const timeout = setTimeout(() => this.pending.get(id)?.finish(offline()), 6000);
+      this.pending.set(id, { night: night !== undefined, finish: response => {
         clearTimeout(timeout);
         this.pending.delete(id);
         resolve(response);
-      });
-      try { mac.send(JSON.stringify({ id, offset })); }
+      }});
+      try { mac.send(JSON.stringify({ id, offset, night })); }
       catch { this.disconnect(mac); }
     });
   }

@@ -1752,6 +1752,12 @@ pub struct CanonicalSleepBaseline {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalSleepSessionDetail {
+    #[serde(default)]
+    pub start_offset_supplied: bool,
+    #[serde(default)]
+    pub end_offset_supplied: bool,
+    #[serde(default)]
+    pub report: Option<crate::sleep_report::Report>,
     pub date: NaiveDate,
     pub start_ms: i64,
     pub end_ms: i64,
@@ -1769,6 +1775,8 @@ pub struct CanonicalSleepSessionDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalSleepDayDetail {
+    #[serde(default)]
+    pub headline: String,
     pub date: NaiveDate,
     pub main_sleep: Option<CanonicalSleepSessionDetail>,
     pub naps: Vec<CanonicalSleepSessionDetail>,
@@ -1776,6 +1784,10 @@ pub struct CanonicalSleepDayDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalHealthSleepResponse {
+    #[serde(default)]
+    pub latest_completed: Option<NaiveDate>,
+    #[serde(default)]
+    pub schedule: Option<crate::sleep_report::Schedule>,
     pub vault_revision: i64,
     pub read_only_health: bool,
     pub from: NaiveDate,
@@ -1807,49 +1819,22 @@ pub fn build_canonical_health_sleep(
 
     let baseline_from = through - Duration::days(BASELINE_WINDOW_DAYS);
     let baseline_through = through - Duration::days(1);
-    let compute_start = from.min(baseline_from);
+    let compute_start = from - Duration::days(30);
 
     let summary_input = build_health_summary_input(
         db,
         &engine,
         canonical_workouts,
         triage_items,
-        compute_start - Duration::days(BASELINE_WINDOW_DAYS),
+        compute_start,
         through,
         tz_offset_minutes,
         sleep_goal_hours,
     )?;
 
-    // Build zone-offset & tz_name metadata lookup from `raw_sleep_sessions`.
-    let mut zone_lookup: BTreeMap<(i64, i64), (i32, i32, Option<String>)> = BTreeMap::new();
-    if table_exists(db.conn(), "raw_sleep_sessions")? {
-        let mut stmt = db.conn().prepare(
-            "SELECT start_ms, end_ms, start_zone_offset_sec, end_zone_offset_sec, tz_name
-             FROM raw_sleep_sessions
-             WHERE is_deleted = 0
-             ORDER BY start_ms ASC, id ASC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i32>(2)?,
-                r.get::<_, i32>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })?;
-        for row in rows {
-            let (s_ms, e_ms, s_off, e_off, tz_name) = row?;
-            zone_lookup
-                .entry((s_ms, e_ms))
-                .or_insert((s_off, e_off, clean_opt(tz_name)));
-        }
-    }
-
     let total_days = (through - compute_start).num_days() + 1;
     let mut baseline_sleep_minutes_vals = Vec::new();
-    let mut days = Vec::with_capacity(span as usize);
-    let mut all_sources = BTreeSet::new();
+    let mut days = Vec::with_capacity(total_days as usize);
 
     for offset in 0..total_days {
         let date = compute_start + Duration::days(offset);
@@ -1866,21 +1851,14 @@ pub fn build_canonical_health_sleep(
             }
         }
 
-        if date < from {
-            continue;
-        }
-
-        let map_session = |s: crate::health_summary::SleepNightSummary,
-                           all_src: &mut BTreeSet<String>|
-         -> CanonicalSleepSessionDetail {
-            for src in &s.sources {
-                all_src.insert(src.clone());
-            }
-            let (start_zone_offset_sec, end_zone_offset_sec, tz_name) = zone_lookup
-                .get(&(s.start_ms, s.end_ms))
-                .cloned()
-                .unwrap_or((tz_offset_minutes * 60, tz_offset_minutes * 60, None));
-            CanonicalSleepSessionDetail {
+        let map_session =
+            |s: crate::health_summary::SleepNightSummary| CanonicalSleepSessionDetail {
+                start_offset_supplied: false,
+                end_offset_supplied: false,
+                report: None,
+                start_zone_offset_sec: tz_offset_minutes * 60,
+                end_zone_offset_sec: tz_offset_minutes * 60,
+                tz_name: None,
                 date: s.date,
                 start_ms: s.start_ms,
                 end_ms: s.end_ms,
@@ -1889,33 +1867,43 @@ pub fn build_canonical_health_sleep(
                 efficiency: s.efficiency,
                 stages: s.stages,
                 stage_totals_ms: s.stage_totals_ms,
-                start_zone_offset_sec,
-                end_zone_offset_sec,
-                tz_name,
                 sources: s.sources,
-            }
-        };
+            };
 
-        let main_sleep = summary
-            .sleep
-            .last_night
-            .map(|n| map_session(n, &mut all_sources));
-        let naps = summary
-            .sleep
-            .naps
-            .into_iter()
-            .map(|n| map_session(n, &mut all_sources))
-            .collect();
+        let main_sleep = summary.sleep.last_night.map(map_session);
+        let naps = summary.sleep.naps.into_iter().map(map_session).collect();
 
         days.push(CanonicalSleepDayDetail {
+            headline: String::new(),
             date,
             main_sleep,
             naps,
         });
     }
 
+    crate::sleep_report::enrich(
+        db,
+        &engine,
+        &mut days,
+        sleep_goal_hours,
+        tz_offset_minutes * 60,
+    )?;
+    days.drain(..days.len() - span as usize);
+    let now = Utc::now().timestamp_millis();
+    let latest_completed = days
+        .iter()
+        .rev()
+        .find(|d| d.main_sleep.as_ref().is_some_and(|s| s.end_ms <= now))
+        .map(|d| d.date);
+    let all_sources: BTreeSet<_> = days
+        .iter()
+        .flat_map(|d| d.main_sleep.iter().chain(&d.naps))
+        .flat_map(|s| s.sources.iter().cloned())
+        .collect();
     let sleep_baseline = CanonicalTrendMetricBaseline::from_samples(&baseline_sleep_minutes_vals);
     Ok(CanonicalHealthSleepResponse {
+        latest_completed,
+        schedule: Some(crate::sleep_report::schedule(&days)),
         vault_revision,
         read_only_health: true,
         from,

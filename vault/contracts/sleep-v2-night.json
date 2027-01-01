@@ -1,0 +1,220 @@
+{
+  "baseline": {
+    "days_count": 0,
+    "days_needed": 7,
+    "from": "2026-04-17",
+    "median_asleep_minutes": null,
+    "min_days": 7,
+    "through": "2026-05-14",
+    "window_days": 28
+  },
+  "days": [
+    {
+      "date": "2026-05-15",
+      "headline": "Solid sleep with a long morning pause",
+      "main_sleep": {
+        "asleep_duration_ms": 26400000,
+        "date": "2026-05-15",
+        "efficiency": 0.8,
+        "end_ms": 1778829000000,
+        "end_offset_supplied": true,
+        "end_zone_offset_sec": 0,
+        "in_bed_duration_ms": 33000000,
+        "report": {
+          "asleep_percent": {
+            "core": 47.72727272727273,
+            "deep": 13.636363636363637,
+            "rem": 38.63636363636363
+          },
+          "awakenings": [
+            {
+              "end_ms": 1778820000000,
+              "stage": "awake",
+              "start_ms": 1778817600000
+            }
+          ],
+          "comparisons": {
+            "asleep_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "awake_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "awakenings": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "continuity_percent": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "core_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "deep_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "efficiency_percent": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "rem_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            },
+            "unspecified_ms": {
+              "count": 0,
+              "mean": null,
+              "p25": null,
+              "p75": null
+            }
+          },
+          "continuity_percent": 89.79591836734694,
+          "detailed": true,
+          "different_source_majority": false,
+          "efficiency_percent": 80.0,
+          "efficiency_reason": null,
+          "estimated": false,
+          "goal_percent": 92,
+          "headline": "Solid sleep with a long morning pause",
+          "other_recordings": [],
+          "partial": false,
+          "source": "Apple Watch",
+          "split_gap_ms": null,
+          "timeline": [
+            {
+              "end_ms": 1778800200000,
+              "stage": "awake",
+              "start_ms": 1778799600000
+            },
+            {
+              "end_ms": 1778812800000,
+              "stage": "core",
+              "start_ms": 1778800200000
+            },
+            {
+              "end_ms": 1778816400000,
+              "stage": "deep",
+              "start_ms": 1778812800000
+            },
+            {
+              "end_ms": 1778817600000,
+              "stage": "rem",
+              "start_ms": 1778816400000
+            },
+            {
+              "end_ms": 1778820000000,
+              "stage": "awake",
+              "start_ms": 1778817600000
+            },
+            {
+              "end_ms": 1778829000000,
+              "stage": "rem",
+              "start_ms": 1778820000000
+            }
+          ],
+          "totals_ms": {
+            "awake": 3000000,
+            "core": 12600000,
+            "deep": 3600000,
+            "rem": 10200000
+          },
+          "vitals": {
+            "missing": {
+              "heart_rate": "No recorded samples during sleep",
+              "oxygen_saturation": "No recorded samples during sleep",
+              "respiratory_rate": "No recorded samples during sleep",
+              "rmssd": "No recorded samples during sleep",
+              "sdnn": "No recorded samples during sleep",
+              "skin_temperature": "No recorded samples during sleep"
+            },
+            "readings": {}
+          },
+          "window_ms": 29400000,
+          "zone_changed": false
+        },
+        "sources": [
+          "Apple Watch"
+        ],
+        "stage_totals_ms": {
+          "awake_ms": 3000000,
+          "core_ms": 12600000,
+          "deep_ms": 3600000,
+          "rem_ms": 10200000,
+          "unspecified_ms": 0
+        },
+        "stages": [
+          {
+            "end_ms": 1778800200000,
+            "stage": "awake",
+            "start_ms": 1778799600000
+          },
+          {
+            "end_ms": 1778812800000,
+            "stage": "core",
+            "start_ms": 1778800200000
+          },
+          {
+            "end_ms": 1778816400000,
+            "stage": "deep",
+            "start_ms": 1778812800000
+          },
+          {
+            "end_ms": 1778817600000,
+            "stage": "rem",
+            "start_ms": 1778816400000
+          },
+          {
+            "end_ms": 1778820000000,
+            "stage": "awake",
+            "start_ms": 1778817600000
+          },
+          {
+            "end_ms": 1778829000000,
+            "stage": "rem",
+            "start_ms": 1778820000000
+          }
+        ],
+        "start_ms": 1778799600000,
+        "start_offset_supplied": true,
+        "start_zone_offset_sec": 0
+      },
+      "naps": []
+    }
+  ],
+  "from": "2026-05-15",
+  "is_estimate": true,
+  "latest_completed": "2026-05-15",
+  "read_only_health": true,
+  "schedule": {
+    "count": 1,
+    "onset_variation_minutes": null,
+    "wake_variation_minutes": null
+  },
+  "sleep_goal_hours": 8.0,
+  "sources": [
+    "Apple Watch"
+  ],
+  "through": "2026-05-15",
+  "tz_offset_minutes": 0
+}

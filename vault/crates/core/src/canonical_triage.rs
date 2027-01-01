@@ -165,12 +165,40 @@ pub struct CanonicalSleepIngestItem {
     pub asleep_duration_ms: i64,
     #[serde(default)]
     pub in_bed_duration_ms: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_sleep_stages")]
     pub stages: Vec<SleepStageSegment>,
     #[serde(default)]
     pub source_revision: Option<i64>,
     #[serde(default)]
     pub is_deleted: bool,
+}
+
+// Older vaults know only the five legacy stage names. Phones retain that
+// wire vocabulary and tag unknown intervals separately for upgraded vaults.
+fn deserialize_sleep_stages<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<SleepStageSegment>, D::Error> {
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(flatten)]
+        segment: SleepStageSegment,
+        #[serde(default)]
+        unknown: bool,
+    }
+    Vec::<Wire>::deserialize(d)?
+        .into_iter()
+        .map(|mut w| {
+            if w.unknown {
+                if w.segment.stage != DedupeSleepStageKind::Unspecified {
+                    return Err(serde::de::Error::custom(
+                        "invalid unknown sleep stage marker",
+                    ));
+                }
+                w.segment.stage = DedupeSleepStageKind::Unknown;
+            }
+            Ok(w.segment)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1260,6 +1288,7 @@ pub fn ingest_canonical_health_batch(
     let now = now_dt.to_rfc3339();
     let now_ms = now_dt.timestamp_millis();
     let mut accepted_sleep = 0usize;
+    let mut sleep_row_changed = false;
     let mut accepted_hrv = 0usize;
     let mut accepted_rhr = 0usize;
     let mut ignored_stale = 0usize;
@@ -1363,13 +1392,13 @@ pub fn ingest_canonical_health_batch(
             let stages_json = serde_json::to_string(&item.stages)?;
             let row_id = format!("sleep:{ecosystem}:{origin}");
 
-            tx.execute(
+            let changed = tx.execute(
                 "INSERT INTO raw_sleep_sessions (
                     id, ecosystem, origin_record_id, device_id, device_kind, originating_app,
                     start_ms, end_ms, start_zone_offset_sec, end_zone_offset_sec, tz_name,
                     asleep_duration_ms, in_bed_duration_ms, stages_json,
-                    source_revision, is_deleted, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)
+                    source_revision, is_deleted, updated_at, start_offset_supplied, end_offset_supplied
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16, ?17, ?18)
                  ON CONFLICT(ecosystem, origin_record_id) DO UPDATE SET
                     device_id = excluded.device_id,
                     device_kind = excluded.device_kind,
@@ -1382,9 +1411,15 @@ pub fn ingest_canonical_health_batch(
                     asleep_duration_ms = excluded.asleep_duration_ms,
                     in_bed_duration_ms = excluded.in_bed_duration_ms,
                     stages_json = excluded.stages_json,
+                    start_offset_supplied = excluded.start_offset_supplied,
+                    end_offset_supplied = excluded.end_offset_supplied,
                     source_revision = excluded.source_revision,
                     is_deleted = 0,
-                    updated_at = excluded.updated_at",
+                    updated_at = excluded.updated_at
+                 WHERE (device_id, device_kind, originating_app, start_ms, end_ms,
+                        start_zone_offset_sec, end_zone_offset_sec, tz_name, asleep_duration_ms,
+                        in_bed_duration_ms, stages_json, source_revision, start_offset_supplied, end_offset_supplied)
+                       IS NOT (?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17, ?18)",
                 params![
                     row_id,
                     ecosystem,
@@ -1402,8 +1437,11 @@ pub fn ingest_canonical_health_batch(
                     stages_json,
                     incoming_rev,
                     now,
+                    item.start_zone_offset_sec.is_some(),
+                    item.end_zone_offset_sec.is_some(),
                 ],
             )?;
+            sleep_row_changed |= changed > 0;
             accepted_sleep += 1;
         }
 
@@ -1653,7 +1691,9 @@ pub fn ingest_canonical_health_batch(
     }
 
     let sync_summary = sync_vault_to_dedupe_engine(db)?;
-    let any_non_dedupe_accepted = accepted_hrv > 0
+    // An offset-only correction changes the report without changing the engine snapshot.
+    let any_non_dedupe_accepted = sleep_row_changed
+        || accepted_hrv > 0
         || accepted_rhr > 0
         || ext_counts.accepted_heart_rate > 0
         || ext_counts.accepted_vitals > 0
@@ -1680,8 +1720,25 @@ pub fn ingest_canonical_health_batch(
     })
 }
 
-fn map_sleep_stage_kind(kind: DedupeSleepStageKind) -> SummarySleepStageKind {
+pub(crate) fn reconciled_nights(
+    engine: &DedupeEngine<MemoryStore>,
+) -> Vec<hearth_dedupe::CanonicalSleepEntry> {
+    // Reconcile only sessions with recorded asleep time (> 0) for health summaries so
+    // in-bed-only records (`asleep_duration_ms == 0`, `in_bed_duration_ms > 0`) never have
+    // `end_ms - start_ms` substituted as asleep time or outrank real asleep sessions.
+    let asleep_sessions: Vec<SleepSession> = engine
+        .state_snapshot()
+        .sleep_sessions
+        .values()
+        .filter(|s| s.asleep_duration_ms > 0)
+        .cloned()
+        .collect();
+    reconcile_sleep_sessions(&asleep_sessions, &engine.state_snapshot().policy)
+}
+
+pub(crate) fn map_sleep_stage_kind(kind: DedupeSleepStageKind) -> SummarySleepStageKind {
     match kind {
+        DedupeSleepStageKind::Unknown => SummarySleepStageKind::Unknown,
         DedupeSleepStageKind::Awake => SummarySleepStageKind::Awake,
         DedupeSleepStageKind::Rem => SummarySleepStageKind::Rem,
         DedupeSleepStageKind::Core => SummarySleepStageKind::Core,
@@ -1731,18 +1788,7 @@ pub(crate) fn build_health_summary_input(
     tz_offset_minutes: i32,
     sleep_goal_hours: f64,
 ) -> Result<HealthSummaryInput> {
-    // Reconcile only sessions with recorded asleep time (> 0) for health summaries so
-    // in-bed-only records (`asleep_duration_ms == 0`, `in_bed_duration_ms > 0`) never have
-    // `end_ms - start_ms` substituted as asleep time or outrank real asleep sessions.
-    let asleep_sessions: Vec<SleepSession> = engine
-        .state_snapshot()
-        .sleep_sessions
-        .values()
-        .filter(|s| s.asleep_duration_ms > 0)
-        .cloned()
-        .collect();
-    let reconciled_sleep =
-        reconcile_sleep_sessions(&asleep_sessions, &engine.state_snapshot().policy);
+    let reconciled_sleep = reconciled_nights(engine);
     let reconciled_passive = engine.reconcile_passive();
 
     let policy = WatchPriorityPolicy {

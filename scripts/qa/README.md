@@ -137,3 +137,13 @@ the active account's allowlist or use a production route for this gate.
 
 For the updater gate, follow [Mac updates](../../vault/docs/MAC_UPDATES.md).
 A test-key run cannot validate a distribution-signed, stapled installer.
+
+### Sleep v2 data checks
+
+Run `scripts/qa/verify-sleep-v2.sh` for all synthetic checks or pass `vault`, `ios`, `android` or `web` for one lane. The RC report records the vault fixtures explicitly. The existing Swift, Android unit and local Worker suites include the corresponding parity and privacy tests. The separate isolated Mac upgrade gate checks pairing and restart behavior. Sleep checks 1–10 and 12 cover data only. Interaction and layout checks belong to the screen release.
+
+To check the Mac upgrade from 0.2.1 through the phone relay build, run
+`python3 scripts/qa/verify-mac-vault-upgrade.py --old-ref vault-m5-3 --old-bin "$PRODUCTION_BIN" --same-schema-bin "$RELAY_BIN" --new-bin "$CANDIDATE_BIN"`
+with binaries built from the release tag, `95aff752` and the candidate respectively.
+The relay build must preserve the entire v9 snapshot. The candidate upgrades to
+v10 and restarts once on the same isolated data directory.
