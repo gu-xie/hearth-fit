@@ -126,6 +126,13 @@
       "name": "Mac Vault first launch welcome and staging read-only web entry",
       "platforms": "Mac Test Vault, Web (staging)",
       "description": "A fresh isolated Mac Test Vault first launch presents the #116 welcome flow cleanly (never touching production PulseBridgeVault), and staging web entry serves the read-only account dashboard routes cleanly."
+    },
+    {
+      "id": "rc-perm-vault-upgrade-m5-2",
+      "source": "Mac Vault upgrade gate (vault-m5-2 0.2.0 (2) -> RC build)",
+      "name": "Mac Vault in-place upgrade over vault-m5-2 preserves pairing, devices, account link, and data with idempotent schema migration",
+      "platforms": "Mac Test Vault (isolated --data-dir)",
+      "description": "Upgrading an isolated test Mac Vault from tag vault-m5-2 (0.2.0 (2), schema v8) to the RC pulsebridge-vault build preserves vault E2EE pairing identity, paired devices and bearer tokens, Google account link, and all training/health data, migrates schema cleanly (v8 -> v9+), and produces byte-for-byte identical state on a second RC restart. Never touches ~/Library/Application Support/PulseBridgeVault."
     }
   ],
   "regression_flows": [

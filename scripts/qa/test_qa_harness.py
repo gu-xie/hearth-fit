@@ -63,6 +63,12 @@ assert MOCK_GEMINI_SPEC is not None and MOCK_GEMINI_SPEC.loader is not None
 qa_mock_gemini = importlib.util.module_from_spec(MOCK_GEMINI_SPEC)
 MOCK_GEMINI_SPEC.loader.exec_module(qa_mock_gemini)
 
+VAULT_UPGRADE_PATH = Path(__file__).resolve().parent / "verify-mac-vault-upgrade.py"
+VAULT_UPGRADE_SPEC = importlib.util.spec_from_file_location("qa_verify_vault_upgrade", VAULT_UPGRADE_PATH)
+assert VAULT_UPGRADE_SPEC is not None and VAULT_UPGRADE_SPEC.loader is not None
+qa_vault_upgrade = importlib.util.module_from_spec(VAULT_UPGRADE_SPEC)
+VAULT_UPGRADE_SPEC.loader.exec_module(qa_vault_upgrade)
+
 WORKOUT_DETAIL_PATH = Path(__file__).resolve().parent / "verify-workout-detail.py"
 WORKOUT_DETAIL_SPEC = importlib.util.spec_from_file_location("qa_verify_workout_detail", WORKOUT_DETAIL_PATH)
 assert WORKOUT_DETAIL_SPEC is not None and WORKOUT_DETAIL_SPEC.loader is not None
@@ -464,6 +470,54 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertFalse(res_fail["check_a_no_recovery_estimate"])
         self.assertFalse(res_fail["check_b_above_fold"])
         self.assertFalse(res_fail["check_c_matches_week"])
+
+    def test_mac_vault_upgrade_comparator_and_production_guard(self) -> None:
+        checklist = json.loads((Path(__file__).resolve().parent / "checklist.json").read_text(encoding="utf-8"))
+        perm_ids = {item["id"] for item in checklist["permanent_checks"]}
+        self.assertIn("rc-perm-vault-upgrade-m5-2", perm_ids)
+
+        def make_snap(schema_ver: int, pubkey: str = "aa" * 32, account_phase: str = "active", sets_count: int = 2, core_sha: str = "deadbeef") -> dict:
+            tables = {t: {"count": 1, "sha256": f"sha-{t}"} for t in qa_vault_upgrade.EXPORT_CORE_TABLES}
+            tables["training_sets"] = {"count": sets_count, "sha256": f"sha-sets-{sets_count}"}
+            return {
+                "vault_pubkey_x25519": pubkey,
+                "devices": [
+                    {"id": "ios-1", "display_name": "iPhone 18 Pro", "ecosystem": "ios", "pubkey": "11" * 32, "revoked": False},
+                    {"id": "and-1", "display_name": "Pixel API 36", "ecosystem": "android", "pubkey": "22" * 32, "revoked": False},
+                ],
+                "paired_device_auth_ok": True,
+                "account": {
+                    "phase": account_phase,
+                    "vault_pubkey_x25519": pubkey,
+                    "vault_key_fingerprint": "ABCD-1234",
+                    "vault_id": "vault-qa-1",
+                    "google_sub": "sub-qa-1",
+                    "email": "qa@example.com",
+                },
+                "export": {"schema_version": schema_ver, "tables": tables, "core_sha256": core_sha},
+            }
+
+        old_snap = make_snap(schema_ver=8)
+        rc1_snap = make_snap(schema_ver=9)
+        rc2_snap = make_snap(schema_ver=9)
+        res_ok = qa_vault_upgrade.compare_upgrade_snapshots(old_snap, rc1_snap, rc2_snap)
+        self.assertTrue(res_ok["passed"], res_ok)
+        self.assertEqual(res_ok["schema_migration"], {"old": 8, "rc1": 9, "rc2": 9, "idempotent": True})
+
+        # Detect lost account link, lost data, pubkey change, and non-idempotent relaunch.
+        rc1_bad = make_snap(schema_ver=9, pubkey="bb" * 32, account_phase="unlinked", sets_count=1, core_sha="1111")
+        rc2_bad = make_snap(schema_ver=10, pubkey="bb" * 32, account_phase="unlinked", sets_count=1, core_sha="2222")
+        res_bad = qa_vault_upgrade.compare_upgrade_snapshots(old_snap, rc1_bad, rc2_bad)
+        self.assertFalse(res_bad["passed"])
+        self.assertFalse(res_bad["pairing_preserved"])
+        self.assertFalse(res_bad["account_link_preserved"])
+        self.assertFalse(res_bad["data_preserved_and_idempotent"])
+        self.assertFalse(res_bad["schema_migration"]["idempotent"])
+
+        # Refuse production PulseBridgeVault directory.
+        prod_dir = Path.home() / "Library" / "Application Support" / "PulseBridgeVault"
+        rc = qa_vault_upgrade.main(["--data-dir", str(prod_dir)])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":
