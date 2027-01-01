@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
@@ -15,17 +14,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-
-@Serializable
-internal data class VaultConflict(
-    @SerialName("conflict_id") val id: String,
-    @SerialName("entity_id") val pair: String,
-    @SerialName("accepted_value") val accepted: String,
-    @SerialName("incoming_value") val incoming: String,
-    @SerialName("accepted_by_device_id") val acceptedDevice: String,
-    @SerialName("incoming_by_device_id") val incomingDevice: String,
-    val status: String,
-)
 
 internal enum class VaultChoice(val wire: String) {
     KeepAccepted("keep_accepted"), ApplyIncoming("apply_incoming")
@@ -115,7 +103,7 @@ internal class VaultConflictInbox(
             .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
             .build()
         http.newCall(built).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Vault conflict request failed (${response.code})")
+            if (!response.isSuccessful) throw VaultHttpException(response.code)
             val contentType = response.header("Content-Type").orEmpty()
             if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
                 throw IOException(

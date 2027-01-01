@@ -668,8 +668,8 @@ private fun VaultConflictCard(
 ) {
     val colors = rememberHealthColors()
     val largeType = LocalDensity.current.fontScale > 1.3f
-    val acceptedLabel = formatVaultConflictChoice(conflict.accepted)
-    val incomingLabel = formatVaultConflictChoice(conflict.incoming)
+    val acceptedLabel = conflict.acceptedLabel
+    val incomingLabel = conflict.incomingLabel
 
     ChamferedPlate(
         cut = HealthLayout.chamferMd,
@@ -681,24 +681,24 @@ private fun VaultConflictCard(
     ) {
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
             HealthIndexLabel(
-                text = "Offline sync conflict",
+                text = "Possible duplicate workout",
                 color = Brand.danger,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             HealthStatusPill(
-                text = if (isResolving) "Saving..." else "Pick 1 choice",
+                text = if (isResolving) "Saving..." else "Needs review",
                 tone = HealthTone.Danger,
             )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(HealthLayout.space1)) {
             Text(
-                text = conflict.pair,
+                text = "Duplicate workout decision",
                 style = HealthType.sectionHeading,
                 color = Brand.text,
             )
             Text(
-                text = "Two devices resolved this pair offline before syncing. Both choices stay saved until you pick one — newest never wins on its own.",
+                text = "These recordings may describe the same workout. Should they count as one?",
                 style = HealthType.caption,
                 color = Brand.text,
             )
@@ -710,12 +710,12 @@ private fun VaultConflictCard(
                 verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             ) {
                 ConflictDecisionTile(
-                    header = conflict.acceptedDevice,
+                    header = conflict.acceptedDeviceLabel,
                     detail = acceptedLabel,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 ConflictDecisionTile(
-                    header = conflict.incomingDevice,
+                    header = conflict.incomingDeviceLabel,
                     detail = incomingLabel,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -728,14 +728,14 @@ private fun VaultConflictCard(
                 horizontalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             ) {
                 ConflictDecisionTile(
-                    header = conflict.acceptedDevice,
+                    header = conflict.acceptedDeviceLabel,
                     detail = acceptedLabel,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight(),
                 )
                 ConflictDecisionTile(
-                    header = conflict.incomingDevice,
+                    header = conflict.incomingDeviceLabel,
                     detail = incomingLabel,
                     modifier = Modifier
                         .weight(1f)
@@ -746,14 +746,14 @@ private fun VaultConflictCard(
 
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
             ActionChip(
-                text = "Choose ${conflict.acceptedDevice}: $acceptedLabel",
+                text = "Choose ${conflict.acceptedDeviceLabel}: $acceptedLabel",
                 onClick = { onResolve(VaultChoice.KeepAccepted) },
                 enabled = !isResolving,
                 style = ActionChipStyle.Primary,
                 testTag = "health.vaultConflict.keepAccepted.${conflict.id}",
             )
             ActionChip(
-                text = "Choose ${conflict.incomingDevice}: $incomingLabel",
+                text = "Choose ${conflict.incomingDeviceLabel}: $incomingLabel",
                 onClick = { onResolve(VaultChoice.ApplyIncoming) },
                 enabled = !isResolving,
                 style = ActionChipStyle.Secondary,
@@ -791,12 +791,12 @@ private fun LocalConflictCard(
     ) {
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
             HealthIndexLabel(
-                text = "Offline sync conflict",
+                text = "Possible duplicate workout",
                 color = Brand.danger,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             HealthStatusPill(
-                text = "Pick 1 choice",
+                text = "Needs review",
                 tone = HealthTone.Danger,
             )
         }
@@ -815,7 +815,7 @@ private fun LocalConflictCard(
         }
 
         Text(
-            text = "Two devices resolved this pair offline before syncing. Both choices stay saved until you pick one — newest never wins on its own.",
+            text = "These recordings may describe the same workout. Should they count as one?",
             style = HealthType.caption,
             color = Brand.text,
         )

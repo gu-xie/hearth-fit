@@ -315,7 +315,7 @@ internal object HealthV5Copy {
         "PM possible duplicate. $title saved twice. $openCount open."
 
     fun pmConflictStopA11yLabel(title: String): String =
-        "PM offline conflict. $title: two devices made different choices."
+        "Possible duplicate workout. $title: two devices made different choices."
 
     fun pmConflictStopA11yLabel(
         title: String,
@@ -324,7 +324,7 @@ internal object HealthV5Copy {
         secondDevice: String,
         secondChoice: String,
     ): String =
-        "PM offline conflict. $title: $firstDevice chose $firstChoice, $secondDevice chose $secondChoice."
+        "Possible duplicate workout. $title: $firstDevice chose $firstChoice, $secondDevice chose $secondChoice."
 
     fun travelBannerA11yLabel(offsetHours: Int, city: String): String {
         val magnitude = abs(offsetHours)
