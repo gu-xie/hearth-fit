@@ -58,7 +58,6 @@ function sleepView() {
   const tabs = controls(["Night","Trends"],view.sleepTab,tab=>selectSleep(view.night,tab === "Trends"));
   shell.append(row("between sleep-mast",row("crumb",text("HF","hf"),button("link","Overview",()=>selectSleep()),text("/"),title,text("Read-only","tag")),tabs));
   const left = box("sleep-column"), right = box("sleep-column");
-  if (data.cached) shell.append(row("notice","Offline · Cached sleep · Last synced "+data.cached));
   if (!goal) shell.append(row("notice","Update the vault to see the full sleep report"));
   if (view.sleepTab === "Trends") trendsPanel();
   else nightPanel();

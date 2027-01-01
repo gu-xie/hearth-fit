@@ -20,6 +20,13 @@ import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRe
 
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
 
+// The phone already reports aggregate transfer progress to the account hub.
+// Do not infer totals from health records or expose per-device identifiers.
+async function importing(store: import("../store").AccountControlPlaneStore, id: string) {
+  const counts = await store.deviceProgress(id);
+  return [...counts.values()].find(p => !p.finished && p.total > 0);
+}
+
 function validateSealedEnrollment(
   raw: unknown,
   expectedVaultPubkey: string,
@@ -152,6 +159,7 @@ export function createVaultsRouter() {
     const store = c.get("store");
     const primary = await store.findPrimaryVaultForUser(user.id);
     if (!primary) return c.json({ vault: null, devices: [] });
+    c.header("X-Dashboard-Scope", await sha256Hex(session.id + ":" + primary.id));
     const v = await toVaultSummary(primary, c.get("now")());
     const progress = await store.deviceProgress(v.id);
     const devices = (await store.listDevicesForUser(user.id))
@@ -211,8 +219,6 @@ export function createVaultsRouter() {
     const store = c.get("store");
     const vault = await store.findPrimaryVaultForUser(user.id);
     if (!vault) return c.json({ state: "unlinked" });
-    const { online } = await toVaultSummary(vault, c.get("now")());
-    if (!online) return c.json({ state: "offline", name: vault.device_name });
 
     const offset = c.req.header("X-Dashboard-Offset");
     if (offset !== undefined) {
@@ -230,28 +236,35 @@ export function createVaultsRouter() {
           return c.json({ code: "invalid_night" }, 400);
         }
       }
-      const offline = () => c.json({ state: "offline", name: vault.device_name });
+      // A live, authenticated socket can answer even if the independent
+      // discovery heartbeat was delayed. Scope the snapshot to this link/session.
+      c.header("X-Dashboard-Scope", await sha256Hex(session.id + ":" + vault.id));
+      c.header("X-Dashboard-Expires", session.expires_at);
+      const progress = await importing(store, vault.id).catch(() => undefined);
+      const offline = () => c.json({ state: "offline", name: vault.device_name, progress });
       const ns = c.env.WEB_RELAY;
       if (!ns) return offline();
+      let data: { state: string; report?: unknown } | undefined;
       try {
         const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
           headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}) },
         });
-        const data = await response.json<{ state: string; report?: unknown }>();
-        // A sign-out, unlink or replacement can race a slow Mac.
-        const current = await resolveSessionFromRequest(c);
-        if (current?.session.id !== session.id) return c.json({ code: "session_ended" }, 401);
-        if ((await store.findPrimaryVaultForUser(user.id))?.id !== vault.id) {
-          return c.json({ state: "unlinked" });
-        }
-        if (data.state === "paused") return c.json({ state: "paused" });
-        if (data.state !== "online" || !data.report) return offline();
-        return c.json({ state: "online", name: vault.device_name, report: data.report });
-      } catch {
-        return offline();
+        data = await response.json<{ state: string; report?: unknown }>();
+      } catch { /* Still recheck authorization before permitting a snapshot. */ }
+      // A sign-out, unlink or replacement can race a slow Mac.
+      const current = await resolveSessionFromRequest(c);
+      if (current?.session.id !== session.id) return c.json({ code: "session_ended" }, 401);
+      if ((await store.findPrimaryVaultForUser(user.id))?.id !== vault.id) {
+        return c.json({ state: "unlinked" });
       }
+      if (data?.state === "paused") return c.json({ state: "paused" });
+      if (data?.state !== "online" || !data.report) return offline();
+      return c.json({ state: "online", name: vault.device_name, report: data.report, progress });
+
     }
 
+    const { online } = await toVaultSummary(vault, c.get("now")());
+    if (!online) return c.json({ state: "offline", name: vault.device_name });
     const devices = await store.listDevicesForUser(user.id);
     return c.json({
       state: "online",
@@ -387,6 +400,7 @@ export function createVaultsRouter() {
         google_sub: auth.user.google_sub,
         email: auth.user.email,
       },
+      progress: await importing(c.get("store"), auth.vault.id).catch(() => undefined),
       pending_approval_count: counts.pendingApprovalCount,
       pending_revocation_count: counts.pendingRevocationCount,
     });

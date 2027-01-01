@@ -75,7 +75,9 @@ Boundary-partitioned reconciled passive intervals (no forced 5-minute buckets):
 
 ---
 
-## 3. Hearth Fit Training & Sync Conflict Tables (Schemas v3 & v4)
+## 3. Hearth Fit training and sync history
+
+Schema v11 adds `training_field_edits` for the latest normalized edit time, device and mutation per field. Concurrent same-field edits keep both values in `sync_conflicts` with the winning value marked resolved.
 
 - **Schema v3 (`0003_hearthfit_training.sql`):** Adds user-owned training tables (`training_gyms`, `training_routines`, `training_workouts`, `training_sets`, `training_preferences`, `training_reviews`), `healthkit_workout_links` (linking imported workouts to canonical IDs and training logs), and `migration_runs` (recording migration fingerprints and version transitions).
 - **Schema v4 (`0004_sync_conflicts.sql`):** Adds serialized Vault revision tracking (`vault_revision_state`), per-field revision metadata (`training_entity_revisions`), deletion tombstones (`training_tombstones`), field-level conflict persistence (`sync_conflicts`), idempotent sync batch logs (`training_sync_batches`), and `triage_decision_log`.
@@ -95,7 +97,7 @@ Schemas v5 and v6 are strictly additive on top of v2 → v3 → v4 and preserve 
 | `raw_rhr_samples` | Read-only opt-in resting heart rate samples with device/source provenance, `source_revision` (Schema v6), and nullable values (missing measurements are never stored as zero). |
 | `health_sample_tombstones` | Schema v6 (`0006_health_sample_revisions.sql`) durable tombstones keyed by `(ecosystem, entity_type, origin_record_id)` for `sleep`, `hrv`, and `rhr` samples so delayed uploads can never resurrect a deleted sample. |
 | `canonical_triage_decisions` | Revisioned, non-destructive canonical triage decisions for ambiguous multi-source workout overlaps. Original raw workouts are never deleted. |
-| `canonical_triage_conflicts` | Records concurrent conflicting offline triage decisions submitted against the same `base_revision`. When a conflict occurs, the Vault reverts tentative state back to unresolved triage so **neither offline decision wins automatically**, exposing both competing proposals to both phones until explicitly resolved. |
+| `canonical_triage_conflicts` | Stores competing proposals for ambiguous source recordings so both phones can review the match. |
 | `canonical_triage_mutations` | Idempotent mutation ledger keyed by `mutation_id` so retried phone triage and conflict-resolution requests over flaky connections never duplicate state transitions. |
 | `training_day_plan_overrides` | Schema v7 (`0007_day_plan_override.sql`) per-date (`YYYY-MM-DD`) Hearth Fit non-strength day plan overrides (`cardio` \| `rest`) with monotonic Vault revision tracking, source provenance, and soft-delete / `training_tombstones` clearing for cross-device sync. |
 | `raw_vital_samples` | Schema v8 (`0008_health_read_set.sql`) read-only vitals & workout-recovery metrics (respiratory rate, SpO2, skin/wrist temperature with `value_kind` `nightly_value` \| `delta`, body temperature, VO2 max, blood pressure, 1-minute HR recovery, workout effort scores) keyed by `UNIQUE(ecosystem, metric_type, value_kind, origin_record_id)` with optional `secondary_value`, canonical `unit`, timezone metadata, `metadata_json`, and `source_revision`. |

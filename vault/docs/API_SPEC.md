@@ -55,7 +55,9 @@ Stage-2 Android foreground GPS route attachment (Vault-only under read-only cuto
 All four device-authenticated training sync and conflict endpoints enforce mandatory sender-authenticated **v2 E2EE** on both LAN and relay (rejecting plaintext POST requests and explicit plaintext GET opt-outs with `415 e2ee_required`, non-v2 envelopes with `400 e2ee_v2_required`, devices lacking an enrolled X25519 pubkey with `403 missing_device_pubkey`, and owner/dashboard credentials with `403 dashboard_path_forbidden`, while always sealing responses as v2 E2EE envelopes):
 - `POST /api/v1/sync/training/push` — Revision-checked Hearth Fit training mutations (gyms, routines, workouts, sets, preferences, reviews, triage decisions, day plan overrides) with per-field conflict detection. Supports `upsert_day_plan_override` (`{ date: "YYYY-MM-DD", day_plan_kind: "cardio" | "rest" }`) and `delete_day_plan_override` (`{ date: "YYYY-MM-DD" }`).
 - `GET /api/v1/sync/training/pull` — Delta pull of training entities (including `day_plan_overrides`, `triage_decisions`) and tombstones since a Vault revision.
-- `GET /api/v1/sync/conflicts` & `POST /api/v1/sync/conflicts/{conflict_id}/resolve` — Inspect and explicitly resolve field-level or delete/update training sync conflicts.
+- `GET /api/v1/sync/conflicts` and `POST /api/v1/sync/conflicts/{conflict_id}/resolve` supply history and support older clients. Same-field conflicts with known edit times are resolved in the push transaction. Only ambiguous recording decisions need user input.
+
+Inside the encrypted push body, optional `field_edits` maps mutation IDs to field names and RFC 3339 edit times. A creation may use `*` as its default time. The phone refreshes `client_clock` on each transmission and preserves edit times, batch ID and mutation IDs across retries. The vault corrects clock offsets over two minutes using that sample. Concurrent writes compare normalized time in milliseconds, then device ID and mutation ID in lexical order. Both values remain in resolved history. Legacy concurrent edits without a reliable order preserve the accepted value. The open list in a pull is a snapshot. Resolved history is incremental.
 
 ### 2.4 `GET /api/v1/sync/pull?after_seq={seq}&max_items=100&max_bytes=2097152` (Disabled by Read-Only Cutover)
 - Retained for backward compatibility with older phone clients.
@@ -142,7 +144,7 @@ Returns an E2EE-encrypted canonical snapshot/delta for the authenticated phone:
 ### 3.3 `POST /api/v1/sync/canonical/triage`
 Mandatory v2 E2EE request + response for non-destructive triage decisions (`base_revision`, `mutation_id`, decision proposal):
 - **Idempotent:** Replaying the same `mutation_id` returns the previously recorded outcome via `canonical_triage_mutations`.
-- **Offline conflict handling:** If two phones submit conflicting triage decisions offline against the same `base_revision`, **neither decision wins automatically**. The Vault reverts the tentative state back to unresolved triage, records an open entry in `canonical_triage_conflicts` containing both proposals, and exposes the conflict to both phones until explicitly resolved. Original raw workouts are never deleted.
+- **Ambiguous overlaps.** Canonical proposals concern the identity of distinct source recordings. When the match is ambiguous, both phones can review the proposals. The original workouts remain intact.
 
 ### 3.4 `POST /api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve`
 Mandatory v2 E2EE request + response to explicitly resolve an open offline triage conflict (choosing one of the competing proposals, keeping unresolved, or applying an explicit decision). Updates `canonical_triage_decisions`, marks the conflict resolved in `canonical_triage_conflicts`, and advances the Vault revision so all phones converge on the resolved canonical view.
