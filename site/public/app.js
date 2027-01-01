@@ -199,6 +199,17 @@
     populate(rightEl);
   }
 
+  function setPressed(button, pressed, activeClass = "is-active") {
+    button.classList.toggle(activeClass, pressed);
+    button.setAttribute("aria-pressed", String(pressed));
+  }
+
+  // Expose the initial choices even while the demo and equipment data load.
+  const previewChoices = "[data-angle], [data-speed], [data-ramp-lift], [data-unit], [data-preset], [data-group-filter]";
+  document.querySelectorAll(previewChoices).forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.classList.contains("is-active")));
+  });
+
   /* Hero Sleeve Choreography */
   const heroSleeveLeft = document.getElementById("heroSleeveLeft");
   const heroSleeveRight = document.getElementById("heroSleeveRight");
@@ -211,7 +222,7 @@
       heroBarLabel.textContent = `${weight} lb · ${summarizePlates(plates, "lb")}`;
     }
     document.querySelectorAll("[data-hero-weight]").forEach((btn) => {
-      btn.classList.toggle("is-active", Number(btn.dataset.heroWeight) === weight);
+      setPressed(btn, Number(btn.dataset.heroWeight) === weight);
     });
   }
   setHeroBar(185);
@@ -347,7 +358,7 @@
     const unit = rampState.unit;
 
     document.querySelectorAll(".ramp-col").forEach((el, i) => {
-      el.classList.toggle("is-selected", i === idx);
+      setPressed(el, i === idx, "is-selected");
       el.classList.toggle("is-done", i < idx);
       const shell = el.querySelector(".ramp-bar-shell");
       if (shell) shell.textContent = i < idx ? "✓" : i === idx ? "●" : "";
@@ -457,7 +468,7 @@
   document.querySelectorAll("[data-ramp-lift]").forEach((btn) => {
     btn.addEventListener("click", () => {
       rampState.lift = btn.dataset.rampLift;
-      document.querySelectorAll("[data-ramp-lift]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      document.querySelectorAll("[data-ramp-lift]").forEach((b) => setPressed(b, b === btn));
       const presets = {
         lb: { "Bench press": 200, "Back squat": 245, Deadlift: 295, "Overhead press": 135 },
         kg: { "Bench press": 90, "Back squat": 110, Deadlift: 135, "Overhead press": 60 },
@@ -484,7 +495,7 @@
       if (nextUnit === rampState.unit) return;
       const converted = convertTopLoad(rampState.top, rampState.unit, nextUnit);
       rampState.unit = nextUnit;
-      document.querySelectorAll("[data-unit]").forEach((b) => b.classList.toggle("is-active", b === btn));
+      document.querySelectorAll("[data-unit]").forEach((b) => setPressed(b, b === btn));
       const range = loadRange(nextUnit);
       if (rampSlider) {
         rampSlider.min = String(range.min);
@@ -681,8 +692,8 @@
       }
       if (angleBtn0) angleBtn0.textContent = ex.angles[0];
       if (angleBtn1) angleBtn1.textContent = ex.angles[1];
-      if (angleBtn0) angleBtn0.classList.toggle("is-active", state.angle === 0);
-      if (angleBtn1) angleBtn1.classList.toggle("is-active", state.angle === 1);
+      if (angleBtn0) setPressed(angleBtn0, state.angle === 0);
+      if (angleBtn1) setPressed(angleBtn1, state.angle === 1);
       if (angleBadge) angleBadge.textContent = ex.angles[state.angle];
       if (phaseStart) phaseStart.textContent = ex.phase[0];
       if (phaseEnd) phaseEnd.textContent = ex.phase[1];
@@ -751,7 +762,7 @@
       btn.addEventListener("click", () => {
         state.speed = Number(btn.dataset.speed);
         if (video) video.playbackRate = state.speed;
-        document.querySelectorAll("[data-speed]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-speed]").forEach((b) => setPressed(b, b === btn));
       });
     });
 
@@ -859,7 +870,7 @@
     }
 
     function clearPresetHighlight() {
-      document.querySelectorAll("[data-preset]").forEach((b) => b.classList.remove("is-active"));
+      document.querySelectorAll("[data-preset]").forEach((b) => setPressed(b, false));
     }
 
     document.querySelectorAll("[data-preset]").forEach((btn) => {
@@ -877,7 +888,7 @@
         } else if (preset === "bands-cables") {
           ["resistanceBand", "lowCable", "highCable"].forEach((id) => activeEquip.add(id));
         }
-        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-preset]").forEach((b) => setPressed(b, b === btn));
         updateFilter();
       });
     });
@@ -896,7 +907,7 @@
     document.querySelectorAll("[data-group-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         groupFilter = btn.dataset.groupFilter;
-        document.querySelectorAll("[data-group-filter]").forEach((b) => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-group-filter]").forEach((b) => setPressed(b, b === btn));
         updateFilter();
       });
     });

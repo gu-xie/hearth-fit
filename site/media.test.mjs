@@ -1,3 +1,4 @@
+import "./selections.test.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
