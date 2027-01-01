@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
@@ -112,6 +111,7 @@ import app.hearthfit.android.platform.HealthV5ReminderTime
 import app.hearthfit.android.platform.MorningReminderNotification
 import app.hearthfit.android.ui.LiveCoachRequest
 import app.hearthfit.android.ui.LocalAppActions
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.health.ActionChip
 import app.hearthfit.android.ui.health.ActionChipStyle
 import app.hearthfit.android.ui.health.BedtimeTokenPill
@@ -149,7 +149,6 @@ import app.hearthfit.android.ui.health.resolveLocalConflict
 import app.hearthfit.android.ui.health.reviewWorkout
 import app.hearthfit.android.ui.health.separateWorkout
 import app.hearthfit.android.ui.theme.Brand
-import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
@@ -1135,34 +1134,18 @@ internal fun TodayDayRail(
                                 lineSpacing = HealthLayout.space2,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                MainActionButton(
-                                    onClick = {
-                                        if (isCardioDay) {
-                                            showCardioRecordDialog = true
-                                        } else {
-                                            onStartWorkout()
-                                        }
+                                ActionChip(
+                                    text = when {
+                                        isCardioDay -> "Start cardio"
+                                        store.needsWeights -> "Review weights"
+                                        else -> "+ Log a set"
                                     },
-                                    modifier = Modifier.testTag("today.startWorkout"),
-                                ) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            when {
-                                                isCardioDay -> "Start cardio"
-                                                store.needsWeights -> "Review weights"
-                                                else -> "+ Log a set"
-                                            },
-                                        )
-                                    }
-                                }
+                                    onClick = {
+                                        if (isCardioDay) showCardioRecordDialog = true else onStartWorkout()
+                                    },
+                                    style = ActionChipStyle.Secondary,
+                                    testTag = "today.startWorkout",
+                                )
                                 if (!isCardioDay) {
                                     ActionChip(
                                         text = "Guide",
@@ -1427,24 +1410,18 @@ internal fun TodayDayRail(
                                 lineSpacing = HealthLayout.space2,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                MainActionButton(
-                                    onClick = {
-                                        if (isCardioDay) {
-                                            showCardioRecordDialog = true
-                                        } else {
-                                            onStartWorkout()
-                                        }
+                                ActionChip(
+                                    text = when {
+                                        isCardioDay -> "Start cardio"
+                                        store.needsWeights -> "Review weights"
+                                        else -> "+ Log a set"
                                     },
-                                    modifier = Modifier.testTag("today.startWorkout"),
-                                ) {
-                                    Text(
-                                        when {
-                                            isCardioDay -> "Start cardio"
-                                            store.needsWeights -> "Review weights"
-                                            else -> "+ Log a set"
-                                        },
-                                    )
-                                }
+                                    onClick = {
+                                        if (isCardioDay) showCardioRecordDialog = true else onStartWorkout()
+                                    },
+                                    style = ActionChipStyle.Secondary,
+                                    testTag = "today.startWorkout",
+                                )
                                 if (!isCardioDay && !effectiveIsRestDay) {
                                     ActionChip(
                                         text = "Guide",
@@ -1878,7 +1855,8 @@ internal fun TodayDayRail(
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .verticalScroll(leftScroll),
+                                .verticalScroll(leftScroll)
+                                .padding(bottom = StartWorkoutClearance),
                         ) {
                             TodayPastTimelineSection(
                                 presentation = timelinePresentation,
@@ -1917,7 +1895,8 @@ internal fun TodayDayRail(
                             .fillMaxHeight()
                             .testTag("duo.today.trailing")
                             .verticalScroll(scrollState)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 8.dp, bottom = StartWorkoutClearance),
                         verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
                     ) {
                         val activeRing = selectedRingDetail
@@ -1990,9 +1969,9 @@ internal fun TodayDayRail(
                             .padding(
                                 top = 2.dp,
                                 bottom = if (healthUi.toastMessage != null || healthUi.canUndo) {
-                                    HealthLayout.scrollBottomClearance + 76.dp
+                                    StartWorkoutClearance + 76.dp
                                 } else {
-                                    HealthLayout.scrollBottomClearance
+                                    StartWorkoutClearance
                                 },
                             ),
                         verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
@@ -2038,7 +2017,7 @@ internal fun TodayDayRail(
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 16.dp)
+                    .padding(end = StartWorkoutClearance, bottom = 16.dp)
                     .defaultMinSize(minHeight = 38.dp)
                     .clip(CircleShape)
                     .background(Brand.raised)
@@ -2067,7 +2046,8 @@ internal fun TodayDayRail(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(bottom = StartWorkoutClearance),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(

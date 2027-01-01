@@ -659,7 +659,7 @@ val TrainingSession.isValid: Boolean
         if (!(currentReview == null || (finishedAt != null && currentReview.isValid)) ||
             !plan.gym.isValid ||
             plan.minutes !in VALID_WORKOUT_MINUTES ||
-            plan.lifts.isEmpty() ||
+            (plan.lifts.isEmpty() && (!plan.isEmptyCustom || finishedAt != null || restUntil != null)) ||
             !plan.hasValidSupersets ||
             plan.lifts.map { it.exercise }.toSet().size != plan.lifts.size ||
             !isSaneInstant(startedAt) ||

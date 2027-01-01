@@ -169,6 +169,7 @@ private sealed class WorkoutSheet {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkoutView(
+    startButton: @Composable () -> Unit,
     clock: Clock,
     gym: Gym,
     healthUi: HealthV5UiState = HealthV5UiState(),
@@ -351,6 +352,7 @@ internal fun WorkoutView(
                 }
             },
         )
+        if (sheet == null && !healthUi.showPostWorkoutSummary) startButton()
     } else {
         Column(
             modifier = Modifier

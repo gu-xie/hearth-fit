@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.hearthfit.android.ui.LocalOnboardingV2Store
+import app.hearthfit.android.ui.StartWorkoutClearance
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.android.ui.theme.WrapRow
@@ -136,11 +137,8 @@ internal fun HealthV5Screen(
         label = "HealthBackScale",
     )
 
-    val bottomPadding = if (state.toastMessage != null) {
-        HealthLayout.scrollBottomClearance + 72.dp
-    } else {
-        HealthLayout.scrollBottomClearance
-    }
+    val clearance = if (state.canGoBack) HealthLayout.scrollBottomClearance else StartWorkoutClearance
+    val bottomPadding = if (state.toastMessage != null) clearance + 72.dp else clearance
 
     Box(
         modifier = Modifier
@@ -283,6 +281,7 @@ internal fun HealthV5Screen(
                 onDismiss = { onUiChange(state.dismissToast()) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .padding(bottom = if (state.canGoBack) 0.dp else StartWorkoutClearance)
                     .padding(horizontal = HealthLayout.space4, vertical = HealthLayout.space3),
             )
         }

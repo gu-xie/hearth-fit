@@ -2620,17 +2620,27 @@ class WorkoutStore(
                     isCustom = if (isCustom) true else null,
                 )
             }
-            if (save { it.beginning(plan, now()) }) {
-                // Starting from a guide can remove Today and its sheet together.
-                completedSummarySessionID = null
-                draftSheetCount = 0
-                pendingHealthReplan = false
-                bumpRevision()
-            }
+            beginPlan(plan)
         } catch (e: Exception) {
             _message = e.message
             bumpRevision()
         }
+    }
+
+    fun startEmpty(): Boolean {
+        val gym = log.gym ?: return false
+        if (log.active != null) return false
+        return beginPlan(WorkoutPlan(gym, Split.full, log.minutes, emptyList(), isCustom = true))
+    }
+
+    private fun beginPlan(plan: WorkoutPlan): Boolean {
+        if (!save { it.beginning(plan, now()) }) return false
+        // Starting from a guide can remove Today and its sheet together.
+        completedSummarySessionID = null
+        draftSheetCount = 0
+        pendingHealthReplan = false
+        bumpRevision()
+        return true
     }
 
     fun end(showSummary: Boolean = false) {
