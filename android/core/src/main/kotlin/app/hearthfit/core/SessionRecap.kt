@@ -532,9 +532,9 @@ data class SessionRecap(
             }
             if (hitGroups.isNotEmpty()) {
                 val groupList = formattedList(hitGroups)
-                return "You reached your weekly set target for $groupList while training $muscleList. Hearth Fit\u2019s recovery estimate tracks these muscles over roughly 48 hours."
+                return "You reached your weekly set target for $groupList while training $muscleList."
             }
-            return "Logged $workingSets working ${if (workingSets == 1) "set" else "sets"} across $muscleList. Hearth Fit uses your logged sets and optional reviews to estimate recovery over roughly 48 hours."
+            return "Logged $workingSets working ${if (workingSets == 1) "set" else "sets"} across $muscleList."
         }
 
         private fun formattedList(items: List<String>): String = when (items.size) {

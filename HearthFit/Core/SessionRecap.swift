@@ -488,9 +488,9 @@ struct SessionRecap: Equatable {
         }
         if !hitGroups.isEmpty {
             let groupList = formattedList(hitGroups)
-            return "You reached your weekly set target for \(groupList) while training \(muscleList). Hearth Fit’s recovery estimate tracks these muscles over roughly 48 hours."
+            return "You reached your weekly set target for \(groupList) while training \(muscleList)."
         }
-        return "Logged \(workingSets) working \(workingSets == 1 ? "set" : "sets") across \(muscleList). Hearth Fit uses your logged sets and optional reviews to estimate recovery over roughly 48 hours."
+        return "Logged \(workingSets) working \(workingSets == 1 ? "set" : "sets") across \(muscleList)."
     }
 
     private static func formattedList(_ items: [String]) -> String {

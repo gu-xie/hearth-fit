@@ -221,3 +221,31 @@ private func examplePlan(
     let limited = try draft(sparse, top: 95)
     #expect(log.previousWorkSet(for: limited)?.canMatch == false)
 }
+
+@Test("Workout details and accessibility copy omit time-based recovery estimates on both platforms")
+func workoutDetailCopyExcludesRecoveryEstimates() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let androidUI = "android/app/src/main/java/app/hearthfit/android/ui"
+    let androidCore = "android/core/src/main/kotlin/app/hearthfit/core"
+    // Include shared copy builders and the embedded report, as well as the
+    // native sheets and inline panes. This covers labels that aren't visible.
+    let surfaces = [
+        "HearthFit/UI/JournalView.swift", "HearthFit/UI/WorkoutReviewView.swift",
+        "HearthFit/UI/SessionRecapCard.swift", "HearthFit/UI/WorkoutSummarySheet.swift",
+        "HearthFit/UI/HealthV5/PostWorkoutSummaryView.swift",
+        "HearthFit/Core/SessionRecap.swift", "HearthFit/Core/CardioReport.swift",
+        "HearthFit/UI/CardioReportView.swift", "HearthFit/CardioReport.bundle/index.html",
+        "HearthFit/CardioReport.bundle/report.js",
+        "\(androidUI)/journal/JournalView.kt", "\(androidUI)/journal/WorkoutReviewView.kt",
+        "\(androidUI)/workout/SessionRecapCard.kt", "\(androidUI)/workout/WorkoutSummarySheet.kt",
+        "\(androidUI)/today/TodayDayRail.kt", "\(androidUI)/CardioReportView.kt",
+        "\(androidCore)/SessionRecap.kt", "\(androidCore)/CardioReport.kt"
+    ]
+    let forbidden = #"\brecovery\s+estimates?\b|\b(?:24|36|48)[\s-]*(?:hours?|hrs?|h)\b"#
+    for path in surfaces {
+        let source = try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        #expect(source.range(of: forbidden, options: [.regularExpression, .caseInsensitive]) == nil,
+                "Unexpected recovery estimate in \(path)")
+    }
+}
