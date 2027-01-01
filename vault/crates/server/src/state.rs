@@ -38,6 +38,8 @@ impl Default for RelayRuntimeStatus {
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) phone_relay: bool,
+    pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
+    pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
     pub vault: Arc<EncryptedSqlVault>,
     pub e2ee: E2eeKeypair,
@@ -106,6 +108,9 @@ impl AppState {
         }
         pulsebridge_reconcile::dedupe_bridge::sync_vault_to_dedupe_engine(&mut db)?;
 
+        let index_writer = db
+            .index_writer(master_key)?
+            .map(|writer| Arc::new(Mutex::new(writer)));
         let db_arc = Arc::new(Mutex::new(db));
         let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);
 
@@ -154,6 +159,8 @@ impl AppState {
         let ai_keys = AiKeyService::new(Arc::new(InMemoryAiKeyStore::new()));
         Ok(Self {
             phone_relay: false,
+            index_writer,
+            indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
             vault,
             e2ee,

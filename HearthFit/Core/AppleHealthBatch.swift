@@ -147,7 +147,7 @@ struct AppleHealthBatch {
     init(kind: AppleReadType, observations: [AppleObservation], removed: [UUID],
          cursor: inout AppleCursor, sourceRevision: Int = 1) throws {
         self.kind = kind
-        var request: [String: Any] = ["batch_id": batchID]
+        var request: [String: Any] = ["batch_id": kind == .heartRate && cursor.history?.finished == false ? "bulk-v1/" + batchID : batchID]
         var rows: [[String: Any]]
         path = kind == .workout ? "/api/v1/sync/push" : "/api/v1/sync/canonical/health"
         switch kind {

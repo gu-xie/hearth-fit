@@ -1301,6 +1301,18 @@ pub fn ingest_canonical_health_batch(
 
     {
         let tx = db.conn_mut().transaction()?;
+        let bulk = req
+            .batch_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("bulk-v1/"));
+        if !req.heart_rate_samples.is_empty() || req.batch_id.as_deref() == Some("finish-bulk-v1") {
+            crate::bulk_index::prepare(
+                &tx,
+                bulk,
+                req.heart_rate_samples.len(),
+                req.heart_rate_samples.iter().any(|item| item.is_deleted),
+            )?;
+        }
         let (mut sleep_engine, current_engine_rev) = if !req.sleep_sessions.is_empty() {
             let (eng, rev) = load_engine_on_conn(&tx)?;
             (Some(eng), rev)

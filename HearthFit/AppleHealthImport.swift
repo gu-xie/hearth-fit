@@ -520,6 +520,33 @@ final class AppleHealthImport {
         guard !Task.isCancelled else { return }
         if enabled, let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             await flushPendingRecords()
+            if let activeScope = scope, !Task.isCancelled, pairedScope() == activeScope,
+               ledgers[.heartRate]?.indexFinalized != true, !access.disabled.contains(.heartRate),
+               !failed.contains(.heartRate), ledgers[.heartRate]?.progress(for: .heartRate)?.finished == true,
+               localHealthStore.consent.allowsUpload(toVaultPubkeyHex: credentials.vaultPubkeyHex) {
+                do {
+                    for attempt in 0...60 {
+                        try Task.checkCancellation()
+                        guard enabled, pairedScope() == activeScope, scope == activeScope,
+                              !access.disabled.contains(.heartRate) else { return }
+                        let result = try await AppleVaultTransport(credentials: credentials).perform(
+                            path: "/api/v1/sync/canonical/health", body: Data(#"{"batch_id":"finish-bulk-v1"}"#.utf8))
+                        let object = try JSONSerialization.jsonObject(with: result) as? [String: Any]
+                        guard object?["read_only_health"] as? Bool == true else { throw AppleImportError.rejected }
+                        if object?["index_pending"] as? Bool != true { break }
+                        guard attempt < 60 else { throw AppleImportError.interrupted }
+                        try await Task.sleep(for: .seconds(3))
+                    }
+                    guard !Task.isCancelled, scope == activeScope, var ledger = ledgers[.heartRate] else { return }
+                    ledger.indexFinalized = true
+                    let file = Self.root.appending(path: activeScope).appending(path: AppleReadType.heartRate.rawValue)
+                    try JSONEncoder().encode(ledger).write(to: file.appendingPathExtension("windows"),
+                        options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    ledgers[.heartRate] = ledger
+                } catch {
+                    if !Task.isCancelled && scope == activeScope { failed.insert(.heartRate) }
+                }
+            }
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
             guard foreground else { return }
@@ -724,6 +751,7 @@ final class AppleHealthImport {
             let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             if partitioned {
                 guard var latest = ledgers[kind], latest.bound == bound else { throw AppleImportError.interrupted }
+                if kind == .heartRate && current.history?.finished == false { latest.indexFinalized = false }
                 latest.commit(current, for: window)
                 try JSONEncoder().encode(latest).write(to: file.appendingPathExtension("windows"), options: options)
                 ledgers[kind] = latest

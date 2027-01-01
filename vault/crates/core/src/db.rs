@@ -91,6 +91,30 @@ impl Database {
         Ok(Self { conn })
     }
 
+    /// Dedicated maintenance writer. Never creates, migrates or changes the
+    /// journal mode of a database. In-memory tests share their one connection.
+    pub fn index_writer(&self, master_key: &MasterKey) -> Result<Option<Self>> {
+        let Some(path) = self.conn.path().filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.pragma_update(None, "key", format!("x'{}'", master_key.to_hex()))?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        Ok(Some(Self { conn }))
+    }
+
+    pub fn bulk_index_pending(&self) -> Result<bool> {
+        crate::bulk_index::pending(&self.conn)
+    }
+
+    pub fn finish_bulk_index(&mut self) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        crate::bulk_index::prepare(&tx, false, 0, false)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn open_in_memory(master_key: &MasterKey) -> Result<Self> {
         Self::open_in_memory_up_to_version(master_key, LATEST_SCHEMA_VERSION)
     }
@@ -112,6 +136,9 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         if file_backed {
+            // Upper bound in KiB, allocated on demand. Keep the hot index
+            // pages resident across receipts, without changing durability.
+            conn.pragma_update(None, "cache_size", -131072)?;
             let _: String = conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| {
                 row.get(0)
             })?;
