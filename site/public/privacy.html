@@ -70,7 +70,14 @@
                 </tr>
                 <tr>
                   <td><strong>Account sign-in and device linking (<code>app.hearthfit.app</code>)</strong></td>
-                  <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names and models, the last minute each phone successfully contacted the relay, X25519 public keys, link/approval/revocation status, and request timing/sizes.</td>
+                  <td>Google subject ID (<code>sub</code>), email address, display name, avatar URL, SHA-256 hashes of session and vault link credentials, vault and phone IDs, device names and models, the last minute each phone successfully contacted the relay, X25519 public keys, link/approval/revocation status, and request timing/sizes.
+                    The account service receives history sync progress for each linked phone over TLS
+                    and shows it on the account page. It stores the latest completed and total counts
+                    (records on iOS, days on Android) and whether sync has finished. It shares these
+                    counts with your linked Mac and dashboard. For each linked device, it also stores
+                    the import phase, the percentage of time windows completed and the estimated
+                    seconds remaining when available. The account service can read these updates.
+                    They contain no individual readings, health values, sample types or sample dates.</td>
                   <td><strong>No (zero health values)</strong></td>
                 </tr>
                 <tr>
@@ -94,10 +101,6 @@
             <li>
               <strong>Phone sync stays end-to-end encrypted.</strong> Cloudflare and the Hearth relay
               cannot read the contents of sync messages between your phone and Mac Vault.
-              When two phones edit the same field offline, the latest edit wins. Your encrypted
-              Mac vault retains both values in its sync history.
-              When two phones edit the same field offline, the latest edit wins. Your encrypted
-              Mac vault retains both values in its sync history.
             </li>
             <li>
               <strong>Web dashboard summaries are not end-to-end encrypted.</strong> When you open
@@ -137,6 +140,23 @@
               <strong>Apple Health &amp; Android Health Connect:</strong> Access is strictly opt-in
               and read-only. Hearth Fit never writes, edits, or deletes records in Apple Health or
               Health Connect.
+            </li>
+            <li>
+              <strong>Sync batches.</strong> Your iPhone can compress a batch before encryption. Your Mac checks the sender
+              before decompressing it, saves records in batches and builds activity reports
+              from its encrypted database when needed.
+            </li>
+            <li>
+              <strong>Recent activity.</strong> When you enable sync, your iPhone first sends
+              available daily totals for steps, walking and running distance, and active energy
+              for up to 90 days. Your Mac uses these totals only to fill gaps in reports until
+              detailed records arrive. It clears the totals when the recent import finishes.
+              Otherwise, it ignores them after 24 hours and removes them on the next preview update.
+            </li>
+            <li>
+              <strong>Background imports.</strong> When you enable sync, HealthKit can wake the
+              app to request background processing. The same choices and encryption apply while
+              the app is closed. Routes still require a separate action in the foreground.
             </li>
             <li>
               <strong>Live Coach:</strong> Optional voice coaching sends microphone audio to Google

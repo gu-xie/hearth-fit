@@ -4,7 +4,7 @@ import { HEALTH_JS } from "./health";
 export const DASHBOARD_JS = `
   ${HEALTH_JS}
   function startDashboard() {
-    let view = {page:"Health",metric:"readiness",range:30,workout:0};
+    let view = {page:"Health",metric:"readiness",range:30};
     let request;
     let timer;
     let loading = false;
@@ -60,11 +60,10 @@ export const DASHBOARD_JS = `
       root.closest("main").classList.toggle("wide", !!data.report);
       current = data.report ? data : undefined;
       if (data.report) {
-        view.workout = 0;
         showHealth(data,view,selectSleep);
         return;
       }
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
+      view = {page:"Health",metric:"readiness",range:30};
       root.replaceChildren();
       const brand = el("div", {className: "brand"});
       brand.append(el("span", {"aria-hidden":"true"}, "HF"), "Hearth Fit");
@@ -108,7 +107,6 @@ export const DASHBOARD_JS = `
         }
         if (!data.phones.length) rows.push(["No connected phones", "Sign in with the same Google account on your phone."]);
         root.append(rail(rows));
-        root.append(el("p", null, "When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history."));
         root.append(el("p", null, "When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history."));
       } else {
         const offline = data.state === "offline";
@@ -188,7 +186,7 @@ export const DASHBOARD_JS = `
       clearTimeout(timer);
       request?.abort();
       request = previous = current = undefined;
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
+      view = {page:"Health",metric:"readiness",range:30};
       loading = false;
       root.replaceChildren();
     });
