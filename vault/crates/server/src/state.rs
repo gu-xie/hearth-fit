@@ -37,7 +37,7 @@ impl Default for RelayRuntimeStatus {
 
 /// The write permit excludes new uploads only during the final bundle exchange.
 /// During normal operation uploads share the read side and never serialize here.
-pub struct SyncActivity {
+pub(crate) struct SyncActivity {
     gate: tokio::sync::RwLock<()>,
     last_write: Mutex<tokio::time::Instant>,
 }
@@ -106,7 +106,7 @@ pub struct AppState {
 impl AppState {
     pub fn try_update(&self) -> Option<tokio::sync::RwLockWriteGuard<'_, ()>> {
         let permit = self.sync_activity.idle()?;
-        if self.indexing.load(Ordering::Acquire) || self.account.status().ok()?.progress.is_some() {
+        if self.indexing.load(Ordering::Acquire) || self.account.import_in_progress() {
             return None;
         }
         Some(permit)

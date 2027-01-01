@@ -108,7 +108,18 @@ async fn run(
     state: AppState,
     path: PathBuf,
     tx: watch::Sender<Status>,
+    rx: mpsc::Receiver<Request>,
+) {
+    run_with(state, path, tx, rx, release::check, install::prepare).await
+}
+
+async fn run_with(
+    state: AppState,
+    path: PathBuf,
+    tx: watch::Sender<Status>,
     mut rx: mpsc::Receiver<Request>,
+    check: fn(Channel) -> Result<Option<release::Update>>,
+    prepare: fn(&release::Update) -> Result<tempfile::TempDir>,
 ) {
     let mut timer = tokio::time::interval(INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -155,7 +166,7 @@ async fn run(
             };
             let authorized = || remote.is_none_or(|cfg| linked(&state, cfg));
             ensure!(authorized());
-            let latest = tokio::task::spawn_blocking(move || release::check(channel)).await??;
+            let latest = tokio::task::spawn_blocking(move || check(channel)).await??;
             // A remote or menu request can only accept the exact previous offer.
             let confirmed = installing && latest == offered;
             offered = latest;
@@ -175,7 +186,7 @@ async fn run(
             }
             ensure!(authorized());
             let version = update.version.clone();
-            let stage = tokio::task::spawn_blocking(move || install::prepare(&update)).await??;
+            let stage = tokio::task::spawn_blocking(move || prepare(&update)).await??;
             ensure!(authorized());
             let Some(_idle) = state.try_update() else {
                 deferred = true;
@@ -224,6 +235,57 @@ fn remember_attempt(path: &Path, version: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn scheduled_offer_waits_for_idle_then_stages_without_a_click() {
+        use pulsebridge_core::db::{Database, MasterKey};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static STAGED: AtomicUsize = AtomicUsize::new(0);
+        let key = MasterKey::from_bytes([16; 32]);
+        let state = AppState::new(
+            Database::open_in_memory(&key).unwrap(),
+            &key,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (tx, mut status) = watch::channel(Status {
+            channel: Channel::PreRelease,
+            available: None,
+            busy: true,
+            label: String::new(),
+        });
+        let (_no_clicks, rx) = mpsc::channel(1);
+        let task = tokio::spawn(run_with(
+            state,
+            root.path().join("channel"),
+            tx,
+            rx,
+            |_| release::tests::signed_offer("9.1.0", b"test").map(Some),
+            |_| {
+                STAGED.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("stop before exchanging any real app")
+            },
+        ));
+        for phase in 0..2 {
+            for _ in 0..100_000 {
+                tokio::task::yield_now().await;
+                if status.has_changed().unwrap() && !status.borrow_and_update().busy {
+                    break;
+                }
+            }
+            assert!(!status.borrow().busy);
+            assert_eq!(status.borrow().available.as_deref(), Some("9.1.0"));
+            assert_eq!(STAGED.load(Ordering::SeqCst), phase);
+            if phase == 0 {
+                assert!(status.borrow().label.contains("waiting"));
+                tokio::time::advance(Duration::from_secs(61)).await;
+            }
+        }
+        task.abort();
+    }
+
     #[test]
     fn rollback_skips_only_the_failed_release_on_automatic_checks() {
         let root = tempfile::tempdir().unwrap();
