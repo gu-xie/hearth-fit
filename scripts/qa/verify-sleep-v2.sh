@@ -24,7 +24,7 @@ if [[ "$lane" == web || "$lane" == all ]]; then
   (cd cloud && npm test -- sleepReport dashboardRelay)
 fi
 if [[ "$lane" == ios || "$lane" == all ]]; then
-  swift test --filter SleepReportTests
+  swift test -j 4 --filter 'Sleep(Report|History)Tests|encryptedSleepReportSurvivesOfflineReopen'
 fi
 if [[ "$lane" == android || "$lane" == all ]]; then
   (cd android && ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process \

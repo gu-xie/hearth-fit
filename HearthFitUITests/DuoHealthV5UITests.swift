@@ -292,7 +292,7 @@ final class DuoHealthV5UITests: XCTestCase {
         }
         XCTAssertTrue(sleepRow.waitForExistence(timeout: 4))
         sleepRow.tap()
-        XCTAssertTrue(conflictApp.staticTexts["healthv5.sleep.selectionReason"].waitForExistence(timeout: 4))
+        XCTAssertTrue(conflictApp.staticTexts["sleep.headline"].waitForExistence(timeout: 4))
     }
 
     func testDuoWideAX3SingleColumnReflowZeroOverflow() throws {

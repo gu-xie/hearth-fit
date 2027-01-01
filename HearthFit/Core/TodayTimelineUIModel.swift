@@ -175,7 +175,7 @@ struct TodayLatestReadingDetail: Equatable, Sendable {
 
 struct TodayPastFeedSegment: Equatable, Identifiable, Sendable {
     enum Tone: String, Equatable, Sendable {
-        case sleepDeep, sleepCore, sleepRem, sleepAwake
+        case sleepDeep, sleepCore, sleepRem, sleepAwake, sleepUnspecified
         case zone1, zone2, zone3, zone4, zone5
     }
 

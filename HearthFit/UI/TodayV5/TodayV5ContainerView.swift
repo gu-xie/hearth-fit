@@ -89,6 +89,7 @@ struct TodayV5ContainerView: View {
                                             }
                                         },
                                         onSelectRing: { ring in
+                                            if ring == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
                                             selectedCard = nil; selectedRingDetail = ring
                                         },
                                         onJumpToNow: {
@@ -107,6 +108,7 @@ struct TodayV5ContainerView: View {
                                             TodayPastTimelineSection(
                                                 presentation: presentation,
                                                 onSelectCard: { card in
+                                                    if card.kind == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
                                                     if let id = card.workoutID, healthV5.snapshot.canonicalWorkouts.contains(where: { $0.id == id }) {
                                                         healthV5.openDetail(.workout(id))
                                                     } else {

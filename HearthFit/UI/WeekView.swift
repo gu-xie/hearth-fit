@@ -47,6 +47,11 @@ struct WeekView: View {
             sleepMinutes: state.primarySleepSelection?.primary.asleepMinutes ?? records[today]?.sleepMinutes,
             recovery: records[today]?.readiness ?? state.readiness.effectiveScore
         )
+        for entry in health.sleepHistory.days {
+            if let day = VaultTrendsDateFormat.parseDay(entry.id, calendar: calendar), day >= start {
+                readings[day, default: WeekDayReadings()].sleepMinutes = entry.night?.minutes
+            }
+        }
         if let plan = store.log.dayPlanOverride, plan.kind == .cardio,
            let first = calendar.dateInterval(of: .weekOfYear, for: date)?.start {
             for offset in 0..<7 {
@@ -144,12 +149,14 @@ struct WeekView: View {
 
     private func timeline(_ model: WeekRingModel, today: Date) -> some View {
         let day = model.day
-        let sleep = day.readings.sleepMinutes.map { ($0, "Overnight", "Health") }
+        let key = VaultTrendsDateFormat.formatDay(day.date, calendar: calendar)
+        let night = health.sleepHistory.days.first { $0.id == key }?.night
+        let sleep = day.readings.sleepMinutes.map { ($0, "Overnight", night?.source ?? "Health") }
         let stages = day.date == today ? health.snapshot.primarySleepSelection.map {
             TodayTimelineLiveAdapter.buildSleepSegments(from: $0.primary)
         } : nil
         let feed = TodayTimelinePresentationBuilder.build(from: day.timeline, historicalSleep: sleep,
-            sleepGoalMinutes: health.snapshot.bedtime.sleepGoal.minutes, sleepStages: stages ?? [],
+            sleepGoalMinutes: health.snapshot.bedtime.sleepGoal.minutes, sleepStages: night?.summarySegments ?? stages ?? [],
             dayWorkouts: day.workouts, includeOvernightSummary: true)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -166,7 +173,11 @@ struct WeekView: View {
                 Text(model.suggestion != nil ? "A suggestion only. Your split is unchanged." :
                     day.kind == .ahead ? "Ahead" : "No activities recorded.")
             } else {
-                TodayPastTimelineSection(presentation: feed, onSelectCard: { detail = feed.detail(for: $0) },
+                TodayPastTimelineSection(presentation: feed, onSelectCard: { card in
+                    if card.kind == .sleep {
+                        health.sleepDestination = SleepDestination(origin: "Week", day: day.date < today ? key : nil)
+                    } else { detail = feed.detail(for: card) }
+                },
                     onQuickMerge: { health.mergeCanonicalWorkout(id: $0) }, heading: "DAY TIMELINE").padding(.horizontal, -12)
             }
         }.font(.subheadline)

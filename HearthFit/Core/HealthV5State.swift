@@ -1523,6 +1523,8 @@ final class HealthV5Store {
     private let usesLiveSystemClock: Bool
     private let fixedCalendar: Calendar?
     var snapshot: HealthV5Snapshot
+    var sleepHistory = SleepHistory()
+    var sleepDestination: SleepDestination?
     var trendsRepository: any HealthV5TrendsRepository
     var trendsLoadState: HealthV5TrendsLoadState
     private(set) var lastTrendsRefreshDayKey: String? = nil
@@ -1797,6 +1799,7 @@ final class HealthV5Store {
     }
 
     func clearVaultTrendsForUnpair() {
+        sleepHistory = SleepHistory()
         trendsRepository = EmptyHealthV5TrendsRepository()
         trendsLoadState = .unpaired
         lastTrendsRefreshDayKey = nil
@@ -1824,6 +1827,10 @@ final class HealthV5Store {
     }
 
     func openDetail(_ route: HealthV5DetailRoute) {
+        if route == .sleep {
+            sleepDestination = SleepDestination(origin: "Today")
+            return
+        }
         if route == .postWorkout {
             showingPostWorkoutSummary = true
             return
@@ -1836,6 +1843,9 @@ final class HealthV5Store {
         let updated = HealthV5SleepGoal(minutes: minutes)
         guard updated != snapshot.bedtime.sleepGoal else { return }
         snapshot.bedtime.sleepGoal = updated
+        for index in sleepHistory.days.indices {
+            sleepHistory.days[index].night?.updateGoal(updated.minutes)
+        }
         onSleepGoalChanged?(updated)
     }
 
@@ -3046,6 +3056,11 @@ extension HealthV5Store {
             usesDayRailOnToday = true
         }
 
+        if let i = arguments.firstIndex(of: "-sleep-fixture"), arguments.indices.contains(i + 1) {
+            sleepHistory = SleepFixture.history(now: currentDate, calendar: calendar,
+                goal: snapshot.bedtime.sleepGoal.minutes, scenario: arguments[i + 1])
+        }
+
         if let reminderOverride = HealthV5DebugLaunch.reminderPromptOverride(in: arguments) {
             reminderPromptVisible = reminderOverride
             if reminderOverride {
@@ -3086,7 +3101,7 @@ extension HealthV5Store {
             case .readiness:
                 activeHealthDetail = .readiness
             case .sleep:
-                activeHealthDetail = .sleep
+                sleepDestination = SleepDestination(origin: "Health")
             case .vitals:
                 activeHealthDetail = .vitals
             case .load:

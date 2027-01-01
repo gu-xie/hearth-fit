@@ -149,8 +149,8 @@ final class TodayTimelineUITests: XCTestCase {
         let sleepRing = app.buttons["today.ring.sleep"]
         XCTAssertTrue(sleepRing.waitForExistence(timeout: 5))
         sleepRing.tap()
-        XCTAssertTrue(app.staticTexts["today.ringDetail.title"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["today.ringDetail.title"].label.contains("Sleep"))
+        XCTAssertTrue(app.staticTexts["sleep.headline"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Trends"].exists)
     }
 
     func testHeaderCollapsesAfterScrollAndRestoresOnNowTap() {

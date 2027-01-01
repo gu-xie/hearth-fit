@@ -131,6 +131,10 @@ struct HealthDrilldownView: View {
     }
 
     private func openRoute(_ route: HealthV5DetailRoute) {
+        if route == .sleep {
+            healthV5.sleepDestination = SleepDestination(origin: "Health")
+            return
+        }
         if route == .postWorkout {
             healthV5.showingPostWorkoutSummary = true
             return
@@ -460,7 +464,23 @@ struct HealthDrilldownView: View {
 
     // MARK: - 2. Sleep Card
 
-    private var sleepCard: some View {
+    @ViewBuilder private var sleepCard: some View {
+        if let night = healthV5.sleepHistory.latest {
+            SleepEntryCard(night: night)
+        } else if !healthV5.sleepHistory.days.isEmpty {
+            Button { healthV5.sleepDestination = SleepDestination(origin: "Health") } label: {
+                SleepCard {
+                    Label("Sleep", systemImage: "moon.fill")
+                    Text("No overnight sleep recorded")
+                    if healthV5.sleepHistory.days.contains(where: { !$0.naps.isEmpty }) {
+                        Text("View other sleep and naps").foregroundStyle(HealthV5Colors.accent)
+                    }
+                }
+            }.buttonStyle(.plain).accessibilityIdentifier("healthv5.open.sleep")
+        } else { legacySleepCard }
+    }
+
+    private var legacySleepCard: some View {
         let selection = snapshot.primarySleepSelection
         let primary = selection?.primary
         let reading = healthV5.detailReading(\.sleepHours, current: primary?.asleepMinutes)
@@ -537,7 +557,7 @@ struct HealthDrilldownView: View {
 
                 HealthV5AdaptiveRow(spacing: 8) {
                     if !historical, let nap = selection?.naps.first {
-                        Text("Afternoon nap (\(nap.asleepMinutes) min) kept separate")
+                        Text("Other sleep (\(nap.asleepMinutes) min) kept separate")
                             .font(.caption)
                             .foregroundStyle(HealthV5Colors.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -553,7 +573,7 @@ struct HealthDrilldownView: View {
                     }
                 } trailing: {
                     Button {
-                        openRoute(.sleep)
+                        healthV5.sleepDestination = SleepDestination(origin: "Health")
                     } label: {
                         HStack(spacing: 4) {
                             Text("Sleep details")
