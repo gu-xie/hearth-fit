@@ -63,6 +63,12 @@ assert MOCK_GEMINI_SPEC is not None and MOCK_GEMINI_SPEC.loader is not None
 qa_mock_gemini = importlib.util.module_from_spec(MOCK_GEMINI_SPEC)
 MOCK_GEMINI_SPEC.loader.exec_module(qa_mock_gemini)
 
+WORKOUT_DETAIL_PATH = Path(__file__).resolve().parent / "verify-workout-detail.py"
+WORKOUT_DETAIL_SPEC = importlib.util.spec_from_file_location("qa_verify_workout_detail", WORKOUT_DETAIL_PATH)
+assert WORKOUT_DETAIL_SPEC is not None and WORKOUT_DETAIL_SPEC.loader is not None
+qa_workout_detail = importlib.util.module_from_spec(WORKOUT_DETAIL_SPEC)
+WORKOUT_DETAIL_SPEC.loader.exec_module(qa_workout_detail)
+
 
 def _write_solid_png(path: Path, rgb: tuple[int, int, int], *, width: int = 24, height: int = 24, rgba: bool = False) -> None:
     """Write a minimal valid 8-bit PNG (RGB or RGBA) with pure Python stdlib."""
@@ -188,6 +194,10 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-103-backfill-idempotence", perm_ids)
         self.assertIn("rc-perm-android-release-hygiene", perm_ids)
         self.assertIn("rc-perm-96-ai-provider-keys-vault-cache", perm_ids)
+        self.assertIn("rc-perm-115-workout-detail-no-recovery-hours", perm_ids)
+        self.assertIn("rc-perm-115-workout-detail-tomorrow-above-fold", perm_ids)
+        self.assertIn("rc-perm-115-workout-detail-tomorrow-matches-week", perm_ids)
+        self.assertIn("rc-perm-116-mac-web-first-run", perm_ids)
 
     def test_preapproval_populated_vault_comparator(self) -> None:
         base_export = {
@@ -418,6 +428,42 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
             )
             self.assertFalse(res_leak["passed"])
             self.assertIn("relay leaked raw AI provider key material", res_leak["errors"][0])
+
+    def test_workout_detail_verifier_checks_a_b_c(self) -> None:
+        clean_tree = (
+            "Outdoor run · Fitbit · 615 kcal Total\n"
+            "Today's strain 52 of 80\n"
+            "Tomorrow's call: Push. Non-binding suggestion.\n"
+        )
+        res_pass = qa_workout_detail.verify_workout_detail_snapshot(
+            platform="iPhone Duo (folded)",
+            accessibility_text=clean_tree,
+            viewport_height=644.0,
+            strain_bottom=490.0,
+            tomorrow_top=500.0,
+            tomorrow_bottom=542.0,
+            tomorrow_activity="Push",
+            week_activity="Push",
+            adjacent_sibling_verified=True,
+        )
+        self.assertTrue(res_pass["passed"])
+
+        # Fails (a) recovery estimate, (b) below the fold, and (c) Week mismatch.
+        bad_tree = "Outdoor run\nRecovery estimate: affects the training estimate for up to 48 hours.\n"
+        res_fail = qa_workout_detail.verify_workout_detail_snapshot(
+            platform="iPhone Duo (folded)",
+            accessibility_text=bad_tree,
+            viewport_height=644.0,
+            strain_bottom=610.0,
+            tomorrow_top=618.0,
+            tomorrow_bottom=665.0,
+            tomorrow_activity="Rest",
+            week_activity="Push",
+        )
+        self.assertFalse(res_fail["passed"])
+        self.assertFalse(res_fail["check_a_no_recovery_estimate"])
+        self.assertFalse(res_fail["check_b_above_fold"])
+        self.assertFalse(res_fail["check_c_matches_week"])
 
 
 if __name__ == "__main__":
