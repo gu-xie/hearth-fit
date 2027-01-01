@@ -8,7 +8,10 @@ let package = Package(
     platforms: [.iOS(.v17), .macOS(.v14)],
     dependencies: [.package(path: "vault/bridges/ios/PulseBridgeKit")],
     targets: [
-        .target(name: "HearthFitCore", dependencies: ["PulseBridgeKit"], path: "HearthFit/Core"),
+        .target(name: "HearthFitCore", dependencies: ["PulseBridgeKit"], path: "HearthFit",
+                exclude: ["AppleHealthImport.swift", "Assets.xcassets", "CardioReport.bundle", "HearthFitApp.swift",
+                          "Info.plist", "Live", "LiveActivity", "Motion", "PrivacyInfo.xcprivacy", "Recovery", "UI"],
+                sources: ["Core", "AppleHealthClient.swift"]),
         .testTarget(name: "HearthFitCoreTests", dependencies: ["HearthFitCore"])
     ]
 )

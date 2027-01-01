@@ -1,9 +1,21 @@
 import Foundation
 import HealthKit
 
+protocol HealthAuthorizationRequesting: Sendable {
+    func requestAuthorization(toShare typesToShare: Set<HKSampleType>, read typesToRead: Set<HKObjectType>) async throws
+}
+
+extension HKHealthStore: HealthAuthorizationRequesting {}
+
 @MainActor
 final class AppleHealthClient: WorkoutHealthClient {
     private let store = HKHealthStore()
+    private let authorization: any HealthAuthorizationRequesting
+
+    init(authorization: (any HealthAuthorizationRequesting)? = nil) {
+        self.authorization = authorization ?? store
+    }
+
     private let type = HKObjectType.workoutType()
     private let heartRate = HKQuantityType(.heartRate)
     private let activeEnergy = HKQuantityType(.activeEnergyBurned)
@@ -16,10 +28,6 @@ final class AppleHealthClient: WorkoutHealthClient {
 
     var available: Bool { HKHealthStore.isHealthDataAvailable() }
 
-    private func readTypes(includeMetrics: Bool) -> Set<HKObjectType> {
-        AppleReadType.workoutRequestTypes(includeMetrics: includeMetrics)
-    }
-
     func workoutReadPrompt() async -> WorkoutReadPrompt {
         // Optional metrics have independent permissions. Only check Workouts.
         switch try? await store.statusForAuthorizationRequest(toShare: [], read: [type]) {
@@ -30,17 +38,18 @@ final class AppleHealthClient: WorkoutHealthClient {
     }
 
     func authorize(includeMetrics: Bool) async throws {
-        try await store.requestAuthorization(toShare: [], read: readTypes(includeMetrics: includeMetrics))
+        // The metric preference limits workout queries. Routes require a separate foreground action.
+        try await authorization.requestAuthorization(toShare: [], read: AppleReadType.request)
     }
 
     private func authorizedSampleBounds(
         includeMetrics: Bool
     ) async throws -> (bounds: [HKObjectType: Date], readMetrics: Bool) {
         #if compiler(>=6.4)
-        if #available(iOS 27, *) {
+        if #available(iOS 27, macOS 27, *) {
             do {
                 let bounds = try await store.earliestAuthorizedSampleDate(
-                    for: readTypes(includeMetrics: includeMetrics)
+                    for: AppleReadType.workoutQueryTypes(includeMetrics: includeMetrics)
                 )
                 return (bounds, includeMetrics)
             } catch {
@@ -69,7 +78,7 @@ final class AppleHealthClient: WorkoutHealthClient {
         let samples = try await query.result(for: store)
         let bundle = HKSource.default().bundleIdentifier
         var efforts: [UUID: Double] = [:]
-        if #available(iOS 18, *), readMetrics, !samples.isEmpty {
+        if #available(iOS 18, macOS 15, *), readMetrics, !samples.isEmpty {
             efforts = await Self.effortScores(in: store, bounds: bounds)
         }
         let bpm = HKUnit.count().unitDivided(by: .minute())
@@ -412,7 +421,7 @@ final class AppleHealthClient: WorkoutHealthClient {
         }
     }
 
-    @available(iOS 18, *)
+    @available(iOS 18, macOS 15, *)
     private nonisolated static func effortScores(
         in store: HKHealthStore, bounds: [HKObjectType: Date]
     ) async -> [UUID: Double] {

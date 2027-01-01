@@ -5,17 +5,58 @@ import Testing
 @testable import HearthFitCore
 
 struct AppleReadSetTests {
-    @Test func requestMatchesVaultContract() throws {
-        struct Contract: Decodable {
-            struct Row: Decodable { let ios_types: [String]; let id: String; let canonical_unit: String }
-            let ios_read_types: [String]
-            let ios_share_types: [String]
-            let ios_foreground_consent_only_types: [String]
-            let types: [Row]
-        }
+    struct Contract: Decodable {
+        struct Row: Decodable { let ios_types: [String]; let id: String; let canonical_unit: String }
+        let ios_read_types: [String]
+        let ios_share_types: [String]
+        let ios_foreground_consent_only_types: [String]
+        let types: [Row]
+    }
+
+    private func contract() throws -> Contract {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "vault/contracts/health-read-set.json")
-        let table = try JSONDecoder().decode(Contract.self, from: Data(contentsOf: url))
+        return try JSONDecoder().decode(Contract.self, from: Data(contentsOf: url))
+    }
+
+    @MainActor @Test(arguments: [false, true])
+    func authorizeMatchesVaultContract(includeMetrics: Bool) async throws {
+        actor Recorder: HealthAuthorizationRequesting {
+            var requests: [(share: Set<HKSampleType>, read: Set<HKObjectType>)] = []
+            func requestAuthorization(toShare share: Set<HKSampleType>, read: Set<HKObjectType>) async throws {
+                requests.append((share, read))
+            }
+        }
+        let recorder = Recorder()
+        try await AppleHealthClient(authorization: recorder).authorize(includeMetrics: includeMetrics)
+        let requests = await recorder.requests
+        #expect(requests.count == 1)
+        let request = try #require(requests.first)
+        let table = try contract()
+        var supported = Set(table.ios_read_types)
+        if #unavailable(iOS 18, macOS 15) {
+            supported.subtract(["workoutEffortScore", "estimatedWorkoutEffortScore"])
+        }
+        #if compiler(>=6.4)
+        if #unavailable(iOS 27, macOS 27) { supported.remove("heartRateVariabilityRMSSD") }
+        #else
+        supported.remove("heartRateVariabilityRMSSD")
+        #endif
+
+        func resolve(_ names: Set<String>) throws -> Set<HKObjectType> {
+            try Set(names.map { name in try #require(AppleReadType(rawValue: name)?.sampleType, "Missing \(name)") })
+        }
+        let foreground = Set(table.ios_foreground_consent_only_types)
+        let all = try resolve(supported)
+        #expect(all.count == supported.count)
+        #expect(request.share.isEmpty && table.ios_share_types.isEmpty)
+        #expect(request.read == (try resolve(supported.subtracting(foreground))))
+        #expect(AppleReadType.foregroundRouteRequest == (try resolve(foreground)))
+        #expect(request.read.union(AppleReadType.foregroundRouteRequest) == all)
+    }
+
+    @Test func requestMatchesVaultContract() throws {
+        let table = try contract()
         let identifiers = Set(AppleReadType.allCases.map(\.rawValue))
         #expect(identifiers.count == 33)
         #expect(identifiers == Set(table.ios_read_types))
@@ -46,10 +87,10 @@ struct AppleReadSetTests {
             #expect(workoutIdentifiers.contains(required), "Missing cardio workout read type \(required)")
         }
         #expect(!workoutIdentifiers.contains(AppleReadType.route.rawValue))
-        let workoutRequestWithMetrics = AppleReadType.workoutRequestTypes(includeMetrics: true)
-        #expect(!workoutRequestWithMetrics.contains(HKSeriesType.workoutRoute()))
-        #expect(workoutRequestWithMetrics.isSubset(of: AppleReadType.request))
-        #expect(AppleReadType.workoutRequestTypes(includeMetrics: false) == [HKObjectType.workoutType()])
+        let queryWithMetrics = AppleReadType.workoutQueryTypes(includeMetrics: true)
+        #expect(!queryWithMetrics.contains(HKSeriesType.workoutRoute()))
+        #expect(queryWithMetrics.isSubset(of: AppleReadType.request))
+        #expect(AppleReadType.workoutQueryTypes(includeMetrics: false) == [HKObjectType.workoutType()])
     }
 
     @Test func canonicalUnits() throws {
