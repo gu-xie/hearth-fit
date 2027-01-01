@@ -70,7 +70,7 @@ class HealthDrillDownPolishTest {
     fun pmConflictStopA11yLabelHasNoHardcodedPixelOrIphoneDefaults() {
         val genericLabel = HealthV5Copy.pmConflictStopA11yLabel("Offline conflict")
         assertEquals(
-            "PM offline conflict. Offline conflict: two devices made different choices.",
+            "Possible duplicate workout. Offline conflict: two devices made different choices.",
             genericLabel,
         )
         assertFalse(genericLabel.contains("Pixel", ignoreCase = true))
@@ -84,7 +84,7 @@ class HealthDrillDownPolishTest {
             secondChoice = "Keep separate",
         )
         assertEquals(
-            "PM offline conflict. Indoor Cycling: Galaxy S24 chose Merge, Tablet chose Keep separate.",
+            "Possible duplicate workout. Indoor Cycling: Galaxy S24 chose Merge, Tablet chose Keep separate.",
             explicitLabel,
         )
     }

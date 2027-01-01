@@ -9,9 +9,6 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.round
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 internal enum class DayPhase {
     Morning,
@@ -1328,39 +1325,6 @@ internal data class HealthV5UiState(
             trendPoints = mergedTrendPoints,
         )
     }
-}
-
-internal fun formatVaultConflictChoice(rawValue: String): String {
-    val trimmed = rawValue.trim()
-    if (trimmed.isEmpty()) return "Unspecified decision"
-    val lower = trimmed.lowercase(Locale.US)
-    when (lower) {
-        "pair", "merge" -> return "Merge"
-        "keep_separate", "separate", "split" -> return "Keep separate"
-        "cardio" -> return "Cardio"
-        "rest" -> return "Rest"
-    }
-    if (lower.startsWith("merge:")) {
-        val primary = trimmed.substringAfter(':').trim()
-        return if (primary.isNotEmpty()) "Merge (Primary: $primary)" else "Merge"
-    }
-    if (trimmed.startsWith("{")) {
-        val parsed = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
-        if (parsed != null) {
-            val action = parsed["action"]?.jsonPrimitive?.content?.lowercase(Locale.US)
-            val primary = parsed["primary"]?.jsonPrimitive?.content
-                ?: parsed["primary_source"]?.jsonPrimitive?.content
-                ?: parsed["primary_label"]?.jsonPrimitive?.content
-            return when {
-                action == "merge" || "Merge" in parsed || "merge" in parsed ->
-                    if (!primary.isNullOrBlank()) "Merge (Primary: $primary)" else "Merge"
-                action == "keep_separate" || action == "separate" || "KeepSeparate" in parsed || "keep_separate" in parsed ->
-                    "Keep separate"
-                else -> trimmed
-            }
-        }
-    }
-    return trimmed
 }
 
 // ---- Selection-Scoped #26 HealthViewState Reducers (Preserve Current Page on Undo) ----

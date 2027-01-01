@@ -1,3 +1,4 @@
+import { SNAPSHOT_JS } from "./snapshot";
 import { HEALTH_CSS } from "./healthStyles";
 import { DASHBOARD_JS } from "./dashboard";
 import { Hono } from "hono";
@@ -18,9 +19,9 @@ body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   line-height: 1.5;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 24px;
 }
 main {
@@ -34,6 +35,8 @@ main {
   padding: 28px;
 }
 .entry { background: none; border: 0; box-shadow: none; padding: 0; max-width: 33rem; }
+.entry:not(.wide):has(.reconnecting) { text-align:center; }
+.entry:has(.reconnecting) :is(.brand,.actions) { justify-content:center; }
 .entry h1 { font-size: clamp(2rem, 7vw, 2.75rem); letter-spacing: -.04em; line-height: 1.08; margin: 20px 0; }
 .brand, .choice { display: flex; align-items: center; gap: 12px; font-weight: 600; }
 .brand { color: var(--muted); }
@@ -91,6 +94,10 @@ p { margin: 0 0 14px; color: var(--muted); }
 .btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn-danger { border-color: var(--danger); color: var(--danger); }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.snapshot { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:12px 0; color:var(--muted); }
+.snapshot [role=status] { flex:1 1 18rem; }
+.snapshot button { padding:6px 10px; font-size:.875rem; }
+#app.stale .online { display:none; }
 .status-ok { color: var(--success); }
 .status-err { color: var(--danger); }
 .hidden { display: none; }
@@ -182,11 +189,46 @@ const ACCOUNT_UI_JS = `
   async function api(path, opts) {
     const res = await fetch(path, Object.assign({ credentials: "same-origin" }, opts || {}));
     const data = await res.json().catch(() => ({}));
-    return { status: res.status, ok: res.ok, data };
+    return { status: res.status, ok: res.ok, data, scope: res.headers.get("X-Dashboard-Scope"), expires: res.headers.get("X-Dashboard-Expires") };
+  }
+
+  ${SNAPSHOT_JS}
+  // No reports, identifiers or credentials leave the page. Notify other
+  // open tabs before waiting for the network to revoke the cookie.
+  const authEvents = window.BroadcastChannel && new BroadcastChannel("hearth-fit-auth");
+  async function signOutBrowser() {
+    authEvents?.postMessage("sign-out");
+    await snapshot();
+    const result = await api("/api/v1/auth/logout", {method:"POST", signal:AbortSignal.timeout(12000)});
+    if (!result.ok || result.data.ok !== true) throw Error();
+    window.location.reload();
+  }
+
+  async function signOut() {
+    try {
+      await signOutBrowser();
+      return;
+    } catch { /* Remain cleared even without network access. */ }
+    const retry = el("button", {type:"button",className:"btn"}, "Retry sign-out");
+    retry.addEventListener("click", signOut);
+    root.replaceChildren(el("p",{role:"status"},"View cleared. Reconnect and retry to finish signing out."), retry);
   }
 
   async function renderAccountPage() {
-    const auth = await api("/api/v1/auth/status");
+    root.replaceChildren(el("p", {role:"status"}, "Checking sign-in…"));
+    let auth;
+    try {
+      auth = await api("/api/v1/auth/status", {signal:AbortSignal.timeout(12000)});
+      if (auth.status === 401) await snapshot();
+      if (!auth.ok || typeof auth.data.authenticated !== "boolean" ||
+          (auth.data.authenticated && !auth.data.current_user?.email)) throw Error();
+    } catch {
+      const retry = el("button", {type:"button", className:"btn"}, "Retry");
+      retry.addEventListener("click", renderAccountPage, {once:true});
+      root.replaceChildren(el("h1", null, "Hearth Fit Account"),
+        el("p", {role:"alert", className:"status-err"}, "Couldn’t check your sign-in status."), retry);
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const authError = params.get("auth_error");
     root.textContent = "";
@@ -195,7 +237,8 @@ const ACCOUNT_UI_JS = `
     if (authError) {
       root.appendChild(el("p", { className: "status-err" }, "Sign-in failed: " + authError));
     }
-    if (!auth.ok || !auth.data.authenticated) {
+    if (!auth.data.authenticated) {
+      await snapshot();
       root.appendChild(el("p", null, "Sign in with Google to manage your linked Mac Vault and paired phones."));
       root.appendChild(el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start" }, "Continue with Google"));
       return;
@@ -209,9 +252,10 @@ const ACCOUNT_UI_JS = `
     async function refresh() {
       try {
         const response = await api("/api/v1/vaults/hub");
-        if (response.status === 401) return window.location.reload();
+        if (response.status === 401) { await snapshot(); return window.location.reload(); }
         if (!response.ok) throw Error();
         const { vault, devices } = response.data;
+        if (!vault || response.scope) await snapshot(vault && response.scope);
         const key = JSON.stringify(response.data);
         if (key === last) return;
         last = key;
@@ -274,16 +318,24 @@ const ACCOUNT_UI_JS = `
         panel.replaceChildren(el("p", {role:"alert"}, "Can’t check your vault. Retrying…"));
       }
     }
-    await refresh();
-    window.setInterval(refresh, 5000);
     const actions = el("div", { className: "actions" });
     const signOutBtn = el("button", { type: "button", className: "btn" }, "Sign out this browser");
+    const message = el("div", {role:"alert", className:"status-err"});
     signOutBtn.addEventListener("click", async () => {
-      await api("/api/v1/auth/logout", { method: "POST" });
-      window.location.reload();
+      signOutBtn.disabled = true;
+      message.textContent = "";
+      try {
+        await signOutBrowser();
+      } catch {
+        message.textContent = "Couldn’t confirm sign-out. You may still be signed in. Try again.";
+        signOutBtn.disabled = false;
+        signOutBtn.focus();
+      }
     });
-    actions.appendChild(signOutBtn);
+    actions.append(signOutBtn, message);
     root.appendChild(actions);
+    await refresh();
+    window.setInterval(refresh, 5000);
   }
 
   ${DASHBOARD_JS}

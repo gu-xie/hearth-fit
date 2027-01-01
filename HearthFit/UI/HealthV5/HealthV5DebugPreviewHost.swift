@@ -204,7 +204,7 @@ private struct HealthV5ComponentSpecimenView: View {
                             Text("3 things to review")
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(HealthV5Colors.caution)
-                            Text("Duplicate Peloton ride · Offline sync conflict · Fitbit sync out of date")
+                            Text("Duplicate Peloton ride · Possible duplicate workout · Fitbit sync out of date")
                                 .font(.caption)
                                 .foregroundStyle(HealthV5Colors.secondary)
                         }
@@ -223,7 +223,7 @@ private struct HealthV5ComponentSpecimenView: View {
                     if alertsExpanded {
                         VStack(alignment: .leading, spacing: 6) {
                             alertItem(title: "Duplicate Peloton ride", detail: "Peloton (7:12–7:42 AM) overlaps Apple Watch (7:30–7:58 AM).", border: HealthV5Colors.separator)
-                            alertItem(title: "Offline sync conflict", detail: "iPhone chose Merge · Pixel chose Keep separate. Both stay saved.", border: HealthV5Colors.dangerBorder)
+                            alertItem(title: "Possible duplicate workout", detail: "iPhone chose Merge · Pixel chose Keep separate. Both stay saved.", border: HealthV5Colors.dangerBorder)
                             alertItem(title: "Fitbit Air sync is out of date", detail: "Fitbit Air last synced 2 days ago.", border: HealthV5Colors.separator)
                         }
                     }
