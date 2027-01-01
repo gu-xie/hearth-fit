@@ -16,7 +16,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
     id: String,
@@ -68,6 +68,8 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deadline = Instant::now() + DEADLINE;
     let mut jobs = tokio::task::JoinSet::new();
+    let mut current: Option<Read> = None;
+    let mut ids = Vec::new();
     loop {
         let reply = tokio::select! {
             biased;
@@ -81,14 +83,19 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 continue;
             }
             done = jobs.join_next(), if !jobs.is_empty() => {
-                let (id, report): (String,Result<Value>) = done.expect("nonempty report set")?;
-                if !active() { break; }
-                match report {
-                    _ if paused() => json!({"id":id,"state":"paused"}),
-                    Ok(Value::Null) => json!({"id":id,"state":"paused"}),
-                    Ok(report) => json!({"id":id,"state":"online","report":report}),
-                    Err(_) => json!({"id":id,"state":"offline"}),
+                let report: Result<Value> = done.expect("nonempty report set")?;
+                current = None;
+                for id in ids.drain(..) {
+                    if !active() { return Ok(()); }
+                    let reply = match &report {
+                        _ if paused() => json!({"id":id,"state":"paused"}),
+                        Ok(Value::Null) => json!({"id":id,"state":"paused"}),
+                        Ok(report) => json!({"id":id,"state":"online","report":report}),
+                        Err(_) => json!({"id":id,"state":"offline"}),
+                    };
+                    timeout(IO_TIMEOUT, ws.send(Message::Text(reply.to_string().into()))).await??;
                 }
+                continue;
             }
             data = ws.next() => {
                 let Some(message) = data else { break };
@@ -107,14 +114,23 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             ensure!(selector.valid() && read.night.is_none());
                         }
                         if !active() { break; }
-                        if jobs.is_empty() {
+                        // Only share identical projections on this linked socket.
+                        // Do not queue unrelated work behind a slow refresh.
+                        if let Some(request) = &current {
+                            if request.offset == read.offset && request.night == read.night
+                                && request.analytics == read.analytics && ids.len() < 12
+                            {
+                                ids.push(read.id);
+                                continue;
+                            }
+                            json!({"id":read.id,"state":"offline"})
+                        } else {
+                            ids.push(read.id.clone());
+                            current = Some(read.clone());
                             let project = project.clone();
-                            jobs.spawn_blocking(move || (read.id.clone(), project(read)));
+                            jobs.spawn_blocking(move || project(read));
                             continue;
                         }
-                        // Never queue another expensive projection behind an
-                        // expired browser request. The relay coalesces duplicates.
-                        json!({"id":read.id,"state":"offline"})
                     }
                     _ => continue,
                 }
@@ -141,9 +157,15 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
     request
         .headers_mut()
         .insert("X-Analytics-Version", http::HeaderValue::from_static("2"));
-    let (ws, _) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    let (ws, response) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
+    let units = response
+        .headers()
+        .get("X-Analytics-Units")
+        .is_some_and(|v| v == "1");
     let reader = state.clone();
-    let cache = Arc::new(Mutex::new(Cache::new(cfg.vault_id.clone())));
+    let cache = Arc::new(Mutex::new(
+        Cache::new(cfg.vault_id.clone()).with_display_units(units),
+    ));
     session(
         ws,
         || linked(state, &cfg),
@@ -292,6 +314,53 @@ mod tests {
             serde_json::from_str::<Value>(&response).unwrap()["state"],
             "online"
         );
+        peer.close(None).await.unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_analytics_requests_share_only_matching_projections() {
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let (a, b) = tokio::io::duplex(4096);
+        let ws = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+        let mut peer = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = Arc::new(Mutex::new(wait));
+        let task = tokio::spawn(session(
+            ws,
+            || true,
+            || false,
+            move |_| {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Wait::from_secs(5))
+                    .unwrap();
+                Ok(json!({"fixture":true}))
+            },
+        ));
+        assert!(peer.next().await.unwrap().unwrap().is_ping());
+        for (id, offset) in [(1, 0), (2, 0), (3, 60)] {
+            let request =
+                json!({"id":format!("{id:036}"), "offset":offset, "analytics":{"kind":"overview"}});
+            peer.send(Message::Text(request.to_string().into()))
+                .await
+                .unwrap();
+        }
+        // The different offset is rejected immediately, proving both matching
+        // requests arrived before the first projection completed.
+        let response = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&response).unwrap(),
+            json!({"id":format!("{:036}", 3),"state":"offline"})
+        );
+        release.send(()).unwrap();
+        for id in 1..=2 {
+            let response = peer.next().await.unwrap().unwrap().into_text().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&response).unwrap(),
+                json!({"id":format!("{id:036}"),"state":"online","report":{"fixture":true}})
+            );
+        }
         peer.close(None).await.unwrap();
         task.await.unwrap().unwrap();
     }

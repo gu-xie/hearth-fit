@@ -1,6 +1,7 @@
 use crate::account::{AccountCredentialStore, AccountLinkService, InMemoryCredentialStore};
 use crate::ai_keys::{AiKeyService, AiKeyStore, InMemoryAiKeyStore};
 use crate::control_plane::DEFAULT_CONTROL_PLANE_URL;
+use crate::reports::Reports;
 use anyhow::Result;
 use pulsebridge_core::db::{Database, MasterKey};
 use pulsebridge_core::e2ee::{generate_token_hex, sha256_hex, E2eeKeypair};
@@ -84,6 +85,11 @@ pub struct AppState {
     pub(crate) index_writer: Option<Arc<Mutex<Database>>>,
     pub(crate) indexing: Arc<AtomicBool>,
     pub db: Arc<Mutex<Database>>,
+    pub(crate) auth_db: Arc<Mutex<Database>>,
+    pub(crate) status_db: Arc<Mutex<Database>>,
+    pub(crate) phone_reports: Arc<Reports>,
+    pub(crate) owner_reports: Arc<Reports>,
+    // The web analytics cache tracks PRAGMA data_version on this connection.
     pub dashboard_db: Arc<Mutex<Database>>,
     pub(crate) ingest_gate: Arc<tokio::sync::Semaphore>,
     pub(crate) decode_slots: Arc<tokio::sync::Semaphore>,
@@ -165,18 +171,23 @@ impl AppState {
         let index_writer = db
             .index_writer(master_key)?
             .map(|writer| Arc::new(Mutex::new(writer)));
+        let file = db.conn().path().filter(|p| !p.is_empty()).map(PathBuf::from);
         let db_arc = Arc::new(Mutex::new(db));
         // File databases already use WAL. Separate, strictly read-only
         // connections let status and dashboard queries see committed data
         // while a phone holds the writer. In-memory demos have no second handle.
         let reader = || -> Result<Arc<Mutex<Database>>> {
-            match db_path.as_deref() {
+            match file.as_deref() {
                 Some(path) => Ok(Arc::new(Mutex::new(Database::open_file_readonly(
                     path, master_key,
                 )?))),
                 None => Ok(db_arc.clone()),
             }
         };
+        let auth_db = reader()?;
+        let status_db = reader()?;
+        let phone_reports = Reports::new(reader()?);
+        let owner_reports = Reports::new(reader()?);
         let dashboard_db = reader()?;
         let account_db = reader()?;
         let vault = Arc::new(EncryptedSqlVault::new(db_arc.clone(), master_key)?);
@@ -231,6 +242,10 @@ impl AppState {
             index_writer,
             indexing: Arc::new(AtomicBool::new(false)),
             db: db_arc,
+            auth_db,
+            status_db,
+            phone_reports,
+            owner_reports,
             dashboard_db,
             ingest_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             decode_slots: Arc::new(tokio::sync::Semaphore::new(4)),

@@ -112,7 +112,7 @@ function mountOverviewScreen(root, report, slots) {
     }
   }
   function context(signal=screen.signal) {
-    return { state:{...state}, report, workouts:data.workouts, days:data.days,
+    return { state:{...state,...displayUnits()}, report, workouts:data.workouts, days:data.days,
       filtered:data.filtered, logRows:data.logRows, visibleDays:data.included, filteredDays:data.included,
       signal, go, range, toggle, openDay, openWorkout, closeDetail, brush, rove };
   }
