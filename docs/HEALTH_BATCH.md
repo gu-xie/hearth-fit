@@ -17,3 +17,9 @@ Use Deflater with nowrap=true and finish the stream before encrypting. Implement
 For initial heart-rate pages, prefix each unique batch ID with `bulk-v1/`. On a first large page (1,000 rows or more) a vault with at most 250,000 existing points can maintain the same unique identity in timestamp-first order within each ecosystem. Normal time indexes and conflict checks remain active. For larger existing stores, the vault avoids a disruptive initial swap. The file-backed SQLCipher page cache can grow to 128 MiB.
 
 After all pages, send an empty health request with batch ID `finish-bulk-v1`. The encrypted response may include `index_pending: true`. Retry the finish request after three seconds while pending. The vault atomically restores the origin-first index on a maintenance writer. Retain the checkpoint and retry after an interruption or 503. A legacy page or deletion can also trigger restoration. Android can keep the existing JSON protocol until it supports these optional markers.
+
+### Mac admission and timing
+
+The canonical health endpoint shares four in-flight slots across LAN and relay. Authenticated decryption, inflation and parsing can overlap. Queueing and decoding share a two-second admission budget. A single writer yields for 25 ms before each batch, then checks pause, device identity, key and revocation under the database lock. Losing the HTTP client cannot release a running writer. On 503, retain the unacknowledged page and retry with backoff.
+
+From `vault/`, run `HEARTH_INGEST_COMPARE=1 cargo test --release --locked -p pulsebridge-server --test canonical_feed_tests encrypted_ingest_page_comparison -- --nocapture`. Each case prepares the same 16,000 synthetic records before timing, sends framed v2 requests through the router, authenticates receipts and checks the final row count. This isolates in-memory handler throughput, including admission. Use the separate file-backed benchmark for disk and index costs.

@@ -836,49 +836,60 @@ async fn canonical_health_post(
             "Vault sync is paused",
         );
     }
-    // Reject requests without transport credentials before reserving capacity.
-    // Verify the actual device and its current revocation state after admission.
     if let Err(response) = reject_dashboard_or_owner_access(&state, &headers) {
         return response;
     }
-    if !headers.contains_key(header::AUTHORIZATION) {
-        return json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required");
+    if let Err(response) = crate::routes::device_bearer(&headers) {
+        return response;
     }
-    // Admit one batch at a time. Bound waiting, yield a short
-    // gap between batches and keep SQLCipher/CPU work off the async executor.
-    // The permit follows the actual write even if the caller times out.
-    let Ok(Ok(permit)) = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        state.ingest_gate.clone().acquire_owned(),
-    )
-    .await
-    else {
-        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_busy", "Retry sync shortly");
+
+    // Share this budget between LAN and relay. Never queue an unbounded
+    // number of decoded pages, even if a caller times out or disconnects.
+    let Ok(slot) = state.decode_slots.clone().try_acquire_owned() else {
+        return busy();
     };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let decoder = state.clone();
+    let decoded = tokio::task::spawn_blocking(move || {
+        let (device, peer) = authenticate_canonical_device(&decoder, &headers)?;
+        let req: CanonicalHealthIngestRequest = decode_mandatory_e2ee_v2(
+            &decoder, &device, &peer, &headers, "POST", HEALTH_PATH, &body,
+        )?;
+        Ok::<_, Response>((slot, headers, device, peer, req))
+    });
+    let (slot, headers, device, peer, req) = match tokio::time::timeout_at(deadline, decoded).await {
+        Ok(Ok(Ok(decoded))) => decoded,
+        Ok(Ok(Err(response))) => return response,
+        _ => return busy(),
+    };
+    let Ok(Ok(permit)) = tokio::time::timeout_at(deadline, state.ingest_gate.clone().acquire_owned()).await
+    else {
+        return busy();
+    };
+    // Leave a scheduling gap for interactive requests between transactions.
     tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        ingest_health(state, headers, body)
+        let _permits = (slot, permit);
+        ingest_health(state, headers, device, peer, req)
     })
     .await
     .unwrap_or_else(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "ingest_failed", "Unable to sync batch"))
 }
 
-fn ingest_health(state: AppState, headers: HeaderMap, body: Bytes) -> Response {
-    if state.is_paused() {
-        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
-    }
-    let (dev, peer_pub) = match authenticate_canonical_device(&state, &headers) {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
-    let path = "/api/v1/sync/canonical/health";
-    let req: CanonicalHealthIngestRequest =
-        match decode_mandatory_e2ee_v2(&state, &dev, &peer_pub, &headers, "POST", path, &body) {
-            Ok(v) => v,
-            Err(resp) => return resp,
-        };
+const HEALTH_PATH: &str = "/api/v1/sync/canonical/health";
 
+fn busy() -> Response {
+    json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_busy", "Retry sync shortly")
+}
+
+fn ingest_health(
+    state: AppState,
+    headers: HeaderMap,
+    dev: AuthedDevice,
+    peer_pub: String,
+    req: CanonicalHealthIngestRequest,
+) -> Response {
+    let path = HEALTH_PATH;
     let Ok(mut db) = state.db.lock() else {
         return json_err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -886,6 +897,23 @@ fn ingest_health(state: AppState, headers: HeaderMap, body: Bytes) -> Response {
             "DB lock failed",
         );
     };
+
+    if state.is_paused() {
+        return json_err(StatusCode::SERVICE_UNAVAILABLE, "vault_paused", "Vault sync is paused");
+    }
+    // Pairing may have changed while this page was decrypting or queued.
+    // Recheck on the actual writer without releasing its lock before commit.
+    let auth = match crate::routes::device_bearer(&headers) {
+        Ok(auth) => auth,
+        Err(response) => return response,
+    };
+    match crate::routes::authenticate_device_on(&state, auth, &db) {
+        Ok(current) if current.device_id == dev.device_id
+            && current.e2ee_pubkey_hex.as_deref() == Some(peer_pub.as_str())
+            && current.ecosystem.as_str() == dev.ecosystem.as_str() => {}
+        Ok(_) => return json_err(StatusCode::FORBIDDEN, "device_changed", "Pairing changed"),
+        Err(response) => return response,
+    }
 
     // A multi-million-row index sort can outlast the relay deadline. Keep
     // the primary connection available for reports. An authenticated poll
@@ -979,5 +1007,43 @@ fn ingest_health(state: AppState, headers: HeaderMap, body: Bytes) -> Response {
             };
             json_err(StatusCode::BAD_REQUEST, code, msg)
         }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use pulsebridge_core::db::{Database, MasterKey};
+    use pulsebridge_core::e2ee::{sha256_hex, E2eeKeypair};
+
+    #[tokio::test]
+    async fn admission_is_bounded_and_rechecks_revocation_before_writing() {
+        let key = MasterKey::from_bytes([7; 32]);
+        let db = Database::open_in_memory(&key).unwrap();
+        let public = E2eeKeypair::generate().public_hex();
+        db.conn().execute(
+            "INSERT INTO devices (id, ecosystem, device_tier, display_name, watch_name,
+             api_token_hash, e2ee_public_key_hex, created_at)
+             VALUES ('test','ios','phone','Fixture','Fixture',?1,?2,datetime('now'))",
+            rusqlite::params![sha256_hex(b"test-fixture"), public],
+        ).unwrap();
+        let state = AppState::new(db, &key, None, None, false).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer test-fixture".parse().unwrap());
+        let (dev, peer) = authenticate_canonical_device(&state, &headers).unwrap();
+        let slots = state.decode_slots.clone().try_acquire_many_owned(4).unwrap();
+        let unauth = canonical_health_post(State(state.clone()), HeaderMap::new(), Bytes::new()).await;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        let overflow = canonical_health_post(State(state.clone()), headers.clone(), Bytes::new()).await;
+        assert_eq!(overflow.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(slots);
+        let writer = state.ingest_gate.clone().try_acquire_owned().unwrap();
+        assert!(state.ingest_gate.clone().try_acquire_owned().is_err());
+        state.db.lock().unwrap().conn().execute(
+            "UPDATE devices SET revoked_at=datetime('now') WHERE id='test'", [],
+        ).unwrap();
+        let response = ingest_health(state, headers, dev, peer, Default::default());
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        drop(writer);
     }
 }
