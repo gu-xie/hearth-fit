@@ -307,3 +307,60 @@ struct VaultHistoryTests {
     #expect(next.anchor == Data([1]))
     #expect(cursor.anchor == nil)
 }
+
+private actor MockRelayPace {
+    var active = 0
+    var peak = 0
+    var receipts = 0
+
+    func waitForReceipt() async throws {
+        active += 1
+        defer { active -= 1 }
+        peak = max(peak, active)
+        try await Task.sleep(for: .milliseconds(250))
+        receipts += 1
+    }
+}
+
+@Test @MainActor func encryptedLaneThroughputAndBackpressure() async throws {
+    let fixture = HistoryFixture()
+    let lanes = BackfillLane.phases([.heartRate]).flatMap(\.1)
+    let size = BackfillLane.pageSize(.heartRate)
+    let inputs = (0..<(lanes.count * size)).map { i in
+        AppleObservation(kind: .heartRate, id: UUID().uuidString, device: "fixture", product: nil,
+                         source: "test", start: Date(timeIntervalSince1970: Double(i)),
+                         end: Date(timeIntervalSince1970: Double(i)), zone: .gmt, manual: false, payload: .quantity(75))
+    }
+    for active in [true, false] {
+        let relay = MockRelayPace()
+        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            let wire = try #require(request.httpBody)
+            let plain = try E2EECrypto.openAuthenticated(
+                recipientPrivateKey: fixture.vault, expectedSenderPubkeyHex: E2EECrypto.hexEncode(fixture.device.publicKey.rawRepresentation),
+                method: "POST", path: "/api/v1/sync/canonical/health", envelope: JSONDecoder().decode(E2EEEnvelope.self, from: wire))
+            let json = try (Data(plain.dropFirst(8)) as NSData).decompressed(using: .zlib) as Data
+            let row = try JSONSerialization.jsonObject(with: json) as? [String: Any]
+            let count = try #require((row?["heart_rate_samples"] as? [Any])?.count)
+            try await relay.waitForReceipt()
+            return try fixture.respond(request, with: ["read_only_health": true, "accepted_heart_rate": count])
+        }
+        let start = ContinuousClock.now
+        await BackfillScheduler.run(lanes, foreground: { active }) { lane in
+            do {
+                let index = try #require(lanes.firstIndex(of: lane))
+                let slice = Array(inputs[(index * size)..<((index + 1) * size)])
+                var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
+                cursor.history = HistoryProgress(total: slice.count)
+                let next = try await cursor.uploading(slice, removed: [], kind: lane.kind,
+                    anchor: Data([1]), sourceRevision: 2, using: transport)
+                #expect(next.history?.completed == size)
+            } catch { Issue.record("Synthetic upload failed") }
+        }
+        let time = start.duration(to: .now).components
+        let seconds = Double(time.seconds) + Double(time.attoseconds) / 1e18
+        let peak = await relay.peak
+        #expect(peak == (active ? 4 : 1))
+        #expect(await relay.receipts == 4)
+        print("Mock relay lanes=\(peak) rows=\(inputs.count) seconds=\(seconds) rows/s=\(Int(Double(inputs.count) / seconds))")
+    }
+}

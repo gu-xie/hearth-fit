@@ -110,3 +110,42 @@ struct WindowPace {
         return max(1, Int(remaining.rounded(.up)))
     }
 }
+
+enum BackfillScheduler {
+    @MainActor
+    static func run(_ lanes: [BackfillLane], foreground: () -> Bool,
+                    perform: @escaping @Sendable (BackfillLane) async -> Void) async {
+        await withTaskGroup(of: Void.self) { group in
+            var pending = lanes.makeIterator()
+            var active = 0
+            while !Task.isCancelled {
+                while active < (foreground() ? 4 : 1), let lane = pending.next() {
+                    active += 1
+                    group.addTask { await perform(lane) }
+                }
+                guard active > 0 else { break }
+                await group.next()
+                active -= 1
+            }
+            group.cancelAll()
+        }
+    }
+}
+
+/// Opt-in debug timing. The API accepts no labels, dates, identifiers or payloads.
+enum ImportTiming: String {
+    case query, convert, encode, seal, roundTrip
+
+    func record(since start: ContinuousClock.Instant, count: Int) {
+        #if DEBUG
+        guard Self.enabled else { return }
+        let elapsed = start.duration(to: .now).components
+        let us = elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000
+        print("ImportTiming \(rawValue) count=\(count) us=\(us)")
+        #endif
+    }
+
+    #if DEBUG
+    private static let enabled = ProcessInfo.processInfo.environment["HEARTH_BACKFILL_TIMING"] == "1"
+    #endif
+}
