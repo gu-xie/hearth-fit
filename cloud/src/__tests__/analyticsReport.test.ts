@@ -45,6 +45,15 @@ describe("analytics v2 closed wire contract", () => {
     }
   });
 
+  it("accepts only the two display unit enums on overview and keeps old vaults compatible", () => {
+    const check = (display_units: unknown) => isAnalyticsReport({kind:"overview"}, {...cases[0],display_units});
+    expect(isAnalyticsReport({kind:"overview"},cases[0])).toBe(true);
+    for (const value of [{weight:"lb",distance:"km"},{weight:"kg",distance:"mi"},{weight:null,distance:null}])
+      expect(check(value)).toBe(true);
+    for (const value of [null,{weight:"lb"},{weight:"lb",distance:"mi",gym:"private"},
+      {weight:"private",distance:"km"},{weight:"kg",distance:"private"}]) expect(check(value)).toBe(false);
+  });
+
   it("requires exact selectors with bounded pages, dates and opaque keys", () => {
     const base = selectorFor(cases[1]);
     for (const raw of [null, [], {}, { kind: "update" }, { kind: "workout", key: "raw" },

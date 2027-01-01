@@ -94,6 +94,36 @@ fn preference(db: &Database, name: &str) -> Result<Option<i64>> {
     Ok(value.and_then(|s| s.parse().ok()))
 }
 
+// Resolve the selected gym inside the Vault. IDs, gym names and the rest of
+// HealthSettings never enter the report. Missing preferences stay unknown.
+fn display_units(db: &Database) -> Result<Value> {
+    let selected: Option<String> = db.conn().query_row(
+        "SELECT (SELECT value_json FROM training_preferences WHERE scope='setting' AND pref_key='selectedGymID')",
+        [], |row| row.get(0))?;
+    let gym = selected.and_then(|s| serde_json::from_str::<String>(&s).ok());
+    let weight: Option<String> = db.conn().query_row(
+        "SELECT (SELECT unit FROM training_gyms WHERE id=?1 COLLATE NOCASE AND is_deleted=0 AND unit IN ('lb','kg'))",
+        [gym], |row| row.get(0))?;
+    let mut stmt = db.conn().prepare(
+        "SELECT value_json FROM training_preferences
+         WHERE scope='health_settings' OR (scope='setting' AND pref_key='distanceUnit')
+         ORDER BY updated_at DESC, revision DESC, pref_key",
+    )?;
+    let mut distance = None;
+    for raw in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        let Ok(value) = serde_json::from_str::<Value>(&raw?) else {
+            continue;
+        };
+        distance = match value.get("distanceUnit").unwrap_or(&value).as_str() {
+            Some("miles" | "mi") => Some("mi"),
+            Some("kilometers" | "km") => Some("km"),
+            _ => continue,
+        };
+        break;
+    }
+    Ok(json!({"weight":weight,"distance":distance}))
+}
+
 // Mirror ResolvedMaxHeartRate. Only the resulting zone ceiling is public.
 fn max_heart_rate(db: &Database) -> Result<u16> {
     let custom = preference(db, "max_heart_rate_bpm")?;
@@ -148,6 +178,7 @@ struct Daily {
 
 pub struct Cache {
     scope: String,
+    include_units: bool,
     projection: Option<Projection>,
 }
 
@@ -156,7 +187,14 @@ impl Cache {
         Self {
             scope,
             projection: None,
+            include_units: false,
         }
+    }
+
+    // Older relays reject additional overview fields. Opt in per socket.
+    pub fn with_display_units(mut self, enabled: bool) -> Self {
+        self.include_units = enabled;
+        self
     }
 
     pub fn read(
@@ -199,6 +237,9 @@ impl Cache {
             return p.legacy(db, night, now);
         };
         let mut report = p.report(db, selector)?;
+        if self.include_units && matches!(selector, Selector::Overview {}) {
+            report["display_units"] = display_units(db)?;
+        }
         report["vault_revision"] = json!(revision);
         report["snapshot_at"] = json!(now);
         ensure!(serde_json::to_vec(&report)?.len() <= 1_999_800);

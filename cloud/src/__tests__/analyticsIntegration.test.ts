@@ -31,15 +31,18 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
     const owner = await signInWeb(app,env);
     const vault = await linkPrimaryVault(app,env,owner.sessionCookieValue!);
     const {mf} = fixture;
-    const mac = (await mf.dispatchFetch(origin+"/api/v1/vaults/self/web",{
+    const upgrade = await mf.dispatchFetch(origin+"/api/v1/vaults/self/web",{
       headers:{authorization:"Bearer "+vault.vaultToken,Upgrade:"websocket","X-Analytics-Version":"2"},
-    })).webSocket!;
+    });
+    expect(upgrade.headers.get("X-Analytics-Units")).toBe("1");
+    const mac = upgrade.webSocket!;
     mac.accept();
     const respond = analyticsFixture();
     let offline = false, changing = false;
     mac.addEventListener("message",e=>{
       const frame = JSON.parse(String(e.data));
       const report = respond(frame);
+      if (frame.analytics?.kind==="overview") Object.assign(report,{display_units:{weight:"lb",distance:null}});
       if (changing && frame.analytics?.kind!=="cardio") report.vault_revision++;
       mac.send(JSON.stringify({id:frame.id,state:offline?"paused":"online",report:offline?undefined:report}));
     });
@@ -64,6 +67,8 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
     };
     await page.goto(origin);
     await page.getByText("Training estimate",{exact:true}).waitFor();
+    expect(await page.locator(".ov-number").nth(1).textContent()).toMatch(/ lb$/);
+    expect(await page.locator(".ov-number").nth(2).textContent()).toMatch(/ mi$/);
     const complete = [81,400,320,160,160];
     expect(await snapshot(page)).toEqual(complete);
     await nav(/^Workouts/);
@@ -73,9 +78,12 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
     let text = "";
     for await (const chunk of csv) text+=chunk;
     expect(text.trim().split("\r\n")).toHaveLength(73);
+    expect(text).toContain("Volume (lb)");
+    expect(text).toContain("Distance (mi)");
     expect(text).not.toMatch(/latitude|longitude|route|notes|token/i);
     await page.locator("tr[data-workout]").first().click();
     await page.locator(".hfw-route svg").first().waitFor();
+    expect(await page.locator(".hfw-route").innerText()).toContain(" mi");
     const fragment = new URLSearchParams(new URL(page.url()).hash.slice(1));
     expect([...fragment.keys()].sort()).toEqual(["from","to","view","wk"]);
     expect(fragment.get("wk")).toMatch(/^wk_[a-f0-9]{32}$/);
@@ -99,6 +107,7 @@ it("joins paged analytics, drills into routes and sleep, exports and restores ju
     await nav(/^Workouts/);
     await page.locator("tr[data-workout]").first().click();
     await page.locator(".hfw-route svg").first().waitFor();
+    expect(await page.locator(".hfw-route").innerText()).toContain(" mi");
     await page.getByRole("button",{name:"Close",exact:true}).click();
     await nav(/^Account$/);
     await page.getByRole("button",{name:"Revoke this browser"}).click();

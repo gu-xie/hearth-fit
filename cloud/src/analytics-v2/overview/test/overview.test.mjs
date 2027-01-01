@@ -343,3 +343,19 @@ test("the mobile drawer and desktop rail share appearance and navigation state",
   key("t");
   assert.equal($(".ov-root > nav .ov-theme [aria-pressed=true]").dataset.mode,"light");
 });
+
+test("inherited units stay out of links and explicit overrides win independently",t=>{
+  const model = fixture();
+  model.display_units = {weight:"lb",distance:"km"};
+  const mixed = visit(t,"",model);
+  assert.match(mixed.all(".ov-number")[1].textContent,/ lb$/);
+  assert.match(mixed.all(".ov-number")[2].textContent,/ km$/);
+  assert.equal(mixed.params().wt,undefined);
+  assert.equal(mixed.params().units,undefined);
+  const overridden = visit(t,"#wt=kg&units=mi",model);
+  assert.match(overridden.all(".ov-number")[1].textContent,/ kg$/);
+  assert.match(overridden.all(".ov-number")[2].textContent,/ mi$/);
+  model.display_units.distance = null;
+  const distance = visit(t,"#wt=kg",model);
+  assert.match(distance.all(".ov-number")[2].textContent,/ mi$/);
+});
