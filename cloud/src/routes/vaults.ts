@@ -1,3 +1,4 @@
+import { newer, version } from "../vaultVersion";
 import { connectRelay } from "../relaySocket";
 import { analyticsHeader, parseSelector } from "../analyticsReport";
 import type { Context } from "hono";
@@ -19,6 +20,8 @@ import {
 import type { SealedEnrollmentEnvelope, VaultHubResponse, VaultUpdate, VaultSummary } from "../types";
 import type { AppEnv } from "./auth";
 import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
+
+const ANALYTICS_MIN_VERSION = "0.2.4";
 
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
 
@@ -251,11 +254,12 @@ export function createVaultsRouter() {
       const offline = () => c.json({ state: "offline", name: vault.device_name, progress });
       const ns = c.env.WEB_RELAY;
       if (!ns) return offline();
+      const preferAnalytics = c.req.header("X-Dashboard-Prefer") === "analytics-v2";
       let data: { state: string; report?: unknown } | undefined;
       try {
         const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
           headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}),
-            ...(c.req.header("X-Dashboard-Prefer") === "analytics-v2" ? { "X-Dashboard-Prefer": "analytics-v2" } : {}),
+            ...(preferAnalytics ? { "X-Dashboard-Prefer": "analytics-v2" } : {}),
             ...(analytics ? { [analyticsHeader]: JSON.stringify(analytics) } : {}) },
         });
         data = await response.json<{ state: string; report?: unknown }>();
@@ -263,12 +267,19 @@ export function createVaultsRouter() {
       // A sign-out, unlink or replacement can race a slow Mac.
       const current = await resolveSessionFromRequest(c);
       if (current?.session.id !== session.id) return c.json({ code: "session_ended" }, 401);
-      if ((await store.findPrimaryVaultForUser(user.id))?.id !== vault.id) {
+      const linked = await store.findPrimaryVaultForUser(user.id);
+      if (linked?.id !== vault.id) {
         return c.json({ state: "unlinked" });
       }
       if (data?.state === "paused") return c.json({ state: "paused" });
       if (data?.state !== "online" || !data.report) return offline();
-      return c.json({ state: "online", name: vault.device_name, report: data.report, progress });
+      // A working v2 response wins over a heartbeat that predates the Mac update.
+      const installed = linked.app_version;
+      const analyticsUpdate = preferAnalytics && !night && !analytics &&
+        typeof data.report === "object" && !("kind" in data.report) &&
+        version.test(installed) && newer(ANALYTICS_MIN_VERSION, installed)
+        ? { installed, required: ANALYTICS_MIN_VERSION } : undefined;
+      return c.json({ state: "online", name: vault.device_name, report: data.report, progress, analyticsUpdate });
 
     }
 

@@ -3,12 +3,13 @@ import { HEALTH_JS } from "./health";
 // Served in the external account script to retain the Worker's strict CSP.
 export const DASHBOARD_JS = `
   ${HEALTH_JS}
-  function startDashboard() {
+  function startDashboard(initial) {
     let view = {page:"Health",metric:"readiness",range:30};
     let request;
     let timer;
     let loading = false;
     let previous;
+    let viewingSummaries = false;
     let current;
     let synced, scope, failedAt, ageTimer, expiryTimer;
     let failures = 0;
@@ -25,6 +26,7 @@ export const DASHBOARD_JS = `
       request?.abort();
       request = previous = current = synced = scope = failedAt = undefined;
       failures = 0;
+      viewingSummaries = false;
       view = {page:"Health",metric:"readiness",range:30};
       loading = false;
       banner.remove();
@@ -122,9 +124,10 @@ export const DASHBOARD_JS = `
       const key = JSON.stringify(data);
       if (previous === key) return;
       previous = key;
-      root.closest("main").classList.toggle("wide", !!data.report);
+      const update = !viewingSummaries && data.report && data.analyticsUpdate;
+      root.closest("main").classList.toggle("wide", !!data.report && !update);
       current = data.report ? data : undefined;
-      if (data.report) {
+      if (data.report && !update) {
         showHealth(data,view,selectSleep);
         return;
       }
@@ -154,7 +157,20 @@ export const DASHBOARD_JS = `
         return;
       }
 
-      if (data.state === "unlinked") {
+      if (update) {
+        title.textContent = "Update your Mac vault to see analytics";
+        const summaries = el("button", {type:"button", className:"btn btn-primary"}, "View Health");
+        summaries.onclick = () => {
+          viewingSummaries = true;
+          if (location.hash) history.replaceState(null, "", location.pathname);
+          previous = undefined;
+          render(current);
+          root.querySelector("h1")?.focus();
+        };
+        root.append(el("p", null, "Your Mac is running Hearth Fit Vault " + update.installed +
+          ". Analytics requires version " + update.required + " or later."),
+          el("p", null, "Health, Trends and Workouts are still available."), summaries);
+      } else if (data.state === "unlinked") {
         title.textContent = "Set up your Mac vault";
         root.append(el("a", {className:"btn btn-primary", href:"https://github.com/gu-xie/hearth-fit/releases/download/vault-v0.2.3/Hearth-Fit-Vault-0.2.3-build5-arm64.dmg"}, "Download Hearth Fit Vault"));
         root.append(rail([
@@ -201,9 +217,10 @@ export const DASHBOARD_JS = `
       else headers["X-Dashboard-Prefer"] = "analytics-v2";
       let data, response;
       try {
-        response = await api("/api/v1/vaults/dashboard", {
+        response = initial ?? await api("/api/v1/vaults/dashboard", {
           signal:controller.signal, cache:"no-store", headers
         });
+        initial = undefined;
         if (request !== controller) return;
         if (response.scope && scope && scope !== response.scope) {
           snapshot();
@@ -272,6 +289,10 @@ export const DASHBOARD_JS = `
               view.sleepTab = current.selector === "trends" ? "Trends" : "Night";
               view.night = current.requestedNight;
             }
+          }
+          // An offline snapshot cannot attest to the currently connected version.
+          if (current.analyticsUpdate && !viewingSummaries) {
+            render({...current, analyticsUpdate:undefined});
           }
           showSnapshot(paused, data?.progress);
         } else {

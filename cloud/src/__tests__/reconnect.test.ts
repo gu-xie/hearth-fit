@@ -2,6 +2,7 @@ import { buildSync } from "esbuild";
 import { chromium, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 import { createApp } from "../app";
+import { analyticsFixture } from "./analyticsFixture";
 import { syntheticDashboard } from "./syntheticDashboard";
 import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, OWNER_IDENTITY, signInWeb } from "./testHelpers";
 
@@ -28,6 +29,7 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
   const env = makeEnv(fixture.db);
   const owner = await signInWeb(app,env);
   const vault = await linkPrimaryVault(app,env,owner.sessionCookieValue!);
+  await fixture.db.prepare("UPDATE vaults SET app_version='0.2.3' WHERE id=?").bind(vault.vaultId).run();
   let cookie = owner.sessionCookieHeader!;
   const authorization = "Bearer " + vault.vaultToken;
   const {mf} = fixture;
@@ -59,7 +61,18 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     });
     await page.clock.install();
     let mac = await start(81);
-    await page.goto(origin);
+    await page.goto(origin + "/#view=strength");
+    await page.getByRole("heading", {name:"Update your Mac vault to see analytics"}).waitFor();
+    expect(await page.locator("main").innerText()).toContain("0.2.3");
+    expect(await page.locator(".sheet").count()).toBe(0);
+    if (dir) {
+      await page.screenshot({path:dir+"/update-desktop.png"});
+      await page.setViewportSize({width:390,height:844});
+      await page.screenshot({path:dir+"/update-mobile.png"});
+      await page.setViewportSize(viewport);
+    }
+    await page.getByRole("button", {name:"View Health"}).click();
+    expect(page.url()).toBe(origin + "/");
     await page.locator(".sheet").waitFor();
     await expect.poll(() => stored(page)).toBe(81);
     mac.close(1000,"test stop");
@@ -109,6 +122,23 @@ it("restores a scoped snapshot, recovers on restart and clears on revoke and off
     await account.close();
     await page.reload();
     await expect.poll(() => stored(page)).toBe(87);
+    // A live analytics-capable socket can precede the next version heartbeat.
+    const capable = (await mf.dispatchFetch(origin+"/api/v1/vaults/self/web", {
+      headers:{authorization, Upgrade:"websocket", "X-Analytics-Version":"2"},
+    })).webSocket!;
+    capable.accept();
+    const respond = analyticsFixture();
+    capable.addEventListener("message", e => {
+      const frame = JSON.parse(String(e.data));
+      capable.send(JSON.stringify({id:frame.id, state:"online", report:respond(frame)}));
+    });
+    await poll();
+    await page.getByRole("navigation", {name:"Analytics"}).waitFor();
+    await page.getByText("Training estimate",{exact:true}).waitFor();
+    mac = await start(88);
+    await poll();
+    await page.getByRole("heading", {name:"Update your Mac vault to see analytics"}).waitFor();
+    expect(await page.getByRole("navigation", {name:"Analytics"}).count()).toBe(0);
     const revoke = await mf.dispatchFetch(origin+"/api/v1/vaults/self/unlink",{method:"POST",headers:{authorization}});
     expect(revoke.status).toBe(200);
     await poll();
