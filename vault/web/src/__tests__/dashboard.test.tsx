@@ -287,6 +287,24 @@ describe("PulseBridge Web Dashboard", () => {
     });
   });
 
+  it.each([
+    ["2027-01-01T05:59:59Z", "2026-12-31"],
+    ["2027-01-01T06:00:00Z", "2027-01-01"],
+    ["2028-03-01T03:00:00Z", "2028-02-29"],
+  ])("requests the reporting day at %s and labels the returned date", async (now, expected) => {
+    mockFetch();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
+    try {
+      render(<App />);
+      expect(await screen.findByText("Wed, Dec 30, 2026")).toHaveAttribute("datetime", "2026-12-30");
+      expect(fetch).toHaveBeenCalledWith(`/api/v1/overview?date=${expected}`, expect.anything());
+      fireEvent.click(screen.getByTestId("nav-triage"));
+      expect(screen.queryByText("Wed, Dec 30, 2026")).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("displays AI provider key metadata only (never the raw key) and supports save/rotate/remove", async () => {
     let geminiMeta: {
       provider: string;
