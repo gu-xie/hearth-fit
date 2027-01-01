@@ -5023,3 +5023,101 @@ async fn record_level_deletion_soft_deletes_paired_bp_and_skin_temp_delta_and_ac
         "Android bare activity tombstone must never match an iOS row on origin_record_id collision"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_ingest_page_comparison() {
+    use futures_util::{stream, StreamExt};
+    use std::io::Write;
+    let compare = std::env::var_os("HEARTH_INGEST_COMPARE").is_some();
+    let runs: &[(usize, usize)] = if compare {
+        &[(250, 1), (2000, 1), (4000, 1), (4000, 4)]
+    } else {
+        &[(4000, 4)]
+    };
+    for &(size, lanes) in runs {
+        let key = MasterKey::from_bytes([31; 32]);
+        let db = Database::open_in_memory(&key).unwrap();
+        let state = AppState::new(db, &key, None, None, false).unwrap();
+        let app = build_router(state.clone());
+        let (phone, vault) = enroll_phone(
+            &app,
+            &state.owner_token,
+            "fixture",
+            "ios",
+            "Fixture",
+            "Watch",
+        )
+        .await;
+        let path = "/api/v1/sync/canonical/health";
+        let mut pages = Vec::new();
+        for start in (0..16000).step_by(size) {
+            let req = CanonicalHealthIngestRequest {
+                batch_id: Some(format!("bulk-v1/{start}")),
+                heart_rate_samples: (start..start + size)
+                    .map(|i| CanonicalHeartRateIngestItem {
+                        origin_record_id: format!("synthetic-{i}"),
+                        sample_time: chrono::DateTime::from_timestamp(1_700_000_000 + i as i64, 0)
+                            .unwrap()
+                            .to_rfc3339(),
+                        bpm: 75.,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let plain = serde_json::to_vec(&req).unwrap();
+            let mut frame = b"HFZ1".to_vec();
+            frame.extend_from_slice(&(plain.len() as u32).to_be_bytes());
+            let mut encoder =
+                flate2::write::DeflateEncoder::new(frame, flate2::Compression::fast());
+            encoder.write_all(&plain).unwrap();
+            let wire = seal_authenticated_envelope(
+                &phone.keypair,
+                &vault,
+                &phone.device_id,
+                "POST",
+                path,
+                &encoder.finish().unwrap(),
+            )
+            .unwrap();
+            pages.push(
+                Request::post(path)
+                    .header(header::AUTHORIZATION, format!("Bearer {}", phone.token))
+                    .header(header::CONTENT_TYPE, E2EE_CT)
+                    .body(Body::from(serde_json::to_vec(&wire).unwrap()))
+                    .unwrap(),
+            );
+        }
+        let start = std::time::Instant::now();
+        let mut responses = stream::iter(pages)
+            .map(|request| app.clone().oneshot(request))
+            .buffer_unordered(lanes);
+        let mut receipts = 0;
+        while let Some(response) = responses.next().await {
+            let response = response.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let env: E2eeEnvelope =
+                serde_json::from_value(read_json_value(response).await).unwrap();
+            let decoded =
+                open_authenticated_envelope(&phone.keypair, &vault, "POST", path, &env).unwrap();
+            let reply: CanonicalHealthIngestResponse = serde_json::from_slice(&decoded).unwrap();
+            assert_eq!(reply.accepted_heart_rate, size);
+            receipts += 1;
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(receipts * size, 16000);
+        let count: usize = state
+            .db
+            .lock()
+            .unwrap()
+            .conn()
+            .query_row("SELECT COUNT(*) FROM raw_hr_samples", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 16000);
+        println!(
+            "page={size} lanes={lanes} receipts={receipts} elapsed_ms={} rows/s={:.0}",
+            elapsed.as_millis(),
+            count as f64 / elapsed.as_secs_f64()
+        );
+    }
+}

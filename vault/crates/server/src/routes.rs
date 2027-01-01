@@ -191,16 +191,29 @@ pub(crate) struct AuthedDevice {
     pub(crate) e2ee_pubkey_hex: Option<String>,
 }
 
-pub(crate) fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
-    let auth = headers
+pub(crate) fn device_bearer(headers: &HeaderMap) -> Result<&str, Response> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
-        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required"))?;
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required"))
+}
+
+pub(crate) fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Result<AuthedDevice, Response> {
+    let auth = device_bearer(headers)?;
     let db = state
         .db
         .lock()
         .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed"))?;
+    authenticate_device_on(state, auth, &db)
+}
+
+pub(crate) fn authenticate_device_on(
+    state: &AppState,
+    auth: &str,
+    db: &pulsebridge_core::db::Database,
+) -> Result<AuthedDevice, Response> {
     let hash = if state.phone_relay {
         // A vault has only a handful of devices. Resolve the scoped bearer against local
         // token digests without persisting an additional usable secret or trusting an ID.
