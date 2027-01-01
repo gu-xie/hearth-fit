@@ -1249,6 +1249,7 @@ internal fun RootView(
                                         }
                                     }
                                     store.applyFreshInstallDefaults()
+                                    selectedTab = AppTab.Today
                                     onboardingStore.completeOnboarding()
                                     refreshHealthIfEnabled()
                                 }
@@ -1256,6 +1257,7 @@ internal fun RootView(
                         },
                         onSkipHealth = {
                             store.applyFreshInstallDefaults()
+                            selectedTab = AppTab.Today
                             onboardingStore.completeOnboarding()
                         },
                         onInstallOrUpdateHealthConnect = {
@@ -1429,7 +1431,7 @@ internal fun RootView(
                             .background(Brand.canvas)
                             .systemBarsPadding(),
                     ) {
-                        WelcomeView()
+                        WelcomeView(onFinished = { showCustomizeTraining = false })
                     }
                 }
             }

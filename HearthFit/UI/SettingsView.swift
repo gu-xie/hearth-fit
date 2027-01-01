@@ -307,7 +307,7 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showCustomizeTraining) {
                 NavigationStack {
-                    WelcomeView(log: store.log)
+                    WelcomeView(log: store.log) { showCustomizeTraining = false }
                         .toolbar {
                             ToolbarItem(placement: .cancellationAction) {
                                 Button("Close") { showCustomizeTraining = false }

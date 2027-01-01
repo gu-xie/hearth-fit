@@ -31,7 +31,10 @@ struct WelcomeView: View {
     @FocusState private var input: BenchmarkFields.Field?
     @FocusState private var naming: Bool
 
-    init(log: TrainingLog) {
+    private let onFinished: () -> Void
+
+    init(log: TrainingLog, onFinished: @escaping () -> Void = {}) {
+        self.onFinished = onFinished
         let draft = TrainingSetup(log: log)
         _setup = State(initialValue: draft)
         _gyms = State(initialValue: log.gyms)
@@ -282,7 +285,7 @@ struct WelcomeView: View {
         if let nextStep {
             step = nextStep
         } else {
-            store.finishSetup(setup)
+            if store.finishSetup(setup) { onFinished() }
         }
     }
 

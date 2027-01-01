@@ -143,7 +143,9 @@ class OnboardingV2Store(
                 isGoogleAccountLinked = isAccountLinked,
                 isGoogleSignedIn = isSignedIn,
             )
-            if (!next.hasCompletedOnboarding && (hasExistingTrainingData || isPaired)) {
+            // A pairing or restore can finish during the Google flow. Only classify
+            // installs that have never chosen a v2 path as upgrades.
+            if (!next.hasCompletedOnboarding && next.chosenPath == null && (hasExistingTrainingData || isPaired)) {
                 val upgradedPath = when {
                     isAccountLinked || isSignedIn -> OnboardingV2Path.Google
                     !isPaired -> OnboardingV2Path.Offline

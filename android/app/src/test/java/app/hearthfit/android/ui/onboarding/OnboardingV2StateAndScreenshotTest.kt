@@ -12,12 +12,29 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.account.VaultSummary
+import app.hearthfit.android.ui.AppTab
+import app.hearthfit.android.ui.RootView
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.HearthFitTheme
 import app.hearthfit.core.HealthConnectAvailability
@@ -25,6 +42,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -394,5 +412,118 @@ class OnboardingV2StateAndScreenshotTest {
             }
             assertEquals(412, bmp.width)
         }
+    }
+
+    @Test
+    fun approvalAndRestoreDuringFirstRunStillOfferHealth() {
+        val store = freshStore("approval")
+        store.prepareForGoogleSignIn()
+        store.updateConnectionState(false, false, true, "pending")
+        assertEquals(OnboardingV2Step.VaultConnection, store.current.step)
+        store.reconcileLaunchState(true, true, true, true)
+        store.advanceFromVaultConnection()
+        assertFalse(store.current.isExistingUserUpgrade)
+        assertTrue(store.current.shouldPresentOnboarding)
+        assertEquals("Step 3 of 3 · Skippable", store.current.stepPillText)
+        store.completeOnboarding()
+        assertFalse(store.current.shouldPresentOnboarding)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w412dp-h915dp-mdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class OnboardingChoiceLayoutTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun offlineEndsOnToday() = checkLanding(google = false)
+    @Test fun googleEndsOnTodayWithoutWaitingForApproval() = checkLanding(google = true)
+
+    private fun checkLanding(google: Boolean) {
+        val app = RuntimeEnvironment.getApplication() as HearthFitApplication
+        compose.setContent {
+            HearthFitTheme {
+                RootView(
+                    store = app.store,
+                    liveAccess = app.liveAccess,
+                    launchTab = AppTab.Week,
+                    useApplicationHealthSession = false,
+                    onStartGoogleSignIn = { app.onboardingStore.handleGoogleSignInSucceeded() },
+                    onRequestHealthPermissions = { _, _ -> error("Skipping Health must not prompt") },
+                )
+            }
+        }
+        if (google) {
+            compose.onNodeWithTag("onboarding.choice.google").performClick()
+            compose.onNodeWithTag("onboarding.vault.continue").performClick()
+        } else {
+            compose.onNodeWithTag("onboarding.choice.offline").performClick()
+        }
+        compose.onNodeWithTag("onboarding.health.notNow").performClick()
+        compose.onNodeWithTag("tab.today").assertIsSelected()
+        compose.onNodeWithTag("today.title", useUnmergedTree = true).assertIsDisplayed()
+        assertFalse(app.onboardingStore.current.shouldPresentOnboarding)
+        assertEquals("Full gym", app.store.log.gym?.name)
+    }
+
+    @Test fun choiceScalesAndScrollsInLightMode() = checkChoice(dark = false)
+    @Test fun choiceScalesAndScrollsInDarkMode() = checkChoice(dark = true)
+
+    private fun checkChoice(dark: Boolean) {
+        val scale = androidx.compose.runtime.mutableFloatStateOf(1f)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, scale.floatValue)) {
+                HearthFitTheme(darkTheme = dark) {
+                    OnboardingV2ChoiceScreen(false, false, null, {}, {}, {}, {})
+                }
+            }
+        }
+        fun tag(name: String) = compose.onNodeWithTag("onboarding.choice.$name", useUnmergedTree = true)
+        fun checkText(label: String): Float {
+            val results = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val result = results.single()
+            assertFalse(label, result.multiParagraph.didExceedMaxLines)
+            for (line in 0 until result.lineCount) {
+                val left = result.getLineLeft(line)
+                val right = result.getLineRight(line)
+                assertTrue("$label line $line spans $left..$right within ${result.size}",
+                    left >= -1 && right <= result.size.width + 1)
+                assertTrue("$label line $line was clipped", result.getLineBottom(line) <= result.size.height + 1)
+            }
+            return result.getLineBottom(0) - result.getLineTop(0)
+        }
+        fun checkBounds(gap: Int) {
+            val screen = compose.onNodeWithTag("onboarding.screen.choice").fetchSemanticsNode()
+            val rail = tag("dayRailPreview").fetchSemanticsNode()
+            val google = tag("google").fetchSemanticsNode()
+            val offline = tag("offline").fetchSemanticsNode()
+            assertEquals(google.size, offline.size)
+            assertEquals(gap.toFloat(), google.positionInRoot.y - rail.positionInRoot.y - rail.size.height, 1f)
+            for (name in listOf("headline", "dayRailPreview", "google", "offline", "privacy", "terms")) {
+                val node = tag(name).fetchSemanticsNode()
+                assertTrue(name, node.positionInRoot.x >= 0)
+                assertTrue(name, node.positionInRoot.x + node.size.width <= screen.size.width)
+            }
+        }
+        val labels = listOf(
+            "Your day\nstarts here", "Start with Push-Ups", "Your baseline builds over 7 nights",
+            "A 30-minute workout. Log 10 bodyweight reps.", "Continue with Google", "Use offline", "Privacy",
+        )
+        checkBounds(24)
+        tag("offline").assertIsDisplayed()
+        tag("terms").assertIsDisplayed()
+        val regular = labels.associateWith(::checkText)
+        compose.runOnIdle { scale.floatValue = 2f }
+        checkBounds(20)
+        tag("terms").assertIsNotDisplayed()
+        for (label in labels) {
+            assertTrue("Text did not grow: $label", checkText(label) > regular.getValue(label))
+        }
+        for (name in listOf("google", "offline", "privacy", "terms")) {
+            tag(name).performScrollTo().assertIsDisplayed()
+        }
+        tag("headline").assertIsNotDisplayed()
     }
 }

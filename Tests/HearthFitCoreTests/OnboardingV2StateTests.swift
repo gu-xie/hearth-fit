@@ -42,6 +42,11 @@ struct OnboardingV2StateTests {
         #expect(restoredAtVault.chosenPath == .google)
         #expect(restoredAtVault.step == .vaultConnection)
 
+        restoredAtVault.reconcileLaunchState(
+            hasExistingTrainingData: true, isPaired: true, isAccountLinked: true, isSignedIn: true
+        )
+        #expect(restoredAtVault.shouldPresentOnboarding)
+        #expect(!restoredAtVault.isExistingUserUpgrade)
         restoredAtVault.advanceFromVaultConnection()
         #expect(restoredAtVault.step == .healthPermissions)
         #expect(restoredAtVault.stepPillText == "Step 3 of 3 · Skippable")
@@ -52,6 +57,9 @@ struct OnboardingV2StateTests {
         restoredAtVault.goBack()
         #expect(restoredAtVault.step == .choice)
 
+        restoredAtVault.updateConnectionState(
+            isPaired: false, isAccountLinked: false, isSignedIn: false, pendingRequestId: nil
+        )
         // Offline path: Choice -> Health (Step 2 of 2 · Skippable) -> Today
         restoredAtVault.chooseOffline()
         #expect(restoredAtVault.chosenPath == .offline)
@@ -178,21 +186,26 @@ struct OnboardingV2StateTests {
             .deletingLastPathComponent()
 
         let iosFlow = try String(contentsOf: repoRoot.appendingPathComponent("HearthFit/UI/OnboardingV2/OnboardingV2FlowView.swift"), encoding: .utf8)
-        let iosLogo = try String(contentsOf: repoRoot.appendingPathComponent("HearthFit/UI/OnboardingV2/GoogleGLogoView.swift"), encoding: .utf8)
+        let iosLogo = try Data(contentsOf: repoRoot.appendingPathComponent("HearthFit/Assets.xcassets/GoogleG.imageset/google-g.png"))
         let androidFlow = try String(contentsOf: repoRoot.appendingPathComponent("android/app/src/main/java/app/hearthfit/android/ui/onboarding/OnboardingV2FlowView.kt"), encoding: .utf8)
-        let androidLogo = try String(contentsOf: repoRoot.appendingPathComponent("android/app/src/main/res/drawable/ic_google_g.xml"), encoding: .utf8)
+        let androidLogo = try Data(contentsOf: repoRoot.appendingPathComponent("android/app/src/main/res/drawable-nodpi/ic_google_g.png"))
 
-        // Zero prototype simulator controls
+        // Zero prototype simulator controls and zero unpaired iCloud backup UI
         for source in [iosFlow, androidFlow] {
             #expect(!source.contains("PROTOTYPE SIMULATOR"))
             #expect(!source.contains("Simulate Mac approval"))
             #expect(!source.contains("iCloud"))
+            // Approved polish delta preview copy (leads with Push-Ups, then 7-night baseline)
+            #expect(source.contains("Start with Push-Ups"))
+            #expect(source.contains("Your baseline builds over 7 nights"))
+            #expect(source.contains("Log workouts and sleep each day to get your first training estimate."))
+            #expect(source.contains("onboarding.choice.sevenNightSegments"))
         }
 
-        // Official 4-color Google G mark used on both platforms
-        #expect(iosLogo.contains("0x42") && iosLogo.contains("0x34") && iosLogo.contains("0xFB") && iosLogo.contains("0xEA"))
-        #expect(iosFlow.contains("GoogleGLogoView"))
-        #expect(androidLogo.contains("#4285F4") && androidLogo.contains("#34A853") && androidLogo.contains("#FBBC05") && androidLogo.contains("#EA4335"))
+        // Both native targets use the unmodified Google Identity asset.
+        // https://developers.google.com/static/identity/images/g-logo.png
+        #expect(iosLogo == androidLogo)
+        #expect(iosFlow.contains(#"Image("GoogleG")"#))
         #expect(androidFlow.contains("R.drawable.ic_google_g"))
 
         // Semantic theme tokens only in onboarding views (no raw hex/RGB literals in flow views)

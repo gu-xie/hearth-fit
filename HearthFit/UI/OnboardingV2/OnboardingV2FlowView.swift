@@ -67,7 +67,7 @@ struct OnboardingV2FlowView: View {
         .sheet(item: $activeLegalSheet) { sheet in
             OnboardingV2LegalSheet(isPrivacy: sheet == .privacy)
         }
-        .onChange(of: accountVault.isPaired) { _, paired in
+        .onChange(of: accountVault.isPaired, initial: true) { _, paired in
             if paired && onboarding.step == .vaultConnection {
                 onboarding.advanceFromVaultConnection()
             }
@@ -110,7 +110,7 @@ struct OnboardingV2FlowView: View {
     }
 }
 
-// MARK: - Screen 1: Account Choice (Modular for upcoming Screen 1 polish pass)
+// MARK: - Screen 1: Account Choice
 
 struct OnboardingV2ChoiceScreen: View {
     let isWideLayout: Bool
@@ -121,45 +121,62 @@ struct OnboardingV2ChoiceScreen: View {
     let onOpenPrivacy: () -> Void
     let onOpenTerms: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var maxChoiceButtonHeight: CGFloat = 0
+
+    private var isAccessibilityText: Bool {
+        dynamicTypeSize.isAccessibilitySize
+    }
+
+    private var previewToChoicesGap: CGFloat {
+        isAccessibilityText ? 20 : 24
+    }
 
     var body: some View {
         Group {
-            if isWideLayout {
+            if isWideLayout && !isAccessibilityText {
                 wideTwoPaneLayout
             } else {
                 compactSingleColumnLayout
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("onboarding.screen.choice")
     }
 
     private var compactSingleColumnLayout: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                OnboardingV2ChoiceHeader()
-                OnboardingV2DayRailPreview()
+        GeometryReader { proxy in
+            ScrollView(.vertical, showsIndicators: isAccessibilityText) {
+                VStack(alignment: .leading, spacing: 0) {
+                    OnboardingV2ChoiceHeader(isWideLayout: false)
+                        .padding(.bottom, 16)
 
-                Spacer(minLength: 12)
+                    OnboardingV2DayRailPreview()
+                        .padding(.bottom, previewToChoicesGap)
 
-                if let notice {
-                    OnboardingV2Screen1NoticeCard(
-                        notice: notice,
-                        onRetryGoogle: onContinueWithGoogle,
-                        onUseOffline: onUseOffline
+                    if let notice {
+                        OnboardingV2Screen1NoticeCard(
+                            notice: notice,
+                            onRetryGoogle: onContinueWithGoogle,
+                            onUseOffline: onUseOffline
+                        )
+                        .padding(.bottom, 16)
+                    }
+
+                    equalChoiceButtons
+                        .padding(.bottom, 16)
+
+                    OnboardingV2ChoiceFooter(
+                        onOpenPrivacy: onOpenPrivacy,
+                        onOpenTerms: onOpenTerms
                     )
                 }
-
-                equalChoiceButtons
-                OnboardingV2ChoiceFooter(
-                    onOpenPrivacy: onOpenPrivacy,
-                    onOpenTerms: onOpenTerms
-                )
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .frame(maxWidth: 520, minHeight: proxy.size.height, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 20)
-            .frame(maxWidth: 520, minHeight: 620, alignment: .topLeading)
-            .frame(maxWidth: .infinity)
         }
     }
 
@@ -169,12 +186,12 @@ struct OnboardingV2ChoiceScreen: View {
             let leadingWidth = totalWidth * 0.45
 
             HStack(spacing: 0) {
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: isAccessibilityText) {
                     VStack(alignment: .leading, spacing: 20) {
-                        Spacer(minLength: 24)
-                        OnboardingV2ChoiceHeader()
+                        Spacer(minLength: 16)
+                        OnboardingV2ChoiceHeader(isWideLayout: true)
                         OnboardingV2DayRailPreview()
-                        Spacer(minLength: 24)
+                        Spacer(minLength: 16)
                     }
                     .padding(28)
                     .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .leading)
@@ -186,9 +203,9 @@ struct OnboardingV2ChoiceScreen: View {
                     .frame(width: 0.7)
                     .ignoresSafeArea()
 
-                ScrollView {
+                ScrollView(.vertical, showsIndicators: isAccessibilityText) {
                     VStack(alignment: .leading, spacing: 18) {
-                        Spacer(minLength: 24)
+                        Spacer(minLength: 16)
                         if let notice {
                             OnboardingV2Screen1NoticeCard(
                                 notice: notice,
@@ -201,7 +218,7 @@ struct OnboardingV2ChoiceScreen: View {
                             onOpenPrivacy: onOpenPrivacy,
                             onOpenTerms: onOpenTerms
                         )
-                        Spacer(minLength: 24)
+                        Spacer(minLength: 16)
                     }
                     .padding(32)
                     .frame(maxWidth: 460, minHeight: proxy.size.height, alignment: .center)
@@ -220,27 +237,31 @@ struct OnboardingV2ChoiceScreen: View {
                 subtitle: "Connect to your Mac vault and sync across your devices.",
                 minHeight: maxChoiceButtonHeight,
                 isBusy: isSigningIn,
+                hideDecorativeIcons: isAccessibilityText,
                 identifier: "onboarding.choice.google",
                 action: onContinueWithGoogle
             ) {
-                GoogleGLogoView(markSize: 20)
+                Image("GoogleG")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
             }
-            .background(heightReader)
 
             OnboardingV2EqualChoiceButton(
                 title: "Use offline",
                 subtitle: "Keep your workouts on this phone. No account needed.",
                 minHeight: maxChoiceButtonHeight,
                 isBusy: false,
+                hideDecorativeIcons: isAccessibilityText,
                 identifier: "onboarding.choice.offline",
                 action: onUseOffline
             ) {
                 Image(systemName: "iphone")
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.headline.weight(.medium))
                     .foregroundStyle(Brand.text)
                     .accessibilityHidden(true)
             }
-            .background(heightReader)
         }
         .onPreferenceChange(ChoiceButtonHeightKey.self) { measured in
             if measured > 0 {
@@ -249,7 +270,7 @@ struct OnboardingV2ChoiceScreen: View {
         }
     }
 
-    private var heightReader: some View {
+    fileprivate static var heightReader: some View {
         GeometryReader { geo in
             Color.clear.preference(key: ChoiceButtonHeightKey.self, value: geo.size.height)
         }
@@ -263,8 +284,17 @@ private struct ChoiceButtonHeightKey: PreferenceKey {
     }
 }
 
-/// Brand lockup & headline section on Screen 1 (isolated for clean polish iteration).
+/// Brand lockup & 44pt/40pt display headline on Screen 1 (scales with Dynamic Type).
 struct OnboardingV2ChoiceHeader: View {
+    var isWideLayout: Bool = false
+    @ScaledMetric(relativeTo: .largeTitle) private var phoneHeadlineSize: CGFloat = 44
+    @ScaledMetric(relativeTo: .largeTitle) private var wideHeadlineSize: CGFloat = 40
+    @ScaledMetric(relativeTo: .headline) private var badgeSize: CGFloat = 28
+
+    private var resolvedHeadlineSize: CGFloat {
+        isWideLayout ? min(wideHeadlineSize, 60) : min(phoneHeadlineSize, 66)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -273,119 +303,149 @@ struct OnboardingV2ChoiceHeader: View {
                         .fill(Brand.accent)
                     Text("HF")
                         .font(.caption.weight(.bold).monospaced())
+                        .lineLimit(1)
                         .foregroundStyle(Brand.onAccent)
+                        .minimumScaleFactor(0.75)
                 }
-                .frame(width: 28, height: 28)
+                .frame(width: min(badgeSize, 42), height: min(badgeSize, 42))
                 .accessibilityHidden(true)
 
                 Text("Hearth Fit")
-                    .font(.headline.weight(.semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Brand.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("Your day starts here")
-                .font(.title2.weight(.bold))
-                .tracking(-0.4)
+            VStack(alignment: .leading, spacing: isWideLayout ? -4 : -6) {
+                Text("Your day")
+                Text("starts here")
+            }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Your day starts here")
+                .font(.system(size: resolvedHeadlineSize, weight: .bold))
+                .tracking(-0.8)
                 .foregroundStyle(Brand.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("onboarding.choice.headline")
-
-            Text("One calm rail for morning recovery, strength logging, and bedtime.")
-                .font(.subheadline)
-                .foregroundStyle(Brand.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// Compact Live Day Rail preview card on Screen 1 (isolated for upcoming #91 polish).
+/// Polished Screen 1 preview leading with Push-Ups, followed by the 7-night baseline builder
+/// with 7 decorative segments, and each evening's bedtime & tomorrow's workout.
 struct OnboardingV2DayRailPreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             previewStop(
-                title: "Wake",
-                tag: "Morning",
-                detail: "Follow your usual plan · Readiness —",
+                label: "Today · Your first workout",
+                labelColor: Brand.accent,
+                title: "Start with Push-Ups",
+                detail: "A 30-minute workout. Log 10 bodyweight reps.",
                 nodeColor: Brand.accent,
-                showConnector: true
+                showSevenNightSegments: false
             )
+            Spacer(minLength: 16)
             previewStop(
-                title: "Push-Ups",
-                tag: "Workout",
-                detail: "Bodyweight starter · Log your first set in 2 taps",
+                label: "Your first week",
+                labelColor: Brand.accent,
+                title: "Your baseline builds over 7 nights",
+                detail: "Log workouts and sleep each day to get your first training estimate.",
                 nodeColor: Brand.accent,
-                showConnector: true
+                showSevenNightSegments: true
             )
+            Spacer(minLength: 16)
             previewStop(
-                title: "Bedtime",
-                tag: "Evening",
-                detail: "Based on your wake time",
+                label: "Each evening",
+                labelColor: Brand.color(for: .pull),
+                title: nil,
+                detail: "See tonight’s bedtime and tomorrow’s workout.",
                 nodeColor: Brand.color(for: .pull),
-                showConnector: false
+                showSevenNightSegments: false
             )
         }
+        .background(alignment: .leading) {
+            Rectangle()
+                .fill(Brand.control.opacity(0.65))
+                .frame(width: 1.5)
+                .padding(.leading, 5.25)
+                .padding(.top, 10)
+                .accessibilityHidden(true)
+        }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Brand.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Brand.separator, lineWidth: 1)
         )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Preview of Today's Day Rail: Wake morning readiness, Push-Ups bodyweight workout, Bedtime evening.")
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("onboarding.choice.dayRailPreview")
     }
 
     private func previewStop(
-        title: String,
-        tag: String,
+        label: String,
+        labelColor: Color,
+        title: String?,
         detail: String,
         nodeColor: Color,
-        showConnector: Bool
+        showSevenNightSegments: Bool
     ) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 0) {
-                Circle()
-                    .strokeBorder(nodeColor, lineWidth: 2)
-                    .background(Circle().fill(Brand.surface))
-                    .frame(width: 10, height: 10)
-                    .padding(.top, 5)
-                if showConnector {
-                    Rectangle()
-                        .fill(Brand.separator)
-                        .frame(width: 1.5)
-                        .frame(minHeight: 36)
-                        .padding(.vertical, 3)
-                }
-            }
-            .frame(width: 12)
+            Circle()
+                .strokeBorder(nodeColor, lineWidth: 2)
+                .background(Circle().fill(Brand.surface))
+                .frame(width: 10, height: 10)
+                .padding(.top, 5)
+                .frame(width: 12)
+                .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(labelColor)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let title {
                     Text(title)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.headline.weight(.bold))
                         .foregroundStyle(Brand.text)
-                    Spacer(minLength: 8)
-                    Text(tag)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+
+                if showSevenNightSegments {
+                    HStack(spacing: 5) {
+                        ForEach(0..<7, id: \.self) { _ in
+                            Capsule()
+                                .fill(Brand.raised)
+                                .overlay(Capsule().stroke(Brand.control, lineWidth: 1))
+                                .frame(height: 5)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                    .accessibilityHidden(true)
+                    .accessibilityIdentifier("onboarding.choice.sevenNightSegments")
+                }
+
                 Text(detail)
-                    .font(.caption)
+                    .font(.footnote)
                     .foregroundStyle(Brand.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.bottom, showConnector ? 12 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
 
 /// Strictly equal-weight choice button shared by both Screen 1 options (zero visual bias).
+/// At accessibility text sizes (AX3+), hides decorative icons equally on both buttons so labels
+/// get the full width.
 private struct OnboardingV2EqualChoiceButton<Icon: View>: View {
     let title: String
     let subtitle: String
     let minHeight: CGFloat
     let isBusy: Bool
+    let hideDecorativeIcons: Bool
     let identifier: String
     let action: () -> Void
     @ViewBuilder let icon: () -> Icon
@@ -393,19 +453,21 @@ private struct OnboardingV2EqualChoiceButton<Icon: View>: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Brand.raised)
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Brand.separator, lineWidth: 1)
-                    if isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        icon()
+                if !hideDecorativeIcons || isBusy {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Brand.raised)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Brand.separator, lineWidth: 1)
+                        if isBusy {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            icon()
+                        }
                     }
+                    .frame(width: 36, height: 36)
                 }
-                .frame(width: 36, height: 36)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
@@ -419,17 +481,20 @@ private struct OnboardingV2EqualChoiceButton<Icon: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Brand.control)
-                    .accessibilityHidden(true)
+                if !hideDecorativeIcons {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Brand.control)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(16)
+            .padding(14)
+            .background(OnboardingV2ChoiceScreen.heightReader)
             .frame(maxWidth: .infinity, minHeight: max(minHeight, 76), alignment: .leading)
             .background(Brand.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Brand.separator, lineWidth: 1.5)
+                    .stroke(Brand.control, lineWidth: 1)
             )
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
@@ -550,6 +615,9 @@ struct OnboardingV2VaultConnectionScreen: View {
     let onContinue: () -> Void
     let onPairManually: () -> Void
 
+    @ScaledMetric(relativeTo: .largeTitle) private var compactCodeSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .largeTitle) private var wideCodeSize: CGFloat = 38
+
     private var vaultName: String {
         switch phase {
         case .awaitingApproval(let pending):
@@ -559,7 +627,7 @@ struct OnboardingV2VaultConnectionScreen: View {
         case .paired(let name, _, _):
             return name ?? primaryVault?.deviceName ?? "Mac Vault"
         case .approvalDenied(let name), .approvalExpired(let name):
-            return name ?? primaryVault?.deviceName ?? "Mac Vault"
+            return name
         default:
             return primaryVault?.deviceName ?? "Mac Vault"
         }
@@ -683,6 +751,7 @@ struct OnboardingV2VaultConnectionScreen: View {
             .frame(maxWidth: isWideLayout ? 560 : .infinity)
             .frame(maxWidth: .infinity)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("onboarding.screen.vault")
     }
 
@@ -711,10 +780,12 @@ struct OnboardingV2VaultConnectionScreen: View {
                 let formatted = formatMatchingCode(matchingCode)
                 VStack(spacing: 6) {
                     Text(formatted)
-                        .font(.system(size: isWideLayout ? 38 : 32, weight: .bold, design: .monospaced))
+                        .font(.system(size: min(isWideLayout ? wideCodeSize : compactCodeSize, 52), weight: .bold, design: .monospaced))
                         .monospacedDigit()
                         .tracking(3)
                         .foregroundStyle(Brand.text)
+                        .minimumScaleFactor(0.6)
+                        .lineLimit(1)
                         .accessibilityLabel(spokenMatchingCode(matchingCode))
                         .accessibilityIdentifier("onboarding.vault.matchCode")
 
@@ -886,6 +957,7 @@ struct OnboardingV2HealthScreen: View {
             .frame(maxWidth: isWideLayout ? 560 : .infinity)
             .frame(maxWidth: .infinity)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("onboarding.screen.health")
     }
 }

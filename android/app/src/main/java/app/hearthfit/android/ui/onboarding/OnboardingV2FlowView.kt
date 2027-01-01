@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,10 +51,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -215,7 +218,7 @@ internal fun OnboardingV2FlowView(
     }
 }
 
-// MARK: - Screen 1: Account Choice (Modular for upcoming Screen 1 polish pass)
+// MARK: - Screen 1: Account Choice
 
 @Composable
 internal fun OnboardingV2ChoiceScreen(
@@ -227,7 +230,11 @@ internal fun OnboardingV2ChoiceScreen(
     onOpenPrivacy: () -> Unit,
     onOpenTerms: () -> Unit,
 ) {
-    if (isWide) {
+    val fontScale = LocalDensity.current.fontScale
+    val isAccessibilityScale = fontScale >= 1.5f
+    val previewToChoicesGap = if (isAccessibilityScale) 20.dp else 24.dp
+
+    if (isWide && !isAccessibilityScale) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -242,7 +249,7 @@ internal fun OnboardingV2ChoiceScreen(
                     .padding(28.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
             ) {
-                OnboardingV2ChoiceHeader()
+                OnboardingV2ChoiceHeader(isWide = true)
                 OnboardingV2DayRailPreview()
             }
 
@@ -275,6 +282,7 @@ internal fun OnboardingV2ChoiceScreen(
                     }
                     OnboardingV2EqualChoiceButtons(
                         isSigningIn = isSigningIn,
+                        hideDecorativeIcons = isAccessibilityScale,
                         onContinueWithGoogle = onContinueWithGoogle,
                         onUseOffline = onUseOffline,
                     )
@@ -286,51 +294,79 @@ internal fun OnboardingV2ChoiceScreen(
             }
         }
     } else {
-        Column(
+        Layout(
             modifier = Modifier
                 .fillMaxSize()
+                .testTag("onboarding.screen.choice")
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp)
-                .testTag("onboarding.screen.choice"),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            OnboardingV2ChoiceHeader()
-            OnboardingV2DayRailPreview()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            content = {
+                OnboardingV2ChoiceHeader()
+                OnboardingV2DayRailPreview()
+                Column {
+                    if (notice != null) {
+                        OnboardingV2Screen1NoticeCard(
+                            notice = notice,
+                            onRetryGoogle = onContinueWithGoogle,
+                            onUseOffline = onUseOffline,
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
 
-            Spacer(modifier = Modifier.weight(1f, fill = false).height(12.dp))
+                    OnboardingV2EqualChoiceButtons(
+                        isSigningIn = isSigningIn,
+                        hideDecorativeIcons = isAccessibilityScale,
+                        onContinueWithGoogle = onContinueWithGoogle,
+                        onUseOffline = onUseOffline,
+                    )
 
-            if (notice != null) {
-                OnboardingV2Screen1NoticeCard(
-                    notice = notice,
-                    onRetryGoogle = onContinueWithGoogle,
-                    onUseOffline = onUseOffline,
-                )
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    OnboardingV2ChoiceFooter(
+                        onOpenPrivacy = onOpenPrivacy,
+                        onOpenTerms = onOpenTerms,
+                    )
+                }
+            },
+        ) { children, constraints ->
+            // Give the rail any spare height. Its natural height wins when text grows.
+            val natural = constraints.copy(minHeight = 0)
+            val header = children[0].measure(natural)
+            val actions = children[2].measure(natural)
+            val top = header.height + (if (isAccessibilityScale) 16.dp else 20.dp).roundToPx()
+            val gap = previewToChoicesGap.roundToPx()
+            val remaining = constraints.minHeight - top - gap - actions.height
+            val rail = children[1].measure(natural.copy(minHeight = remaining.coerceAtLeast(0)))
+            val actionY = top + rail.height + gap
+            layout(constraints.maxWidth, actionY + actions.height) {
+                header.placeRelative(0, 0)
+                rail.placeRelative(0, top)
+                actions.placeRelative(0, actionY)
             }
-
-            OnboardingV2EqualChoiceButtons(
-                isSigningIn = isSigningIn,
-                onContinueWithGoogle = onContinueWithGoogle,
-                onUseOffline = onUseOffline,
-            )
-
-            OnboardingV2ChoiceFooter(
-                onOpenPrivacy = onOpenPrivacy,
-                onOpenTerms = onOpenTerms,
-            )
         }
     }
 }
 
 @Composable
-internal fun OnboardingV2ChoiceHeader() {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+internal fun OnboardingV2ChoiceHeader(isWide: Boolean = false) {
+    val density = LocalDensity.current
+    // Convert the display cap through the platform's nonlinear font scale.
+    val headline = with(density) {
+        if (isWide) minOf(40f, 58.dp.toSp().value).sp else minOf(44f, 62.dp.toSp().value).sp
+    }
+    val lineHeight = with(density) {
+        if (isWide) minOf(44f, 62.dp.toSp().value).sp else minOf(46f, 66.dp.toSp().value).sp
+    }
+    val badgeDp = (28f * density.fontScale.coerceIn(1f, 1.5f)).dp
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(badgeDp)
                     .clip(PlateShape(5.dp))
                     .background(Brand.accent),
                 contentAlignment = Alignment.Center,
@@ -352,18 +388,17 @@ internal fun OnboardingV2ChoiceHeader() {
         }
 
         Text(
-            text = "Your day starts here",
-            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            text = "Your day\nstarts here",
+            style = MaterialTheme.typography.displaySmall.copy(
+                fontSize = headline,
+                lineHeight = lineHeight,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.8).sp,
+            ),
             color = Brand.text,
             modifier = Modifier
                 .semantics { heading() }
                 .testTag("onboarding.choice.headline"),
-        )
-
-        Text(
-            text = "One calm rail for morning recovery, strength logging, and bedtime.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = Brand.secondary,
         )
     }
 }
@@ -376,32 +411,41 @@ internal fun OnboardingV2DayRailPreview() {
         border = BorderStroke(1.dp, Brand.separator),
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) {
-                contentDescription =
-                    "Preview of Today's Day Rail: Wake morning readiness, Push-Ups bodyweight workout, Bedtime evening."
-            }
             .testTag("onboarding.choice.dayRailPreview"),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        val railColor = Brand.control.copy(alpha = 0.65f)
+        Column(
+            modifier = Modifier.padding(16.dp).drawBehind {
+                val x = 6.dp.toPx()
+                drawLine(railColor, Offset(x, 10.dp.toPx()), Offset(x, size.height), 1.5.dp.toPx())
+            },
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
             DayRailPreviewStop(
-                title = "Wake",
-                tag = "Morning",
-                detail = "Follow your usual plan · Readiness —",
+                label = "Today · Your first workout",
+                labelColor = Brand.accent,
+                title = "Start with Push-Ups",
+                detail = "A 30-minute workout. Log 10 bodyweight reps.",
                 nodeColor = Brand.accent,
+                showSevenNightSegments = false,
                 showConnector = true,
             )
             DayRailPreviewStop(
-                title = "Push-Ups",
-                tag = "Workout",
-                detail = "Bodyweight starter · Log your first set in 2 taps",
+                label = "Your first week",
+                labelColor = Brand.accent,
+                title = "Your baseline builds over 7 nights",
+                detail = "Log workouts and sleep each day to get your first training estimate.",
                 nodeColor = Brand.accent,
+                showSevenNightSegments = true,
                 showConnector = true,
             )
             DayRailPreviewStop(
-                title = "Bedtime",
-                tag = "Evening",
-                detail = "Based on your wake time",
+                label = "Each evening",
+                labelColor = Brand.colors.pull,
+                title = null,
+                detail = "See tonight’s bedtime and tomorrow’s workout.",
                 nodeColor = Brand.colors.pull,
+                showSevenNightSegments = false,
                 showConnector = false,
             )
         }
@@ -410,62 +454,65 @@ internal fun OnboardingV2DayRailPreview() {
 
 @Composable
 private fun DayRailPreviewStop(
-    title: String,
-    tag: String,
+    label: String,
+    labelColor: Color,
+    title: String?,
     detail: String,
     nodeColor: Color,
+    showSevenNightSegments: Boolean,
     showConnector: Boolean,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            modifier = Modifier.width(12.dp).fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .padding(top = 5.dp)
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Brand.surface)
-                    .border(2.dp, nodeColor, CircleShape),
-            )
-            if (showConnector) {
-                Box(
-                    modifier = Modifier
-                        .padding(vertical = 3.dp)
-                        .width(1.5.dp)
-                        .weight(1f)
-                        .background(Brand.separator),
-                )
-            }
-        }
+        Box(
+            modifier = Modifier
+                .padding(start = 1.dp, top = 5.dp, end = 1.dp)
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(Brand.surface)
+                .border(2.dp, nodeColor, CircleShape),
+        )
 
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(bottom = if (showConnector) 12.dp else 0.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+                .padding(bottom = if (showConnector) 16.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = labelColor,
+            )
+            if (title != null) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = Brand.text,
                 )
-                Text(
-                    text = tag,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Brand.secondary,
-                )
+            }
+            if (showSevenNightSegments) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .clearAndSetSemantics {}
+                        .testTag("onboarding.choice.sevenNightSegments"),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    repeat(7) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brand.raised)
+                                .border(1.dp, Brand.control, RoundedCornerShape(999.dp)),
+                        )
+                    }
+                }
             }
             Text(
                 text = detail,
@@ -479,65 +526,23 @@ private fun DayRailPreviewStop(
 /**
  * Measures both Screen 1 buttons and enforces mathematically identical pixel height
  * across all font scales (zero visual bias / zero preselection).
+ * At accessibility scales (e.g. Android 200%), hides decorative icons equally on both buttons.
  */
 @Composable
 internal fun OnboardingV2EqualChoiceButtons(
     isSigningIn: Boolean,
+    hideDecorativeIcons: Boolean = false,
     onContinueWithGoogle: () -> Unit,
     onUseOffline: () -> Unit,
 ) {
-    val gapPx = 12.dp
-    SubcomposeLayout(modifier = Modifier.fillMaxWidth()) { constraints ->
-        val spacing = gapPx.roundToPx()
-        val measureConstraints = constraints.copy(minHeight = 0)
-        val firstMeasure = subcompose("measure_google") {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
             OnboardingV2EqualChoiceButton(
                 title = "Continue with Google",
                 subtitle = "Connect to your Mac vault and sync across your devices.",
-                minHeight = 76.dp,
                 isBusy = isSigningIn,
-                tag = "onboarding.choice.google.measure",
-                onClick = {},
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_google_g),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }.map { it.measure(measureConstraints) }
-
-        val secondMeasure = subcompose("measure_offline") {
-            OnboardingV2EqualChoiceButton(
-                title = "Use offline",
-                subtitle = "Keep your workouts on this phone. No account needed.",
-                minHeight = 76.dp,
-                isBusy = false,
-                tag = "onboarding.choice.offline.measure",
-                onClick = {},
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Smartphone,
-                    contentDescription = null,
-                    tint = Brand.text,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }.map { it.measure(measureConstraints) }
-
-        val maxHeightPx = maxOf(
-            firstMeasure.maxOfOrNull { it.height } ?: 0,
-            secondMeasure.maxOfOrNull { it.height } ?: 0,
-        )
-        val equalHeightDp = maxHeightPx.toDp()
-        val fixedConstraints = constraints.copy(minHeight = maxHeightPx, maxHeight = maxHeightPx)
-
-        val googlePlaceables = subcompose("google") {
-            OnboardingV2EqualChoiceButton(
-                title = "Continue with Google",
-                subtitle = "Connect to your Mac vault and sync across your devices.",
-                minHeight = equalHeightDp,
-                isBusy = isSigningIn,
+                hideDecorativeIcons = hideDecorativeIcons,
                 tag = "onboarding.choice.google",
                 onClick = onContinueWithGoogle,
             ) {
@@ -547,14 +552,11 @@ internal fun OnboardingV2EqualChoiceButtons(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }.map { it.measure(fixedConstraints) }
-
-        val offlinePlaceables = subcompose("offline") {
             OnboardingV2EqualChoiceButton(
                 title = "Use offline",
                 subtitle = "Keep your workouts on this phone. No account needed.",
-                minHeight = equalHeightDp,
                 isBusy = false,
+                hideDecorativeIcons = hideDecorativeIcons,
                 tag = "onboarding.choice.offline",
                 onClick = onUseOffline,
             ) {
@@ -565,12 +567,14 @@ internal fun OnboardingV2EqualChoiceButtons(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }.map { it.measure(fixedConstraints) }
-
-        val totalHeight = maxHeightPx * 2 + spacing
-        layout(constraints.maxWidth, totalHeight) {
-            googlePlaceables.forEach { it.placeRelative(0, 0) }
-            offlinePlaceables.forEach { it.placeRelative(0, maxHeightPx + spacing) }
+        },
+    ) { children, constraints ->
+        val height = children.maxOf { it.maxIntrinsicHeight(constraints.maxWidth) }
+        val fixed = constraints.copy(minHeight = height, maxHeight = height)
+        val buttons = children.map { it.measure(fixed) }
+        val spacing = 12.dp.roundToPx()
+        layout(constraints.maxWidth, height * 2 + spacing) {
+            buttons.forEachIndexed { index, button -> button.placeRelative(0, index * (height + spacing)) }
         }
     }
 }
@@ -579,8 +583,8 @@ internal fun OnboardingV2EqualChoiceButtons(
 private fun OnboardingV2EqualChoiceButton(
     title: String,
     subtitle: String,
-    minHeight: Dp,
     isBusy: Boolean,
+    hideDecorativeIcons: Boolean,
     tag: String,
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
@@ -588,10 +592,10 @@ private fun OnboardingV2EqualChoiceButton(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Brand.surface,
-        border = BorderStroke(1.5.dp, Brand.separator),
+        border = BorderStroke(1.dp, Brand.control),
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = minHeight)
+            .defaultMinSize(minHeight = 76.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(enabled = !isBusy, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -606,22 +610,24 @@ private fun OnboardingV2EqualChoiceButton(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Brand.raised)
-                    .border(1.dp, Brand.separator, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = Brand.accent,
-                    )
-                } else {
-                    icon()
+            if (!hideDecorativeIcons || isBusy) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brand.raised)
+                        .border(1.dp, Brand.separator, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Brand.accent,
+                        )
+                    } else {
+                        icon()
+                    }
                 }
             }
 
@@ -641,12 +647,14 @@ private fun OnboardingV2EqualChoiceButton(
                 )
             }
 
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = Brand.control,
-                modifier = Modifier.size(20.dp),
-            )
+            if (!hideDecorativeIcons) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = Brand.control,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }

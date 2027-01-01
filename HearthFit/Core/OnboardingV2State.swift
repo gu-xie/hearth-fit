@@ -120,7 +120,8 @@ final class OnboardingV2Store {
         self.isGoogleAccountLinked = isAccountLinked
         self.isGoogleSignedIn = isSignedIn
 
-        if !hasCompletedOnboarding && (hasExistingTrainingData || isPaired) {
+        // A pairing or restore may finish while a fresh Google flow is suspended.
+        if !hasCompletedOnboarding && chosenPath == nil && (hasExistingTrainingData || isPaired) {
             hasCompletedOnboarding = true
             isExistingUserUpgrade = true
             if isAccountLinked || isSignedIn {
