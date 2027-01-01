@@ -25,7 +25,7 @@ try {
     assert.equal(req.method(),"GET");
     assert.equal(url.origin,origin);
     if(url.pathname==="/api/v1/auth/status")
-      return route.fulfill({json:{authenticated:true,current_user:{email:"demo@example.invalid"}}});
+      return route.fulfill({json:{authenticated:true,current_user:{email:"demo@example.com"}}});
     if(url.pathname==="/api/v1/vaults/hub") {
       const [phase,percent]=phases[Math.min(n++,phases.length-1)];
       const history={phase,percent,completed:percent*1000,total:percent*1000,finished:percent===100,
