@@ -13,11 +13,16 @@ struct DuoTodaySplitView: View {
     let gym: Gym
 
     @State private var selectedInspector: TodayV5InspectorSelection? = nil
+    @State private var selectedCard: TodayPastFeedCardModel?
+    @State private var selectedRingDetail: TodayRingKind? = nil
     @State private var showingFullWorkout = false
     @State private var localWhyMetric: HealthV5Metric? = nil
     @State private var ratingWorkoutID: String? = nil
     @State private var swapToast: SwapUndoToast? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
+    @State private var leftCollapseState = TodayHeaderCollapseState()
+    @State private var leftCollapseLockUntil: Date = .distantPast
+    @State private var leftBaselineY: CGFloat? = nil
 
     private struct SwapUndoToast: Identifiable {
         let id = UUID()
@@ -95,47 +100,149 @@ struct DuoTodaySplitView: View {
     private func wideSplitLayout(totalWidth: CGFloat) -> some View {
         let contentWidth = min(totalWidth, HealthV5Layout.duoMaxWidth)
         let usable = max(0, contentWidth - HealthV5Layout.duoDividerWidth)
-        let leadingWidth = max(0, (usable * HealthV5Layout.duoLeadingFraction).rounded(.down))
+        let leadingWidth = max(0, (usable * 0.46).rounded(.down))
 
         return TimelineView(.periodic(from: .now, by: 60)) { context in
             let liveDate = healthV5.resolvedLiveDate(timelineDate: context.date)
             let effectiveDayMode = healthV5.effectiveDayMode(at: liveDate)
             let completed = hasCompletedWorkout(at: liveDate)
             let currentInspector = activeInspector(at: liveDate)
+            let presentation = TodayTimelineLiveAdapter.build(
+                healthV5: healthV5,
+                store: store,
+                at: liveDate
+            )
+            let nowTime = healthV5.nowTimeText(at: liveDate)
 
             ZStack(alignment: .bottom) {
                 HStack(alignment: .top, spacing: 0) {
-                    ScrollView {
-                        TodayDayRailView(
-                            gym: gym,
-                            wide: true,
-                            selectedInspector: currentInspector,
-                            onSelectInspector: { next in
-                                withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                                    selectedInspector = next
-                                }
-                            },
-                            onOpenWhy: { metric in
-                                openWhy(metric)
-                            },
-                            onOpenFullWorkout: {
-                                showingFullWorkout = true
-                            },
-                            onOpenTomorrow: {
-                                withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
-                                    selectedInspector = .tomorrowPreview
-                                }
-                            },
-                            onOpenEffortRating: { item in
-                                ratingWorkoutID = item.id
-                            },
-                            onInlineToast: { message, undo in
-                                presentSwapToast(message: message, undo: undo)
+                    // Left Pane (46%): Expanded Hero Scorecard (rings above verdict) + Past Feed + sticky Now bar
+                    ScrollViewReader { leftProxy in
+                        VStack(spacing: 0) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("Today")
+                                    .font(.title2.weight(.heavy))
+                                    .tracking(-0.5)
+                                    .foregroundStyle(HealthV5Colors.text)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("today.title")
+                                Text(healthV5.headerDateText(at: liveDate))
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(HealthV5Colors.secondary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(healthV5.snapshot.connection == .offline ? "Cached" : nowTime)
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(HealthV5Colors.secondary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(HealthV5Colors.surface, in: Capsule())
+                                    .overlay(Capsule().stroke(HealthV5Colors.separator, lineWidth: 1))
                             }
-                        )
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+                            .padding(.bottom, 8)
+
+                            TodayScorecardHeroView(
+                                verdictHeadline: healthV5.snapshot.effectiveWakeHeadline(dayPlanOverride: store.activeDayPlanOverride),
+                                verdictTone: duoVerdictTone,
+                                reasonText: healthV5.snapshot.readiness.reasonSummary ?? healthV5.snapshot.readiness.firstWeekSubtitle,
+                                baselineNights: healthV5.snapshot.readiness.recordedNights,
+                                showBaselineDots: healthV5.snapshot.readinessBand == .building && healthV5.snapshot.readiness.effectiveScore == nil,
+                                showBaselineReadyBar: healthV5.snapshot.readiness.justReachedBaseline && healthV5.snapshot.readiness.recordedNights >= 7,
+                                primaryActionLabel: (healthV5.snapshot.railWorkout?.title ?? store.realPlanTitle).map { "Start \($0)" },
+                                whyButtonLabel: healthV5.snapshot.readinessWhyButtonLabel,
+                                presentation: presentation,
+                                layoutMode: .stackedRingsAboveVerdict,
+                                isCollapsed: leftCollapseState.isCollapsed,
+                                onPrimaryAction: {
+                                    selectedRingDetail = nil
+                                    selectedInspector = .workoutControls
+                                },
+                                onWhyAction: {
+                                    selectedCard = nil; selectedRingDetail = .recovery
+                                },
+                                onSelectRing: { ring in
+                                    withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                        selectedCard = nil; selectedRingDetail = ring
+                                    }
+                                },
+                                onJumpToNow: {
+                                    leftCollapseLockUntil = Date().addingTimeInterval(0.24)
+                                    leftCollapseState = TodayHeaderCollapseState(isCollapsed: false)
+                                    withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.16)) {
+                                        leftProxy.scrollTo("duo.pastTop", anchor: .top)
+                                    }
+                                }
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id("duo.pastTop")
+                                        .background(
+                                            GeometryReader { g in
+                                                Color.clear.preference(
+                                                    key: DuoPastTopYKey.self,
+                                                    value: g.frame(in: .named("duo.today.pastScroll")).minY
+                                                )
+                                            }
+                                        )
+
+                                    TodayPastTimelineSection(
+                                        presentation: presentation,
+                                        onSelectCard: { card in
+                                            withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                                if case .pendingDuplicate = card.mergeStatus {
+                                                    selectedRingDetail = nil
+                                                    selectedInspector = .triage
+                                                } else {
+                                                    selectedCard = card; selectedRingDetail = card.detailTarget
+                                                }
+                                            }
+                                        },
+                                        onQuickMerge: { healthV5.mergeCanonicalWorkout(id: $0) }
+                                    )
+                                }
+                            }
+                            .coordinateSpace(name: "duo.today.pastScroll")
+                            .modifier(TodayScrollOffsetObserver { offsetY in
+                                handleLeftScrollOffset(offsetY: offsetY)
+                            })
+                            .onPreferenceChange(DuoPastTopYKey.self) { minY in
+                                if #unavailable(iOS 18.0) {
+                                    handleLeftScrollOffset(offsetY: Double(-minY))
+                                }
+                            }
+
+                            Divider().overlay(HealthV5Colors.separator)
+
+                            TodayNowAnchorView(
+                                nowTimeText: nowTime,
+                                presentation: presentation,
+                                showLatestPastPeek: false,
+                                onTapNow: {
+                                    leftCollapseLockUntil = Date().addingTimeInterval(0.24)
+                                    leftCollapseState = TodayHeaderCollapseState(isCollapsed: false)
+                                    withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.16)) {
+                                        leftProxy.scrollTo("duo.pastTop", anchor: .top)
+                                    }
+                                },
+                                onJumpToPast: {
+                                    withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.8, 0.2, 1.0, duration: 0.16)) {
+                                        leftProxy.scrollTo("duo.pastTop", anchor: .top)
+                                    }
+                                }
+                            )
+                            .background(HealthV5Colors.canvas)
+                        }
                     }
                     .frame(width: leadingWidth)
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("duo.today.leading")
 
                     Rectangle()
@@ -144,14 +251,100 @@ struct DuoTodaySplitView: View {
                         .frame(maxHeight: .infinity)
                         .accessibilityHidden(true)
 
+                    // Right Pane (54%): Active Ring Detail (with Back to Day Rail) OR Future Day Rail + Inspector
                     ScrollView {
-                        trailingInspector(for: currentInspector, hasCompletedWorkout: completed)
-                            .padding(.horizontal, 16)
-                            .padding(.top, 10)
-                            .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let ring = selectedRingDetail {
+                                HStack {
+                                    Button {
+                                        withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                            selectedRingDetail = nil
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "chevron.left")
+                                                .font(.caption.weight(.bold))
+                                            Text("Back to Day Rail")
+                                                .font(.caption.weight(.bold))
+                                        }
+                                        .foregroundStyle(HealthV5Colors.text)
+                                        .padding(.horizontal, 10)
+                                        .frame(minHeight: 34)
+                                        .background(HealthV5Colors.raised, in: Capsule())
+                                        .overlay(Capsule().stroke(HealthV5Colors.separator, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("duo.today.backToDayRail")
+
+                                    Spacer()
+                                    Text("ACTIVE DETAIL")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(HealthV5Colors.secondary)
+                                }
+                                .padding(.bottom, 6)
+                                Divider().overlay(HealthV5Colors.separator)
+
+                                TodayRingDetailContent(
+                                    detail: selectedCard.map { presentation.detail(for: $0) } ?? presentation.detail(for: ring),
+                                    onOpenFullHealth: {
+                                        switch ring {
+                                        case .recovery: healthV5.openDetail(.readiness)
+                                        case .strain: healthV5.openDetail(.activityLoad)
+                                        case .sleep: healthV5.openDetail(.sleep)
+                                        }
+                                    },
+                                    onOpenSleepGoal: ring == .sleep ? {
+                                        selectedRingDetail = nil
+                                        selectedInspector = .bedtime
+                                    } : nil
+                                )
+                            } else {
+                                HStack {
+                                    Text("FUTURE DAY RAIL")
+                                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                        .tracking(0.6)
+                                        .foregroundStyle(HealthV5Colors.secondary)
+                                    Spacer()
+                                    Text("\(nowTime) → Tomorrow")
+                                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(HealthV5Colors.secondary)
+                                }
+                                .padding(.bottom, 4)
+                                Divider().overlay(HealthV5Colors.separator)
+
+                                TodayDayRailView(
+                                    gym: gym,
+                                    wide: true,
+                                    showTimelineFutureOnly: true,
+                                    selectedInspector: currentInspector,
+                                    onSelectInspector: { next in
+                                        withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                            selectedInspector = next
+                                        }
+                                    },
+                                    onOpenWhy: { metric in openWhy(metric) },
+                                    onOpenFullWorkout: { showingFullWorkout = true },
+                                    onOpenTomorrow: {
+                                        withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
+                                            selectedInspector = .tomorrowPreview
+                                        }
+                                    },
+                                    onOpenEffortRating: { item in ratingWorkoutID = item.id },
+                                    onInlineToast: { message, undo in presentSwapToast(message: message, undo: undo) }
+                                )
+
+                                Divider().overlay(HealthV5Colors.separator)
+
+                                trailingInspector(for: currentInspector, hasCompletedWorkout: completed)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("duo.today.trailing")
                 }
                 .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
@@ -384,6 +577,30 @@ struct DuoTodaySplitView: View {
         .accessibilityIdentifier("duo.today.trailingHeader")
     }
 
+    private var duoVerdictTone: TodayRingVisualTone {
+        switch healthV5.snapshot.readinessBand {
+        case .high: .high
+        case .steady: .moderate
+        case .lower: .low
+        case .building, .noScore: .unavailable
+        }
+    }
+
+    private func handleLeftScrollOffset(offsetY: Double) {
+        guard offsetY.isFinite else { return }
+        let now = Date()
+        if leftBaselineY == nil {
+            leftBaselineY = CGFloat(offsetY)
+        }
+        let delta = offsetY - Double(leftBaselineY ?? 0)
+        guard now >= leftCollapseLockUntil else { return }
+        let wasCollapsed = leftCollapseState.isCollapsed
+        let nextCollapsed = leftCollapseState.update(scrollDeltaFromNow: delta)
+        if nextCollapsed != wasCollapsed {
+            leftCollapseLockUntil = now.addingTimeInterval(0.22)
+        }
+    }
+
     // MARK: - Actions & Toast
 
     private func openWhy(_ metric: HealthV5Metric) {
@@ -483,5 +700,12 @@ struct DuoTodaySplitView: View {
                 swapToast = nil
             }
         }
+    }
+}
+
+private struct DuoPastTopYKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }

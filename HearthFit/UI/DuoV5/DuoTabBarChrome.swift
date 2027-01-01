@@ -36,13 +36,16 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
 
     var body: some View {
         GeometryReader { bounds in
-            let wide = bounds.size.width >= HealthV5Layout.duoBreakpoint
+            // The folded display can present the native tabs as a floating vertical
+            // toolbar that covers the timeline. Keep the same five destinations docked.
+            let docked = bounds.size.width >= HealthV5Layout.duoBreakpoint
+                || bounds.size.height < 740
             VStack(spacing: 0) {
                 TabView(selection: $selection) {
                     ForEach(destinations, id: \.self) { destination in
                         let tabBadge = badge(destination)
                         content(destination)
-                            .toolbar(wide ? .hidden : .visible, for: .tabBar)
+                            .toolbar(docked ? .hidden : .visible, for: .tabBar)
                             .toolbarBackground(HealthV5Colors.tabBarBg, for: .tabBar)
                             .toolbarBackground(.visible, for: .tabBar)
                             .tabItem { Label(title(destination), systemImage: symbol(destination)) }
@@ -53,7 +56,7 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
                 .tint(HealthV5Colors.accent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if wide {
+                if docked {
                     opaqueBottomBar
                 }
             }

@@ -1,0 +1,214 @@
+package app.hearthfit.android.ui.today
+
+import app.hearthfit.android.ui.health.HealthDay
+import app.hearthfit.android.ui.health.HealthV5FeedMeta
+import app.hearthfit.android.ui.health.HealthV5SleepStagesMeta
+import app.hearthfit.android.ui.health.HealthV5UiState
+import app.hearthfit.android.ui.health.HealthViewState
+import app.hearthfit.android.ui.health.HrvKey
+import app.hearthfit.android.ui.health.HrvMethod
+import app.hearthfit.android.ui.health.Night
+import app.hearthfit.android.ui.health.Recording
+import app.hearthfit.android.ui.health.SleepRecord
+import app.hearthfit.android.ui.health.TrendPoint
+import app.hearthfit.android.ui.health.UnifiedWorkout
+import app.hearthfit.android.ui.health.VaultReadinessComponents
+import app.hearthfit.android.ui.health.VaultTrendDay
+import app.hearthfit.android.ui.health.WorkoutRoute
+import app.hearthfit.core.Gym
+import app.hearthfit.core.LocalLog
+import app.hearthfit.core.TodayHeaderCollapseState
+import app.hearthfit.core.TodayHeroLayoutMode
+import app.hearthfit.core.TodayPastFeedCardModel
+import app.hearthfit.core.TodayResponsiveLayout
+import app.hearthfit.core.TodayRingKind
+import app.hearthfit.core.TodayStrainFormatter
+import app.hearthfit.core.WorkoutStore
+import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class TodayTimelineAdapterTest {
+
+    private fun tempWorkoutStore(): WorkoutStore {
+        val file = File.createTempFile("hearth-today-timeline-", ".json")
+        file.delete()
+        file.deleteOnExit()
+        return WorkoutStore(file = LocalLog(file))
+    }
+
+    @Test
+    fun pastFeedItemsSumExactlyToStrainRingOnLiveHealthUiState() {
+        val store = tempWorkoutStore()
+        val today = LocalDate.of(2026, 6, 16)
+        val hrvKey = HrvKey("pixel-watch", HrvMethod.RMSSD)
+        val sleepRec = SleepRecord(
+            id = "sleep-1",
+            source = "Pixel Watch",
+            startMinute = 0L,
+            endMinute = 490L,
+            asleepMinutes = 462,
+            stages = 4,
+            watch = true,
+        )
+        val baselineHistory = List(14) {
+            Night(
+                sleepMinutes = 460,
+                hrvMs = mapOf(hrvKey to 62),
+                restingBpm = 52,
+            )
+        }
+        val day = HealthDay(
+            sleep = listOf(sleepRec),
+            hrvMs = mapOf(hrvKey to 64),
+            restingBpm = 51,
+            components = VaultReadinessComponents(
+                hrvScores = mapOf(hrvKey to 85),
+                restingScore = 80,
+                sleepScore = 80,
+                readiness = 82,
+                goalMinutes = 480,
+            ),
+            readinessKey = hrvKey,
+            steps = 8_420,
+            history = baselineHistory,
+            previousLoads = List(7) { 70.0 },
+        )
+        val runRecording = Recording(
+            id = "run-1",
+            source = "com.fitbit.FitbitMobile",
+            summary = "50 min · 8.4 km",
+            richness = 6,
+            activeMinutes = 50,
+            watch = true,
+            startMinute = 8 * 60 + 10L,
+        )
+        val runWorkout = UnifiedWorkout(
+            title = "Morning Run",
+            recordings = listOf(runRecording),
+            reviewedEffort = 7,
+        )
+        val ui = HealthV5UiState(
+            core = HealthViewState(
+                day = day,
+                goalMinutes = 480,
+                route = WorkoutRoute(workouts = listOf(runWorkout)),
+            ),
+            scoreDate = today,
+            wakeTimeLabel = "6:48 AM",
+            feedMeta = HealthV5FeedMeta(
+                date = today,
+                sleepStages = HealthV5SleepStagesMeta(
+                    deepMinutes = 111,
+                    coreMinutes = 217,
+                    remMinutes = 106,
+                    awakeMinutes = 28,
+                    efficiencyPercent = 94,
+                    inBedMinutes = 490,
+                ),
+                usualReadinessLow = 68,
+                usualReadinessHigh = 84,
+                usualReadinessMidpoint = 76,
+            ),
+        )
+
+        val presentation = AndroidTodayTimelineAdapter.build(
+            healthUi = ui,
+            store = store,
+            now = Instant.parse("2026-06-16T14:15:00Z"),
+            zone = ZoneOffset.UTC,
+        )
+
+        assertEquals(TodayPastFeedCardModel.Kind.Sleep, presentation.pastFeedItems.first().kind)
+        assertEquals(TodayPastFeedCardModel.Kind.Steps, presentation.pastFeedItems.last().kind)
+        assertEquals(2, presentation.completedSessionCount) // Sleep + Morning Run (steps excluded)
+
+        val sum = TodayStrainFormatter.roundTenth(presentation.pastFeedItems.sumOf { it.strainPoints })
+        assertEquals(sum, presentation.strainRingTotal)
+        assertEquals(TodayStrainFormatter.format(sum), presentation.strainRing.centerValue)
+        assertEquals(TodayStrainFormatter.format(sum), presentation.strainDetail.strainTotalFormatted)
+    }
+
+    @Test
+    fun tappingRingOpensLatestCompletedReadingWhenTodayIsEmptyAndOffline() {
+        val store = tempWorkoutStore()
+        val today = LocalDate.of(2026, 6, 16)
+        val yesterday = today.minusDays(1)
+        val ui = HealthV5UiState(
+            core = HealthViewState(day = null, offline = true, goalMinutes = 480),
+            scoreDate = today,
+            trendPoints = listOf(
+                TrendPoint(
+                    date = yesterday,
+                    day = VaultTrendDay(
+                        readiness = 78,
+                        sleepMinutes = 444,
+                        strain = 58.0,
+                        restingBpm = 52,
+                    ),
+                ),
+            ),
+        )
+
+        val presentation = AndroidTodayTimelineAdapter.build(
+            healthUi = ui,
+            store = store,
+            now = Instant.parse("2026-06-16T14:40:00Z"),
+            zone = ZoneOffset.UTC,
+        )
+
+        val recDetail = presentation.detail(TodayRingKind.Recovery)
+        assertEquals(78, recDetail.recoveryScore)
+        assertTrue(recDetail.isCachedOrHistorical)
+        assertTrue(recDetail.readingTimestampLabel.contains("Yesterday"))
+
+        assertTrue(presentation.strainRing.isDashed)
+        assertEquals("58", presentation.detail(TodayRingKind.Strain).strainTotalFormatted)
+        assertTrue(presentation.detail(TodayRingKind.Strain).readingTimestampLabel.contains("Yesterday"))
+
+        val sleepDetail = presentation.detail(TodayRingKind.Sleep)
+        assertEquals("Sleep · 7h 24m", sleepDetail.title)
+        assertTrue(sleepDetail.isCachedOrHistorical)
+    }
+
+    @Test
+    fun dayOneKeepsThreeDashedRingsUntilActivityArrives() {
+        val now = Instant.parse("2026-06-16T09:30:00Z")
+        val presentation = AndroidTodayTimelineAdapter.build(
+            healthUi = HealthV5UiState(scoreDate = now.atZone(ZoneOffset.UTC).toLocalDate()),
+            store = tempWorkoutStore(), now = now, zone = ZoneOffset.UTC,
+        )
+        assertEquals("Day 1 of 7", presentation.recoveryRing.subtitle)
+        for (ring in listOf(presentation.recoveryRing, presentation.strainRing, presentation.sleepRing)) {
+            assertTrue(ring.isDashed)
+            assertEquals("—", ring.centerValue)
+        }
+    }
+
+    @Test
+    fun headerCollapseAt42PxAndDuoResponsiveLayoutParity() {
+        var collapse = TodayHeaderCollapseState()
+        collapse = collapse.updated(41.5)
+        assertFalse(collapse.isCollapsed)
+        collapse = collapse.updated(42.0)
+        assertTrue(collapse.isCollapsed)
+        collapse = collapse.updated(20.0)
+        assertTrue(collapse.isCollapsed)
+        collapse = collapse.updated(17.0)
+        assertFalse(collapse.isCollapsed)
+
+        val duoFolded = TodayResponsiveLayout.resolve(360.0, isLargeAccessibilityText = false, hasPastItems = true)
+        assertFalse(duoFolded.isDualPane)
+        assertEquals(TodayHeroLayoutMode.StackedRingsAboveVerdict, duoFolded.heroMode)
+        assertFalse(duoFolded.showLatestPastPeek)
+
+        val duoUnfolded = TodayResponsiveLayout.resolve(720.0, isLargeAccessibilityText = false, hasPastItems = true)
+        assertTrue(duoUnfolded.isDualPane)
+        assertEquals(TodayHeroLayoutMode.StackedRingsAboveVerdict, duoUnfolded.heroMode)
+    }
+}
