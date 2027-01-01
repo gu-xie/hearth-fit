@@ -71,6 +71,28 @@ class HearthFitInstrumentedTests {
         composeRule.mainClock.autoAdvance = true
     }
 
+    @Test
+    fun weekRingsNavigateAndKeepSuggestionOptional() {
+        for (theme in listOf("light", "dark")) {
+            launchApp(seedGym = true, tab = "week", appearance = theme).use {
+                scrollAndAssertDisplayed(waitForTag("week.grid"))
+                repeat(7) { waitForTag("day.$it").assertIsDisplayed() }
+                tapTag("week.dismiss")
+                tapTag("week.undo")
+                tapTag("day.2")
+                waitForTag("week.timeline.date").assertIsDisplayed()
+                tapTag("week.back")
+                tapTag("week.prev")
+                composeRule.onAllNodesWithTag("week.dismiss").assertCountEquals(0)
+                tapTag("week.next")
+                waitForTag("week.dismiss").assertIsDisplayed()
+                tapTag("week.editGoals")
+                tapTag("week.goalsCancel")
+                scrollAndAssertDisplayed(waitForTag("weekMethod"))
+            }
+        }
+    }
+
     /**
      * Bodyweight onboarding -> Today -> Active Workout logging & rest timer controls ->
      * early completion -> Recap summary -> Week, Muscles, and Journal verification.

@@ -1,18 +1,12 @@
 package app.hearthfit.android.ui.week
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,12 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -35,11 +29,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,12 +48,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -71,15 +64,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.hearthfit.android.ui.LocalAppActions
 import app.hearthfit.android.ui.LocalWorkoutStore
+import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.rememberStoreRevision
-import app.hearthfit.android.ui.theme.AdaptiveColumns
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.FitRowOrColumn
 import app.hearthfit.android.ui.theme.IndexLabel
@@ -92,30 +83,35 @@ import app.hearthfit.android.ui.theme.TrainingPage
 import app.hearthfit.android.ui.theme.isReduceMotionEnabled
 import app.hearthfit.android.ui.theme.platePath
 import app.hearthfit.android.ui.theme.tabular
+import app.hearthfit.android.ui.theme.tint
+import app.hearthfit.core.DayPlanKind
 import app.hearthfit.core.Exercise
+import app.hearthfit.core.Split
 import app.hearthfit.core.TrainingDay
 import app.hearthfit.core.TrainingGroup
 import app.hearthfit.core.TrainingMethod
 import app.hearthfit.core.TrainingWeek
-import kotlinx.coroutines.delay
+import app.hearthfit.core.WeekActivity
+import app.hearthfit.core.WeekActivitySummary
+import app.hearthfit.core.WeekDayReadings
+import app.hearthfit.core.rings
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @Composable
-fun WeekView() {
+internal fun WeekView(healthUi: HealthV5UiState, retry: () -> Unit) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
     val rev = rememberStoreRevision(store)
     val largeType = LocalDensity.current.fontScale > 1.3f
-    val reduceMotion = isReduceMotionEnabled()
 
     var editingGoals by remember { mutableStateOf(false) }
     var choosingMethod by remember { mutableStateOf(false) }
@@ -140,49 +136,86 @@ fun WeekView() {
         TrainingWeek(store.log, anchorDate, zone, weekFields)
     }
 
-    TrainingPage(spacing = 18.dp, usesColumns = true) { isWide ->
-        PageHeader(title = "Week") {
-            val first = week.days.firstOrNull()
-            val last = week.days.lastOrNull()
-            if (first != null && last != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                ) {
-                    WeekStepButton(
-                        step = -1,
-                        enabled = true,
-                        onClick = {
-                            offset = min(0, offset - 1)
-                            selectedDate = null
-                        },
-                    )
-                    Text(
-                        text = formatWeekInterval(first.date, last.date, locale),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Brand.text,
-                    )
-                    WeekStepButton(
-                        step = 1,
-                        enabled = offset < 0,
-                        onClick = {
-                            offset = min(0, offset + 1)
-                            selectedDate = null
-                        },
-                    )
-                }
-            }
+    val today = clock.atZone(zone).toLocalDate()
+    LaunchedEffect(week.days.firstOrNull()?.date) { selectedDate = null }
+    var hidden by rememberSaveable(today) { mutableStateOf(false) }
+    val summary = remember(rev, anchorDate, healthUi, store.health.workouts, zone, weekFields) {
+        val readings = healthUi.trendPoints.associateTo(mutableMapOf()) {
+            it.date to WeekDayReadings(steps = it.day?.steps, sleepMinutes = it.day?.sleepMinutes, recovery = it.day?.readiness)
         }
+        if (today == healthUi.scoreDate) {
+            readings[today] = WeekDayReadings(
+                steps = healthUi.core.day?.steps ?: readings[today]?.steps,
+                sleepMinutes = healthUi.core.day?.mainSleep?.asleepMinutes ?: readings[today]?.sleepMinutes,
+                recovery = healthUi.readinessScore ?: readings[today]?.recovery,
+            )
+        }
+        store.log.dayPlanOverride?.takeIf { it.kind == DayPlanKind.cardio && it.isValid }?.let { plan ->
+            val plannedDate = LocalDate.parse(plan.date)
+            readings[plannedDate] = (readings[plannedDate] ?: WeekDayReadings()).copy(planned = true)
+        }
+        WeekActivitySummary(
+            anchorDate.atZone(zone).toLocalDate(), clock, store.log.history, store.log.active, store.health.workouts,
+            readings, store.upcomingDays.getOrNull(1) ?: store.upcomingDays.firstOrNull() ?: Split.full, zone, weekFields,
+        )
+    }
+    val models = summary.rings(showSuggestion = !hidden)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 720.dp && !largeType
+        val picked = models.firstOrNull { it.day.date == (selectedDate ?: summary.selectedDate.takeIf { wide }) }
+        BackHandler(!wide && picked != null) { selectedDate = null }
+        Row(Modifier.fillMaxSize().onPreviewKeyEvent {
+            if (!wide && picked != null && it.key == Key.Escape && it.type == KeyEventType.KeyUp) {
+                selectedDate = null
+                true
+            } else false
+        }) {
+            if (wide || picked == null) {
+                TrainingPage(modifier = Modifier.weight(0.52f), spacing = 14.dp, usesColumns = false) { _ ->
+                    PageHeader(title = "Week") {
+                        val first = week.days.firstOrNull()
+                        val last = week.days.lastOrNull()
+                        if (first != null && last != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(0.dp),
+                            ) {
+                                WeekStepButton(
+                                    step = -1,
+                                    enabled = true,
+                                    onClick = {
+                                        offset = min(0, offset - 1)
+                                        selectedDate = null
+                                    },
+                                )
+                                Text(
+                                    text = formatWeekInterval(first.date, last.date, locale),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Brand.text,
+                                )
+                                WeekStepButton(
+                                    step = 1,
+                                    enabled = offset < 0,
+                                    onClick = {
+                                        offset = min(0, offset + 1)
+                                        selectedDate = null
+                                    },
+                                )
+                            }
+                        }
+                    }
 
-        AdaptiveColumns(
-            isWide = isWide,
-            spacing = 18.dp,
-            wideSpacing = 24.dp,
-            leading = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(15.dp),
-                ) {
+                    if (healthUi.core.offline) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Offline · showing saved week" + healthUi.lastSyncedLabel?.let { " · $it" }.orEmpty(),
+                                Modifier.weight(1f), color = Brand.secondary)
+                            TextButton(onClick = retry) { Text("Retry") }
+                        }
+                    }
+                    if (offset == 0) {
+                        WeekSuggestion(summary.suggestion, summary.days.firstOrNull { it.date == today },
+                            summary.lastTrainedDaysAgo, hidden) { hidden = !hidden }
+                    }
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -222,186 +255,141 @@ fun WeekView() {
                         }
                     }
 
-                    if (largeType) {
-                        ReadableDays(
-                            week = week,
-                            selected = selectedDate,
-                            onSelect = { date ->
-                                selectedDate = if (selectedDate == date) null else date
-                            },
-                            dayDetailContent = { picked ->
-                                DayDetail(
-                                    day = picked,
-                                    zone = zone,
-                                    locale = locale,
-                                    onWatch = { actions.openExerciseGuide(it) },
-                                )
-                            },
-                        )
-                    } else {
-                        WeekMatrix(
-                            week = week,
-                            selected = selectedDate,
-                            today = clock.atZone(zone).toLocalDate(),
-                            locale = locale,
-                            onSelect = { date ->
-                                selectedDate = if (selectedDate == date) null else date
-                            },
-                            modifier = Modifier.testTag("week.grid"),
-                        )
-
-                        val picked = week.days.firstOrNull { it.date == selectedDate }
-                        if (reduceMotion) {
-                            if (picked != null) {
-                                DayDetail(
-                                    day = picked,
-                                    zone = zone,
-                                    locale = locale,
-                                    onWatch = { actions.openExerciseGuide(it) },
-                                )
-                            } else {
-                                TapDayHint()
-                            }
-                        } else {
-                            AnimatedVisibility(
-                                visible = picked != null,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically(),
-                            ) {
-                                if (picked != null) {
-                                    DayDetail(
-                                        day = picked,
-                                        zone = zone,
-                                        locale = locale,
-                                        onWatch = { actions.openExerciseGuide(it) },
+                    WeekProgress(week, summary.activeDays)
+                    WeekRings(models, today, picked?.day?.date, largeType) { selectedDate = it }
+                    Panel {
+                        FitRowOrColumn(
+                            horizontalSpacing = 8.dp,
+                            verticalSpacing = 4.dp,
+                            leading = { SectionHeading("Sets by group") },
+                            trailing = {
+                                TextButton(
+                                    onClick = { editingGoals = true },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .testTag("week.editGoals"),
+                                ) {
+                                    Text(
+                                        text = "Edit goals",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = Brand.accent,
                                     )
                                 }
-                            }
-                            if (picked == null) {
-                                TapDayHint()
-                            }
-                        }
-                    }
-
-                    if (offset == 0) {
-                        RotationCard(
-                            onChooseMethod = { choosingMethod = true },
+                            },
                         )
-                    }
-                }
-            },
-            trailing = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    FitRowOrColumn(
-                        horizontalSpacing = 8.dp,
-                        verticalSpacing = 4.dp,
-                        leading = { SectionHeading("Sets by group") },
-                        trailing = {
-                            TextButton(
-                                onClick = { editingGoals = true },
+                        WeekBalance(week)
+                        Rule()
+                        TrainingGroup.splitGroups.forEach { group ->
+                            val goal = week.goals[group] ?: 12
+                            val done = week.totals[group] ?: 0
+                            val activity = WeekActivity.from(group) ?: return@forEach
+                            Column(
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 44.dp)
-                                    .testTag("week.editGoals"),
+                                    .fillMaxWidth()
+                                    .padding(vertical = 13.dp)
+                                    .clearAndSetSemantics {
+                                        contentDescription = "${group.rawValue}, $done of $goal sets, " +
+                                            if (done >= goal) "goal met" else "${goal - done} to go"
+                                    },
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = "Edit goals",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = Brand.accent,
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = activity.glyph + " " + group.rawValue,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = activity.tint,
+                                    )
+                                    Text(
+                                        text = "$done / $goal",
+                                        style = MaterialTheme.typography.bodySmall.tabular,
+                                        color = Brand.secondary,
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    if (done >= goal) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = Brand.success,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Goal met",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = Brand.success,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "${goal - done} to go",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Brand.secondary,
+                                        )
+                                    }
+                                }
+                                SetTally(
+                                    count = done,
+                                    goal = goal,
+                                    color = activity.tint,
                                 )
                             }
-                        },
-                    )
-                    Rule()
-                    TrainingGroup.splitGroups.forEach { group ->
-                        val goal = week.goals[group] ?: 12
-                        val done = week.totals[group] ?: 0
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 13.dp)
-                                .semantics(mergeDescendants = true) {},
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+                            Rule()
+                        }
+                        val coreCount = week.totals[TrainingGroup.core]
+                        if (coreCount != null && coreCount > 0) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = group.rawValue,
+                                    text = "Core",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = Brand.text,
                                 )
+                                Spacer(modifier = Modifier.weight(1f))
                                 Text(
-                                    text = "$done / $goal",
-                                    style = MaterialTheme.typography.bodySmall.tabular,
+                                    text = if (coreCount == 1) "1 set" else "$coreCount sets",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
                                     color = Brand.secondary,
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
-                                if (done >= goal) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = Brand.success,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            text = "Goal met",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = Brand.success,
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = "${goal - done} to go",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Brand.secondary,
-                                    )
-                                }
                             }
-                            SetTally(
-                                count = done,
-                                goal = goal,
-                                color = Brand.color(group),
-                            )
+                            Rule()
                         }
-                        Rule()
+                        Text(
+                            text = "Warm-ups don’t count toward sets. Any movement counts toward active days.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Brand.secondary,
+                            modifier = Modifier.padding(top = 14.dp),
+                        )
                     }
-                    val coreCount = week.totals[TrainingGroup.core]
-                    if (coreCount != null && coreCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Core",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Brand.text,
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = if (coreCount == 1) "1 set" else "$coreCount sets",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
-                                color = Brand.secondary,
-                            )
-                        }
-                        Rule()
-                    }
-                    Text(
-                        text = "Warm-ups don’t count. Core sets are tracked separately from split goals.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Brand.secondary,
-                        modifier = Modifier.padding(top = 14.dp),
-                    )
+                    if (offset == 0) RotationCard { choosingMethod = true }
                 }
-            },
-        )
+            }
+            if (picked != null) {
+                androidx.compose.runtime.key(picked.day.date) {
+                    TrainingPage(modifier = Modifier.weight(0.48f), usesColumns = false) { _ ->
+                        if (!wide) {
+                            TextButton(onClick = { selectedDate = null }, modifier = Modifier.testTag("week.back")) {
+                                Text("‹ Week")
+                            }
+                        }
+                        WeekTimeline(picked, healthUi, zone, locale)
+                        week.days.firstOrNull { it.date == picked.day.date && it.total > 0 }?.let { day ->
+                            DayDetail(day, zone, locale) { actions.openExerciseGuide(it) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (editingGoals) {
@@ -414,26 +402,6 @@ fun WeekView() {
     if (choosingMethod) {
         MethodPickerSheet(
             onDismiss = { choosingMethod = false },
-        )
-    }
-}
-
-@Composable
-private fun TapDayHint() {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.TouchApp,
-            contentDescription = null,
-            tint = Brand.secondary,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = "Tap a day to see the lifts behind its sets.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Brand.secondary,
         )
     }
 }
@@ -514,7 +482,9 @@ private fun RotationCard(
                     )
                 }
             } else {
-                IndexLabel("In progress")
+                IndexLabel("In progress", Modifier.clearAndSetSemantics {
+                    contentDescription = "Workout in progress, split change paused"
+                })
             }
         }
         val targetDays = store.log.trainingDaysPerWeek
@@ -543,7 +513,7 @@ private fun RotationCard(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     days.forEachIndexed { index, day ->
-                        RotationDayItem(index = index, title = day.shortTitle)
+                        RotationDayItem(index, day.shortTitle, WeekActivity.from(day))
                     }
                 }
             } else {
@@ -555,7 +525,7 @@ private fun RotationCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     days.forEachIndexed { index, day ->
-                        RotationDayItem(index = index, title = day.shortTitle)
+                        RotationDayItem(index, day.shortTitle, WeekActivity.from(day))
                     }
                 }
             }
@@ -567,6 +537,7 @@ private fun RotationCard(
 private fun RotationDayItem(
     index: Int,
     title: String,
+    activity: WeekActivity,
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -581,68 +552,12 @@ private fun RotationDayItem(
             )
         }
         Text(
-            text = title,
+            text = activity.glyph + " " + title,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontWeight = if (index == 0) FontWeight.SemiBold else FontWeight.Normal,
             ),
-            color = if (index == 0) Brand.accent else Brand.secondary,
+            color = activity.tint,
         )
-    }
-}
-
-@Composable
-private fun ReadableDays(
-    week: TrainingWeek,
-    selected: LocalDate?,
-    onSelect: (LocalDate) -> Unit,
-    dayDetailContent: @Composable (TrainingDay) -> Unit,
-) {
-    val formatter = remember { DateTimeFormatter.ofPattern("EEE d", Locale.getDefault()) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("week.grid"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        week.days.forEachIndexed { index, day ->
-            val chosen = day.date == selected
-            Rule()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 44.dp)
-                    .testTag("day.$index")
-                    .semantics(mergeDescendants = true) {
-                        this.selected = chosen
-                        role = Role.Button
-                    }
-                    .clickable(role = Role.Button) { onSelect(day.date) }
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = formatter.format(day.date),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Brand.text,
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = if (day.total == 1) "1 set" else "${day.total} sets",
-                    style = MaterialTheme.typography.bodySmall.tabular,
-                    color = Brand.secondary,
-                )
-                Icon(
-                    imageVector = if (chosen) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = Brand.accent,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            if (chosen) {
-                dayDetailContent(day)
-            }
-        }
     }
 }
 
@@ -720,142 +635,6 @@ private fun DayDetail(
                             text = "${counts[lift]?.size ?: 0}",
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium).tabular,
                             color = Brand.text,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun WeekMatrix(
-    week: TrainingWeek,
-    selected: LocalDate?,
-    today: LocalDate,
-    locale: Locale,
-    onSelect: (LocalDate) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val rowHeight = 29.dp
-    val headerHeight = 42.dp
-    val minColumnWidth = 38.dp
-    val labelColumnWidth = 44.dp
-    val minTotalWidth = labelColumnWidth + minColumnWidth * 7
-    val cellShape = remember { PlateShape(cut = 5.dp) }
-    val indicatorShape = remember { PlateShape(cut = 1.dp) }
-    val fullDateFormatter = remember(locale) { DateTimeFormatter.ofPattern("EEEE, MMMM d", locale) }
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val needsScroll = maxWidth < minTotalWidth
-        val rowModifier = if (needsScroll) {
-            Modifier.horizontalScroll(rememberScrollState())
-        } else {
-            Modifier.fillMaxWidth()
-        }
-
-        Row(
-            modifier = rowModifier,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(
-                modifier = Modifier.padding(end = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Spacer(modifier = Modifier.height(headerHeight))
-                TrainingGroup.entries.forEach { group ->
-                    Box(
-                        modifier = Modifier.height(rowHeight),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            text = group.rawValue,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Brand.color(group),
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            week.days.forEachIndexed { index, day ->
-                val chosen = day.date == selected
-                val isToday = day.date == today
-                val narrowWeekday = day.date.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
-                val accessibilityDate = fullDateFormatter.format(day.date)
-                val accessibilityCounts = TrainingGroup.entries.joinToString(", ") { group ->
-                    "${group.rawValue} ${day.sets[group] ?: 0}"
-                }
-
-                Box(
-                    modifier = Modifier
-                        .then(
-                            if (needsScroll) Modifier.width(minColumnWidth)
-                            else Modifier.weight(1f)
-                        )
-                        .testTag("day.$index")
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = accessibilityDate
-                            stateDescription = accessibilityCounts
-                            this.selected = chosen
-                            role = Role.Button
-                        }
-                        .clickable(role = Role.Button) { onSelect(day.date) },
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.height(headerHeight),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                text = narrowWeekday,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = Brand.secondary,
-                            )
-                            Text(
-                                text = day.date.dayOfMonth.toString(),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabular,
-                                color = if (isToday) Brand.accent else Brand.text,
-                            )
-                        }
-
-                        TrainingGroup.entries.forEach { group ->
-                            val count = day.sets[group] ?: 0
-                            val color = Brand.color(group)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 2.dp)
-                                    .height(rowHeight)
-                                    .clip(cellShape)
-                                    .background(if (count > 0) color else Brand.raised, cellShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (count > 0) count.toString() else "·",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                                    color = if (count > 0) Brand.canvas else Brand.control,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-
-                    if (chosen) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 2.dp)
-                                .height(3.dp)
-                                .background(Brand.accent, indicatorShape),
                         )
                     }
                 }
@@ -1058,10 +837,7 @@ fun MethodPickerSheet(
     LaunchedEffect(Unit) { appeared = true }
     val spread by animateFloatAsState(
         targetValue = if (appeared || reduceMotion) 1f else 0f,
-        animationSpec = if (reduceMotion) snap() else spring(
-            dampingRatio = 0.72f,
-            stiffness = Spring.StiffnessLow,
-        ),
+        animationSpec = if (reduceMotion) snap() else tween(160),
         label = "splitMarkSpread",
     )
 
@@ -1126,9 +902,9 @@ fun MethodPickerSheet(
                             .testTag("method.${method.name}")
                             .semantics(mergeDescendants = true) {
                                 selected = isSelected
-                                role = Role.Button
+                                role = Role.RadioButton
                             }
-                            .clickable(role = Role.Button) {
+                            .clickable(role = Role.RadioButton) {
                                 when {
                                     isSelected -> onDismiss()
                                     store.hasCustomizedDraft -> pendingMethod = method

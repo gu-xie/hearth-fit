@@ -305,7 +305,7 @@ enum TodayTimelineLiveAdapter {
         )
     }
 
-    private static func buildSleepSegments(from sleep: HealthV5SleepSession) -> [TodayPastFeedSegment] {
+    static func buildSleepSegments(from sleep: HealthV5SleepSession) -> [TodayPastFeedSegment] {
         let deep = Double(max(sleep.deepMinutes ?? 0, 0))
         let core = Double(max(sleep.coreMinutes ?? 0, 0))
         let rem = Double(max(sleep.remMinutes ?? 0, 0))
@@ -343,11 +343,20 @@ enum TodayTimelineLiveAdapter {
 
 // MARK: - Circular Ring Primitive (Color-Blind Safe + Dashed Missing Track)
 
+/// The Today dial and Week's split rings use the same 46-point view box.
+struct ScorecardRingGeometry {
+    let diameter: CGFloat
+    var scale: CGFloat { diameter / 46 }
+    var radius: CGFloat { 19 * scale }
+    var stroke: CGFloat { 4.6 * scale }
+}
+
 struct TodayCircularRingDial: View {
     let model: TodayRingDisplayModel
     var diameter: CGFloat = 46
     var lineWidth: CGFloat = 4.6
     var compactText: Bool = false
+    private var geometry: ScorecardRingGeometry { .init(diameter: diameter) }
 
     var body: some View {
         ZStack {
@@ -375,7 +384,7 @@ struct TodayCircularRingDial: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .frame(width: diameter * 38 / 46, height: diameter * 38 / 46)
+        .frame(width: 2 * geometry.radius, height: 2 * geometry.radius)
         .frame(width: diameter, height: diameter)
         .accessibilityHidden(true)
     }

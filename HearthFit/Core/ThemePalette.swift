@@ -83,6 +83,14 @@ public struct ThemePaletteTokens: Equatable, Sendable {
     public let push: ThemeRGBA
     public let pull: ThemeRGBA
     public let legs: ThemeRGBA
+    public let activityPush: ThemeRGBA
+    public let activityPull: ThemeRGBA
+    public let activityLegs: ThemeRGBA
+    public let activityUpper: ThemeRGBA
+    public let activityLower: ThemeRGBA
+    public let activityFullBody: ThemeRGBA
+    public let activityCardio: ThemeRGBA
+    public let activityRest: ThemeRGBA
 
     // Subtle Surfaces, Borders & Elevation
     public let surfaceHover: ThemeRGBA
@@ -202,6 +210,14 @@ public enum ThemePalette {
         push: ThemeRGBA(hex: 0x69CEFF),
         pull: ThemeRGBA(hex: 0xBCA6FF),
         legs: ThemeRGBA(hex: 0xFFB47E),
+        activityPush: ThemeRGBA(hex: 0x69CEFF),
+        activityPull: ThemeRGBA(hex: 0xBCA6FF),
+        activityLegs: ThemeRGBA(hex: 0xFFB47E),
+        activityUpper: ThemeRGBA(hex: 0x72DDB6),
+        activityLower: ThemeRGBA(hex: 0xFF9DC6),
+        activityFullBody: ThemeRGBA(hex: 0xF6D675),
+        activityCardio: ThemeRGBA(hex: 0xFF92A1),
+        activityRest: ThemeRGBA(hex: 0xAAB9CD),
 
         // MARK: - Subtle Surfaces, Borders & Elevation
         surfaceHover: ThemeRGBA(hex: 0x1B2738),
