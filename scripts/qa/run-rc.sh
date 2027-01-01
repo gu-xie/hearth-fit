@@ -21,7 +21,7 @@ ACCOUNT_URL="${HEARTH_QA_ACCOUNT_URL:-https://staging-app.hearthfit.app}"
 VAULT_DATA_DIR="${HEARTH_QA_VAULT_DATA_DIR:-${HOME}/Library/Caches/HearthFitQA/test-vault}"
 VAULT_PORT="${HEARTH_QA_VAULT_PORT:-18787}"
 ANDROID_AVD="${HEARTH_QA_ANDROID_AVD:-medium_phone}"
-ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116,131"
+ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116,131,137"
 
 RUN_GUARD=1
 RUN_CLOUD=1
@@ -282,6 +282,15 @@ if [[ "${RUN_VAULT}" -eq 1 ]]; then
       || OVERALL_FAIL=1
   else
     record_gate "Mac Vault in-place upgrade over vault-m5-2 & schema migration idempotence" "BLOCKED" "0" "Git tag vault-m5-2 not fetched locally (run git fetch --tags)"
+    OVERALL_FAIL=1
+  fi
+
+  if git -C "${REPO_ROOT}" rev-parse --verify --quiet "vault-m5-3^{commit}" >/dev/null 2>&1; then
+    run_step "Upgraded Mac refuses manual pairing after Google handoff (#137)" "pairing-handoff" \
+      bash -c "cd '${REPO_ROOT}/cloud' && ([ -d node_modules ] || npm ci) && python3 '${SCRIPT_DIR}/verify-pairing-handoff.py'" \
+      || OVERALL_FAIL=1
+  else
+    record_gate "Upgraded Mac refuses manual pairing after Google handoff (#137)" "BLOCKED" "0" "Git tag vault-m5-3 not fetched locally (run git fetch --tags)"
     OVERALL_FAIL=1
   fi
 fi

@@ -346,11 +346,6 @@ export function createUiRouter() {
     return c.body(ACCOUNT_UI_JS);
   });
 
-  router.get("/vault/pair", (c) => {
-    c.header("Cache-Control", "no-store");
-    return c.redirect("/account", 303);
-  });
-
   router.get("/account", (c) => {
     c.header("Cache-Control", "no-store");
     return c.html(renderShellHtml("Account", "account"));

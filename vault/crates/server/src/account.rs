@@ -735,7 +735,12 @@ impl AccountLinkService {
     }
 
     pub fn load_link_state(&self) -> Result<AccountLinkState> {
-        let Some(raw) = self.vault.get(SECRET_KEY_LINK_STATE)? else {
+        let db = self.db.lock().map_err(|_| anyhow!("DB lock failed"))?;
+        self.load_link_state_with_db(&db)
+    }
+
+    pub(crate) fn load_link_state_with_db(&self, db: &Database) -> Result<AccountLinkState> {
+        let Some(raw) = self.vault.get_with_db(db, SECRET_KEY_LINK_STATE)? else {
             return Ok(AccountLinkState::default());
         };
         Ok(serde_json::from_str(raw.as_str())?)
@@ -1315,8 +1320,8 @@ impl AccountLinkService {
         })
     }
 
-    /// Approves a pending phone enrollment request (from the Mac vault menu/web UI or from an
-    /// active paired phone via v2 E2EE), mints a 256-bit device token, seals it to the phone's
+    /// Completes a pending phone enrollment from the authenticated account poll.
+    /// Mints a 256-bit device token, seals it to the phone's
     /// X25519 key, and reports the sealed result to the control plane (`docs/ACCOUNT_API.md` §6.4).
     pub async fn approve_enrollment(
         &self,
@@ -1467,19 +1472,14 @@ impl AccountLinkService {
         );
         self.save_linked_devices(&linked_devs)?;
 
-        // Map actor to docs/ACCOUNT_API.md §6.4 (`"vault"` or `"paired_device"` + `approving_device_id`).
-        let (wire_actor, approving_device_id) = match approved_by.strip_prefix("paired_phone:") {
-            Some(dev_id) => ("paired_device".to_string(), Some(dev_id.to_string())),
-            None => ("vault".to_string(), None),
-        };
         let sealed_wire = to_sealed_enrollment_wire(&self.e2ee, &sealed_enrollment);
 
         let control_plane_notified = match self.credential_store.load_account_link_token()? {
             Some(link_token) => {
                 let body = VaultApproveRequestBody {
                     relay_bearer_hash: sha256_hex(relay_bearer(&token_hash).as_bytes()),
-                    approved_by: wire_actor,
-                    approving_device_id,
+                    approved_by: "vault".into(),
+                    approving_device_id: None,
                     sealed_enrollment: sealed_wire,
                 };
                 match self

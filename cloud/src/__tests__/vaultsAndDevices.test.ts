@@ -225,6 +225,23 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
     );
     expect(rawTokenApprove.status).toBe(400);
 
+    // Even a vault-authenticated legacy phone approval must leave the request pending.
+    const delegated = await app.request(
+      `https://app.hearthfit.app/api/v1/vaults/self/approval-requests/${createdReq.request_id}/approve`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${vault.vaultToken}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          approved_by: "paired_device",
+          approving_device_id: "old-phone",
+          sealed_enrollment: makeSealedEnrollment(TEST_VAULT_PUBKEY_A),
+        }),
+      },
+      env,
+    );
+    expect(delegated.status).toBe(410);
+    expect(await delegated.json()).toMatchObject({ code: "manual_pairing_retired" });
+
     // Mac vault approves with sealed_enrollment (v2 E2EE ciphertext).
     const approveRes = await app.request(
       `https://app.hearthfit.app/api/v1/vaults/self/approval-requests/${createdReq.request_id}/approve`,
@@ -426,8 +443,7 @@ describe("Mac Vault Linking, Primary Vault Enforcement, Phone Approval & Revocat
           authorization: `Bearer ${vault.vaultToken}`,
         },
         body: JSON.stringify({
-          approved_by: "paired_device",
-          approving_device_id: "iphone-new",
+          approved_by: "vault",
           sealed_enrollment: makeSealedEnrollment(TEST_VAULT_PUBKEY_A),
         }),
       },

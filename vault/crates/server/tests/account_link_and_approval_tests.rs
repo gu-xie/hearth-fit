@@ -407,7 +407,7 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
     assert!(!status_before_confirm.to_string().contains("test-vault-cred-aaaa"));
     assert!(!status_before_confirm.to_string().contains("test-poll-aaaa"));
 
-    // 2. Incoming phone enrollment BEFORE local confirmation MUST be rejected (403 local_confirmation_required).
+    // Local confirmation is still required for requests received by the account service.
     let phone_kp = E2eeKeypair::generate();
     let phone_pub_b64 = BASE64.encode(phone_kp.public_bytes());
     let enroll_req = json!({
@@ -419,22 +419,10 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
         "account_sub": "google-sub-test-001",
         "session_id": "sess-phone-1"
     });
-    let pre_confirm_resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method(Method::POST)
-                .uri("/api/v1/account/enrollments/request")
-                .header("x-hearthfit-vault-link-token", "test-vault-cred-aaaa")
-                .header("content-type", "application/json")
-                .body(Body::from(enroll_req.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(pre_confirm_resp.status(), StatusCode::FORBIDDEN);
-    let pre_confirm_body = read_json(pre_confirm_resp).await;
-    assert_eq!(pre_confirm_body["code"], "local_confirmation_required");
+    assert!(matches!(
+        state.account.receive_enrollment_request(serde_json::from_value(enroll_req.clone()).unwrap()),
+        Err(AccountError::LocalConfirmationRequired)
+    ));
 
     // 3. Confirm account locally on Mac -> activates automatic phone requests.
     let (st, _) = owner_post(
@@ -510,26 +498,29 @@ async fn mac_vault_link_local_confirmation_gate_and_sealed_phone_approval() {
     let (_, devs_before) = owner_get(&app, &owner_tok, "/api/v1/devices").await;
     assert_eq!(devs_before["devices"].as_array().unwrap().len(), 0);
 
-    // Approving with wrong matching code MUST fail!
-    let (st, _) = owner_post(
-        &app,
-        &owner_tok,
-        "/api/v1/account/enrollments/req-phone-1/approve",
-        json!({ "matching_code": "000-000" }),
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Neither owner-authorized intake nor a matching code can authorize a new phone.
+    for (path, body) in [
+        ("/api/v1/account/enrollments/request", enroll_req),
+        ("/api/v1/account/enrollments/req-phone-1/approve", json!({ "matching_code": expected_code })),
+    ] {
+        let (status, refused) = owner_post(&app, &owner_tok, path, body).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(refused["code"], "manual_pairing_retired");
+        assert!(refused.get("sealed_enrollment").is_none());
+    }
+    assert!(mock_state.lock().unwrap().approvals_received.is_empty());
+    assert_eq!(owner_get(&app, &owner_tok, "/api/v1/devices").await.1, devs_before);
 
-    // 6. One-tap approve with locally computed matching code succeeds and seals device_token strictly to phone's X25519 pubkey.
-    let (st, approved_json) = owner_post(
-        &app,
-        &owner_tok,
-        "/api/v1/account/enrollments/req-phone-1/approve",
-        json!({ "matching_code": expected_code }),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(approved_json["control_plane_notified"], true);
+    // The live same-account poll can still complete the enrollment.
+    {
+        let mut mock = mock_state.lock().unwrap();
+        let request = &mut mock.pending_requests_to_serve[0];
+        request["auto_approve"] = json!(true);
+        request["account_sub"] = json!("google-sub-test-001");
+        request["session_id"] = json!("sess-phone-1");
+    }
+    let sync = state.account.sync_with_control_plane_once().await.unwrap();
+    assert_eq!(sync.linked_phones, ["iphone_new_1"]);
 
     // Verify control plane received ONLY the SealedEnrollmentWire (0 raw device tokens!).
     let approvals = mock_state.lock().unwrap().approvals_received.clone();
@@ -644,15 +635,11 @@ async fn enrollment_deny_and_expire_enroll_nothing() {
     assert_eq!(deny_json["control_plane_notified"], true);
     assert_eq!(mock_state.lock().unwrap().denials_received.len(), 1);
 
-    // Attempting to approve an already-denied request MUST fail (409) and devices table remains empty.
-    let (st, _) = owner_post(
-        &app,
-        &owner_tok,
-        "/api/v1/account/enrollments/req-deny-1/approve",
-        json!({}),
-    )
-    .await;
-    assert_eq!(st, StatusCode::CONFLICT);
+    // The account service must also reject an already denied request.
+    assert!(matches!(
+        state.account.approve_enrollment("req-deny-1", None, "account").await,
+        Err(AccountError::EnrollmentAlreadyDecided(_))
+    ));
     let (_, devs) = owner_get(&app, &owner_tok, "/api/v1/devices").await;
     assert_eq!(devs["devices"].as_array().unwrap().len(), 0);
 
@@ -691,15 +678,13 @@ async fn enrollment_deny_and_expire_enroll_nothing() {
 }
 
 #[tokio::test]
-async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_rejection() {
+async fn paired_phone_cannot_enroll_a_peer_but_can_still_revoke_it() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
     let (state, cred_store) = make_test_state(cp_url, false);
     let owner_tok = state.owner_token.clone();
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
-
-    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     // Pair Phone 1 (approver) via manual pairing.
     let (_, init_json) = owner_post(&app, &owner_tok, "/api/v1/devices/pair/init", json!({})).await;
@@ -730,6 +715,8 @@ async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_reje
         .as_str()
         .unwrap()
         .to_string();
+
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     // New Phone 2 requests enrollment.
     let phone2_kp = E2eeKeypair::generate();
@@ -802,7 +789,7 @@ async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_reje
         .unwrap();
     assert_eq!(forged_resp.status(), StatusCode::BAD_REQUEST);
 
-    // 3. Genuine v2 E2EE-signed approval from active paired Phone 1 succeeds!
+    // 3. Even an authentic decision from an existing phone cannot mint a token.
     let valid_env = seal_authenticated_envelope(
         &phone1_kp,
         &vault_pub,
@@ -812,7 +799,7 @@ async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_reje
         &serde_json::to_vec(&decision_body).unwrap(),
     )
     .unwrap();
-    let ok_resp = app
+    let refused = app
         .clone()
         .oneshot(
             Request::builder()
@@ -825,23 +812,19 @@ async fn paired_phone_v2_e2ee_delegated_approval_and_unsigned_control_plane_reje
         )
         .await
         .unwrap();
-    assert_eq!(ok_resp.status(), StatusCode::OK);
-    let resp_env: E2eeEnvelope = serde_json::from_value(read_json(ok_resp).await).unwrap();
-    let plain_resp = open_authenticated_envelope(
-        &phone1_kp,
-        &vault_pub,
-        "POST",
-        decision_path,
-        &resp_env,
-    )
-    .unwrap();
-    let approved: Value = serde_json::from_slice(&plain_resp).unwrap();
-    assert_eq!(approved["device_id"], "iphone_duo_2");
+    assert_eq!(refused.status(), StatusCode::GONE);
+    assert_eq!(read_json(refused).await["code"], "manual_pairing_retired");
+    assert!(mock_state.lock().unwrap().approvals_received.is_empty());
 
-    // Control plane received `approved_by: "paired_device"` + `approving_device_id: "iphone_primary"`.
-    let cp_approvals = mock_state.lock().unwrap().approvals_received.clone();
-    assert_eq!(cp_approvals[0]["approved_by"], "paired_device");
-    assert_eq!(cp_approvals[0]["approving_device_id"], "iphone_primary");
+    mock_state.lock().unwrap().pending_requests_to_serve.push(json!({
+        "request_id": "req-phone-2", "device_id": "iphone_duo_2",
+        "ecosystem": "ios", "display_name": "iPhone Duo",
+        "device_pubkey_x25519": phone2_kp.public_hex(),
+        "auto_approve": true, "account_sub": "google-sub-test-001", "session_id": "sess-duo-2",
+        "expires_at": (Utc::now() + Duration::minutes(2)).to_rfc3339()
+    }));
+    let sync = state.account.sync_with_control_plane_once().await.unwrap();
+    assert_eq!(sync.linked_phones, ["iphone_duo_2"]);
 
     // 4. Paired Phone 1 can also revoke Phone 2 remotely via v2 E2EE (spec §8.4).
     let revoke_path = "/api/v1/sync/account/devices/iphone_duo_2/revoke";
@@ -980,7 +963,27 @@ async fn revoke_works_locally_when_control_plane_offline_and_drains_on_reconnect
 }
 
 #[tokio::test]
-async fn existing_paired_phone_upgrade_creates_zero_duplicates_and_manual_fallback_works() {
+async fn legacy_claims_are_gone_and_an_unreadable_link_never_allows_pairing() {
+    let (state, _) = make_test_state("http://127.0.0.1:8787".into(), false);
+    let app = build_router(state.clone());
+    for path in ["/vault/pair?code=ABCD-2345", "/vault/pair/claim"] {
+        let (status, body) = owner_get(&app, &state.owner_token, path).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(body["code"], "manual_pairing_retired");
+    }
+    for path in ["/api/v1/account/link/init", "/api/v1/account/link/poll"] {
+        let (status, body) = owner_post(&app, &state.owner_token, path, json!({})).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(body["code"], "manual_pairing_retired");
+    }
+    state.vault.set("account.link_state", "invalid").unwrap();
+    let (status, body) = owner_post(&app, &state.owner_token, "/api/v1/devices/pair/init", json!({})).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["code"], "link_state_unavailable");
+}
+
+#[tokio::test]
+async fn existing_paired_phone_upgrade_preserves_sync_and_retires_manual_pairing() {
     let mock_state = default_mock_state();
     let (cp_url, cp_handle) = spawn_mock_control_plane(mock_state.clone()).await;
     let (state, cred_store) = make_test_state(cp_url, false);
@@ -1045,8 +1048,41 @@ async fn existing_paired_phone_upgrade_creates_zero_duplicates_and_manual_fallba
         .unwrap();
     assert_eq!(p1_resp.status(), StatusCode::OK);
 
-    // 2. Link & confirm Mac vault to Google account.
+    // Hold a real, unexpired code across the transition. Refusing only init
+    // would still let this phone join after the Google handoff.
+    let init = "/api/v1/devices/pair/init";
+    let (status, pending) = owner_post(&app, &owner_tok, init, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
     restore_legacy_link(&state, &cred_store, &mock_state, true);
+
+    let (status, refused) = owner_post(&app, &owner_tok, init, json!({})).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(refused["code"], "manual_pairing_retired");
+    assert!(refused.get("vault_pubkey_x25519").is_none());
+    let completion = app.clone().oneshot(
+        Request::post("/api/v1/devices/pair/complete")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({
+                "code": pending["code"],
+                "device_id": "new_phone",
+                "ecosystem": "ios",
+                "display_name": "New Phone",
+                "device_pubkey_x25519": E2eeKeypair::generate().public_hex()
+            }).to_string())).unwrap(),
+    ).await.unwrap();
+    assert_eq!(completion.status(), StatusCode::GONE);
+    let refused = read_json(completion).await;
+    assert_eq!(refused["code"], "manual_pairing_retired");
+    assert!(refused.get("device_token").is_none());
+    {
+        let db = state.db.lock().unwrap();
+        let counts: (i64, i64) = db.conn().query_row(
+            "SELECT (SELECT COUNT(*) FROM devices), (SELECT COUNT(*) FROM pairing_sessions WHERE consumed_at IS NULL)",
+            [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(counts, (1, 1));
+    }
+    assert_eq!(owner_get(&app, &existing_token, "/api/v1/sync/pull?since=0").await.0, StatusCode::OK);
 
     // The first heartbeat publishes the old phone's scoped route before it signs in.
     // The database, phone credential and pinned key stay unchanged.
@@ -1186,8 +1222,6 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
     let vault_pub = state.e2ee.public_hex();
     let app = build_router(state.clone());
 
-    restore_legacy_link(&state, &cred_store, &mock_state, true);
-
     // 1. Pair 1 manual phone (never linked to Google account) and 1 account-linked phone.
     let (_, init_json) = owner_post(&app, &owner_tok, "/api/v1/devices/pair/init", json!({})).await;
     let manual_kp = E2eeKeypair::generate();
@@ -1216,6 +1250,8 @@ async fn sign_out_everywhere_vault_replacement_unlink_and_lan_only_preserve_manu
         .as_str()
         .unwrap()
         .to_string();
+
+    restore_legacy_link(&state, &cred_store, &mock_state, true);
 
     let acct_kp = E2eeKeypair::generate();
     state

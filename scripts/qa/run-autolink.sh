@@ -36,7 +36,7 @@ cleanup() {
 python3 -u scripts/qa/staging-autolink.py >"$tmp/fixture" 2>&1 &
 broker=$!
 trap cleanup EXIT
-for i in {1..60}; do
+for _ in {1..60}; do
   if grep -q 'Ready for phone' "$tmp/fixture"; then break; fi
   kill -0 "$broker"
   sleep 1

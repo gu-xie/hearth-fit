@@ -36,7 +36,7 @@ export function makeSealedEnrollment(vaultPubkey = TEST_VAULT_PUBKEY_A) {
   };
 }
 
-export async function createTestD1(workerScript?: string): Promise<{
+export async function createTestD1(workerScript?: string, bindings: Record<string, string> = {}): Promise<{
   mf: Miniflare;
   db: D1Database;
   dispose: () => Promise<void>;
@@ -46,7 +46,7 @@ export async function createTestD1(workerScript?: string): Promise<{
     ...(workerScript ? {
       compatibilityDate: "2025-09-01",
       durableObjects: { WEB_RELAY: "DashboardRelay" },
-      bindings: { ALLOWED_ACCOUNT_EMAIL: OWNER_EMAIL, PUBLIC_URL: "https://app.hearthfit.app" },
+      bindings: { ALLOWED_ACCOUNT_EMAIL: OWNER_EMAIL, PUBLIC_URL: "https://app.hearthfit.app", ...bindings },
     } : {}),
     script: workerScript ?? "export default { fetch() { return new Response('ok'); } }",
     d1Databases: ["DB"],

@@ -80,7 +80,6 @@ export function isPhoneSyncRoute(pathname: string): boolean {
   return (
     isCanonicalSyncRoute(pathname) ||
     pathname.startsWith("/api/v1/sync/") ||
-    pathname === "/api/v1/devices/pair/complete" ||
     /^\/api\/v1\/workouts\/[^/]+\/route$/.test(pathname)
   );
 }
@@ -140,6 +139,11 @@ export default {
       decodedPathname = decodeURIComponent(url.pathname);
     } catch {
       return jsonError(400, "bad_request", "Malformed request path");
+    }
+
+    // The legacy tunnel is for existing phones only. It cannot verify account state.
+    if (/^\/(?:api\/v1\/(?:devices|vaults)|vault)\/pair(?:\/|$)/.test(decodedPathname)) {
+      return jsonError(410, "manual_pairing_retired", "Sign in with the same Google account on your phone and Mac.");
     }
 
     // 1. Authenticated Mac mini Vault outbound tunnel connect

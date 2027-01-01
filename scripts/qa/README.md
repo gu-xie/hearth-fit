@@ -99,6 +99,10 @@ One-time setup steps for real Google sign-in on staging:
   - `scripts/qa/verify-mac-vault-upgrade.py` seeds an isolated `vault-m5-2` test vault (`--data-dir`, `PULSEBRIDGE_NO_KEYCHAIN=1`, never touching `~/Library/Application Support/PulseBridgeVault`) with synthetic training/health data, two paired devices, and a synthetic account link, upgrades in-place to the RC `pulsebridge-vault` binary, and restarts the RC binary a second time.
   - Verifies pairing identity (`vault_pubkey_x25519`), paired devices & bearer tokens, active account link, and all data are preserved with zero loss, schema migrates cleanly (`v8 -> v9+`), and the second RC restart is byte-for-byte idempotent.
 
+- **Manual pairing retirement after Google handoff (#137, #131 §14.6)**
+  - Run `npm ci --prefix cloud` and `python3 scripts/qa/verify-pairing-handoff.py`. The gate builds `vault-m5-3` and the candidate by default. Supply `--old-bin` and `--new-bin` to check prebuilt binaries.
+  - The probe pairs one phone and reserves a second code on 0.2.1 in a temporary store with Keychain disabled. It upgrades the store and completes the web Connect form against the bundled Worker and a disposable Miniflare database. On both the linked launch and restart, both manual routes must return `410 manual_pairing_retired`, the device list must stay unchanged and the original credential must still sync.
+
 ## Self-Tests
 
 ```bash

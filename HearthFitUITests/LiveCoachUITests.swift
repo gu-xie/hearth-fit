@@ -43,6 +43,7 @@ final class LiveCoachUITests: XCTestCase {
         reveal(forget, in: app)
         app.terminate()
         app.launch()
+        app.openFullWorkoutIfOnDayRail()
         let open = app.buttons["openLiveCoach"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
         open.tap()
@@ -63,6 +64,7 @@ final class LiveCoachUITests: XCTestCase {
         XCTAssertTrue(forget.waitForNonExistence(timeout: 5))
         app.terminate()
         app.launch()
+        app.openFullWorkoutIfOnDayRail()
         XCTAssertTrue(app.buttons["settings"].waitForExistence(timeout: 8))
         XCTAssertFalse(open.exists)
     }
