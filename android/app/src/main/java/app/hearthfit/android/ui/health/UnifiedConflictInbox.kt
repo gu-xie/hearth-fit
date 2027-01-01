@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.core.TrainingSyncConflictRecord
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -592,22 +593,27 @@ internal class UnifiedConflictInbox(
         republishLocked()
     }
 
-    suspend fun refresh() = lock.withLock {
+    // The training pull includes every open conflict, even for an unchanged cursor.
+    // An empty snapshot clears both inboxes. Only standalone refreshes need separate GETs.
+    suspend fun refresh(pulled: List<TrainingSyncConflictRecord>? = null) = lock.withLock {
         val errors = linkedMapOf<ConflictKind, Throwable>()
 
         syncInbox?.let { inbox ->
-            runCatching { inbox.refresh() }
-                .onFailure { errors[ConflictKind.SyncConflict] = it }
+            runCatching {
+                if (pulled == null) {
+                    inbox.refresh()
+                } else {
+                    val triage = pulled.filter { it.status == "open" && it.entityType == TRIAGE_DECISION_ENTITY_TYPE }
+                    inbox.replaceFromPull(triage.map { it.toTriageConflict() })
+                }
+            }.onFailure { errors[ConflictKind.SyncConflict] = it }
         }
 
         trainingTransport?.let { transport ->
-            runCatching { transport.fetchOpenConflicts() }
-                .onSuccess { fetched ->
-                    trainingPending = fetched.filter {
-                        it.status == "open" && it.entityType != TRIAGE_DECISION_ENTITY_TYPE
-                    }
-                }
-                .onFailure { errors[ConflictKind.TrainingField] = it }
+            runCatching {
+                val fetched = pulled?.map { it.toTrainingConflict() } ?: transport.fetchOpenConflicts()
+                trainingPending = fetched.filter { it.status == "open" && it.entityType != TRIAGE_DECISION_ENTITY_TYPE }
+            }.onFailure { errors[ConflictKind.TrainingField] = it }
         }
 
         canonicalTransport?.let { transport ->
@@ -729,6 +735,35 @@ internal class UnifiedConflictInbox(
         )
     }
 }
+
+private fun TrainingSyncConflictRecord.toTriageConflict() = VaultConflict(
+    id = conflictId,
+    pair = entityId,
+    accepted = acceptedValue.jsonPrimitive.content,
+    incoming = incomingValue.jsonPrimitive.content,
+    acceptedDevice = acceptedByDeviceId,
+    incomingDevice = incomingByDeviceId,
+    status = status,
+    acceptedName = acceptedDeviceName,
+    incomingName = incomingDeviceName,
+)
+
+private fun TrainingSyncConflictRecord.toTrainingConflict() = TrainingFieldConflictWire(
+    conflictId = conflictId,
+    entityType = entityType,
+    entityId = entityId,
+    fieldName = fieldName,
+    conflictKind = conflictKind,
+    baseRevision = baseRevision,
+    acceptedRevision = acceptedRevision,
+    acceptedValue = acceptedValue,
+    acceptedByDeviceId = acceptedByDeviceId,
+    incomingValue = incomingValue,
+    incomingByDeviceId = incomingByDeviceId,
+    incomingMutationId = incomingMutationId,
+    status = status,
+    createdAt = createdAt,
+)
 
 private fun VaultConflict.toUnifiedConflict(): UnifiedConflict = UnifiedConflict(
     id = id,

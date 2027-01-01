@@ -1,5 +1,8 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.android.live.VaultAiKeysClient
+import app.hearthfit.android.ui.refreshTrendsOnResume
+import app.hearthfit.android.ui.reloadTrends
 import app.hearthfit.core.DayPlanKind
 import app.hearthfit.core.DayPlanOverride
 import app.hearthfit.core.Exercise
@@ -17,6 +20,7 @@ import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.io.IOException
 import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -143,6 +147,84 @@ class AndroidTrainingSyncControllerTest {
     }
 
     @Test
+    fun threePairedResumesReadEachResourceOnceWithUnchangedHistory() = runBlocking {
+        val device = "android-test"
+        val phone = E2eeKeypair.generate()
+        val vault = E2eeKeypair.generate()
+        val codec = PulseBridgeE2eeV2Codec(vault, phone.publicHex(), device)
+        val creds = VaultSyncCredentials(
+            debugBaseUrl = "https://vault.invalid/", deviceId = device, deviceToken = "test",
+            vaultPublicKeyHex = vault.publicHex(),
+            debugPrivateKeyHex = phone.copySecretBytes().joinToString("") { "%02x".format(it) },
+        )
+        val pull = "/api/v1/sync/training/pull"
+        val keys = "/api/v1/sync/ai-keys"
+        val paths = mutableListOf<String>()
+        val triage = """{"conflict_id":"match","entity_type":"triage_decision","entity_id":"pair-1",
+            "field_name":"decision","conflict_kind":"concurrent_field_edit","status":"open",
+            "accepted_value":"pair","accepted_by_device_id":"other","accepted_device_name":"Tablet",
+            "incoming_value":"keep_separate","incoming_by_device_id":"$device"}"""
+        var open = triage
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            paths.add(path)
+            check(request.method == "GET")
+            val body = when (path) {
+                VAULT_FEED_PATH -> """{"vault_revision":1,"read_only_health":true,"canonical_workouts":[]}"""
+                pull -> {
+                    val since = request.url.queryParameter("since_revision")
+                    """{"current_revision":1,"since_revision":$since,"open_conflicts":[$open]}"""
+                }
+                keys -> """{"vault_pubkey_x25519":"${vault.publicHex()}","synced_at":"$today","providers":[]}"""
+                VAULT_CANONICAL_TRENDS_PATH -> """{"days":[]}"""
+                else -> error("Unexpected request $path")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
+                .body(codec.seal("GET", path, body.encodeToByteArray()).toResponseBody(PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()))
+                .build()
+        }.build()
+        val live = VaultAiKeysClient.fromCredentials(creds, { error("test keypair") }, client)
+        val history = VaultHealthUploadClient(
+            creds.baseUrl.toHttpUrl(), { creds.relayBearer }, phone, vault.publicHex(), device, client,
+        )
+        val date = today.atZone(ZoneOffset.UTC).toLocalDate()
+        val cached = MergedHistory(revision = 1, through = date.toString(), goal = 480, zone = "Z", syncedAtMs = 1)
+        var now = today
+        val controller = AndroidTrainingSyncController.fromCredentials(
+            store = WorkoutStore(LocalLog(folder.root.resolve("unlock.json"))),
+            queueFile = folder.root.resolve("unlock-queue.json"), credentials = creds,
+            keyStoreProvider = { error("test keypair") }, scope = this, httpClient = client,
+            now = { now }, onSyncSucceeded = { live.fetchKeys() },
+        )
+        try {
+            val trends = requireNotNull(controller.trendRepository)
+            assertTrue(refreshTrendsOnResume(trends, null))
+            repeat(3) {
+                paths.clear()
+                now = now.plusSeconds(30)
+                val previous = controller.lastSyncedAt.value
+                if (refreshTrendsOnResume(trends, controller)) reloadTrends(trends, date) {}
+                history.readMergedHistory(cached, date, 480, ZoneOffset.UTC) { error("Unchanged feed") }
+                controller.syncNow(TrainingSyncTrigger.ForegroundResume).getOrThrow()
+                if (controller.lastSyncedAt.value != previous) assertTrue(reloadTrends(trends, date) {})
+                assertEquals(listOf(VAULT_FEED_PATH, pull, keys, VAULT_CANONICAL_TRENDS_PATH).sorted(), paths.sorted())
+                val choices = controller.openVaultConflicts.value
+                if (open.isNotEmpty()) {
+                    assertEquals("Tablet", choices.single().acceptedDeviceLabel)
+                    assertEquals("This phone", choices.single().incomingDeviceLabel)
+                    open = ""
+                } else {
+                    assertTrue(choices.isEmpty())
+                }
+            }
+        } finally {
+            controller.close()
+        }
+    }
+
+    @Test
     fun offlineReplayAutomaticallyKeepsVaultWinnerOverAuthenticatedV2E2ee() = runBlocking {
         val deviceId = "android-emu-1"
         val phoneKeypair = E2eeKeypair.generate()
@@ -157,6 +239,28 @@ class AndroidTrainingSyncControllerTest {
         var pushCount = 0
         var pullCount = 0
         var failNetwork = false
+
+        fun openConflicts() = buildJsonArray {
+            if (hasConflict && conflictStatus == "open") {
+                add(
+                    buildJsonObject {
+                        put("conflict_id", JsonPrimitive("conf_ov_1"))
+                        put("entity_type", JsonPrimitive("day_plan_override"))
+                        put("entity_id", JsonPrimitive("2026-06-15"))
+                        put("field_name", JsonPrimitive("kind"))
+                        put("conflict_kind", JsonPrimitive("concurrent_field_edit"))
+                        put("base_revision", JsonPrimitive(0))
+                        put("accepted_revision", JsonPrimitive(1))
+                        put("accepted_value", JsonPrimitive("rest"))
+                        put("accepted_by_device_id", JsonPrimitive("ios-sim-1"))
+                        put("incoming_value", JsonPrimitive("cardio"))
+                        put("incoming_by_device_id", JsonPrimitive(deviceId))
+                        put("incoming_mutation_id", JsonPrimitive("m1"))
+                        put("status", JsonPrimitive("open"))
+                    },
+                )
+            }
+        }
 
         val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -234,30 +338,7 @@ class AndroidTrainingSyncControllerTest {
                         put("vault_revision", JsonPrimitive(revision))
                         put("idempotent_replay", JsonPrimitive(false))
                         put("outcomes", outcomes)
-                        put(
-                            "conflicts",
-                            buildJsonArray {
-                                if (hasConflict && conflictStatus == "open") {
-                                    add(
-                                        buildJsonObject {
-                                            put("conflict_id", JsonPrimitive("conf_ov_1"))
-                                            put("entity_type", JsonPrimitive("day_plan_override"))
-                                            put("entity_id", JsonPrimitive("2026-06-15"))
-                                            put("field_name", JsonPrimitive("kind"))
-                                            put("conflict_kind", JsonPrimitive("concurrent_field_edit"))
-                                            put("base_revision", JsonPrimitive(0))
-                                            put("accepted_revision", JsonPrimitive(1))
-                                            put("accepted_value", JsonPrimitive("rest"))
-                                            put("accepted_by_device_id", JsonPrimitive("ios-sim-1"))
-                                            put("incoming_value", JsonPrimitive("cardio"))
-                                            put("incoming_by_device_id", JsonPrimitive(deviceId))
-                                            put("incoming_mutation_id", JsonPrimitive("m1"))
-                                            put("status", JsonPrimitive("open"))
-                                        },
-                                    )
-                                }
-                            },
-                        )
+                        put("conflicts", openConflicts())
                     }.toString()
                     val sealed = vaultCodec.seal("POST", path, respPlain.encodeToByteArray())
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
@@ -294,43 +375,8 @@ class AndroidTrainingSyncControllerTest {
                             },
                         )
                         put("tombstones", JsonArray(emptyList()))
-                        put("open_conflicts", JsonArray(emptyList()))
+                        put("open_conflicts", openConflicts())
                         put("resolved_conflicts", JsonArray(emptyList()))
-                    }.toString()
-                    val sealed = vaultCodec.seal("GET", path, respPlain.encodeToByteArray())
-                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                        .code(200).message("OK")
-                        .header("Content-Type", PULSEBRIDGE_E2EE_MEDIA_TYPE)
-                        .body(sealed.toResponseBody(e2eeMediaType)).build()
-                }
-
-                request.method == "GET" && path == "/api/v1/sync/conflicts" -> {
-                    val entityTypeFilter = request.url.queryParameter("entity_type")
-                    val list = buildJsonArray {
-                        if (hasConflict && conflictStatus == "open" && entityTypeFilter != "triage_decision") {
-                            add(
-                                buildJsonObject {
-                                    put("conflict_id", JsonPrimitive("conf_ov_1"))
-                                    put("entity_type", JsonPrimitive("day_plan_override"))
-                                    put("entity_id", JsonPrimitive("2026-06-15"))
-                                    put("field_name", JsonPrimitive("kind"))
-                                    put("conflict_kind", JsonPrimitive("concurrent_field_edit"))
-                                    put("base_revision", JsonPrimitive(0))
-                                    put("accepted_revision", JsonPrimitive(1))
-                                    put("accepted_value", JsonPrimitive("rest"))
-                                    put("accepted_by_device_id", JsonPrimitive("ios-sim-1"))
-                                    put("incoming_value", JsonPrimitive("cardio"))
-                                    put("incoming_by_device_id", JsonPrimitive(deviceId))
-                                    put("incoming_mutation_id", JsonPrimitive("m1"))
-                                    put("status", JsonPrimitive("open"))
-                                },
-                            )
-                        }
-                    }
-                    val respPlain = buildJsonObject {
-                        put("current_revision", JsonPrimitive(revision))
-                        put("open_count", JsonPrimitive(list.size))
-                        put("conflicts", list)
                     }.toString()
                     val sealed = vaultCodec.seal("GET", path, respPlain.encodeToByteArray())
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
