@@ -36,6 +36,7 @@ import app.hearthfit.core.classifyThrowable
 import app.hearthfit.core.formatHealthConnectFailure
 import app.hearthfit.core.formatMissingPermissionReason
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -171,7 +172,10 @@ class HealthConnectAdapter(
     @Volatile
     private var permissionRequester: (suspend (Set<String>) -> Set<String>)? = null,
 ) : WorkoutHealthClient {
+    override val uiContext = Dispatchers.Main.immediate
+    override val importContext = Dispatchers.IO.limitedParallelism(1)
     private val appContext = context.applicationContext
+    private val imports = (appContext as? app.hearthfit.android.HearthFitApplication)?.imports ?: ImportGate()
     private val changeTokenStore = HealthConnectChangeTokenStore(appContext)
 
     @Volatile
@@ -366,6 +370,7 @@ class HealthConnectAdapter(
             client = hc,
             tokenStore = changeTokenStore,
             sourceLabelResolver = ::resolveSourceLabel,
+            awaitScreen = imports::awaitScreen,
         )
         return reader.readTypeSummaries(
             grantedPermissions = granted,
@@ -382,6 +387,7 @@ class HealthConnectAdapter(
     suspend fun syncIncrementalToVaultPayload(
         lookbackDays: Long = DEFAULT_LOOKBACK_DAYS,
         now: Instant = Instant.now(),
+        persist: suspend (HealthConnectVaultSyncBatch) -> Unit,
     ): HealthConnectIncrementalSyncResult {
         val hc = requireClient()
         val featureSupport = detectFeatureSupport()
@@ -394,8 +400,10 @@ class HealthConnectAdapter(
             client = hc,
             tokenStore = changeTokenStore,
             sourceLabelResolver = ::resolveSourceLabel,
+            awaitScreen = imports::awaitScreen,
         )
         return reader.syncIncremental(
+            persist = persist,
             grantedPermissions = granted,
             featureSupport = featureSupport,
             requestedStart = now.minus(Duration.ofDays(lookbackDays)),
@@ -495,12 +503,6 @@ class HealthConnectAdapter(
         )
         _historyPermissionMissing = window.historyLimited
 
-        val sessions = readAllRecords(
-            client = hc,
-            recordType = ExerciseSessionRecord::class,
-            start = window.effectiveStart,
-            end = now,
-        )
         _earliestReadDate = window.effectiveStart
 
         val canReadDistance = HealthConnectReadSet.READ_DISTANCE in granted
@@ -509,67 +511,66 @@ class HealthConnectAdapter(
         val canReadTotalCalories = includeMetrics && HealthConnectReadSet.READ_TOTAL_CALORIES_BURNED in granted
         val canReadHeartRate = includeMetrics && HealthConnectReadSet.READ_HEART_RATE in granted
 
-        val metricsReader = HealthConnectWorkoutMetricsReader(hc)
+        val metricsReader = HealthConnectWorkoutMetricsReader(hc, imports::awaitScreen)
         val ownPackage = appContext.packageName
         val sourceLabels = HashMap<String, String>()
 
-        return sessions
-            .sortedByDescending { it.startTime }
-            .map { record ->
-                val dataOriginPackage = record.metadata.dataOrigin.packageName
-                val sourceName = sourceLabels.getOrPut(dataOriginPackage) {
-                    resolveSourceLabel(dataOriginPackage)
-                }
-                val (defaultTitle, activity) = mapExerciseType(record.exerciseType)
-                val title = record.title?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTitle
-                val durationSeconds = Duration.between(record.startTime, record.endTime).toMillis() / 1000.0
-                val stableId = stableUuidForRecord(record.metadata.id)
-
-                val metrics = metricsReader.readSessionMetrics(
-                    activity = activity,
-                    startTime = record.startTime,
-                    endTime = record.endTime,
-                    durationSeconds = durationSeconds,
-                    dataOrigin = record.metadata.dataOrigin,
-                    readDistance = canReadDistance,
-                    readActiveCalories = canReadActiveCalories,
-                    readTotalCalories = canReadTotalCalories,
-                    readHeartRate = canReadHeartRate,
-                    readElevation = canReadElevation,
-                )
-
-                val baseWorkout = HealthWorkout(
-                    id = stableId,
-                    indoor = record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY ||
-                        record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
-                    title = title,
-                    activity = activity,
-                    source = sourceName,
-                    startedAt = record.startTime,
-                    endedAt = record.endTime,
-                    duration = durationSeconds,
-                    distanceMeters = metrics.distanceMeters,
-                    kilocalories = if (includeMetrics) metrics.kilocalories else null,
-                    fromHearthFit = dataOriginPackage == ownPackage,
-                    averageHeartRate = if (includeMetrics) metrics.averageHeartRate else null,
-                    maximumHeartRate = if (includeMetrics) metrics.maximumHeartRate else null,
-                    effortScore = null,
-                    elevationGainMeters = metrics.elevationGainMeters,
-                    rawSource = dataOriginPackage,
-                    caloriesKind = if (includeMetrics) metrics.calories?.kind else null,
-                    caloriesLabel = if (includeMetrics) metrics.calories?.label else null,
-                )
-                if (includeMetrics) {
-                    baseWorkout.copy(autoRating = WorkoutAutoRater.rate(baseWorkout))
-                } else {
-                    baseWorkout
-                }
+        return mapRecords(hc, ExerciseSessionRecord::class, window.effectiveStart, now) { record ->
+            imports.awaitScreen()
+            val dataOriginPackage = record.metadata.dataOrigin.packageName
+            val sourceName = sourceLabels.getOrPut(dataOriginPackage) {
+                resolveSourceLabel(dataOriginPackage)
             }
+            val (defaultTitle, activity) = mapExerciseType(record.exerciseType)
+            val title = record.title?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTitle
+            val durationSeconds = Duration.between(record.startTime, record.endTime).toMillis() / 1000.0
+            val stableId = stableUuidForRecord(record.metadata.id)
+
+            val metrics = metricsReader.readSessionMetrics(
+                activity = activity,
+                startTime = record.startTime,
+                endTime = record.endTime,
+                durationSeconds = durationSeconds,
+                dataOrigin = record.metadata.dataOrigin,
+                readDistance = canReadDistance,
+                readActiveCalories = canReadActiveCalories,
+                readTotalCalories = canReadTotalCalories,
+                readHeartRate = canReadHeartRate,
+                readElevation = canReadElevation,
+            )
+
+            val baseWorkout = HealthWorkout(
+                id = stableId,
+                indoor = record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY ||
+                    record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
+                title = title,
+                activity = activity,
+                source = sourceName,
+                startedAt = record.startTime,
+                endedAt = record.endTime,
+                duration = durationSeconds,
+                distanceMeters = metrics.distanceMeters,
+                kilocalories = if (includeMetrics) metrics.kilocalories else null,
+                fromHearthFit = dataOriginPackage == ownPackage,
+                averageHeartRate = if (includeMetrics) metrics.averageHeartRate else null,
+                maximumHeartRate = if (includeMetrics) metrics.maximumHeartRate else null,
+                effortScore = null,
+                elevationGainMeters = metrics.elevationGainMeters,
+                rawSource = dataOriginPackage,
+                caloriesKind = if (includeMetrics) metrics.calories?.kind else null,
+                caloriesLabel = if (includeMetrics) metrics.calories?.label else null,
+            )
+            if (includeMetrics) {
+                baseWorkout.copy(autoRating = WorkoutAutoRater.rate(baseWorkout))
+            } else {
+                baseWorkout
+            }
+        }.sortedByDescending { it.startedAt }
     }
 
     // A foreground detail read must match the exact session, not just an overlapping time window.
     suspend fun reportSession(w: HealthWorkout): ExerciseSessionRecord? =
-        readAllRecords(requireClient(), ExerciseSessionRecord::class, w.startedAt, w.endedAt)
+        mapRecords(requireClient(), ExerciseSessionRecord::class, w.startedAt, w.endedAt) { it }
             .firstOrNull { stableUuidForRecord(it.metadata.id) == w.id }
 
     override suspend fun cardioDetailSamples(
@@ -584,7 +585,7 @@ class HealthConnectAdapter(
         } catch (_: Throwable) {
             return CardioWorkoutSamples()
         }
-        return HealthConnectWorkoutMetricsReader(hc).readCardioDetailSamples(
+        return HealthConnectWorkoutMetricsReader(hc, imports::awaitScreen).readCardioDetailSamples(
             workout = workout,
             grantedPermissions = granted,
             includeMetrics = includeMetrics,
@@ -616,7 +617,7 @@ class HealthConnectAdapter(
             sourceLabels.getOrPut(pkg) { resolveSourceLabel(pkg) }
 
         val sleepSessions = if (HealthConnectReadSet.READ_SLEEP in granted) {
-            readAllRecords(hc, SleepSessionRecord::class, window.effectiveStart, now).map { record ->
+            mapRecords(hc, SleepSessionRecord::class, window.effectiveStart, now) { record ->
                 val asleepMinutes = computeSleepAsleepMinutes(record)
                 HealthConnectSleepSample(
                     id = record.metadata.id,
@@ -637,7 +638,7 @@ class HealthConnectAdapter(
         }
 
         val hrvSamples = if (HealthConnectReadSet.READ_HEART_RATE_VARIABILITY in granted) {
-            readAllRecords(hc, HeartRateVariabilityRmssdRecord::class, window.effectiveStart, now).map { record ->
+            mapRecords(hc, HeartRateVariabilityRmssdRecord::class, window.effectiveStart, now) { record ->
                 HealthConnectHrvRmssdSample(
                     id = record.metadata.id,
                     source = sourceFor(record.metadata.dataOrigin.packageName),
@@ -650,7 +651,7 @@ class HealthConnectAdapter(
         }
 
         val rhrSamples = if (HealthConnectReadSet.READ_RESTING_HEART_RATE in granted) {
-            readAllRecords(hc, RestingHeartRateRecord::class, window.effectiveStart, now).map { record ->
+            mapRecords(hc, RestingHeartRateRecord::class, window.effectiveStart, now) { record ->
                 HealthConnectRhrSample(
                     id = record.metadata.id,
                     source = sourceFor(record.metadata.dataOrigin.packageName),
@@ -714,17 +715,19 @@ class HealthConnectAdapter(
         return (millis / 60_000L).toInt().coerceAtLeast(0)
     }
 
-    private suspend fun <T : Record> readAllRecords(
+    private suspend fun <T : Record, R> mapRecords(
         client: HealthConnectClient,
         recordType: KClass<T>,
         start: Instant,
         end: Instant,
-    ): List<T> {
+        transform: suspend (T) -> R,
+    ): List<R> {
         require(start.isBefore(end)) { "start ($start) must be before end ($end)" }
-        val all = ArrayList<T>()
+        val mapped = ArrayList<R>()
         var pageToken: String? = null
         var pages = 0
         do {
+            imports.awaitScreen()
             val response = client.readRecords(
                 ReadRecordsRequest(
                     recordType = recordType,
@@ -732,11 +735,11 @@ class HealthConnectAdapter(
                     pageToken = pageToken,
                 ),
             )
-            all.addAll(response.records)
+            for (record in response.records) mapped.add(transform(record))
             pageToken = response.pageToken
             pages += 1
         } while (pageToken != null && pages < MAX_PAGES)
-        return all
+        return mapped
     }
 
     private fun resolveSourceLabel(packageName: String): String {

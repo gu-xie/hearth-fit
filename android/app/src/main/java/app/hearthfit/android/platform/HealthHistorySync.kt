@@ -60,6 +60,7 @@ internal class HealthHistorySync(
     private val upload: suspend (HealthConnectVaultSyncBatch) -> Unit,
     private val progress: suspend (HistoryProgress) -> Unit,
     private val zone: ZoneId = ZoneId.systemDefault(),
+    private val awaitScreen: suspend () -> Unit = {},
 ) {
     suspend fun run(
         saved: HistoryCheckpoint,
@@ -88,6 +89,7 @@ internal class HealthHistorySync(
         }
 
         suspend fun begin(type: HealthConnectReadTypeSpec) {
+            awaitScreen()
             guard()
             save(type.typeKey, source.begin(type, window.effectiveStart, now))
         }
@@ -96,6 +98,7 @@ internal class HealthHistorySync(
         val drained = mutableSetOf<String>()
         var last: HistoryProgress? = null
         while (true) {
+            awaitScreen()
             guard()
             val start = cursors.values.minOf { it.firstDay }
             val end = cursors.values.maxOf { Instant.ofEpochMilli(it.endMs).atZone(zone).toLocalDate().toEpochDay() }
@@ -112,6 +115,7 @@ internal class HealthHistorySync(
                 ?: types.firstOrNull { it.typeKey !in drained } ?: break
             val key = type.typeKey
             var cursor = cursors.getValue(key)
+            awaitScreen()
             guard()
             val page = source.read(type, cursor, limited)
             if (page == null) {
@@ -120,6 +124,7 @@ internal class HealthHistorySync(
             }
             val parts = page.batch.uploadParts().iterator()
             while (parts.hasNext()) {
+                awaitScreen()
                 guard()
                 val part = parts.next()
                 val more = parts.hasNext()

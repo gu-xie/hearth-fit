@@ -139,6 +139,8 @@ test("privacy and terms pages exist, comply with strict CSP, and state accurate 
   const privacyText = privacyHtml.replace(/\s+/g, " ");
   const approvedParagraph = "Web summaries, including workout routes, travel over TLS through Cloudflare and the relay, which can read them. Your browser keeps your last snapshot until you sign out or revoke access. Phone sync is end-to-end encrypted.";
   assert.ok(privacyHtml.includes(`<p>${approvedParagraph}</p>`));
+  const syncHistory = "When two phones edit the same field offline, the latest edit wins. Your encrypted Mac vault retains both values in its sync history.";
+  assert.equal(privacyText.split(syncHistory).length - 1, 1, "Explain offline edit history exactly once");
   assert.doesNotMatch(privacyText, /sleep summary can remain visible in memory/i);
   assert.match(privacyHtml, /Mac Vault/i);
   assert.match(privacyHtml, /zero health values/i);

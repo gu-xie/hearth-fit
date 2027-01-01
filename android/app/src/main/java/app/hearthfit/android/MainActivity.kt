@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             isResumed.first { it }
             val actualGranted = runCatching {
-                hearthApp.healthConnectAdapter.getGrantedPermissions()
+                withContext(Dispatchers.IO) { hearthApp.healthConnectAdapter.getGrantedPermissions() }
             }.getOrElse { granted }
             deferred?.complete(actualGranted)
             if (callback != null) {
@@ -279,13 +279,12 @@ class MainActivity : ComponentActivity() {
                 HearthFitTheme(darkTheme = darkTheme) {
                     // Reference epoch so test intent switches recompose cleanly.
                     if (epoch >= 0) {
-                        val resolvedSyncController = activeSyncController ?: hearthApp.trainingSyncController
                         val useDebugHealth = BuildConfig.DEBUG && hasDebugHealthOverride
                         val resolvedTrendRepository = resolveRootTrendRepository(
                             isDebugBuild = BuildConfig.DEBUG,
                             hasDebugHealthOverride = hasDebugHealthOverride,
                             debugTrendRepository = debugHealthBundle?.trendRepository,
-                            vaultTrendRepository = resolvedSyncController.trendRepository,
+                            vaultTrendRepository = activeSyncController?.trendRepository,
                         )
                         if (fixture != null && BuildConfig.DEBUG) {
                             app.hearthfit.android.ui.CardioFixture(fixture)
@@ -310,7 +309,7 @@ class MainActivity : ComponentActivity() {
                                 trendRepository = resolvedTrendRepository,
                                 conflictInbox = if (useDebugHealth) debugHealthBundle?.conflictInbox else null,
                                 trainingSyncController = if (!useDebugHealth) {
-                                    resolvedSyncController
+                                    activeSyncController
                                 } else {
                                     null
                                 },
@@ -332,22 +331,16 @@ class MainActivity : ComponentActivity() {
         handleLaunchIntent(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundStart)
-    }
-
     override fun onResume() {
         super.onResume()
+        hearthApp.imports.update(this)
         isResumed.value = true
         RestTimerBridge.isAppForeground = true
         hearthApp.onForegroundSync(TrainingSyncTrigger.ForegroundResume)
-        lifecycleScope.launch {
-            hearthApp.store.health.refreshStatusOnResume(hearthApp.store)
-        }
     }
 
     override fun onPause() {
+        hearthApp.imports.update(this)
         isResumed.value = false
         RestTimerBridge.isAppForeground = false
         super.onPause()
@@ -504,7 +497,7 @@ class MainActivity : ComponentActivity() {
 
     private fun requestHealthPermissions(includeMetrics: Boolean, onResult: (Boolean) -> Unit) {
         if (!hearthApp.healthConnectAdapter.available) {
-            lifecycleScope.launch {
+            lifecycleScope.launch(Dispatchers.IO) {
                 hearthApp.store.health.refreshStatusOnResume(hearthApp.store)
             }
             onResult(false)

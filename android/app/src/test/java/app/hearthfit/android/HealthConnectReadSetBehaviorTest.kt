@@ -135,7 +135,7 @@ class HealthConnectReadSetBehaviorTest {
     }
 
     @Test
-    fun historyScansPastTheLocalPageCapWithoutChangingLocalTokens() = runBlocking {
+    fun historyAndIncrementalScanPastTwentyPagesWithIndependentCheckpoints() = runBlocking {
         val records = List(8_001) { index ->
             val end = now.minusSeconds((8_001L - index) * 3600)
             StepsRecord(
@@ -162,6 +162,26 @@ class HealthConnectReadSetBehaviorTest {
         assertEquals(8_001, ids.size)
         assertEquals("caught-up", source.read(type, cursor, false)?.next?.changes)
         assertFalse(tokenFile.exists())
+
+        val tokens = HealthConnectChangeTokenStore(tokenFile)
+        val support = HealthConnectFeatureSupport(history = true)
+        val grants = setOf(HealthConnectReadSet.READ_STEPS, HealthConnectReadSet.READ_HEALTH_DATA_HISTORY)
+        var committed = 0
+        val failed = reader.syncIncremental(grants, support, Instant.EPOCH, now) { batch ->
+            if (committed > 0) error("Synthetic disk failure")
+            committed += batch.totalRecordCount
+        }
+        assertEquals(400, committed)
+        assertEquals(HealthConnectTypeStatus.ReadError, failed.summaries.single { it.typeKey == "steps" }.status)
+        assertNull(tokens.load("steps"))
+        committed = 0
+        reader.syncIncremental(grants, support, Instant.EPOCH, now) { batch ->
+            check(batch.totalRecordCount in 1..400)
+            assertNull(tokens.load("steps"))
+            committed += batch.totalRecordCount
+        }
+        assertEquals(8_001, committed)
+        assertTrue(tokens.load("steps") != null)
     }
 
     @Test
@@ -217,7 +237,9 @@ class HealthConnectReadSetBehaviorTest {
         val grantedExceptSpO2 = HealthConnectReadSet.bulkRequestPermissions(support) -
             HealthConnectReadSet.READ_OXYGEN_SATURATION
 
+        val batches = mutableListOf<HealthConnectVaultSyncBatch>()
         val result = reader.syncIncremental(
+            persist = { batches.add(it) },
             grantedPermissions = grantedExceptSpO2,
             featureSupport = support,
             requestedStart = now.minus(Duration.ofDays(14)),
@@ -242,7 +264,7 @@ class HealthConnectReadSetBehaviorTest {
         val hrvSummary = result.summaries.single { it.typeKey == "hrv_rmssd" }
         assertEquals(HealthConnectTypeStatus.Granted, hrvSummary.status)
         assertEquals(1, hrvSummary.recordCount)
-        assertEquals("rmssd", result.batch.rawHrvSamples.single().method)
+        assertEquals("rmssd", batches.flatMap { it.rawHrvSamples }.single().method)
 
         // Activity intensity unavailable on device -> FeatureUnavailable ("Unavailable on device")
         val intensitySummary = result.summaries.single { it.typeKey == "activity_intensity" }
@@ -471,6 +493,7 @@ class HealthConnectReadSetBehaviorTest {
 
         // Even if READ_EXERCISE_ROUTES happens to be in grantedPermissions, incremental sync never bulk-reads routes
         val result = reader.syncIncremental(
+            persist = { error("Unexpected page") },
             grantedPermissions = setOf(HealthConnectReadSet.READ_EXERCISE_ROUTES),
             featureSupport = allSupported,
             requestedStart = now.minus(Duration.ofDays(7)),

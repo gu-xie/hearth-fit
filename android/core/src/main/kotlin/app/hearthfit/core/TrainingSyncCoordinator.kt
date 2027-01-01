@@ -1135,8 +1135,8 @@ class TrainingSyncCoordinator(
         val key = TrainingLogSyncMapper.entityKey("triage_decision", pairKey)
         val alreadyStored = store.log.triageDecisions?.get(pairKey) == entry
         if (!alreadyStored && !store.loadFailed) {
-            // Persisting to TrainingLog synchronously invokes onLogCommitted -> diffLogs ->
-            // queueStore.enqueue + onLocalChangeQueued when attached.
+            // The attached store queues a diff on commit. Sync waits for that write
+            // before reading the pending mutations.
             if (store.recordTriageDecision(iosWorkoutId, androidWorkoutId, decision) && isAttachedToStore) {
                 return
             }
@@ -1204,6 +1204,7 @@ class TrainingSyncCoordinator(
      * intact on disk for idempotent retry.
      */
     suspend fun pushPendingChanges(): List<FullTrainingSyncPushResponse> = syncMutex.withLock {
+        store.snapshotForSync()
         queueStore.ensureHealthyForSync()
         pushPendingChangesLocked()
     }
@@ -1225,6 +1226,7 @@ class TrainingSyncCoordinator(
      * 3. Pull Vault deltas and apply cleanly without clobbering any newer pending mutations.
      */
     suspend fun sync(): Long = syncMutex.withLock {
+        store.snapshotForSync()
         queueStore.ensureHealthyForSync()
         if (!queueStore.hasCompletedInitialSync) {
             seedInitialLocalStateIfNeeded()
@@ -1316,21 +1318,19 @@ class TrainingSyncCoordinator(
             "Invalid training pull cursor: since=${payload.sinceRevision}, current=${payload.currentRevision}, local=$sinceRev"
         }
 
+        val before = store.snapshotForSync()
         val pendingKeys = queueStore.pendingEntityKeys()
-        var updatedRevisions: Map<String, Long> = emptyMap()
-        var postPullSha: String? = null
-        var postPullLiveKeys: Set<String>? = null
-        applyOnStoreThread {
-            updatedRevisions = store.applySyncedTrainingPull(
-                payload = payload,
-                knownEntityRevisions = queueStore.entityRevisions,
-                skipEntityKeys = pendingKeys,
-            )
-            if (!store.loadFailed) {
-                postPullSha = TrainingLogSyncMapper.computeLogSha256(store.log)
-                postPullLiveKeys = TrainingLogSyncMapper.liveEntityKeys(store.log)
-            }
-        }
+        var publication: (() -> Unit)? = null
+        val updatedRevisions = store.mergeTrainingPull(
+            before = before,
+            payload = payload,
+            knownEntityRevisions = queueStore.entityRevisions,
+            skipEntityKeys = pendingKeys,
+        ) { publication = it }
+        val snapshot = store.log.takeUnless { store.loadFailed }
+        publication?.let { applyOnStoreThread(it) }
+        val postPullSha = snapshot?.let(TrainingLogSyncMapper::computeLogSha256)
+        val postPullLiveKeys = snapshot?.let(TrainingLogSyncMapper::liveEntityKeys)
 
         // open_conflicts is a complete snapshot. Only resolved_conflicts is cursor-scoped.
         _openConflicts.value = payload.openConflicts.filter { it.status == "open" }

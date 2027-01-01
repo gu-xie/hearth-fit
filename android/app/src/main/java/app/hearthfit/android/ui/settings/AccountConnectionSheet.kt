@@ -73,6 +73,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,10 +89,13 @@ internal fun AccountConnectionSheet(
     val scope = rememberCoroutineScope()
     val onboardingStore = LocalOnboardingV2Store.current
     val onboardingState = onboardingStore?.state?.collectAsState()?.value
-    val localHealthStore = (context.applicationContext as? HearthFitApplication)?.localHealthStore
+    val app = context.applicationContext as? HearthFitApplication
     val isOfflineLinkingLater = onboardingState?.chosenPath == OnboardingV2Path.Offline && !state.isSignedIn
-    val offlineHealthGranted = remember(localHealthStore, isOfflineLinkingLater) {
-        localHealthStore?.snapshotData()?.consent?.localReadEnabled == true
+    var offlineHealthGranted by remember(app, isOfflineLinkingLater) { mutableStateOf(false) }
+    LaunchedEffect(app, isOfflineLinkingLater) {
+        if (isOfflineLinkingLater) offlineHealthGranted = withContext(Dispatchers.IO) {
+            runCatching { app?.localHealthStore?.snapshotData()?.consent?.localReadEnabled }.getOrNull() == true
+        }
     }
 
     var alsoSyncOfflineHealth by remember { mutableStateOf(false) }
@@ -113,10 +118,14 @@ internal fun AccountConnectionSheet(
         onRefresh = { scope.launch { manager.refreshAccountStatus() } },
         onConnectAgain = { scope.launch { manager.connectAgain() } },
         onSignInWithGoogle = {
-            if (isOfflineLinkingLater && offlineHealthGranted && alsoSyncOfflineHealth) {
-                localHealthStore?.grantPendingAccountVaultUploadConsent(expectedVaultPubkeyHex = null)
+            scope.launch {
+                if (isOfflineLinkingLater && offlineHealthGranted && alsoSyncOfflineHealth) {
+                    withContext(Dispatchers.IO) {
+                        app?.localHealthStore?.grantPendingAccountVaultUploadConsent(expectedVaultPubkeyHex = null)
+                    }
+                }
+                manager.startGoogleSignIn(ChromeCustomTabsAuthLauncher(context))
             }
-            manager.startGoogleSignIn(ChromeCustomTabsAuthLauncher(context))
         },
         onRequestSignOut = { confirmSignOut = true },
         onRequestSignOutEverywhere = { confirmSignOutEverywhere = true },
