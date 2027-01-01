@@ -1,3 +1,4 @@
+import { isWorkoutActivity } from "./analyticsReport";
 // Guard the browser boundary against an accidental full-feed response or new
 // private fields in a future Mac build. Keep in sync with dashboard.rs.
 type Check = (value: unknown) => boolean;
@@ -40,7 +41,7 @@ const overview = {
     hrv: list(record({ series: Number.isInteger, median: optionalNumber, days_needed: Number.isInteger })),
   }),
   workouts: list(record({
-    activity: label, start: Number.isFinite, duration: Number.isFinite,
+    activity: isWorkoutActivity, start: Number.isFinite, duration: Number.isFinite,
     sources: labels, possible_duplicate: v => typeof v === "boolean",
     distance: optionalNumber, energy: optionalNumber, avg: optionalNumber,
     peak: optionalNumber, gain: optionalNumber,
@@ -127,4 +128,26 @@ export function projectLegacyOverview(value: unknown): Record<string, unknown> |
   const { sleep: _baseline, ...safeBaselines } = baselines;
   const safe = { ...report, sources: { ...safeSources, readiness: [] }, baselines: safeBaselines };
   return isDashboardReport(safe) ? safe : undefined;
+}
+
+// Older Vaults put hardware identifiers inside otherwise valid display
+// labels. Normalize only after checking the entire legacy response shape.
+const knownLabels = new Set(["Apple Watch", "iPhone", "Apple Health", "Android wearable", "Health Connect",
+  "Hearth Fit", "Pixel Watch", "Wearable", "Phone", "Health", "Daily estimate"]);
+export function redactLegacyLabels(value: unknown): unknown {
+  const report = value as {
+    sources: Record<string, string[]>;
+    workouts: { sources: string[] }[];
+    days: { hrv: { source: string; method: string }[] }[];
+  };
+  const safe = (name: string) => knownLabels.has(name) ? name : "Health";
+  for (const key of Object.keys(report.sources)) report.sources[key] = report.sources[key].map(safe);
+  for (const workout of report.workouts) workout.sources = workout.sources.map(safe);
+  for (const day of report.days) {
+    for (const h of day.hrv) {
+      h.source = safe(h.source);
+      if (h.method !== "sdnn" && h.method !== "rmssd") h.method = "other";
+    }
+  }
+  return report;
 }

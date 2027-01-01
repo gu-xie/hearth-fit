@@ -1,20 +1,16 @@
 //! One outbound, read-only channel for the linked account. No HTTP dispatch,
 //! owner credential, event stream or access to the phone sync router.
 use anyhow::{ensure, Result};
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
-use pulsebridge_core::{
-    canonical_triage::{
-        build_canonical_feed, build_canonical_trends, CanonicalTrendDay,
-        CanonicalTrendMetricBaseline,
-    },
-    db::Database,
-    health_summary::{date_from_timestamp_ms, DEFAULT_SLEEP_GOAL_HOURS},
-};
+use pulsebridge_core::web_analytics::{Cache, Selector};
 use pulsebridge_server::{account::AccountTunnelDesiredConfig, state::AppState};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, time::Duration as Wait};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration as Wait,
+};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Message},
@@ -26,146 +22,7 @@ struct Read {
     id: String,
     offset: i32,
     night: Option<String>,
-}
-
-// Map each (device, method) to a response-local series number. Never expose
-// source record keys, reviews, routes or the full feed. Preserve canonical display labels.
-fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) -> Result<Value> {
-    // A phone-only preference cannot be inferred by the vault. Use the synced
-    // goal when available and the canonical client default otherwise.
-    let minutes: Option<String> = db.conn().query_row(
-        "SELECT (SELECT value_json FROM training_preferences
-          WHERE pref_key = 'sleep_goal_minutes' ORDER BY revision DESC LIMIT 1)",
-        [],
-        |row| row.get(0),
-    )?;
-    let goal = minutes
-        .and_then(|m| m.parse::<f64>().ok())
-        .filter(|m| (360.0..=600.0).contains(m))
-        .map_or(DEFAULT_SLEEP_GOAL_HOURS, |m| m / 60.0);
-    let feed = build_canonical_feed(db, today, offset, goal)?;
-    let trends = build_canonical_trends(db, today - Duration::days(89), today, offset, goal)?;
-    ensure!(feed.vault_revision == trends.vault_revision);
-    let mut series = BTreeMap::new();
-    let mut index = |device: &str, method: &str| {
-        let next = series.len();
-        *series
-            .entry((device.to_owned(), method.to_owned()))
-            .or_insert(next)
-    };
-    // Attribute the latest completed readings to their actual sources even
-    // before today's first sync. Share one feed per distinct fallback date.
-    let mut summaries = BTreeMap::from([(today, feed.health_summary)]);
-    let mut latest = |matches: fn(&CanonicalTrendDay) -> bool| -> Result<NaiveDate> {
-        let date = trends
-            .days
-            .iter()
-            .rev()
-            .find(|d| matches(d))
-            .map_or(today, |d| d.date);
-        if let std::collections::btree_map::Entry::Vacant(slot) = summaries.entry(date) {
-            slot.insert(build_canonical_feed(db, date, offset, goal)?.health_summary);
-        }
-        Ok(date)
-    };
-    let resting_date = latest(|d| d.resting_bpm.is_some())?;
-    let readiness_date = latest(|d| d.readiness.is_some())?;
-    let hrv_date = latest(|d| !d.hrv.is_empty())?;
-    let now = Utc::now().timestamp_millis();
-    let today_complete = summaries[&today]
-        .sleep
-        .last_night
-        .as_ref()
-        .is_some_and(|s| s.end_ms <= now);
-    let sleep_date = match night {
-        None | Some("trends") => None,
-        Some("latest") => trends
-            .days
-            .iter()
-            .rev()
-            .find(|d| d.sleep_minutes.is_some() && (d.date != today || today_complete))
-            .map(|d| d.date),
-        Some(raw) => {
-            let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")?;
-            ensure!((today - Duration::days(89)..=today).contains(&date));
-            Some(date)
-        }
-    };
-    let selected = summaries[&hrv_date]
-        .hrv
-        .selected
-        .as_ref()
-        .map(|h| index(&h.device_id, &h.method));
-    let days: Vec<_> = trends.days.iter().map(|d| {
-        let hrv: Vec<_> = d.hrv.iter().map(|h| json!({
-            "series":index(&h.device_id,&h.method), "method":h.method, "source":h.source_label, "value":h.value_ms
-        })).collect();
-        let sleep = if d.date != today || today_complete { d.sleep_minutes } else { None };
-        json!({"date":d.date, "readiness":d.readiness,"sleep":sleep,"strain":d.strain,
-               "hrv":hrv,"resting":d.resting_bpm,"steps":d.steps})
-    }).collect();
-    let b = trends.baselines;
-    let hrv: Vec<_> = b.hrv.iter().map(|h| json!({
-        "series":index(&h.device_id,&h.method),"median":h.median_ms,"days_needed":h.days_needed
-    })).collect();
-    let steps: Vec<_> = trends
-        .days
-        .iter()
-        .filter(|d| d.date >= b.from && d.date <= b.through)
-        .filter_map(|d| d.steps.map(|n| n as f64))
-        .collect();
-    let workouts: Vec<_> = feed
-        .canonical_workouts
-        .iter()
-        .map(|w| {
-            let mut sources = vec![w.primary_source_label.as_str()];
-            for metric in [
-                &w.distance_meters,
-                &w.active_energy_kcal,
-                &w.avg_hr_bpm,
-                &w.max_hr_bpm,
-                &w.elevation_gain_meters,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if !sources.contains(&metric.source_label.as_str()) {
-                    sources.push(&metric.source_label);
-                }
-            }
-            json!({"activity":w.subtype,"start":w.start_ms,"duration":w.duration_ms,
-            "sources":sources,"possible_duplicate":w.possible_duplicate,
-            "distance":w.distance_meters.as_ref().map(|x|x.value),
-            "energy":w.active_energy_kcal.as_ref().map(|x|x.value),
-            "avg":w.avg_hr_bpm.as_ref().map(|x|x.value),
-            "peak":w.max_hr_bpm.as_ref().map(|x|x.value),
-            "gain":w.elevation_gain_meters.as_ref().map(|x|x.value)})
-        })
-        .collect();
-    let health = &summaries[&today];
-    let labels = &summaries[&readiness_date].readiness.sources;
-    let readiness: std::collections::BTreeSet<_> =
-        [&labels.hrv, &labels.rhr].into_iter().flatten().collect();
-    let mut report = json!({"vault_revision":feed.vault_revision,"days":days,"workouts":workouts,
-        "selected":selected, "sources":{"readiness":readiness,"resting":summaries[&resting_date].resting_hr.sources,
-        "strain":health.strain.sources,"steps":health.daily_activity.sources},
-        "baselines":{"readiness":b.readiness,"strain":b.strain,"resting":b.resting_bpm,
-                     "hrv":hrv,"steps":CanonicalTrendMetricBaseline::from_samples(&steps)}});
-    if let Some(selection) = night {
-        let (revision, sleep) = pulsebridge_core::sleep_report::dashboard_sleep(
-            db,
-            sleep_date.unwrap_or(today),
-            offset,
-            goal,
-            now,
-            selection == "trends",
-        )?;
-        ensure!(revision == feed.vault_revision);
-        for (key, value) in sleep {
-            report[key] = value;
-        }
-    }
-    Ok(report)
+    analytics: Option<Selector>,
 }
 
 pub(crate) fn linked(state: &AppState, cfg: &AccountTunnelDesiredConfig) -> bool {
@@ -177,7 +34,7 @@ const PING: Wait = Wait::from_secs(25);
 const DEADLINE: Wait = Wait::from_secs(75);
 const IO_TIMEOUT: Wait = Wait::from_secs(10);
 
-fn read_report(state: &AppState, request: Read) -> Result<Value> {
+fn read_report(state: &AppState, cache: &Mutex<Cache>, request: Read) -> Result<Value> {
     if state.is_paused() {
         return Ok(Value::Null);
     }
@@ -188,12 +45,16 @@ fn read_report(state: &AppState, request: Read) -> Result<Value> {
     // Pin the WAL snapshot for the entire projection, including fallback dates.
     // Dropping the deferred transaction releases it even on an early return.
     let _snapshot = db.conn().unchecked_transaction()?;
-    summary(
-        &db,
-        date_from_timestamp_ms(Utc::now().timestamp_millis(), request.offset),
-        request.offset,
-        request.night.as_deref(),
-    )
+    cache
+        .lock()
+        .map_err(|_| anyhow::anyhow!("projection unavailable"))?
+        .read(
+            &db,
+            Utc::now().timestamp_millis(),
+            request.offset,
+            request.analytics.as_ref(),
+            request.night.as_deref(),
+        )
 }
 
 async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -239,9 +100,12 @@ async fn session<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         break;
                     }
                     Message::Text(text) => {
-                        ensure!(text.len() < 128);
+                        ensure!(text.len() < 384);
                         let read: Read = serde_json::from_str(&text)?;
                         ensure!(read.id.len() == 36 && (-720..=840).contains(&read.offset));
+                        if let Some(selector) = &read.analytics {
+                            ensure!(selector.valid() && read.night.is_none());
+                        }
                         if !active() { break; }
                         if jobs.is_empty() {
                             let project = project.clone();
@@ -274,13 +138,17 @@ async fn serve(state: &AppState, cfg: AccountTunnelDesiredConfig) -> Result<()> 
     let mut auth = http::HeaderValue::from_str(&format!("Bearer {}", cfg.link_token.as_str()))?;
     auth.set_sensitive(true);
     request.headers_mut().insert("authorization", auth);
+    request
+        .headers_mut()
+        .insert("X-Analytics-Version", http::HeaderValue::from_static("2"));
     let (ws, _) = tokio::time::timeout(IO_TIMEOUT, connect_async(request)).await??;
     let reader = state.clone();
+    let cache = Arc::new(Mutex::new(Cache::new(cfg.vault_id.clone())));
     session(
         ws,
         || linked(state, &cfg),
         || state.is_paused(),
-        move |r| read_report(&reader, r),
+        move |r| read_report(&reader, &cache, r),
     )
     .await
 }
@@ -326,7 +194,17 @@ pub async fn run(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsebridge_core::db::MasterKey;
+    use chrono::{Duration, NaiveDate};
+    use pulsebridge_core::db::{Database, MasterKey};
+
+    fn summary(db: &Database, today: NaiveDate, offset: i32, night: Option<&str>) -> Result<Value> {
+        let now = today
+            .and_hms_opt(23, 59, 59)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        Cache::new("fixture".into()).read(db, now, offset, None, night)
+    }
 
     #[test]
     fn file_vault_serves_a_committed_report_and_status_during_an_open_write() {
@@ -354,8 +232,10 @@ mod tests {
                 id: String::new(),
                 offset: 0,
                 night: None,
+                analytics: None,
             };
-            let report = read_report(&state, read).unwrap();
+            let report =
+                read_report(&state, &Mutex::new(Cache::new("fixture".into())), read).unwrap();
             let reader = state.dashboard_db.lock().unwrap();
             let readonly = reader
                 .conn()
@@ -601,10 +481,7 @@ mod tests {
             web["workouts"].as_array().unwrap().len(),
             phone.canonical_workouts.len()
         );
-        assert_eq!(
-            web["workouts"][0]["sources"][0],
-            phone.canonical_workouts[0].primary_source_label
-        );
+        assert_eq!(web["workouts"][0]["sources"][0], "Apple Watch");
         assert_eq!(web["workouts"][0]["distance"], 10000.);
         let health = phone.health_summary;
         let daily = &web["days"][89];
@@ -616,13 +493,11 @@ mod tests {
             daily["sleep"],
             health.sleep.last_night.unwrap().asleep_duration_ms / 60000
         );
-        assert_eq!(daily["strain"], health.strain.daily_load.unwrap());
+        // 60 minutes at 152 bpm (zone 4) gives TRIMP 240, effort 8.
+        assert_eq!(daily["strain"], 96. + 4.210);
         assert_eq!(daily["resting"], health.resting_hr.latest_bpm.unwrap());
         assert_eq!(daily["steps"], health.daily_activity.steps.unwrap());
-        assert_eq!(
-            web["sources"]["steps"],
-            json!(health.daily_activity.sources)
-        );
+        assert_eq!(web["sources"]["steps"], json!(["Health"]));
         assert_eq!(daily["hrv"].as_array().unwrap().len(), 2);
         let hrv = daily["hrv"]
             .as_array()
@@ -636,7 +511,8 @@ mod tests {
         assert_eq!(tomorrow["sources"]["resting"], web["sources"]["resting"]);
         let selected = health.hrv.selected.unwrap();
         assert_eq!(hrv["value"], selected.value_ms);
-        assert_eq!(hrv["source"], selected.source_label);
+        assert_eq!(hrv["source"], "Wearable");
+        assert!(!web.to_string().contains("(watch)"));
         for field in [
             "private-key",
             "private-title",

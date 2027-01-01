@@ -1,6 +1,7 @@
+import { analyticsHeader, parseSelector, isAnalyticsReport, type Selector } from "./analyticsReport";
 import { UpdateRelay } from "./updateRelay";
 import { PhoneRelay } from "./phoneRelay";
-import { isDashboardReport, isNightReport, isSleepTrends, projectLegacyOverview } from "./dashboardReport";
+import { isDashboardReport, isNightReport, isSleepTrends, projectLegacyOverview, redactLegacyLabels } from "./dashboardReport";
 import { STRICT_CSP } from "./security";
 
 const headers = { "Cache-Control": "no-store", "Content-Security-Policy": STRICT_CSP };
@@ -9,7 +10,10 @@ const READ_MS = 25_000; // Allow a busy Mac to finish a sync batch before the br
 type Read = {
   socket: WebSocket;
   key: string;
+  offset: number;
+  sent: boolean;
   night?: string;
+  analytics?: Selector;
   waiters: Array<(response: Response) => void>;
   timer: ReturnType<typeof setTimeout>;
 };
@@ -27,16 +31,33 @@ export class DashboardRelay {
     return this.ctx.getWebSockets("dashboard").find(s => s.readyState === WebSocket.OPEN);
   }
 
-  private finish(id: string, state = "offline", report?: unknown) {
+  // The Mac has one WAL reader. Serialize distinct in-flight analytics
+  // reads so parallel panels cannot cause a spurious offline response.
+  private sendNext(socket: WebSocket) {
+    for (const [id, read] of this.pending) {
+      if (read.socket !== socket) continue;
+      if (read.sent) return;
+      try {
+        const { offset, analytics, night } = read;
+        read.sent = true;
+        const overviewOnly = socket.deserializeAttachment() === "overview-only";
+        socket.send(JSON.stringify({ id, offset, analytics, night: overviewOnly ? undefined : night }));
+      } catch { this.disconnect(socket); }
+      return;
+    }
+  }
+
+  private finish(id: string, state = "offline", report?: unknown, advance = true) {
     const read = this.pending.get(id);
     if (!read) return;
     clearTimeout(read.timer);
     this.pending.delete(id);
     for (const resolve of read.waiters) resolve(Response.json({ state, report }, { headers }));
+    if (advance && read.sent) this.sendNext(read.socket);
   }
 
   private disconnect(socket: WebSocket) {
-    for (const [id, read] of this.pending) if (read.socket === socket) this.finish(id);
+    for (const [id, read] of this.pending) if (read.socket === socket) this.finish(id, "offline", undefined, false);
     try { socket.close(1000, "disconnected"); } catch { /* already closed */ }
   }
 
@@ -54,19 +75,24 @@ export class DashboardRelay {
     try {
       const { id, state, report } = JSON.parse(data);
       const read = this.pending.get(id);
-      if (!read || read.socket !== socket) return;
+      if (!read || !read.sent || read.socket !== socket) return;
       if (state === "paused") return this.finish(id, state);
       if (state !== "online") return this.finish(id);
+      if (read.analytics) {
+        if (data.length <= 2_000_000 && isAnalyticsReport(read.analytics, report)) this.finish(id, state, report);
+        else this.finish(id);
+        return;
+      }
       // 0.2.1 understands only {id,offset} and rejects a night selector.
       // Store just that capability on the socket across hibernation.
       const legacy = projectLegacyOverview(report);
       if (legacy) {
         socket.serializeAttachment("overview-only");
         if (read.night) legacy.sleep_night = null;
-        return this.finish(id, state, legacy);
+        return this.finish(id, state, redactLegacyLabels(legacy));
       }
       const validate = read.night === "trends" ? isSleepTrends : read.night ? isNightReport : isDashboardReport;
-      if (validate(report)) this.finish(id, state, report);
+      if (validate(report)) this.finish(id, state, redactLegacyLabels(report));
       else this.finish(id);
     } catch { /* Never log frames. */ }
   }
@@ -79,6 +105,8 @@ export class DashboardRelay {
       const [client, mac] = Object.values(new WebSocketPair());
       for (const old of this.ctx.getWebSockets("dashboard")) this.disconnect(old);
       this.ctx.acceptWebSocket(mac, ["dashboard"]);
+      // Older Macs deny unknown fields and would disconnect on a v2 selector.
+      if (request.headers.get("X-Analytics-Version") === "2") mac.serializeAttachment("analytics-v2");
       return new Response(null, { status: 101, webSocket: client, headers });
     }
     const mac = this.active();
@@ -86,7 +114,10 @@ export class DashboardRelay {
     const offset = Number(request.headers.get("X-Dashboard-Offset"));
     if (!Number.isInteger(offset) || offset < -720 || offset > 840) return offline();
     const night = request.headers.get("X-Dashboard-Night") ?? undefined;
-    const key = JSON.stringify([offset, night]);
+    const raw = request.headers.get(analyticsHeader);
+    const analytics = raw === null ? undefined : parseSelector(raw);
+    if (raw !== null && (!analytics || night !== undefined || mac.deserializeAttachment() !== "analytics-v2")) return offline();
+    const key = JSON.stringify([offset, night, analytics]);
     const reads = [...this.pending.values()];
     if (reads.reduce((n, r) => n + r.waiters.length, 0) >= 8) return offline();
     const existing = reads.find(r => r.socket === mac && r.key === key);
@@ -97,12 +128,9 @@ export class DashboardRelay {
       const timer = setTimeout(() => {
         console.info("dashboard read deadline");
         this.finish(id);
-      }, READ_MS);
-      this.pending.set(id, { socket: mac, key, night, timer, waiters: [resolve] });
-      try {
-        const overviewOnly = mac.deserializeAttachment() === "overview-only";
-        mac.send(JSON.stringify({ id, offset, night: overviewOnly ? undefined : night }));
-      } catch { this.disconnect(mac); }
+      }, analytics ? 6_000 : READ_MS);
+      this.pending.set(id, { socket: mac, key, offset, sent: false, night, analytics, timer, waiters: [resolve] });
+      this.sendNext(mac);
     });
   }
 }
