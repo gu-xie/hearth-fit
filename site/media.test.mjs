@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import worker from "./media.mjs";
+import "./tabs.test.mjs";
 
 const folder = new URL("./public/assets/motion/", import.meta.url);
 const names = (await readdir(folder)).filter(name => name.endsWith(".mp4"));
