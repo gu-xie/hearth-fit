@@ -346,6 +346,10 @@ if [[ "${RUN_ANDROID}" -eq 1 ]]; then
       bash -c "cd '${REPO_ROOT}/android' && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -Phearth.accountControlPlaneUrl='${ACCOUNT_URL}' --no-daemon --stacktrace" \
       || OVERALL_FAIL=1
 
+    run_step "Android release APK build & release hygiene (no staging URL/override)" "android-release-hygiene" \
+      python3 "${SCRIPT_DIR}/verify-android-release-hygiene.py" --repo-root "${REPO_ROOT}" --build --json-out "${REPORT_DIR}/logs/android-release-hygiene.json" \
+      || OVERALL_FAIL=1
+
     if [[ "${RUN_ANDROID_EMU}" -eq 1 ]]; then
       AVDS_LIST=""
       if command -v emulator >/dev/null 2>&1; then

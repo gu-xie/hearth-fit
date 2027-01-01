@@ -77,6 +77,20 @@
       "name": "Appearance setting (System/Light/Dark) overrides OS appearance",
       "platforms": "iPhone 18 Pro, iPhone Duo, Android, Mac Test Vault, Web",
       "description": "In-app Appearance setting (System / Light / Dark) overrides the OS theme on every platform (Dark while OS is Light, Light while OS is Dark, System following OS) and persists across relaunch."
+    },
+    {
+      "id": "rc-perm-103-backfill-idempotence",
+      "source": "#103 (merged ccb8103c)",
+      "name": "Cardio backfill idempotence (2x sync) & Android upgrade Fitbit ~615 kcal Total",
+      "platforms": "iPhone 18 Pro, Android (Pixel API 36)",
+      "description": "Run the #103 cardio workout backfill twice on both the Android emulator and iPhone 18 Pro (relaunch or force the next sync). The second run must change nothing (same workout records, calories, source, HR zones 1-5, same vault state, and user edits intact; verified with scripts/qa/verify-cardio-backfill-idempotence.py). Plus, on the Android emulator after an update install over the previous build, a synthetic Fitbit-origin run (50 min, 2.01 mi, ~615 kcal total, small active slice) reads within 5% of 615 kcal, labeled Total, source 'Fitbit', with HR zones 1-5."
+    },
+    {
+      "id": "rc-perm-android-release-hygiene",
+      "source": "Release hygiene (#107 follow-up)",
+      "name": "Android release APK excludes staging URL & debug account-URL override",
+      "platforms": "Android (Release APK)",
+      "description": "Build the Android RELEASE variant (:app:assembleRelease, even with -Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app) and inspect the APK via apkanalyzer dex / strings (scripts/qa/verify-android-release-hygiene.py). Fails if 'staging-app.hearthfit.app' or 'hearth.accountControlPlaneUrl' appears anywhere in the APK, and verifies release BuildConfig points only at https://app.hearthfit.app with debuggable=false."
     }
   ],
   "regression_flows": [

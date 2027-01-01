@@ -66,6 +66,11 @@ One-time setup steps for real Google sign-in on staging:
   - On every platform (`iPhone 18 Pro`, `iPhone Duo`, `Android`, `Mac Test Vault`, and `Web`), with the OS set to Light, the app opens in light mode with **no dark flash at launch**.
   - Verify the opening frames with `scripts/qa/verify-launch-no-dark-flash.py` using either a launch screenshot burst (`--frames-dir`) or the first 1.0 s of a launch recording extracted to PNG frames (`--video <mp4> --extract-dir <dir> --duration 1.0 --fps 15`). Inspect PNG frames only — never feed video files to a model.
   - Verify the in-app **Appearance** setting (`System` / `Light` / `Dark`) overrides the OS appearance and persists across relaunch.
+- **Cardio backfill idempotence & Android upgrade Fitbit run (#103, merged `ccb8103c`):**
+  - Run the `#103` cardio backfill twice on both the Android emulator and `iPhone 18 Pro` (relaunch or force the next sync). `scripts/qa/verify-cardio-backfill-idempotence.py` verifies the second run changes nothing (byte-for-byte identical workout records, calories, source, HR zones 1–5, vault state, and preserved user edits).
+  - On the Android emulator after an update install over the previous build, verify the synthetic Fitbit-origin run (`50 min`, `2.01 mi`, `~615 kcal total`, small active slice) reads within `5%` of `615 kcal`, labeled `Total`, source `Fitbit`, with HR zones 1–5.
+- **Android release hygiene:**
+  - `scripts/qa/verify-android-release-hygiene.py --build` assembles `:app:assembleRelease` (even with `-Phearth.accountControlPlaneUrl=https://staging-app.hearthfit.app`), inspects the release APK via `apkanalyzer dex` and full binary string scan, fails if `staging-app.hearthfit.app` or `hearth.accountControlPlaneUrl` appears anywhere in the APK, and verifies release `BuildConfig` points strictly at `https://app.hearthfit.app` (`DEBUG=false`, `debuggable=false`).
 
 ## Self-Tests
 

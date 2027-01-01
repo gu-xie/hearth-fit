@@ -8,6 +8,7 @@ import json
 import struct
 import tempfile
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -34,6 +35,18 @@ LIGHT_LAUNCH_SPEC = importlib.util.spec_from_file_location("qa_verify_light_laun
 assert LIGHT_LAUNCH_SPEC is not None and LIGHT_LAUNCH_SPEC.loader is not None
 qa_light_launch = importlib.util.module_from_spec(LIGHT_LAUNCH_SPEC)
 LIGHT_LAUNCH_SPEC.loader.exec_module(qa_light_launch)
+
+BACKFILL_PATH = Path(__file__).resolve().parent / "verify-cardio-backfill-idempotence.py"
+BACKFILL_SPEC = importlib.util.spec_from_file_location("qa_verify_backfill", BACKFILL_PATH)
+assert BACKFILL_SPEC is not None and BACKFILL_SPEC.loader is not None
+qa_backfill = importlib.util.module_from_spec(BACKFILL_SPEC)
+BACKFILL_SPEC.loader.exec_module(qa_backfill)
+
+RELEASE_HYGIENE_PATH = Path(__file__).resolve().parent / "verify-android-release-hygiene.py"
+RELEASE_HYGIENE_SPEC = importlib.util.spec_from_file_location("qa_verify_release_hygiene", RELEASE_HYGIENE_PATH)
+assert RELEASE_HYGIENE_SPEC is not None and RELEASE_HYGIENE_SPEC.loader is not None
+qa_release_hygiene = importlib.util.module_from_spec(RELEASE_HYGIENE_SPEC)
+RELEASE_HYGIENE_SPEC.loader.exec_module(qa_release_hygiene)
 
 
 def _write_solid_png(path: Path, rgb: tuple[int, int, int], *, width: int = 24, height: int = 24, rgba: bool = False) -> None:
@@ -157,6 +170,8 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-92-week-duo-today-preselected", perm_ids)
         self.assertIn("rc-perm-86-light-no-dark-flash", perm_ids)
         self.assertIn("rc-perm-86-appearance-override", perm_ids)
+        self.assertIn("rc-perm-103-backfill-idempotence", perm_ids)
+        self.assertIn("rc-perm-android-release-hygiene", perm_ids)
 
     def test_preapproval_populated_vault_comparator(self) -> None:
         base_export = {
@@ -231,6 +246,93 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
             self.assertFalse(flash_data["passed"])
             self.assertEqual(flash_data["dark_flash_count"], 1)
             self.assertEqual(flash_data["dark_flash_frames"], ["frame_001.png"])
+
+    def test_backfill_idempotence_and_fitbit_615_total_verifier(self) -> None:
+        base_vault = {
+            "raw_workouts": [
+                {
+                    "id": "w-fitbit-1",
+                    "origin_record_id": "fitbit-run-50m",
+                    "originating_app": "com.fitbit.FitbitMobile",
+                    "title": "Morning Tempo Run",
+                    "canonical_subtype": "run",
+                    "elapsed_duration_sec": 3000,
+                    "reported_distance_m": 3234.78,
+                    "source_display_name": "Fitbit",
+                    "resolved_calories_kcal": 615.0,
+                    "calories_kind": "total",
+                    "calories_label": "Total",
+                    "hr_zones_json": json.dumps([{"zone": z, "duration_seconds": 600} for z in range(1, 6)]),
+                    "is_deleted": False,
+                }
+            ],
+            "canonical_workouts": [{"id": "cw-1"}],
+            "training_reviews": [{"workout_id": "w-fitbit-1", "notes": "Felt strong"}],
+            "training_workouts": [],
+            "training_sets": [],
+            "training_gyms": [],
+            "training_preferences": [],
+        }
+
+        # Pass case: run 2 byte-for-byte identical, Fitbit ~615 kcal Total, HR zones 1-5, user title intact.
+        res_pass = qa_backfill.compare_backfill_runs(
+            base_vault,
+            json.loads(json.dumps(base_vault)),
+            platform="Android",
+            check_fitbit_run=True,
+            expected_user_title="Morning Tempo Run",
+        )
+        self.assertTrue(res_pass["passed"])
+        self.assertTrue(res_pass["vault_state_identical"])
+        self.assertTrue(res_pass["workouts_identical"])
+
+        # Fail case 1: run 2 mutates calories / adds duplicate row.
+        drifted = json.loads(json.dumps(base_vault))
+        drifted["raw_workouts"][0]["resolved_calories_kcal"] = 42.0
+        drifted["raw_workouts"][0]["calories_label"] = "Active"
+        res_fail = qa_backfill.compare_backfill_runs(
+            base_vault,
+            drifted,
+            platform="iPhone 18 Pro",
+            check_fitbit_run=True,
+            expected_user_title="Morning Tempo Run",
+        )
+        self.assertFalse(res_fail["passed"])
+        self.assertFalse(res_fail["vault_state_identical"])
+
+    def test_android_release_hygiene_scanner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clean_apk = tmp_dir / "clean-release.apk"
+            with zipfile.ZipFile(clean_apk, "w") as zf:
+                zf.writestr("classes.dex", b"dex\n035\x00https://app.hearthfit.app\x00https://relay.hearthfit.app\x00")
+            clean_bc = tmp_dir / "BuildConfig.java"
+            clean_bc.write_text(
+                'package app.hearthfit.android;\n'
+                'public final class BuildConfig {\n'
+                '  public static final boolean DEBUG = false;\n'
+                '  public static final String BUILD_TYPE = "release";\n'
+                '  public static final String ACCOUNT_CONTROL_PLANE_URL = "https://app.hearthfit.app";\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            res_clean = qa_release_hygiene.scan_release_apk(
+                clean_apk, build_config_java=clean_bc, use_apkanalyzer=False
+            )
+            self.assertTrue(res_clean["passed"])
+            self.assertEqual(res_clean["forbidden_hits"], [])
+
+            dirty_apk = tmp_dir / "dirty-release.apk"
+            with zipfile.ZipFile(dirty_apk, "w") as zf:
+                zf.writestr(
+                    "classes.dex",
+                    b"dex\n035\x00https://app.hearthfit.app\x00https://staging-app.hearthfit.app\x00hearth.accountControlPlaneUrl\x00",
+                )
+            res_dirty = qa_release_hygiene.scan_release_apk(
+                dirty_apk, build_config_java=clean_bc, use_apkanalyzer=False
+            )
+            self.assertFalse(res_dirty["passed"])
+            self.assertEqual(len(res_dirty["forbidden_hits"]), 2)
 
 
 if __name__ == "__main__":
