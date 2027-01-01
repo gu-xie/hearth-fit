@@ -27,8 +27,8 @@ import app.hearthfit.android.ui.onboarding.OnboardingV2Store
 import app.hearthfit.android.platform.DisabledRestActivityClient
 import app.hearthfit.android.platform.FixtureHealthClient
 import app.hearthfit.android.platform.HealthConnectAdapter
-import app.hearthfit.android.platform.HealthConnectBackgroundSyncWorker
 import app.hearthfit.android.platform.HealthConnectVaultSyncBatch
+import app.hearthfit.android.platform.ImportGate
 import app.hearthfit.android.platform.LocalHealthConnectStore
 import app.hearthfit.android.platform.LocalHealthSyncOutcome
 import app.hearthfit.android.platform.MorningNotificationScheduler
@@ -44,6 +44,7 @@ import app.hearthfit.core.WorkoutHealthClient
 import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +52,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 class HearthFitApplication : Application() {
@@ -58,6 +61,9 @@ class HearthFitApplication : Application() {
     internal val healthSession by lazy {
         HealthSession(File(noBackupFilesDir, "health/decisions-v1.json"))
     }
+
+    internal val imports = ImportGate()
+    private val foregroundRequests = Channel<TrainingSyncTrigger>(Channel.CONFLATED)
 
     internal val history by lazy { HistoryController(this) }
 
@@ -76,6 +82,8 @@ class HearthFitApplication : Application() {
     }
 
     internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Keep local mutation writes ordered with queue initialization and replacement.
+    internal val syncWrites = CoroutineScope(applicationScope.coroutineContext + Dispatchers.IO.limitedParallelism(1))
 
     internal val vaultCredentialsStore by lazy {
         VaultSyncCredentialsStore(File(noBackupFilesDir, "hearthfit/vault-credentials-v1.json"), defaultSyncQueueFile())
@@ -139,24 +147,9 @@ class HearthFitApplication : Application() {
             keyStore = phoneE2eeKeyStore,
         )
 
-    internal suspend fun uploadHealthConnectBatch(
-        batch: HealthConnectVaultSyncBatch,
-    ): Result<VaultHealthUploadAck>? {
-        val creds = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }
-        if (batch.totalRecordCount > 0 || batch.tombstones.isNotEmpty()) {
-            localHealthStore.ingest(batch, pairedVaultPubkeyHex = creds?.vaultPublicKeyHex)
-        }
-        val activeCreds = creds ?: return null
-        val client = healthUploadClient ?: return null
-        val allowed = localHealthStore.resolvePendingConsentForPairing(activeCreds.vaultPublicKeyHex)
-        if (!allowed) return null
-        val pending = permittedPending(localHealthStore.buildPendingUploadBatch(activeCreds.vaultPublicKeyHex))
-        if (pending.totalRecordCount == 0 && pending.tombstones.isEmpty()) return null
-        return uploadHealthParts(activeCreds, client, pending).also { result ->
-            if (result.isSuccess) {
-                localHealthStore.markUploaded(activeCreds.vaultPublicKeyHex, pending)
-            }
-        }
+    internal fun persistHealthPage(batch: HealthConnectVaultSyncBatch) {
+        val key = vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }?.vaultPublicKeyHex
+        localHealthStore.ingest(batch, pairedVaultPubkeyHex = key)
     }
 
     internal suspend fun syncPendingLocalHealthToVault(): Result<LocalHealthSyncOutcome>? {
@@ -164,6 +157,7 @@ class HearthFitApplication : Application() {
         val client = healthUploadClient ?: return null
         return localHealthStore.syncPendingToVault(
             vaultPubkeyHex = creds.vaultPublicKeyHex,
+            awaitScreen = imports::awaitScreen,
             filter = ::permittedPending,
             uploadBatch = { batch -> uploadHealthParts(creds, client, batch) },
         )
@@ -182,6 +176,7 @@ class HearthFitApplication : Application() {
     ): Result<VaultHealthUploadAck> = runCatching {
         var ack = VaultHealthUploadAck()
         for (part in batch.uploadParts()) {
+            imports.awaitScreen()
             check(vaultCredentialsStore.loadOrNull() == credentials &&
                 localHealthStore.allowsUpload(credentials.vaultPublicKeyHex))
             ack = client.uploadHealthBatch(part).getOrThrow()
@@ -219,6 +214,7 @@ class HearthFitApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        imports.observe(this)
         healthConnectAdapter = HealthConnectAdapter(this)
         restActivityClient = RestActivityAndroidClient(this)
         restAlertClient = RestAlertAndroidClient(this)
@@ -227,6 +223,7 @@ class HearthFitApplication : Application() {
         bindLiveAccessToVault(liveAccess)
         store = WorkoutStore(
             file = LocalLog(activeLogFile),
+            syncWrites = syncWrites,
             healthClient = healthConnectAdapter,
             restActivityClient = restActivityClient,
             restAlertClient = restAlertClient,
@@ -249,8 +246,21 @@ class HearthFitApplication : Application() {
             credentials = initialCreds,
             queueFile = defaultSyncQueueFile(),
         )
-        HealthConnectBackgroundSyncWorker.onBatchReady = { batch, _ ->
-            runCatching { uploadHealthConnectBatch(batch) }
+        applicationScope.launch {
+            for (request in foregroundRequests) {
+                imports.awaitScreen()
+                // Fold the network callback and activity return into one refresh.
+                delay(150)
+                imports.awaitScreen()
+                try {
+                    refreshForeground(foregroundRequests.tryReceive().getOrNull() ?: request)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A transient keystore / storage failure must not kill the request consumer.
+                    android.util.Log.w("ForegroundSync", "Refresh unavailable")
+                }
+            }
         }
         registerReconnectCallback()
         wireRestTimerBridge()
@@ -258,16 +268,17 @@ class HearthFitApplication : Application() {
     }
 
     internal fun onForegroundSync(trigger: TrainingSyncTrigger) {
-        if (::liveAccess.isInitialized) {
-            liveAccess.refresh()
-            applicationScope.launch { liveAccess.syncWithVault() }
-        }
-        if (!::trainingSyncController.isInitialized) return
+        foregroundRequests.trySend(trigger)
+    }
+
+    private fun refreshForeground(trigger: TrainingSyncTrigger) {
+        liveAccess.refresh()
         history.refresh()
-        if (!trainingSyncController.isConfigured) {
+        val controller = trainingSyncControllerFlow.value ?: return
+        if (!controller.isConfigured) {
             val newlyPaired = VaultDebugLaunchConfig.resolveAndPersist(null, activeLogFile)
                 ?: vaultCredentialsStore.loadOrNull()
-            if (newlyPaired != null && newlyPaired.isValid) {
+            if (newlyPaired != null && newlyPaired.isValid && controller === trainingSyncController) {
                 wireTrainingSync(
                     credentials = newlyPaired,
                     queueFile = activeQueueFile(),
@@ -276,7 +287,7 @@ class HearthFitApplication : Application() {
                 return
             }
         }
-        trainingSyncController.triggerSyncAsync(trigger)
+        controller.triggerSyncAsync(trigger)
     }
 
     internal fun configureVaultCredentials(credentials: VaultSyncCredentials?) {
@@ -403,6 +414,7 @@ class HearthFitApplication : Application() {
         bindLiveAccessToVault(liveAccess)
         store = WorkoutStore(
             file = LocalLog(logFile),
+            syncWrites = syncWrites,
             healthClient = resolvedHealthClient,
             restActivityClient = resolvedRestActivityClient,
             restAlertClient = resolvedRestAlertClient,
@@ -449,38 +461,42 @@ class HearthFitApplication : Application() {
         queueFile: File,
         trigger: TrainingSyncTrigger = TrainingSyncTrigger.Launch,
     ) {
-        if (::trainingSyncController.isInitialized) {
-            trainingSyncController.close()
+        val target = store
+        syncWrites.launch {
+            if (target !== store) return@launch
+            if (::trainingSyncController.isInitialized) {
+                trainingSyncController.close()
+            }
+            trainingSyncController = AndroidTrainingSyncController.fromCredentials(
+                store = target,
+                queueFile = queueFile,
+                credentials = credentials,
+                keyStoreProvider = { phoneE2eeKeyStore },
+                scope = applicationScope,
+                applyOnStoreThread = { publish ->
+                    withContext(Dispatchers.Main.immediate) { publish() }
+                },
+                sleepGoalMinutesProvider = { healthSession.currentGoalMinutes },
+                onSyncSucceeded = {
+                    if (::liveAccess.isInitialized) {
+                        liveAccess.syncWithVault()
+                    }
+                },
+                onDeviceRevoked = {
+                    if (credentials == vaultCredentialsStore.loadOrNull()) {
+                        accountConnectionManager.handleRevokedByVault()
+                    }
+                },
+                onVaultRoutingChanged = { status ->
+                    if (credentials == vaultCredentialsStore.loadOrNull()) {
+                        accountConnectionManager.handleVaultRoutingChange(status)
+                    }
+                },
+            )
+            history.configure(credentials)
+            _trainingSyncControllerFlow.value = trainingSyncController
+            trainingSyncController.triggerSyncAsync(trigger)
         }
-        trainingSyncController = AndroidTrainingSyncController.fromCredentials(
-            store = store,
-            queueFile = queueFile,
-            credentials = credentials,
-            keyStoreProvider = { phoneE2eeKeyStore },
-            scope = applicationScope,
-            applyOnStoreThread = { block ->
-                withContext(Dispatchers.Main.immediate) { block() }
-            },
-            sleepGoalMinutesProvider = { healthSession.currentGoalMinutes },
-            onSyncSucceeded = {
-                if (::liveAccess.isInitialized) {
-                    liveAccess.syncWithVault()
-                }
-            },
-            onDeviceRevoked = {
-                if (credentials == vaultCredentialsStore.loadOrNull()) {
-                    accountConnectionManager.handleRevokedByVault()
-                }
-            },
-            onVaultRoutingChanged = { status ->
-                if (credentials == vaultCredentialsStore.loadOrNull()) {
-                    accountConnectionManager.handleVaultRoutingChange(status)
-                }
-            },
-        )
-        history.configure(credentials)
-        _trainingSyncControllerFlow.value = trainingSyncController
-        trainingSyncController.triggerSyncAsync(trigger)
     }
 
     private fun bindLiveAccessToVault(target: LiveAccess) {

@@ -378,7 +378,7 @@ internal suspend fun reloadTrends(
         return false
     }
     updateState { it.copy(trendLoading = true, trendError = null) }
-    return runCatching { repo.trends90WithBaselines(scoreDate) }
+    return runCatching { withContext(Dispatchers.IO) { repo.trends90WithBaselines(scoreDate) } }
         .fold(
             onSuccess = { result ->
                 updateState { current ->
@@ -517,13 +517,13 @@ internal fun RootView(
             val days = when {
                 history.syncedAtMs != null || history.days.any { it.sleep != null } -> history.days.mapNotNull { it.sleep }
                 HealthConnectReadSet.READ_SLEEP in granted -> {
-                    val data = sleepApp.localHealthStore.snapshotData()
-                    val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }
-                    data.copy(
-                        hr = if ("heart_rate" in permitted) data.hr else emptyMap(),
-                        hrv = if ("hrv_rmssd" in permitted) data.hrv else emptyMap(),
-                        vitals = data.vitals.filterValues { it.metric in permitted },
-                    ).localSleepDays(now, goal).takeIf { it.isNotEmpty() || localSleepRevision > 0 }
+                    val local = sleepApp.localHealthStore
+                    val permitted = HealthConnectReadSet.SHIP_LIST_TYPES.filter { it.permission in granted }.map { it.typeKey }.toSet()
+                    runCatching {
+                        local.sleepSessions().localSleepDays(now, goal) { start, end, consume ->
+                            local.sleepSignals(start, end, permitted, consume)
+                        }.takeIf { it.isNotEmpty() || localSleepRevision > 0 }
+                    }.getOrNull()
                 }
                 else -> null
             }
@@ -558,47 +558,44 @@ internal fun RootView(
     fun syncHealthConnectPhaseAAndB(referenceDate: LocalDate = healthUi.scoreDate) {
         if (initialHealthUi != null || store.loadFailed) return
         val app = context.applicationContext as? HearthFitApplication ?: return
-        scope.launch(Dispatchers.IO) {
+        val goal = healthUi.core.goalMinutes
+        app.imports.launchIncremental(scope) {
             val adapter = app.healthConnectAdapter
-            if (adapter.sdkAvailability() != HealthConnectAvailability.Available) return@launch
+            if (adapter.sdkAvailability() != HealthConnectAvailability.Available) return@launchIncremental
             val granted = runCatching { adapter.getGrantedPermissions() }.getOrDefault(emptySet())
-            if (granted.none { it in HealthConnectReadSet.ALL_26_READ_PERMISSIONS }) return@launch
+            if (granted.none { it in HealthConnectReadSet.ALL_26_READ_PERMISSIONS }) return@launchIncremental
 
             // Phase A: incremental read -> persist into LocalHealthConnectStore (so unpaired reads
             // power offline readiness and survive until pairing) -> E2EE Vault upload when paired & consented.
             val syncResult = runCatching {
-                adapter.syncIncrementalToVaultPayload(now = Instant.now(clock))
+                adapter.syncIncrementalToVaultPayload(now = Instant.now(clock), persist = app::persistHealthPage)
             }.getOrNull()
             if (syncResult != null) {
                 if (BuildConfig.DEBUG) {
                     store.health.updateTypeSummaries(syncResult.summaries)
                 }
-                if (syncResult.batch.totalRecordCount > 0 || syncResult.batch.tombstones.isNotEmpty()) {
-                    val activeVaultPubkey = app.vaultCredentialsStore.loadOrNull()?.takeIf { it.isValid }?.vaultPublicKeyHex
-                    app.localHealthStore.ingest(
-                        syncResult.batch,
-                        now = Instant.now(clock),
-                        pairedVaultPubkeyHex = activeVaultPubkey,
-                    )
-                }
                 withContext(Dispatchers.Main.immediate) { localSleepRevision++ }
+                app.imports.awaitScreen()
                 val uploaded = runCatching { app.syncPendingLocalHealthToVault()?.getOrNull() }.getOrNull()
                 if ((uploaded?.uploadedRecordCount ?: 0) > 0) app.history.refresh()
             }
 
             // Phase B: real-device Sleep, HRV (RMSSD), RHR, Steps snapshot (including local §11 readiness
             // from LocalHealthConnectStore when unpaired, or fallback windowed read).
-            val storeSnapshot = app.localHealthStore.buildLocalSnapshot(
-                referenceDate = referenceDate,
-                sleepGoalMinutes = healthUi.core.goalMinutes,
-                zoneId = ZoneId.systemDefault(),
-            )
+            app.imports.awaitScreen()
+            val storeSnapshot = runCatching {
+                app.localHealthStore.buildLocalSnapshot(
+                    referenceDate = referenceDate,
+                    sleepGoalMinutes = goal,
+                    zoneId = ZoneId.systemDefault(),
+                )
+            }.getOrNull() ?: return@launchIncremental
             if (storeSnapshot.todayDay != null || storeSnapshot.trendDays.isNotEmpty()) {
                 withContext(Dispatchers.Main.immediate) {
                     localHealthConnectSnapshot = storeSnapshot
                     healthUi = healthUi.withLocalHealthConnectSnapshot(storeSnapshot)
                 }
-                return@launch
+                return@launchIncremental
             }
 
             val hasPhaseBSignalPermission =
@@ -606,7 +603,7 @@ internal fun RootView(
                     HealthConnectReadSet.READ_HEART_RATE_VARIABILITY in granted ||
                     HealthConnectReadSet.READ_RESTING_HEART_RATE in granted ||
                     HealthConnectReadSet.READ_STEPS in granted
-            if (!hasPhaseBSignalPermission) return@launch
+            if (!hasPhaseBSignalPermission) return@launchIncremental
 
             val nowInstant = Instant.now(clock)
             val signals = runCatching {
@@ -614,7 +611,7 @@ internal fun RootView(
                     since = nowInstant.minus(Duration.ofDays(30)),
                     now = nowInstant,
                 )
-            }.getOrNull() ?: return@launch
+            }.getOrNull() ?: return@launchIncremental
 
             val stepsByDate = signals.totalSteps
                 ?.takeIf { it > 0L }
@@ -635,35 +632,23 @@ internal fun RootView(
         }
     }
 
-    fun refreshHealthStatus() {
-        if (store.loadFailed) return
-        scope.launch {
-            store.health.refreshStatusOnResume(store)
-            if (BuildConfig.DEBUG && initialHealthUi == null) {
-                store.health.refreshTypeSummaries()
-            }
-        }
-        syncHealthConnectPhaseAAndB()
-    }
-
     fun handleForegroundSync(refreshTrends: Boolean = true) {
-        liveAccess.refresh()
         if (initialHealthUi == null) {
             healthUi = syncLiveClockState(healthUi, clock)
         }
-        if (!store.expireRestIfNeeded()) {
-            store.syncRestActivity()
-        }
+        store.syncRestActivity()
         store.expireLighterPlan()
         store.replanForHealth()
-        refreshHealthStatus()
-        trainingSyncController?.triggerSyncAsync(TrainingSyncTrigger.ForegroundResume)
+        if (!store.loadFailed) {
+            scope.launch { store.health.refreshStatusOnResume(store) }
+            syncHealthConnectPhaseAAndB()
+        }
         if (refreshTrends && trendRepository != null) {
             trendRefreshSignal += 1
         }
         conflictInbox?.let { inbox ->
             scope.launch {
-                runCatching { inbox.refresh() }
+                runCatching { withContext(Dispatchers.IO) { inbox.refresh() } }
                     .onSuccess {
                         healthUi = healthUi.copy(vaultConflicts = inbox.conflicts.value)
                     }
@@ -823,7 +808,7 @@ internal fun RootView(
                     healthUi = healthUi.copy(vaultConflicts = openConflicts)
                 }
             }
-            runCatching { conflictInbox.refresh() }
+            runCatching { withContext(Dispatchers.IO) { conflictInbox.refresh() } }
                 .onFailure { error ->
                     healthUi = healthUi.copy(
                         conflictError = error.message ?: "Couldn't refresh vault conflicts.",
@@ -915,24 +900,20 @@ internal fun RootView(
         )
     }
 
-    val onTriageDecision: (UnifiedWorkout, String) -> Unit = { workout, decision ->
-        val pair = resolveTriagePairIds(workout, store.log.triageDecisions)
-        if (pair != null) {
-            val (iosId, androidId) = pair
-            val controller = trainingSyncController
+    fun enqueueTriage(iosId: String, androidId: String, decision: String) {
+        val controller = trainingSyncController
+        (appInstance?.syncWrites ?: scope).launch {
             if (controller != null) {
-                controller.enqueueTriageDecision(
-                    iosWorkoutId = iosId,
-                    androidWorkoutId = androidId,
-                    decision = decision,
-                )
+                controller.enqueueTriageDecision(iosId, androidId, decision)
             } else {
-                store.recordTriageDecision(
-                    iosWorkoutId = iosId,
-                    androidWorkoutId = androidId,
-                    decision = decision,
-                )
+                store.recordTriageDecision(iosId, androidId, decision)
             }
+        }
+    }
+
+    val onTriageDecision: (UnifiedWorkout, String) -> Unit = { workout, decision ->
+        resolveTriagePairIds(workout, store.log.triageDecisions)?.let { pair ->
+            enqueueTriage(pair.first, pair.second, decision)
         }
     }
 
@@ -956,12 +937,7 @@ internal fun RootView(
                             Decision.Separate -> "keep_separate"
                             null -> "undo"
                         }
-                        val controller = trainingSyncController
-                        if (controller != null) {
-                            controller.enqueueTriageDecision(pair.first, pair.second, nextDecision)
-                        } else {
-                            store.recordTriageDecision(pair.first, pair.second, nextDecision)
-                        }
+                        enqueueTriage(pair.first, pair.second, nextDecision)
                     }
                 }
             }
@@ -1020,7 +996,7 @@ internal fun RootView(
                         "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
                 }
                 if (inbox != null) {
-                    runCatching { inbox.resolve(conflict, choice) }
+                    runCatching { withContext(Dispatchers.IO) { inbox.resolve(conflict, choice) } }
                         .onSuccess {
                             healthUi = healthUi.copy(
                                 vaultConflicts = inbox.conflicts.value,
@@ -1030,7 +1006,7 @@ internal fun RootView(
                             )
                         }
                         .onFailure { error ->
-                            runCatching { inbox.refresh() }
+                            runCatching { withContext(Dispatchers.IO) { inbox.refresh() } }
                             healthUi = healthUi.copy(
                                 vaultConflicts = inbox.conflicts.value,
                                 resolvingConflictId = null,
@@ -1039,7 +1015,7 @@ internal fun RootView(
                             )
                         }
                 } else if (syncController != null) {
-                    syncController.resolveVaultConflict(conflict, choice)
+                    withContext(Dispatchers.IO) { syncController.resolveVaultConflict(conflict, choice) }
                         .onSuccess {
                             healthUi = healthUi.copy(
                                 vaultConflicts = syncController.openVaultConflicts.value,
@@ -1069,7 +1045,7 @@ internal fun RootView(
         val syncController = trainingSyncController
         if (inbox != null) {
             scope.launch {
-                runCatching { inbox.refresh() }
+                runCatching { withContext(Dispatchers.IO) { inbox.refresh() } }
                     .onSuccess {
                         healthUi = healthUi.copy(
                             vaultConflicts = inbox.conflicts.value,
@@ -1101,19 +1077,13 @@ internal fun RootView(
             delay(remainingMs)
         }
         if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        if (!store.expireRestIfNeeded()) return@LaunchedEffect
+        if (!withContext(Dispatchers.IO) { store.expireRestIfNeeded() }) return@LaunchedEffect
         if (remainingMs > 0L && store.log.effectiveRestAlertsEnabled) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
 
-    // Initial foreground sync + ongoing ON_RESUME synchronization.
-    LaunchedEffect(store, liveAccess) {
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            handleForegroundSync(refreshTrends = false)
-        }
-    }
-
+    // LifecycleRegistry delivers ON_RESUME immediately when attaching to a resumed owner.
     DisposableEffect(lifecycleOwner, store, liveAccess) {
         val observer = LifecycleEventObserver { _, event ->
             val app = context.applicationContext as? HearthFitApplication
@@ -1135,8 +1105,11 @@ internal fun RootView(
     }
 
     // Refresh Health workouts when a session finishes or when opening Journal/Health.
-    LaunchedEffect(store.log.history.firstOrNull()?.id) {
-        refreshHealthIfEnabled()
+    val latestSession = store.log.history.firstOrNull()?.id
+    var previousSession by remember(store) { mutableStateOf(latestSession) }
+    LaunchedEffect(latestSession) {
+        if (previousSession != latestSession) refreshHealthIfEnabled()
+        previousSession = latestSession
     }
 
     LaunchedEffect(selectedTab) {
@@ -1271,7 +1244,8 @@ internal fun RootView(
                                 onRequestHealthPermissions(true) { granted ->
                                     isRequestingOnboardingHealth = false
                                     if (granted) {
-                                        appInstance?.localHealthStore?.let { localStore ->
+                                        appInstance?.applicationScope?.launch {
+                                            val localStore = appInstance.localHealthStore
                                             if (isGoogle) {
                                                 localStore.grantPendingAccountVaultUploadConsent(expectedPubkey)
                                             } else {

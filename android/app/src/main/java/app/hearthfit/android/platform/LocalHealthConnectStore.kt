@@ -19,8 +19,8 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private const val LOCAL_HEALTH_STORE_SCHEMA_VERSION = 1
 private const val LOCAL_HEALTH_RETENTION_DAYS = 120L
@@ -129,11 +129,8 @@ internal class LocalHealthConnectStore(
     )
 
     private val lock = Any()
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        explicitNulls = false
-    }
+    private val pages by lazy { HealthRecordPages(file) }
+    private val uploads = Mutex()
 
     @Volatile private var activeConsent: LocalHealthUploadConsent? = null
     var onConsentChanged: () -> Unit = {}
@@ -141,14 +138,15 @@ internal class LocalHealthConnectStore(
     fun allowsUpload(key: String): Boolean = (activeConsent ?: snapshotData().consent).allowsUpload(key)
 
     fun snapshotData(): LocalHealthConnectStoreData = synchronized(lock) {
-        readLocked()
+        pages.metadata()
     }
 
     fun updateConsent(transform: (LocalHealthUploadConsent) -> LocalHealthUploadConsent): LocalHealthUploadConsent =
         synchronized(lock) {
-            val current = readLocked()
+            val current = pages.metadata()
             val updated = transform(current.consent)
-            writeLocked(current.copy(consent = updated))
+            pages.metadata(current.copy(consent = updated))
+            activeConsent = updated
             updated
         }.also { onConsentChanged() }
 
@@ -173,190 +171,67 @@ internal class LocalHealthConnectStore(
         }
 
     fun resolvePendingConsentForPairing(vaultPubkeyHex: String): Boolean = synchronized(lock) {
-        val current = readLocked()
+        val current = pages.metadata()
         val resolved = current.consent.resolvingForApprovedPairing(vaultPubkeyHex)
         if (resolved != current.consent) {
-            writeLocked(current.copy(consent = resolved))
+            pages.metadata(current.copy(consent = resolved))
         }
         activeConsent = resolved
         resolved.allowsUpload(vaultPubkeyHex)
     }
 
-    /**
-     * Ingests a full or incremental [HealthConnectVaultSyncBatch] into the durable local store.
-     * Applies tombstones and prunes records older than 120 days.
-     */
     fun ingest(
         batch: HealthConnectVaultSyncBatch,
         now: Instant = Instant.now(),
         pairedVaultPubkeyHex: String? = null,
-    ): LocalHealthConnectStoreData = synchronized(lock) {
-        val current = readLocked()
-        val cutoff = now.minus(LOCAL_HEALTH_RETENTION_DAYS, ChronoUnit.DAYS)
-
-        val sleep = current.sleep.toMutableMap()
-        val hrv = current.hrv.toMutableMap()
-        val rhr = current.rhr.toMutableMap()
-        val vitals = current.vitals.toMutableMap()
-        val body = current.body.toMutableMap()
-        val activity = current.activity.toMutableMap()
-        val hr = current.hr.toMutableMap()
-        val workouts = current.workouts.toMutableMap()
-        val tombstones = current.tombstones.toMutableMap()
-
-        batch.rawSleepSessions.forEach { dto ->
-            sleep[dto.originRecordId] = dto
-            tombstones.remove("sleep_session:${dto.originRecordId}")
-        }
-        batch.rawHrvSamples.forEach { dto ->
-            hrv[dto.originRecordId] = dto
-            tombstones.remove("hrv_rmssd:${dto.originRecordId}")
-        }
-        batch.rawRhrSamples.forEach { dto ->
-            rhr[dto.originRecordId] = dto
-            tombstones.remove("resting_heart_rate:${dto.originRecordId}")
-        }
-        batch.rawVitalSamples.forEach { dto ->
-            vitals[dto.originRecordId] = dto
-            tombstones.remove("${dto.metric}:${dto.originRecordId}")
-        }
-        batch.rawBodySamples.forEach { dto ->
-            body[dto.originRecordId] = dto
-            tombstones.remove("${dto.metric}:${dto.originRecordId}")
-        }
-        batch.rawActivitySamples.forEach { dto ->
-            activity[dto.originRecordId] = dto
-            tombstones.remove("${dto.metricType}:${dto.originRecordId}")
-        }
-        batch.rawHrSamples.forEach { dto ->
-            hr[dto.originRecordId] = dto
-            tombstones.remove("heart_rate:${dto.originRecordId}")
-        }
-        batch.rawWorkouts.forEach { dto ->
-            workouts[dto.originRecordId] = dto
-            tombstones.remove("exercise_session:${dto.originRecordId}")
-        }
-
-        batch.tombstones.forEach { tomb ->
-            val key = "${tomb.recordTypeKey}:${tomb.originRecordId}"
-            tombstones[key] = tomb
-            sleep.remove(tomb.originRecordId)
-            hrv.remove(tomb.originRecordId)
-            rhr.remove(tomb.originRecordId)
-            vitals.remove(tomb.originRecordId)
-            body.remove(tomb.originRecordId)
-            activity.remove(tomb.originRecordId)
-            hr.remove(tomb.originRecordId)
-            workouts.remove(tomb.originRecordId)
-        }
-
-        fun keepAfterCutoff(iso: String): Boolean {
-            val parsed = runCatching { Instant.parse(iso) }.getOrNull() ?: return true
-            return !parsed.isBefore(cutoff)
-        }
-
-        val nextConsent = if (batch.totalRecordCount > 0) {
-            val base = current.consent.copy(localReadEnabled = true)
+    ) = synchronized(lock) {
+        val data = pages.metadata()
+        val consent = if (batch.totalRecordCount == 0) data.consent else {
+            val base = data.consent.copy(localReadEnabled = true)
             if (pairedVaultPubkeyHex == null && base.consentedVaultPubkeyHex == null && !base.pendingAccountVaultUpload) {
                 base.copy(offlineOnlyNoUpload = true)
-            } else {
-                base
-            }
-        } else {
-            current.consent
+            } else base
         }
-
-        val updated = current.copy(
-            consent = nextConsent,
-            sleep = sleep.filterValues { keepAfterCutoff(it.endTimeIso) },
-            hrv = hrv.filterValues { keepAfterCutoff(it.recordedAtIso) },
-            rhr = rhr.filterValues { keepAfterCutoff(it.recordedAtIso) },
-            vitals = vitals.filterValues { keepAfterCutoff(it.endTimeIso) },
-            body = body.filterValues { keepAfterCutoff(it.recordedAtIso) },
-            activity = activity.filterValues { keepAfterCutoff(it.endTimeIso) },
-            hr = hr.filterValues { keepAfterCutoff(it.endTimeIso) },
-            workouts = workouts.filterValues { keepAfterCutoff(it.endTimeIso) },
-            tombstones = tombstones,
-        )
-        writeLocked(updated)
-        updated
+        pages.transaction {
+            pages.ingest(batch, now.minus(LOCAL_HEALTH_RETENTION_DAYS, ChronoUnit.DAYS).toEpochMilli())
+            if (consent != data.consent) pages.metadata(data.copy(consent = consent))
+        }
+        activeConsent = consent
     }
 
-    /**
-     * Builds a standard [HealthConnectVaultSyncBatch] containing only records and tombstones
-     * not yet acknowledged by [vaultPubkeyHex].
-     */
-    fun buildPendingUploadBatch(
-        vaultPubkeyHex: String,
-        now: Instant = Instant.now(),
-    ): HealthConnectVaultSyncBatch = synchronized(lock) {
-        val data = readLocked()
-        val vaultKey = vaultPubkeyHex.trim().lowercase()
-        val progress = data.vaultProgress[vaultKey] ?: LocalHealthVaultProgress()
-        HealthConnectVaultSyncBatch(
-            capturedAtIso = now.toString(),
-            historyLimited = false,
-            rawSleepSessions = data.sleep.values.filter { it.originRecordId !in progress.uploadedSleepIds },
-            rawHrvSamples = data.hrv.values.filter { it.originRecordId !in progress.uploadedHrvIds },
-            rawRhrSamples = data.rhr.values.filter { it.originRecordId !in progress.uploadedRhrIds },
-            rawVitalSamples = data.vitals.values.filter { it.originRecordId !in progress.uploadedVitalIds },
-            rawBodySamples = data.body.values.filter { it.originRecordId !in progress.uploadedBodyIds },
-            rawActivitySamples = data.activity.values.filter { it.originRecordId !in progress.uploadedActivityIds },
-            rawHrSamples = data.hr.values.filter { it.originRecordId !in progress.uploadedHrIds },
-            rawWorkouts = data.workouts.values.filter { it.originRecordId !in progress.uploadedWorkoutIds },
-            tombstones = data.tombstones.entries
-                .filter { it.key !in progress.uploadedTombstoneKeys }
-                .map { it.value },
-        )
-    }
-
-    fun markUploaded(
-        vaultPubkeyHex: String,
-        batch: HealthConnectVaultSyncBatch,
-    ) = synchronized(lock) {
-        val data = readLocked()
-        val vaultKey = vaultPubkeyHex.trim().lowercase()
-        val prev = data.vaultProgress[vaultKey] ?: LocalHealthVaultProgress()
-        val next = prev.copy(
-            uploadedSleepIds = prev.uploadedSleepIds + batch.rawSleepSessions.map { it.originRecordId },
-            uploadedHrvIds = prev.uploadedHrvIds + batch.rawHrvSamples.map { it.originRecordId },
-            uploadedRhrIds = prev.uploadedRhrIds + batch.rawRhrSamples.map { it.originRecordId },
-            uploadedVitalIds = prev.uploadedVitalIds + batch.rawVitalSamples.map { it.originRecordId },
-            uploadedBodyIds = prev.uploadedBodyIds + batch.rawBodySamples.map { it.originRecordId },
-            uploadedActivityIds = prev.uploadedActivityIds + batch.rawActivitySamples.map { it.originRecordId },
-            uploadedHrIds = prev.uploadedHrIds + batch.rawHrSamples.map { it.originRecordId },
-            uploadedWorkoutIds = prev.uploadedWorkoutIds + batch.rawWorkouts.map { it.originRecordId },
-            uploadedTombstoneKeys = prev.uploadedTombstoneKeys + batch.tombstones.map {
-                "${it.recordTypeKey}:${it.originRecordId}"
-            },
-        )
-        writeLocked(data.copy(vaultProgress = data.vaultProgress + (vaultKey to next)))
-    }
-
-    /**
-     * Syncs all pending local health records to the paired vault using the existing E2EE v2
-     * upload pipeline ([uploadBatch]) ONLY when vault-upload consent is granted for [vaultPubkeyHex].
-     */
     suspend fun syncPendingToVault(
         vaultPubkeyHex: String,
         now: Instant = Instant.now(),
+        awaitScreen: suspend () -> Unit = {},
         filter: suspend (HealthConnectVaultSyncBatch) -> HealthConnectVaultSyncBatch = { it },
         uploadBatch: suspend (HealthConnectVaultSyncBatch) -> Result<VaultHealthUploadAck>,
-    ): Result<LocalHealthSyncOutcome> {
-        val allowed = resolvePendingConsentForPairing(vaultPubkeyHex)
-        if (!allowed) {
-            return Result.success(LocalHealthSyncOutcome(uploadedRecordCount = 0, skippedDueToConsent = true))
+    ): Result<LocalHealthSyncOutcome> = uploads.withLock {
+        if (!resolvePendingConsentForPairing(vaultPubkeyHex)) {
+            return Result.success(LocalHealthSyncOutcome(0, skippedDueToConsent = true))
         }
-        val pending = filter(buildPendingUploadBatch(vaultPubkeyHex = vaultPubkeyHex, now = now))
-        val count = pending.totalRecordCount + pending.tombstones.size
-        if (count == 0) {
-            return Result.success(LocalHealthSyncOutcome(uploadedRecordCount = 0, skippedDueToConsent = false))
+        val key = vaultPubkeyHex.trim().lowercase()
+        var uploaded = 0
+        var after = 0L
+        while (true) {
+            awaitScreen()
+            if (!allowsUpload(key)) break
+            val page = pages.pending(key, after)
+            if (page.last == 0L) break
+            after = page.last
+            val batch = filter(page.batch(now))
+            val count = batch.totalRecordCount + batch.tombstones.size
+            if (count == 0) continue
+            uploadBatch(batch).exceptionOrNull()?.let { return Result.failure(it) }
+            pages.acknowledge(key, page, batch)
+            uploaded += count
         }
-        return uploadBatch(pending).map {
-            markUploaded(vaultPubkeyHex, pending)
-            LocalHealthSyncOutcome(uploadedRecordCount = count, skippedDueToConsent = false)
-        }
+        Result.success(LocalHealthSyncOutcome(uploaded, skippedDueToConsent = false))
     }
+
+    fun sleepSessions() = LocalHealthConnectStoreData(sleep = pages.sleepSessions())
+
+    fun sleepSignals(start: Long, end: Long, permitted: Set<String>, consume: (LocalHealthConnectStoreData) -> Unit) =
+        pages.sleepSignals(start, end, permitted, consume)
 
     /**
      * Computes a local [LocalHealthConnectSnapshot] including real §11 readiness scores
@@ -368,45 +243,45 @@ internal class LocalHealthConnectStore(
         sleepGoalMinutes: Int = DEFAULT_SLEEP_GOAL,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): LocalHealthConnectSnapshot = buildLocalHealthConnectSnapshotFromStore(
-        data = snapshotData(),
+        data = sleepSessions(),
+        pages = pages,
         referenceDate = referenceDate,
         sleepGoalMinutes = sleepGoalMinutes,
         zoneId = zoneId,
     )
 
     fun cacheSleep(snapshot: CachedSleep) = synchronized(lock) {
-        writeLocked(readLocked().copy(cachedSleep = snapshot))
+        pages.metadata(pages.metadata().copy(cachedSleep = snapshot))
     }
 
     fun clear() = synchronized(lock) {
+        pages.clear()
         activeConsent = null
-        if (file.exists()) {
-            file.delete()
-        }
+    }
+}
+
+/** Exact median with one primitive per observation, released after each calendar day. */
+internal class DailySeries {
+    private var values = DoubleArray(16)
+    private var size = 0
+    var watch = false
+        private set
+
+    fun add(value: Double, fromWatch: Boolean) {
+        if (size == values.size) values = values.copyOf(size * 2)
+        values[size++] = value
+        watch = watch || fromWatch
     }
 
-    private fun readLocked(): LocalHealthConnectStoreData {
-        if (!file.exists()) return LocalHealthConnectStoreData()
-        return runCatching {
-            val decoded = json.decodeFromString<LocalHealthConnectStoreData>(file.readText(Charsets.UTF_8))
-            if (decoded.schemaVersion == LOCAL_HEALTH_STORE_SCHEMA_VERSION) decoded else LocalHealthConnectStoreData()
-        }.getOrDefault(LocalHealthConnectStoreData())
-    }
-
-    private fun writeLocked(data: LocalHealthConnectStoreData) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(data), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            file.writeText(json.encodeToString(data), Charsets.UTF_8)
-            tmp.delete()
-        }
-        activeConsent = data.consent
+    fun median(): Double {
+        values.sort(0, size)
+        return (values[(size - 1) / 2] + values[size / 2]) / 2
     }
 }
 
 internal fun buildLocalHealthConnectSnapshotFromStore(
     data: LocalHealthConnectStoreData,
+    pages: HealthRecordPages,
     referenceDate: LocalDate = LocalDate.now(),
     sleepGoalMinutes: Int = DEFAULT_SLEEP_GOAL,
     zoneId: ZoneId = ZoneId.systemDefault(),
@@ -420,51 +295,8 @@ internal fun buildLocalHealthConnectSnapshotFromStore(
         }
     }
 
-    val hrvByDate = LinkedHashMap<LocalDate, MutableList<RawHrvSampleDto>>()
-    for (dto in data.hrv.values) {
-        val v = dto.value ?: continue
-        if (!v.isFinite() || v <= 0.0) continue
-        val time = runCatching { Instant.parse(dto.recordedAtIso) }.getOrNull() ?: continue
-        val date = time.atZone(zoneId).toLocalDate()
-        if (!date.isAfter(referenceDate)) {
-            hrvByDate.getOrPut(date) { ArrayList() }.add(dto)
-        }
-    }
-
-    val rhrByDate = LinkedHashMap<LocalDate, MutableList<RawRhrSampleDto>>()
-    for (dto in data.rhr.values) {
-        val v = dto.value ?: continue
-        if (v <= 0L) continue
-        val time = runCatching { Instant.parse(dto.recordedAtIso) }.getOrNull() ?: continue
-        val date = time.atZone(zoneId).toLocalDate()
-        if (!date.isAfter(referenceDate)) {
-            rhrByDate.getOrPut(date) { ArrayList() }.add(dto)
-        }
-    }
-
     val stepsByDate = LinkedHashMap<LocalDate, Int>()
-    for (dto in data.activity.values) {
-        if (dto.metricType != "steps") continue
-        val v = dto.value ?: continue
-        if (!v.isFinite() || v <= 0.0) continue
-        val start = runCatching { Instant.parse(dto.startTimeIso) }.getOrNull() ?: continue
-        val date = start.atZone(zoneId).toLocalDate()
-        if (!date.isAfter(referenceDate)) {
-            stepsByDate[date] = (stepsByDate[date] ?: 0) + v.roundToInt()
-        }
-    }
-
-    val allDates = (sleepByDate.keys + hrvByDate.keys + rhrByDate.keys + stepsByDate.keys)
-        .filter { !it.isAfter(referenceDate) }
-        .toSortedSet()
-
-    if (allDates.isEmpty()) {
-        return LocalHealthConnectSnapshot(
-            referenceDate = referenceDate,
-            todayDay = null,
-            trendDays = emptyMap(),
-        )
-    }
+    val allDates = sleepByDate.keys.toSortedSet()
 
     fun median(values: List<Double>): Double? {
         val sorted = values.filter { it.isFinite() && it > 0.0 }.sorted()
@@ -502,37 +334,41 @@ internal fun buildLocalHealthConnectSnapshotFromStore(
     val dailyHrvWatch = LinkedHashMap<HrvKey, Boolean>()
     val dailyRhrRaw = LinkedHashMap<LocalDate, Double>()
 
-    for (date in allDates) {
-        val mainSleep = sleepRecordsForDate(date).maxOfOrNull { it.asleepMinutes }
-        if (mainSleep != null && mainSleep > 0) {
-            dailySleepMin[date] = mainSleep
-        }
-        val hrvSamples = hrvByDate[date].orEmpty()
-        if (hrvSamples.isNotEmpty()) {
-            val map = LinkedHashMap<HrvKey, Double>()
-            for ((deviceId, list) in hrvSamples.groupBy { it.deviceId.ifBlank { it.originatingApp.ifBlank { "health_connect" } } }) {
-                val med = median(list.mapNotNull { it.value }) ?: continue
-                val key = HrvKey(deviceId = deviceId, method = HrvMethod.RMSSD)
-                map[key] = med
-                if (list.any { it.deviceKind == "watch" }) {
-                    dailyHrvWatch[key] = true
+    // Fold one calendar day at a time. Only daily medians and totals survive this loop.
+    for (offset in LOCAL_HEALTH_RETENTION_DAYS downTo 0L) {
+        val date = referenceDate.minusDays(offset)
+        val start = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val end = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val hrv = mutableMapOf<String, DailySeries>()
+        val rhr = mutableMapOf<String, DailySeries>()
+        var steps = 0
+        pages.dailySignals(start, end) { kind, source, watch, value ->
+            if (value.isFinite() && value > 0) {
+                val device = source.ifBlank { "health_connect" }
+                when (kind) {
+                    "hrv" -> hrv.getOrPut(device, ::DailySeries).add(value, watch)
+                    "rhr" -> rhr.getOrPut(device, ::DailySeries).add(value, watch)
+                    "activity" -> steps += value.roundToInt()
                 }
             }
-            if (map.isNotEmpty()) {
-                dailyHrvRaw[date] = map
+        }
+        if (steps > 0) stepsByDate[date] = steps
+        sleepRecordsForDate(date).maxOfOrNull { it.asleepMinutes }?.let { dailySleepMin[date] = it }
+        if (hrv.isNotEmpty()) {
+            dailyHrvRaw[date] = hrv.entries.associate { (device, series) ->
+                val key = HrvKey(deviceId = device, method = HrvMethod.RMSSD)
+                if (series.watch) dailyHrvWatch[key] = true
+                key to series.median()
             }
         }
-        val rhrSamples = rhrByDate[date].orEmpty()
-        if (rhrSamples.isNotEmpty()) {
-            val byDevice = rhrSamples.groupBy { it.deviceId.ifBlank { it.originatingApp.ifBlank { "health_connect" } } }
-            val candidates = byDevice.mapNotNull { (devId, list) ->
-                val med = median(list.mapNotNull { it.value?.toDouble() }) ?: return@mapNotNull null
-                Triple(list.any { it.deviceKind == "watch" }, devId, med)
-            }.sortedWith(compareByDescending<Triple<Boolean, String, Double>> { it.first }.thenBy { it.second })
-            candidates.firstOrNull()?.let { dailyRhrRaw[date] = it.third }
-        }
+        rhr.entries.minWithOrNull(
+            compareByDescending<Map.Entry<String, DailySeries>> { it.value.watch }.thenBy { it.key },
+        )?.let { dailyRhrRaw[date] = it.value.median() }
     }
 
+    allDates.addAll(dailyHrvRaw.keys)
+    allDates.addAll(dailyRhrRaw.keys)
+    allDates.addAll(stepsByDate.keys)
     val goalHours = sleepGoalMinutes.toDouble() / 60.0
 
     fun computeComponents(targetDate: LocalDate): Pair<HrvKey?, VaultReadinessComponents> {

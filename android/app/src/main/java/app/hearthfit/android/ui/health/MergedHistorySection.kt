@@ -42,12 +42,12 @@ internal fun MergedHistorySection() {
     val context = LocalContext.current
     val app = context.applicationContext as? HearthFitApplication ?: return
     val state by app.history.state.collectAsState()
-    LaunchedEffect(app.history) { app.history.refresh() }
+    LaunchedEffect(app.history) { app.applicationScope.launch { app.history.refresh() } }
     if (!state.paired) return
     val scope = rememberCoroutineScope()
     HistoryCard(
         state = state,
-        retry = { app.history.refresh(force = true) },
+        retry = { app.applicationScope.launch { app.history.refresh(force = true) } },
         changeConsent = { enabled ->
             scope.launch(Dispatchers.IO) {
                 val key = app.vaultCredentialsStore.loadOrNull()?.vaultPublicKeyHex ?: return@launch
@@ -65,7 +65,7 @@ internal fun MergedHistorySection() {
                 if (state.needsReadAccess || !adapter.isHistoryFeatureSupported() ||
                     runCatching { adapter.requestHistoryAccess() }.isFailure
                 ) openHealthConnectPermissions(context)
-                app.history.refresh(force = true)
+                app.applicationScope.launch { app.history.refresh(force = true) }
             }
         },
     )

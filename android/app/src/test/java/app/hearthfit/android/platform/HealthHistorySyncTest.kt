@@ -4,7 +4,11 @@ import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.random.Random
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -73,6 +77,52 @@ class HealthHistorySyncTest {
             },
             { reports.add(it) }, ZoneOffset.UTC,
         ).run(saved, types, limited, now)
+    }
+
+    @Test
+    fun lockAtPartBoundariesNeverReplaysAcknowledgedParts() = runBlocking {
+        val random = Random(182)
+        repeat(32) {
+            val gate = ImportGate(initiallyOpen = false)
+            var checkpoint = HistoryCheckpoint()
+            val sent = mutableListOf<Long>()
+            var locked = true
+            val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                HealthHistorySync(source, { true }, { checkpoint = it }, { part ->
+                    check(!locked)
+                    sent.add(part.rawHrSamples.single().samples.first().bpm)
+                    if (random.nextBoolean()) {
+                        locked = true
+                        gate.setInteractive(false)
+                    }
+                }, {}, ZoneOffset.UTC, gate::awaitScreen).run(HistoryCheckpoint(), types, false, now)
+            }
+            repeat(6) {
+                val previous = sent.toList()
+                yield()
+                assertEquals(previous, sent)
+                locked = false
+                repeat(1 + random.nextInt(12)) { gate.setInteractive(true) }
+                yield()
+                assertEquals(listOf(50L, 60L, 460L, 860L).take(sent.size), sent)
+            }
+            assertTrue(job.isCompleted)
+            assertEquals(listOf(50L, 60L, 460L, 860L), sent)
+            assertEquals("after", checkpoint.cursors.getValue("heart_rate").changes)
+        }
+    }
+
+    @Test
+    fun cancellationWhileLockedDoesNotStartProviderRead() = runBlocking {
+        val gate = ImportGate(false)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            HealthHistorySync(source, { true }, {}, {}, {}, awaitScreen = gate::awaitScreen)
+                .run(HistoryCheckpoint(), types, false, now)
+        }
+        job.cancel()
+        gate.setInteractive(true)
+        job.join()
+        assertTrue(starts.isEmpty())
     }
 
     @Test
