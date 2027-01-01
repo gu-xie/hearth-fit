@@ -18,7 +18,9 @@ enum AppleReadType: String, Codable, CaseIterable, Sendable {
 
     static var request: Set<HKObjectType> { Set(standard.compactMap(\.sampleType)) }
 
-    /// Exact subset of contract types requested by Journal workout import (`AppleHealthClient`).
+    static var foregroundRouteRequest: Set<HKObjectType> { [HKSeriesType.workoutRoute()] }
+
+    /// Only look up history bounds for metrics used by Journal workout queries.
     static let workoutMetricTypes: [Self] = [
         .workout,
         .heartRate,
@@ -32,7 +34,7 @@ enum AppleReadType: String, Codable, CaseIterable, Sendable {
         .estimatedWorkoutEffortScore,
     ]
 
-    static func workoutRequestTypes(includeMetrics: Bool) -> Set<HKObjectType> {
+    static func workoutQueryTypes(includeMetrics: Bool) -> Set<HKObjectType> {
         guard includeMetrics else { return [HKObjectType.workoutType()] }
         return Set(workoutMetricTypes.compactMap(\.sampleType))
     }

@@ -249,7 +249,7 @@ final class AppleHealthImport {
         guard enabled, UIApplication.shared.applicationState == .active else { return }
         let token = generation
         do {
-            try await store.requestAuthorization(toShare: [], read: [HKSeriesType.workoutRoute()])
+            try await store.requestAuthorization(toShare: [], read: AppleReadType.foregroundRouteRequest)
             guard enabled, token == generation, UIApplication.shared.applicationState == .active else { return }
             routeConsent = true
             defer { routeConsent = false }
