@@ -564,7 +564,7 @@ internal class HttpCanonicalTriageConflictTransport(
  * - Kind 3 (`ConflictKind.CanonicalTriage`): canonical triage conflicts via `CanonicalTriageConflictTransport`
  *   (`/api/v1/sync/canonical/feed` -> `/api/v1/sync/canonical/triage/conflicts/{id}/resolve`).
  *
- * Neither offline decision ever wins automatically; any failure retains both choices visible.
+ * The controller settles legacy field edits privately. Only ambiguous recordings need review.
  */
 internal class UnifiedConflictInbox(
     private val syncInbox: VaultConflictInbox? = null,

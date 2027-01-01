@@ -681,12 +681,12 @@ private fun VaultConflictCard(
     ) {
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
             HealthIndexLabel(
-                text = "Offline sync conflict",
+                text = "Possible duplicate workout",
                 color = Brand.danger,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             HealthStatusPill(
-                text = if (isResolving) "Saving..." else "Pick 1 choice",
+                text = if (isResolving) "Saving..." else "Needs review",
                 tone = HealthTone.Danger,
             )
         }
@@ -698,7 +698,7 @@ private fun VaultConflictCard(
                 color = Brand.text,
             )
             Text(
-                text = "Two devices resolved this pair offline before syncing. Both choices stay saved until you pick one — newest never wins on its own.",
+                text = "These recordings may describe the same workout. Should they count as one?",
                 style = HealthType.caption,
                 color = Brand.text,
             )
@@ -791,12 +791,12 @@ private fun LocalConflictCard(
     ) {
         WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space1) {
             HealthIndexLabel(
-                text = "Offline sync conflict",
+                text = "Possible duplicate workout",
                 color = Brand.danger,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
             HealthStatusPill(
-                text = "Pick 1 choice",
+                text = "Needs review",
                 tone = HealthTone.Danger,
             )
         }
@@ -815,7 +815,7 @@ private fun LocalConflictCard(
         }
 
         Text(
-            text = "Two devices resolved this pair offline before syncing. Both choices stay saved until you pick one — newest never wins on its own.",
+            text = "These recordings may describe the same workout. Should they count as one?",
             style = HealthType.caption,
             color = Brand.text,
         )

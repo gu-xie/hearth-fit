@@ -1663,7 +1663,7 @@ internal fun TodayDayRail(
                 val firstLocal = healthUi.core.conflicts.firstOrNull()
                 if (firstVault != null) {
                     HealthV5Copy.pmConflictStopA11yLabel(
-                        title = "Offline sync conflict",
+                        title = "Possible duplicate workout",
                         firstDevice = firstVault.acceptedDevice,
                         firstChoice = formatVaultConflictChoice(firstVault.accepted),
                         secondDevice = firstVault.incomingDevice,
@@ -1679,7 +1679,7 @@ internal fun TodayDayRail(
                         secondChoice = choices.getOrNull(1)?.let { firstLocal.choiceLabel(it) } ?: "Keep separate",
                     )
                 } else {
-                    HealthV5Copy.pmConflictStopA11yLabel("Offline conflict")
+                    HealthV5Copy.pmConflictStopA11yLabel("Possible duplicate workout")
                 }
             } else {
                 val firstDup = healthUi.reviewWorkouts.firstOrNull()?.title ?: "Workout"
@@ -1694,7 +1694,7 @@ internal fun TodayDayRail(
                 if (isCollapsedGroup) {
                     val alertSummary = buildList {
                         healthUi.reviewWorkouts.firstOrNull()?.let { add("Duplicate ${it.title}") }
-                        if (healthUi.hasAnyConflict) add("Offline sync conflict")
+                        if (healthUi.hasAnyConflict) add("Possible duplicate workout")
                         healthUi.staleAlerts.firstOrNull()?.let { add(it.title) }
                     }.joinToString(" · ").ifBlank { "Tap Review to inspect open items" }
 
@@ -2751,7 +2751,7 @@ private fun InlineAlertsExpansionList(
                     .testTag("today.vaultConflict.${conflict.id}"),
                 verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             ) {
-                Text("Offline sync conflict", style = HealthType.sectionHeading, color = Brand.danger)
+                Text("Possible duplicate workout", style = HealthType.sectionHeading, color = Brand.danger)
                 Text(
                     text = "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)} vs ${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}",
                     style = HealthType.caption,
@@ -2786,7 +2786,7 @@ private fun InlineAlertsExpansionList(
                     .padding(HealthLayout.space3),
                 verticalArrangement = Arrangement.spacedBy(HealthLayout.space2),
             ) {
-                Text("Offline conflict · ${workout.title}", style = HealthType.sectionHeading, color = Brand.danger)
+                Text("Possible duplicate · ${workout.title}", style = HealthType.sectionHeading, color = Brand.danger)
                 WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
                     conflict.choices.forEachIndexed { idx, choice ->
                         ActionChip(

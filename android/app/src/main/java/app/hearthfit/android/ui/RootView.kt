@@ -142,6 +142,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.hearthfit.android.ui.health.VaultHttpException
+import app.hearthfit.android.ui.health.isTransientSyncFailure
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -353,6 +355,16 @@ internal suspend fun runLiveClockSyncLoop(
     }
 }
 
+internal fun lastSyncAge(last: Instant?, current: Instant): String? {
+    val minutes = Duration.between(last ?: return null, current).toMinutes()
+    return when {
+        minutes < 15 -> null
+        minutes < 60 -> "${minutes}m ago"
+        minutes < 1440 -> "${minutes / 60}h ago"
+        else -> "${minutes / 1440}d ago"
+    }
+}
+
 internal suspend fun reloadTrends(
     repository: VaultHealthRepository?,
     scoreDate: LocalDate,
@@ -403,7 +415,7 @@ internal suspend fun reloadTrends(
                     } else {
                         current.copy(
                             trendLoading = false,
-                            trendError = error.message ?: "Couldn't load vault trends.",
+                            trendError = if (error.isTransientSyncFailure()) null else error.message ?: "Couldn't load vault trends.",
                         )
                     }
                 }
@@ -669,7 +681,7 @@ internal fun RootView(
                     }
                     .onFailure { error ->
                         healthUi = healthUi.copy(
-                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                            conflictError = if (error.isTransientSyncFailure()) null else "Couldn’t refresh choices.",
                         )
                     }
             }
@@ -826,7 +838,7 @@ internal fun RootView(
             runCatching { conflictInbox.refresh() }
                 .onFailure { error ->
                     healthUi = healthUi.copy(
-                        conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                        conflictError = if (error.isTransientSyncFailure()) null else "Couldn’t refresh choices.",
                     )
                 }
         } else if (trainingSyncController != null) {
@@ -842,6 +854,14 @@ internal fun RootView(
                 trendBaselines = if (switchedVault) null else healthUi.trendBaselines,
                 trendError = if (switchedVault) null else healthUi.trendError,
             )
+            launch {
+                while (true) {
+                    delay(60_000)
+                    healthUi = healthUi.copy(
+                        lastSyncedLabel = lastSyncAge(trainingSyncController.lastSyncedAt.value, clock.instant()),
+                    )
+                }
+            }
             var previousSyncAt = trainingSyncController.lastSyncedAt.value
             launch {
                 trainingSyncController.openVaultConflicts.collect { openConflicts ->
@@ -865,8 +885,7 @@ internal fun RootView(
                 trainingSyncController.lastSyncedAt.collect { syncedAt ->
                     healthUi = healthUi.copy(
                         vaultConnected = trainingSyncController.isConfigured,
-                        lastSyncedLabel = syncedAt?.let { "Synced" }
-                            ?: if (trainingSyncController.isConfigured) healthUi.lastSyncedLabel else null,
+                        lastSyncedLabel = lastSyncAge(syncedAt, clock.instant()),
                     )
                     if (syncedAt != null && syncedAt != previousSyncAt && initialHealthUi == null && trendRepository != null) {
                         trendRefreshSignal += 1
@@ -1034,8 +1053,9 @@ internal fun RootView(
                             healthUi = healthUi.copy(
                                 vaultConflicts = inbox.conflicts.value,
                                 resolvingConflictId = null,
-                                conflictError = error.message
-                                    ?: "Couldn't resolve conflict. Both decisions remain preserved.",
+                                conflictError = if (error.isTransientSyncFailure() ||
+                                    (error is VaultHttpException && error.status == 409)
+                                ) null else "Couldn’t save this choice.",
                             )
                         }
                 } else if (syncController != null) {
@@ -1052,8 +1072,9 @@ internal fun RootView(
                             healthUi = healthUi.copy(
                                 vaultConflicts = syncController.openVaultConflicts.value,
                                 resolvingConflictId = null,
-                                conflictError = error.message
-                                    ?: "Couldn't resolve conflict. Both decisions remain preserved.",
+                                conflictError = if (error.isTransientSyncFailure() ||
+                                    (error is VaultHttpException && error.status == 409)
+                                ) null else "Couldn’t save this choice.",
                             )
                         }
                 }
@@ -1078,7 +1099,7 @@ internal fun RootView(
                     }
                     .onFailure { error ->
                         healthUi = healthUi.copy(
-                            conflictError = error.message ?: "Couldn't refresh vault conflicts.",
+                            conflictError = if (error.isTransientSyncFailure()) null else "Couldn’t refresh choices.",
                         )
                     }
             }

@@ -25,6 +25,8 @@ internal data class VaultConflict(
     @SerialName("accepted_by_device_id") val acceptedDevice: String,
     @SerialName("incoming_by_device_id") val incomingDevice: String,
     val status: String,
+    @SerialName("accepted_device_name") val acceptedName: String? = null,
+    @SerialName("incoming_device_name") val incomingName: String? = null,
 )
 
 internal enum class VaultChoice(val wire: String) {
@@ -115,7 +117,7 @@ internal class VaultConflictInbox(
             .header("Accept", PULSEBRIDGE_E2EE_MEDIA_TYPE)
             .build()
         http.newCall(built).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Vault conflict request failed (${response.code})")
+            if (!response.isSuccessful) throw VaultHttpException(response.code)
             val contentType = response.header("Content-Type").orEmpty()
             if (!contentType.startsWith(PULSEBRIDGE_E2EE_MEDIA_TYPE, ignoreCase = true)) {
                 throw IOException(

@@ -9,6 +9,7 @@ import app.hearthfit.core.WorkoutStore
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+
+internal fun syncRetryDelay(attempt: Int): Long {
+    val cap = minOf(300_000L, 10_000L shl attempt.coerceAtMost(5))
+    return kotlin.random.Random.nextLong(cap / 2, cap + 1)
+}
 
 internal enum class TrainingSyncTrigger {
     Launch,
@@ -65,6 +71,8 @@ internal class AndroidTrainingSyncController(
     private val onSyncSucceeded: (suspend () -> Unit)? = null,
     private val onDeviceRevoked: (() -> Unit)? = null,
     private val onVaultRoutingChanged: ((Int) -> Unit)? = null,
+    private val localDeviceId: String? = null,
+    private val retryDelayMs: (Int) -> Long = ::syncRetryDelay,
 ) {
     val isConfigured: Boolean
         get() = transport != null
@@ -90,6 +98,9 @@ internal class AndroidTrainingSyncController(
     private var pendingWaiters = ArrayList<CompletableDeferred<Result<Long>>>()
     private var localDebounceJob: Job? = null
     private var offlineRetry: Job? = null
+    private var retryAttempt = 0
+    private var blockedSince: Instant? = null
+    private val pendingChoices = java.util.concurrent.ConcurrentHashMap<String, UnifiedConflictChoice>()
     @Volatile private var closed = false
     private var queueErrorCollectorJob: Job? = null
 
@@ -105,7 +116,9 @@ internal class AndroidTrainingSyncController(
     private val _lastSyncedRevision = MutableStateFlow(coordinator?.lastSyncedRevision ?: 0L)
     val lastSyncedRevision: StateFlow<Long> = _lastSyncedRevision.asStateFlow()
 
-    private val _lastSyncedAt = MutableStateFlow<Instant?>(null)
+    private val _lastSyncedAt = MutableStateFlow(
+        coordinator?.queueStore?.state?.lastSyncedAt?.let { runCatching { Instant.parse(it) }.getOrNull() },
+    )
     val lastSyncedAt: StateFlow<Instant?> = _lastSyncedAt.asStateFlow()
 
     private val _pendingMutationCount = MutableStateFlow(coordinator?.queueStore?.totalQueuedCount ?: 0)
@@ -123,6 +136,7 @@ internal class AndroidTrainingSyncController(
                 coordinator.queueError.collect { err ->
                     if (err != null) {
                         _syncError.value = err.message
+                        if (err.isTransientWriteError) scheduleRetry()
                     }
                 }
             }
@@ -130,12 +144,12 @@ internal class AndroidTrainingSyncController(
             // Unpaired mode: zero-network no-op, never create queueFile on a never-paired device.
             // If queueFile already exists from a prior pairing, mark it for reseed on local edits
             // so edits/deletions made while unpaired upload on re-pairing.
-            store.onLogCommitted = { _, _ ->
+            store.onLogCommitted = { before, after ->
                 if (queueFile.exists()) {
                     runCatching {
                         val existingQueue = TrainingSyncQueueStore(queueFile, now = now)
                         if (!existingQueue.isFailedClosed) {
-                            existingQueue.markNeedsReseed()
+                            existingQueue.recordOfflineEdits(before, after)
                         }
                     }
                 }
@@ -210,55 +224,39 @@ internal class AndroidTrainingSyncController(
                     val syncOutcome = runCatching { activeCoordinator.sync() }
                     _pendingMutationCount.value = activeCoordinator.queueStore.totalQueuedCount
 
-                    synchronized(triggerStateLock) {
-                        offlineRetry?.cancel()
-                        offlineRetry = null
-                        if (!closed && syncOutcome.exceptionOrNull() is VaultOfflineException) {
-                            offlineRetry = scope.launch(Dispatchers.IO) {
-                                delay(15_000)
-                                triggerSyncAsync(TrainingSyncTrigger.Reconnect)
-                            }
-                        }
-                    }
-
                     syncOutcome.onSuccess { rev ->
                         _lastSyncedRevision.value = rev
                         _lastSyncedAt.value = now()
+                        blockedSince = null
                         _syncError.value = activeCoordinator.queueStore.queueError?.message
-                    }.onFailure { err ->
-                        _syncError.value = activeCoordinator.queueStore.queueError?.message
-                            ?: err.message
-                            ?: "Training sync failed"
-                        if (err is VaultSyncRevokedException) {
-                            onDeviceRevoked?.invoke()
-                        } else if (err is VaultSyncRoutingException) {
-                            onVaultRoutingChanged?.invoke(err.statusCode)
-                        }
-                    }
-
-                    if (syncOutcome.isSuccess) {
+                        val needsRetry = refreshConflicts(activeCoordinator)
+                        if (needsRetry) scheduleRetry() else clearRetry()
                         runCatching { onSyncSucceeded?.invoke() }
-                    }
-
-                    // Always attempt conflict inbox refresh when configured and queue is not quarantined.
-                    // When refresh succeeds, the inbox is authoritative for open conflicts; only fall back
-                    // to push/pull conflict records when no inbox is configured or refresh failed.
-                    var inboxError: String? = null
-                    var inboxRefreshedAuthoritatively = false
-                    if (!closed && !activeCoordinator.queueStore.isFailedClosed && syncOutcome.exceptionOrNull() !is VaultOfflineException) {
-                        conflictInbox?.let { inbox ->
-                            runCatching { inbox.refresh() }
-                                .onSuccess { inboxRefreshedAuthoritatively = true }
-                                .onFailure { err ->
-                                    inboxError = err.message ?: "Couldn't refresh vault conflicts."
-                                }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        val queueError = activeCoordinator.queueStore.queueError
+                        when {
+                            queueError != null -> {
+                                _syncError.value = queueError.message
+                                if (queueError.isTransientWriteError) scheduleRetry()
+                            }
+                            err is VaultSyncRevokedException -> onDeviceRevoked?.invoke()
+                            err is VaultSyncRoutingException -> onVaultRoutingChanged?.invoke(err.statusCode)
+                            else -> {
+                                val since = if (err.isTransientSyncFailure()) null else blockedSince ?: now()
+                                blockedSince = since
+                                _syncError.value = if (since != null && !now().isBefore(since.plusSeconds(900))) {
+                                    val reason = when (err) {
+                                        is VaultHttpException, is VaultProtocolException -> err.message
+                                        is kotlinx.serialization.SerializationException -> "Unreadable vault response"
+                                        else -> "Vault sync validation failed"
+                                    }
+                                    "$reason. Retrying automatically."
+                                } else null
+                                scheduleRetry()
+                            }
                         }
                     }
-                    publishConflicts(
-                        inboxItems = conflictInbox?.conflicts?.value.orEmpty(),
-                        syncItems = if (inboxRefreshedAuthoritatively) emptyList() else activeCoordinator.openConflicts.value,
-                        errorMessage = inboxError,
-                    )
 
                     syncOutcome
                 }
@@ -302,6 +300,67 @@ internal class AndroidTrainingSyncController(
         return lastResult
     }
 
+    private fun scheduleRetry() = synchronized(triggerStateLock) {
+        if (closed || offlineRetry?.isActive == true) return@synchronized
+        val wait = retryDelayMs(retryAttempt++)
+        offlineRetry = scope.launch(Dispatchers.IO) {
+            delay(wait)
+            synchronized(triggerStateLock) { offlineRetry = null }
+            triggerSyncAsync(TrainingSyncTrigger.Reconnect)
+        }
+    }
+
+    private fun clearRetry() = synchronized(triggerStateLock) {
+        offlineRetry?.cancel()
+        offlineRetry = null
+        retryAttempt = 0
+    }
+
+    // Inbox maintenance is independent of the committed push/pull. A failed refresh or
+    // resolution must never quarantine the queue or turn a successful sync into a pause.
+    private suspend fun refreshConflicts(active: TrainingSyncCoordinator): Boolean {
+        val inbox = conflictInbox
+        if (inbox == null) {
+            publishConflicts(emptyList(), active.openConflicts.value, null)
+            return false
+        }
+        var retry = false
+        try {
+            inbox.refresh()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A partial refresh may contain previously resolved items. Trust the pull.
+            publishConflicts(emptyList(), active.openConflicts.value, null)
+            return true
+        }
+        pendingChoices.keys.retainAll(inbox.conflicts.value.map { it.id }.toSet())
+        for (item in inbox.conflicts.value) {
+            if (closed) break
+            // New vaults settle fields by edit time before returning a delta.
+            // Older vaults have no edit clock. Preserve the accepted field/tombstone.
+            val choice = pendingChoices[item.id] ?: if (item.kind == ConflictKind.TrainingField) {
+                UnifiedConflictChoice.First
+            } else continue
+            try {
+                inbox.resolve(item, choice)
+                active.markConflictResolved(item.id)
+                pendingChoices.remove(item.id)
+                if (choice == UnifiedConflictChoice.Second || item.kind != ConflictKind.TrainingField) {
+                    triggerSyncAsync(TrainingSyncTrigger.ConflictResolved)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // This includes a 409 when another phone resolved it first. Re-read on retry.
+                retry = true
+                break
+            }
+        }
+        publishConflicts(inbox.conflicts.value, emptyList(), null)
+        return retry
+    }
+
     /**
      * Resolves an open Vault conflict (either triage decision or training field / day-plan override)
      * and immediately pulls the resolved authoritative state into [WorkoutStore].
@@ -330,12 +389,12 @@ internal class AndroidTrainingSyncController(
             // Pull resolved state back into WorkoutStore immediately.
             syncNow(TrainingSyncTrigger.ConflictResolved)
         }.onFailure { err ->
-            runCatching { inbox.refresh() }
-            publishConflicts(
-                inboxItems = inbox.conflicts.value,
-                syncItems = coordinator?.openConflicts?.value.orEmpty(),
-                errorMessage = err.message ?: "Couldn't resolve conflict. Both decisions remain preserved.",
-            )
+            if (err.isTransientSyncFailure()) {
+                pendingChoices[target.id] = unifiedChoice
+                scheduleRetry()
+            } else {
+                triggerSyncAsync(TrainingSyncTrigger.Reconnect)
+            }
         }
         return result
     }
@@ -398,9 +457,9 @@ internal class AndroidTrainingSyncController(
                 merged[record.conflictId] = record.toUnifiedConflict()
             }
         }
-        val unifiedList = merged.values.toList()
+        val unifiedList = merged.values.filter { it.kind != ConflictKind.TrainingField }
         _openConflicts.value = unifiedList
-        _openVaultConflicts.value = unifiedList.map { it.toVaultConflictProjection() }
+        _openVaultConflicts.value = unifiedList.map { it.toVaultConflictProjection(localDeviceId) }
         _conflictError.value = if (unifiedList.isNotEmpty() && errorMessage == null) null else errorMessage
     }
 
@@ -502,6 +561,7 @@ internal class AndroidTrainingSyncController(
                     localChangeDebounceMs = localChangeDebounceMs,
                     applyOnStoreThread = applyOnStoreThread,
                     vaultIdentity = credentials.queueIdentity,
+                    localDeviceId = credentials.deviceId,
                     queueStoreOverride = queueStoreOverride,
                     onSyncSucceeded = onSyncSucceeded,
                     onDeviceRevoked = onDeviceRevoked,
@@ -525,15 +585,26 @@ internal class AndroidTrainingSyncController(
     }
 }
 
-private fun UnifiedConflict.toVaultConflictProjection(): VaultConflict = VaultConflict(
+private fun UnifiedConflict.toVaultConflictProjection(localId: String?): VaultConflict = VaultConflict(
     id = id,
-    pair = targetKey,
-    accepted = first.label,
-    incoming = second.label,
-    acceptedDevice = first.deviceId,
-    incomingDevice = second.deviceId,
+    pair = "Duplicate workout decision",
+    accepted = reviewLabel(first.rawSummary),
+    incoming = reviewLabel(second.rawSummary),
+    acceptedDevice = deviceLabel(syncConflict?.acceptedName, first.deviceId, localId, "First device"),
+    incomingDevice = deviceLabel(syncConflict?.incomingName, second.deviceId, localId, "Second device"),
     status = "open",
 )
+
+private fun deviceLabel(name: String?, id: String, localId: String?, fallback: String): String =
+    name?.takeIf { it != id && it.matches(Regex("[\\p{L}][\\p{L}0-9 .’'()-]{0,39}")) &&
+        !it.matches(Regex("[a-fA-F0-9-]{16,}")) } ?: if (id == localId) "This phone" else fallback
+
+private fun reviewLabel(raw: String) = when (raw) {
+    "pair", "Merge" -> "Merge"
+    "keep_separate", "Keep separate" -> "Keep separate"
+    "undo", "Undo" -> "Undo decision"
+    else -> "Review workout"
+}
 
 private fun TrainingSyncConflictRecord.toUnifiedConflict(): UnifiedConflict {
     val kind = if (entityType == "triage_decision") {
@@ -548,13 +619,13 @@ private fun TrainingSyncConflictRecord.toUnifiedConflict(): UnifiedConflict {
         first = ConflictOption(
             deviceId = acceptedByDeviceId,
             label = summarizeConflictValue(acceptedValue),
-            rawSummary = acceptedValue.toString(),
+            rawSummary = summarizeConflictValue(acceptedValue),
             timestamp = createdAt,
         ),
         second = ConflictOption(
             deviceId = incomingByDeviceId,
             label = summarizeConflictValue(incomingValue),
-            rawSummary = incomingValue.toString(),
+            rawSummary = summarizeConflictValue(incomingValue),
             timestamp = createdAt,
         ),
         entityType = entityType,
@@ -568,8 +639,8 @@ private fun summarizeConflictValue(element: JsonElement): String = when (element
     is JsonPrimitive -> when (val raw = element.contentOrNull.orEmpty().trim()) {
         "cardio" -> "Cardio"
         "rest" -> "Rest"
-        "pair" -> "Merge"
-        "keep_separate" -> "Keep separate"
+        "pair", "Merge" -> "Merge"
+        "keep_separate", "Keep separate" -> "Keep separate"
         "undo" -> "Undo"
         else -> raw.ifEmpty { "Empty" }
     }

@@ -618,7 +618,7 @@ private fun HealthOverviewContent(
     if (state.hasAnyConflict) {
         val conflictCount = state.vaultConflicts.size + state.core.conflicts.size
         InfoBanner(
-            title = "Offline sync conflict · $conflictCount ${if (conflictCount == 1) "item" else "items"}",
+            title = "Possible duplicate workout · $conflictCount ${if (conflictCount == 1) "item" else "items"}",
             message = overviewConflictSummary(state),
             tone = HealthTone.Danger,
             leadingIcon = Icons.Rounded.WarningAmber,
@@ -812,7 +812,8 @@ private fun HealthOverviewHeader(
         hcKind == HealthConnectFailureKind.HistoryPermissionMissing -> "30-day limit"
         state.core.offline -> "Vault offline${state.lastSyncedLabel?.let { " · $it" }.orEmpty()}"
         state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} to review"
-        state.vaultConnected -> "Vault synced"
+        state.vaultConnected && state.lastSyncedLabel != null -> "Last synced ${state.lastSyncedLabel}"
+        state.vaultConnected -> "Vault linked"
         else -> "Not linked"
     }
     val statusTone = when {
@@ -1697,7 +1698,7 @@ private fun OverviewReviewQueueCard(
         else -> "0 open"
     }
     val statusLine = when {
-        state.hasAnyConflict -> "Offline sync conflict waiting for your choice"
+        state.hasAnyConflict -> "Review possible duplicate workouts"
         state.totalOpenAlerts > 0 -> "${state.totalOpenAlerts} items waiting for review"
         state.canonicalWorkouts.isNotEmpty() -> "0 open · ${state.canonicalWorkouts.size} recorded workouts"
         else -> "0 open · Originals never deleted"
@@ -1934,17 +1935,17 @@ private fun overviewConflictSummary(state: HealthV5UiState): String {
     state.vaultConflicts.firstOrNull()?.let { conflict ->
         val a = "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
         val b = "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
-        return "$a vs $b. Both choices stay saved until you pick one — newest never wins on its own."
+        return "$a vs $b. Choose how to count these recordings."
     }
     state.core.conflicts.firstOrNull()?.let { workout ->
         val choicesText = workout.conflict?.choices
             ?.joinToString(" vs ") { workout.choiceLabel(it) }
             .orEmpty()
         if (choicesText.isNotBlank()) {
-            return "$choicesText. Both choices stay saved until you pick one — newest never wins on its own."
+            return "$choicesText. Choose how to count these recordings."
         }
     }
-    return "Two devices made different review choices offline. Both stay saved until you pick one — newest never wins on its own."
+    return "Choose how to count these recordings."
 }
 
 private fun v5PageTitle(page: HealthPage): String = when (page) {
