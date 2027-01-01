@@ -77,6 +77,7 @@ describe("AI provider key isolation from account control plane & D1 (#90)", () =
       "users",
       "sessions",
       "mobile_auth_codes",
+      "oauth_states",
       "vault_pairing_codes",
       "vaults",
       "phone_approval_requests",

@@ -12,7 +12,7 @@ import type { Env, GoogleOAuthClient, VerifiedGoogleIdentity } from "../types";
 const MIGRATION_SQL = readFileSync(
   resolve(process.cwd(), "migrations/0001_account_control_plane.sql"),
   "utf8",
-);
+) + "\n" + readFileSync(resolve(process.cwd(), "migrations/0002_oauth_states.sql"), "utf8");
 
 export const OWNER_EMAIL = "owner@example.com";
 export const INTRUDER_EMAIL = "intruder@example.com";
@@ -35,14 +35,19 @@ export function makeSealedEnrollment(vaultPubkey = TEST_VAULT_PUBKEY_A) {
   };
 }
 
-export async function createTestD1(): Promise<{
+export async function createTestD1(workerScript?: string): Promise<{
   mf: Miniflare;
   db: D1Database;
   dispose: () => Promise<void>;
 }> {
   const mf = new Miniflare({
     modules: true,
-    script: "export default { fetch() { return new Response('ok'); } }",
+    ...(workerScript ? {
+      compatibilityDate: "2025-09-01",
+      durableObjects: { WEB_RELAY: "DashboardRelay" },
+      bindings: { ALLOWED_ACCOUNT_EMAIL: OWNER_EMAIL, PUBLIC_URL: "https://app.hearthfit.app" },
+    } : {}),
+    script: workerScript ?? "export default { fetch() { return new Response('ok'); } }",
     d1Databases: ["DB"],
   });
   const db = (await mf.getD1Database("DB")) as unknown as D1Database;

@@ -1,0 +1,143 @@
+import { buildSync } from "esbuild";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../app";
+import { syntheticDashboard } from "./syntheticDashboard";
+import { STRICT_CSP } from "../security";
+import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, OWNER_IDENTITY, signInWeb } from "./testHelpers";
+
+const origin = "https://app.hearthfit.app";
+const api = origin + "/api/v1/";
+const path = api + "vaults/dashboard";
+const connect = api + "vaults/self/web";
+const script = buildSync({
+  entryPoints: ["src/index.ts"], bundle: true, write: false, format: "esm", target: "es2022",
+}).outputFiles[0].text;
+
+describe("account Worker and live read-only relay", () => {
+  let fixture: Awaited<ReturnType<typeof createTestD1>>;
+  let cookie: string, authorization: string, vaultId: string;
+  const read = () => fixture.mf.dispatchFetch(path + "?vault_id=ignored", {
+    headers: { cookie, "X-Dashboard-Offset": "-360", "X-User-Id": "ignored" },
+  });
+  const open = () => fixture.mf.dispatchFetch(connect, { headers: { authorization, Upgrade: "websocket" } });
+
+  beforeEach(async () => {
+    fixture = await createTestD1(script);
+    const app = createApp({ oauthClient: makeOAuthClient(OWNER_IDENTITY) });
+    const env = makeEnv(fixture.db);
+    const owner = await signInWeb(app, env);
+    const vault = await linkPrimaryVault(app, env, owner.sessionCookieValue!);
+    authorization = "Bearer " + vault.vaultToken;
+    vaultId = vault.vaultId;
+    cookie = (await signInWeb(app, env)).sessionCookieHeader!;
+  });
+  afterEach(async () => fixture.dispose());
+
+  it("requires a session, TLS, an active link and a vault-only socket", async () => {
+    const { mf } = fixture;
+    expect((await mf.dispatchFetch(path)).status).toBe(401);
+    expect((await mf.dispatchFetch(connect, { headers: { cookie } })).status).toBe(401);
+    expect((await mf.dispatchFetch(path.replace("https:", "http:"), {
+      headers: { cookie, "X-Dashboard-Offset": "0" },
+    })).status).toBe(403);
+    expect(await (await read()).json()).toMatchObject({ state: "offline" });
+    for (const endpoint of ["devices", "devices/approval-requests", "devices/one/revoke",
+      "auth/logout-everywhere", "vaults/dashboard", "triage", "health", "workouts", "export", "policy", "pause"]) {
+      const response = await mf.dispatchFetch(api + endpoint, {
+        method: endpoint === "devices" ? "GET" : "POST", headers: { cookie, origin },
+      });
+      expect([403, 404]).toContain(response.status);
+      expect(response.headers.get("Content-Security-Policy")).toBe(STRICT_CSP);
+    }
+    for (const endpoint of ["auth/logout", "vaults/pair/confirm", "vaults/" + vaultId]) {
+      for (const headers of [{ cookie }, { cookie, origin: "https://other.invalid" }]) {
+        expect((await mf.dispatchFetch(api + endpoint, {
+          method: endpoint.endsWith(vaultId) ? "DELETE" : "POST", headers,
+        })).status).toBe(403);
+      }
+    }
+  });
+
+  it("clears an in-flight read on socket loss without replay or D1 writes", async () => {
+    const connection = await open();
+    const socket = connection.webSocket!;
+    socket.accept();
+    const snapshot = async () => {
+      const tables = await fixture.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_cf_%'").all<{ name:string }>();
+      return Promise.all(tables.results.map(async ({name}) => (await fixture.db.prepare("SELECT * FROM " + name).all()).results));
+    };
+    const before = await snapshot();
+    let sent = false;
+    socket.addEventListener("message", ({data}) => {
+      const { id } = JSON.parse(String(data));
+      if (sent) socket.close();
+      else {
+        sent = true;
+        socket.send(JSON.stringify({id,...syntheticDashboard()}));
+      }
+    });
+    try {
+      expect(await (await read()).json()).toMatchObject({ state:"online" });
+      expect(await (await read()).json()).toMatchObject({ state:"offline" });
+      expect(await (await read()).json()).toMatchObject({ state:"offline" });
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      if (socket.readyState === 1) socket.close();
+    }
+  });
+
+  it.each(["website", "Mac", "logout"])("forwards only a fresh projection and drops late replies after %s revocation", async (action) => {
+    const connection = await open();
+    expect(connection.status).toBe(101);
+    const socket = connection.webSocket!;
+    socket.accept();
+    const {report} = syntheticDashboard();
+    const receive = () => new Promise<string>(resolve => {
+      socket.addEventListener("message", event => {
+        const message = JSON.parse(String(event.data));
+        expect(message).toEqual({ id: expect.any(String), offset: -360 });
+        resolve(message.id);
+      }, { once: true });
+    });
+    const next = async () => {
+      const message = receive();
+      const response = read();
+      const id = await message;
+      return { response, send: (state: string) => socket.send(JSON.stringify({ id, state, report })) };
+    };
+    try {
+      const first = await next();
+      first.send("online");
+      const ok = await first.response;
+      expect(ok.headers.get("Cache-Control")).toBe("no-store");
+      expect(ok.headers.get("Content-Security-Policy")).toBe(STRICT_CSP);
+      expect(await ok.json()).toEqual({ state: "online", name: "Mac mini", report });
+      const second = await next();
+      first.send("online");
+      second.send("paused");
+      expect(await (await second.response).json()).toEqual({ state: "paused" });
+
+      const forbidden = await next();
+      Object.assign(report.workouts[0], { route: [] });
+      forbidden.send("online");
+      expect(await (await forbidden.response).json()).toMatchObject({ state:"offline" });
+      Reflect.deleteProperty(report.workouts[0], "route");
+
+      const race = await next();
+      const revoke = action === "Mac" ? "vaults/self/unlink" : action === "website" ? "vaults/" + vaultId : "auth/logout";
+      const res = await fixture.mf.dispatchFetch(api + revoke, {
+        method: action === "website" ? "DELETE" : "POST",
+        headers: action === "Mac" ? { authorization } : { cookie, origin },
+      });
+      expect(res.status).toBe(200);
+      race.send("online");
+      for (const response of [await race.response, await read()]) {
+        if (action === "logout") expect(response.status).toBe(401);
+        else expect(await response.json()).toEqual({ state: "unlinked" });
+      }
+      if (action !== "logout") expect((await open()).status).toBe(401);
+    } finally {
+      socket.close();
+    }
+  });
+});

@@ -32,9 +32,6 @@ function createTestEnv(overrides: Partial<Env> = {}) {
           },
         }) as unknown as DurableObjectStub,
     } as unknown as DurableObjectNamespace,
-    ASSETS: {
-      fetch: async () => new Response("<html>spa</html>", { status: 200 }),
-    } as unknown as Fetcher,
     ...overrides,
   };
   return { env, stubFetchCalls, relayToken, dashboardToken };
@@ -54,7 +51,7 @@ describe("PulseBridge Cloudflare Relay", () => {
     expect(JSON.parse(decoded)).toEqual({ steps: 11420, ok: true });
   });
 
-  it("enforces owner auth on dashboard APIs, relay token on /vault/connect, and allows phone sync", async () => {
+  it("refuses remote dashboard access, requires a relay token on /vault/connect, and allows phone sync", async () => {
     const stubFetchCalls: string[] = [];
     const relayToken = `relay-${crypto.randomUUID()}`;
     const dashboardToken = `owner-${crypto.randomUUID()}`;
@@ -74,9 +71,6 @@ describe("PulseBridge Cloudflare Relay", () => {
             },
           }) as unknown as DurableObjectStub,
       } as unknown as DurableObjectNamespace,
-      ASSETS: {
-        fetch: async () => new Response("<html>spa</html>", { status: 200 }),
-      } as unknown as Fetcher,
     };
 
     const unauthVault = await worker.fetch(
@@ -85,30 +79,27 @@ describe("PulseBridge Cloudflare Relay", () => {
     );
     expect(unauthVault.status).toBe(401);
 
-    // Missing DASHBOARD_ACCESS_TOKEN MUST fail closed (503), even with arbitrary Authorization header
     const unconfigured = await worker.fetch(
       new Request("https://pulsebridge.example/api/v1/overview", {
         headers: { authorization: "Bearer arbitrary-token" },
       }),
       { ...fakeEnv, DASHBOARD_ACCESS_TOKEN: undefined },
     );
-    expect(unconfigured.status).toBe(503);
+    expect(unconfigured.status).toBe(403);
 
-    // Unauthenticated dashboard API request MUST be rejected at edge (401)
     const unauthOverview = await worker.fetch(
       new Request("https://pulsebridge.example/api/v1/overview"),
       fakeEnv,
     );
-    expect(unauthOverview.status).toBe(401);
+    expect(unauthOverview.status).toBe(403);
 
-    // Authenticated owner dashboard request succeeds
     const authedOverview = await worker.fetch(
       new Request("https://pulsebridge.example/api/v1/overview", {
         headers: { "x-pulsebridge-owner-token": dashboardToken },
       }),
       fakeEnv,
     );
-    expect(authedOverview.status).toBe(200);
+    expect(authedOverview.status).toBe(403);
 
     // Phone sync route forwards to Vault (where Vault enforces device token + v2 E2EE)
     const phoneSync = await worker.fetch(
@@ -118,8 +109,8 @@ describe("PulseBridge Cloudflare Relay", () => {
     expect(phoneSync.status).toBe(200);
 
     const spaResp = await worker.fetch(new Request("https://pulsebridge.example/"), fakeEnv);
-    expect(await spaResp.text()).toContain("spa");
-    expect(stubFetchCalls).toEqual(["/api/v1/overview", "/api/v1/sync/push"]);
+    expect(spaResp.status).toBe(403);
+    expect(stubFetchCalls).toEqual(["/api/v1/sync/push"]);
   });
 
   it("classifies canonical feed endpoints strictly under the phone E2EE sync path", () => {

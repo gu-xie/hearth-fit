@@ -103,6 +103,20 @@ describe("Google OIDC, Single-Account Allowlist, Sessions, Mobile Callback & CSR
     });
   });
 
+  it("ignores external redirects and consumes a web OAuth cookie only once", async () => {
+    const app = createApp({ oauthClient: makeOAuthClient(OWNER_IDENTITY) });
+    const env = makeEnv(db);
+    const { startRes, callbackRes } = await signInWeb(app, env, "https://other.invalid/");
+    expect(callbackRes.headers.get("location")).toBe("https://app.hearthfit.app/");
+    const state = new URL(startRes.headers.get("location")!).searchParams.get("state");
+    const value = findCookieValue(extractSetCookies(startRes), SECURE_OAUTH_STATE_COOKIE_NAME);
+    const replay = await app.request(
+      "https://app.hearthfit.app/api/v1/auth/google/callback?code=new-code&state=" + state,
+      { headers: { cookie: SECURE_OAUTH_STATE_COOKIE_NAME + "=" + value } }, env,
+    );
+    expect(replay.headers.get("location")).toContain("auth_error=invalid_state");
+  });
+
   it("refuses sign-in on bad state, missing state cookie, or failed token/nonce verification (criterion 1)", async () => {
     const failingClient: GoogleOAuthClient = {
       async exchangeAndVerify() {
@@ -126,10 +140,12 @@ describe("Google OIDC, Single-Account Allowlist, Sessions, Mobile Callback & CSR
     );
 
     // Valid state, failing OIDC nonce/PKCE verification
-    const validState = new URL(startRes.headers.get("location")!).searchParams.get("state")!;
+    const fresh = await app.request("https://app.hearthfit.app/api/v1/auth/google/start", {}, env);
+    const freshCookie = findCookieValue(extractSetCookies(fresh), SECURE_OAUTH_STATE_COOKIE_NAME)!;
+    const validState = new URL(fresh.headers.get("location")!).searchParams.get("state")!;
     const badOidcRes = await app.request(
       `https://app.hearthfit.app/api/v1/auth/google/callback?code=abc&state=${encodeURIComponent(validState)}`,
-      { headers: { cookie: `${SECURE_OAUTH_STATE_COOKIE_NAME}=${stateCookie}` } },
+      { headers: { cookie: `${SECURE_OAUTH_STATE_COOKIE_NAME}=${freshCookie}` } },
       env,
     );
     expect(badOidcRes.status).toBe(302);
@@ -478,7 +494,7 @@ describe("Google OIDC, Single-Account Allowlist, Sessions, Mobile Callback & CSR
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web2.sessionCookieValue}`,
+          authorization: `Bearer ${mobile.sessionToken}`,
           origin: "https://app.hearthfit.app",
         },
         body: JSON.stringify({}),
@@ -494,7 +510,7 @@ describe("Google OIDC, Single-Account Allowlist, Sessions, Mobile Callback & CSR
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: `${SECURE_SESSION_COOKIE_NAME}=${web2.sessionCookieValue}`,
+          authorization: `Bearer ${mobile.sessionToken}`,
           origin: "https://app.hearthfit.app",
         },
         body: JSON.stringify({ confirm: true }),

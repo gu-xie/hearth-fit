@@ -1,0 +1,102 @@
+import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../app";
+import { syntheticDashboard } from "./syntheticDashboard";
+
+const origin = "https://app.hearthfit.app";
+let dom: JSDOM;
+afterEach(() => dom?.window.close());
+
+async function visit(data: unknown) {
+  const app = createApp();
+  const asset = async (path: string) => (await app.request(origin + path)).text();
+  dom = new JSDOM(await asset("/"), { runScripts: "outside-only", url: origin });
+  const { window } = dom;
+  const { document } = window;
+  const root = document.querySelector("#app")!;
+  const timers: Array<() => void> = [];
+  const calls: string[] = [];
+  window.setTimeout = ((cb: () => void, delay: number) => {
+    if (delay === 5000 || delay === 30000) timers.push(cb);
+    return 1;
+  }) as typeof window.setTimeout;
+  window.fetch = async (path, options) => {
+    calls.push(String(path));
+    expect(options?.cache).toBe("no-store");
+    expect(options?.method ?? "GET").toBe("GET");
+    expect(options?.headers).toHaveProperty("X-Dashboard-Offset");
+    return Response.json(data);
+  };
+  for (const script of document.querySelectorAll("script[src]")) {
+    window.eval(await asset(script.getAttribute("src")!));
+  }
+  await vi.waitFor(() => expect(root.querySelector("h1")).toBeTruthy());
+  return {
+    root, calls,
+    click: (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click(),
+    async poll(next: unknown) { data = next; await timers.shift()!(); },
+  };
+}
+
+describe("read-only Health, Trends and Workouts", () => {
+  it.each(["readiness", "sleep", "resting", "hrv"])("opens the latest dated %s reading across a missing today", async metric => {
+    const data = syntheticDashboard();
+    Object.assign(data.report.days.at(-1)!, { [metric]: metric === "hrv" ? [] : null });
+    const { root, click, calls } = await visit(data);
+    expect(root.querySelector("h1")?.textContent).toBe("Health");
+    expect(root.querySelector("." + metric)?.textContent).toContain("Oct 14");
+    click(".tile." + metric);
+    expect(root.querySelector(".plot")?.textContent).toContain("Latest · Oct 14");
+    expect(root.textContent).toContain("28-day median");
+    click(".section .pill:last-child");
+    expect(root.querySelectorAll(".plot:first-of-type .reading")).toHaveLength(90);
+    expect(calls).toEqual(["/api/v1/vaults/dashboard"]);
+    expect(dom.window.location.href).toBe(origin + "/");
+    expect(dom.window.localStorage.length).toBe(0);
+    expect(dom.window.sessionStorage.length).toBe(0);
+    expect(dom.window.document.cookie).toBe("");
+  });
+
+  it("keeps methods, baselines, gaps, measured zeros and empty states distinct", async () => {
+    const data = syntheticDashboard();
+    Object.assign(data.report.baselines.hrv[1], { median: null, days_needed: 3 });
+    for (const day of data.report.days) Object.assign(day, { sleep:null });
+    Object.assign(data.report.days.at(-1)!,{ steps:0, strain:null });
+    data.report.days.at(-2)!.hrv = [];
+    const { root, click } = await visit(data);
+    expect(root.querySelector(".steps .big")?.textContent).toBe("0");
+    expect(root.querySelector(".strain .big")?.textContent).toBe("—");
+    expect(root.querySelector(".sleep")?.textContent).toContain("No completed sleep");
+    click(".tile.hrv");
+    const plots = root.querySelectorAll(".plot");
+    expect(plots).toHaveLength(2);
+    expect(plots[0].textContent).toContain("SDNN · Apple Watch");
+    expect(plots[0].textContent).toContain("53 ms");
+    expect(plots[0].querySelectorAll("line")).toHaveLength(27);
+    expect(plots[1].textContent).toContain("RMSSD · Pixel Watch");
+    expect(plots[1].textContent).toContain("3 more days needed");
+  });
+
+  it("renders only canonical summary fields and clears readings on disconnection, pause, unlink and navigation", async () => {
+    const data = syntheticDashboard();
+    data.report.workouts[0].sources = ["<img src=x>"];
+    const { root, click, poll } = await visit(data);
+    click(".session");
+    expect(root.textContent).toContain("6 in your vault");
+    expect(root.querySelectorAll(".workout .metric")).toHaveLength(6);
+    expect(root.textContent).toContain("7.24 km");
+    expect(root.textContent).toContain("<img src=x>");
+    expect(root.querySelector("img,form,input")).toBeNull();
+    click(".session:nth-child(2)");
+    expect(root.querySelector(".workout")?.textContent).toContain("—");
+    for (const [state, title] of [["paused","Vault sync is paused"], ["offline","Can’t reach your Mac vault"], ["unlinked","Link your Mac vault"]]) {
+      await poll({ state, name:data.name });
+      expect(root.textContent).toContain(title);
+      expect(root.querySelector(".sheet")).toBeNull();
+      await poll(data);
+      expect(root.querySelector(".sheet")).toBeTruthy();
+    }
+    dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+    expect(root.textContent).toBe("");
+  });
+});

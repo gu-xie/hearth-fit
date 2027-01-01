@@ -19,12 +19,12 @@ flowchart TB
         IOS -.-> HF
     end
 
-    subgraph Web["Unified Web Dashboard (React 19 + TypeScript SPA)"]
+    subgraph Web["Local owner dashboard (React 19 + TypeScript SPA)"]
         UI["Overview · Dedupe & Triage Inbox\nComparison Studio · Minute-by-Minute Interval Audit"]
     end
 
     subgraph Edge["Transport (Cloudflare Worker + VaultRelayDO / LAN or Tailscale)"]
-        RELAY["Hibernatable WebSocket Relay + Static Assets\nCanonical feed: mandatory v2 E2EE phone sync path only\n(never routed via dashboard path)"]
+        RELAY["Hibernatable phone relay\nCanonical feed: mandatory v2 E2EE phone sync path only\n(never routed via dashboard path)"]
     end
 
     subgraph Mac["Mac Mini — User-Owned Vault (Rust Menu Bar .app)"]
@@ -39,7 +39,9 @@ flowchart TB
 
     IOS <-->|"Mandatory v2 E2EE Envelope (Read-Only Ingest)"| RELAY
     AND <-->|"Mandatory v2 E2EE Envelope (Read-Only Ingest)"| RELAY
-    UI <-->|"Owner Auth HTTPS + SSE"| RELAY
+    UI <-->|"LAN/Tailscale owner auth + SSE"| CORE
+    BROWSER["Read-only Health, Trends and Workouts"] <-->|"HTTPS"| ACCOUNT["app.hearthfit.app"]
+    ACCOUNT <-->|"Outbound WSS summaries"| CORE
     RELAY <-->|"Outbound Persistent WebSocket"| CORE
 ```
 
@@ -52,7 +54,7 @@ flowchart TB
 3. **Mandatory v2 E2EE Canonical Phone Feed:** Both phones read the unified deduplicated workout feed, local health summaries (readiness, sleep, strain, daily activity—explicitly marked as estimates), triage items, and open conflicts over `/api/v1/sync/canonical/feed`, `/api/v1/sync/canonical/triage`, `/api/v1/sync/canonical/triage/conflicts/{conflict_id}/resolve`, and `/api/v1/sync/canonical/health`. Every canonical request and response uses mandatory v2 sender-authenticated E2EE (`X25519` dual-DH + `XChaCha20-Poly1305`) and is blocked from ever riding the Cloudflare dashboard path (`DASHBOARD_ACCESS_TOKEN` / `x-pulsebridge-owner-token`).
 4. **Safe Offline Triage Conflict Resolution:** Triage decisions are non-destructive and revision-checked. If two phones make conflicting triage decisions while offline against the same base revision, **neither decision wins automatically**—the Vault reverts tentative state back to unresolved triage and exposes both conflicting proposals to both phones until explicitly resolved.
 5. **Schema v6 with Verified Encrypted Rollback:** Additive migrations upgrade existing SQLCipher vaults from Schema v2 through v3 (Hearth Fit training), v4 (serialized revisions and sync conflicts), v5 (`dedupe_engine_state`, `raw_sleep_sessions`, `raw_hrv_samples`, `raw_rhr_samples`, `canonical_triage_decisions`, `canonical_triage_conflicts`, `canonical_triage_mutations`, plus `raw_workouts.originating_app` and `raw_workouts.device_kind`), and v6 (`health_sample_tombstones` and revision guards for sleep/HRV/RHR) with encrypted pre-migration snapshots and lossless rollback.
-6. **Simultaneous Multi-Device Comparison:** Wear multiple devices during walks, daily activity, or interval runs. The Vault preserves all original raw records for the **Web Dashboard**:
+6. **Simultaneous Multi-Device Comparison:** Wear multiple devices during walks, daily activity, or interval runs. The Vault preserves all original raw records for the **local owner dashboard**:
    - **Comparison Studio:** Dual-track GPS overlay, 1 Hz heart-rate alignment (bias, MAE, normalized lag, dropout exclusions), zoomed sprint-ramp inset, and per-km splits.
    - **Interval Audit:** Boundary-partitioned multi-lane reconciliation timeline and **minute-by-minute side-by-side** step/HR/distance/energy comparison.
 
@@ -63,8 +65,9 @@ flowchart TB
 | Layer | Technology | Role |
 |---|---|---|
 | **Mac Menu Bar Vault** | Rust (`crates/core`, `crates/dedupe`, `crates/reconcile`, `crates/compare`, `crates/server`, `crates/vault-agent`) | SQLCipher AES-256 Schema v6 WAL storage, macOS Keychain, v2 authenticated E2EE, multi-source deduplication, local health summaries, conflict resolution, menu bar `.app`, LaunchAgent |
-| **Unified Web Dashboard** | React 19 + TypeScript + Vite (`web/`) | Optional owner-authenticated local/remote analytics dashboard (separate from the E2EE canonical phone feed) |
-| **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket relay + Static Assets + optional Direct LAN/Tailscale + edge enforcement keeping `/api/v1/sync/canonical/*` strictly on the E2EE phone sync path |
+| **Read-only web dashboard** | Account Worker (`../cloud/`) | Allowlisted Google sign-in. Summaries transit Cloudflare over TLS. See [the account contract](../docs/ACCOUNT_API.md#56-read-only-dashboard-transport). |
+| **Local owner dashboard** | React 19 + TypeScript + Vite (`web/`) | Optional owner-authenticated LAN/Tailscale analytics dashboard (separate from the E2EE canonical phone feed) |
+| **Relay & Edge** | Cloudflare Workers + Hibernatable `VaultRelayDO` (`cloud/`) | Zero-port-forward persistent WebSocket phone relay + optional direct LAN/Tailscale + edge enforcement keeping `/api/v1/sync/canonical/*` strictly on the E2EE phone sync path |
 | **iOS Sync Agent** | Native Swift + SwiftUI + `PulseBridgeKit` (`bridges/ios/`) | Read-only HealthKit authorization (`toShare: []`), observers, anchored queries, opt-in sleep/HRV/RHR, durable SQLite queue, legacy mirror identity preservation, Hearth Fit compatibility, and E2EE canonical feed client (zero HealthKit writes or deletions) |
 | **Android Sync Agent** | Native Kotlin + Jetpack Compose M3 + Health Connect (`bridges/android/`) | Read-only Health Connect permissions (zero `WRITE_*` permissions), `WorkManager`, per-type `getChanges()`, opt-in sleep/HRV/RHR, durable Room queue, foreground `ExerciseRouteRequestContract()` consent flow, and E2EE canonical feed client |
 

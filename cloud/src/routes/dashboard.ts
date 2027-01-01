@@ -1,6 +1,11 @@
+import { HEALTH_JS } from "./health";
+
 // Served in the external account script to retain the Worker's strict CSP.
 export const DASHBOARD_JS = `
+  ${HEALTH_JS}
   function startDashboard() {
+    let view = {page:"Health",metric:"readiness",range:30,workout:0};
+    let request;
     let timer;
     let loading = false;
     let previous;
@@ -22,6 +27,13 @@ export const DASHBOARD_JS = `
       const key = JSON.stringify(data);
       if (previous === key) return;
       previous = key;
+      root.closest("main").classList.toggle("wide", !!data.report);
+      if (data.report) {
+        view.workout = 0;
+        showHealth(data,view);
+        return;
+      }
+      view = {page:"Health",metric:"readiness",range:30,workout:0};
       root.replaceChildren();
       const brand = el("div", {className: "brand"});
       brand.append(el("span", {"aria-hidden":"true"}, "HF"), "Hearth Fit");
@@ -39,7 +51,7 @@ export const DASHBOARD_JS = `
         }
         root.append(rail([
           ["On your Mac", "Keep Hearth Fit Vault open while you use the dashboard."],
-          ["In this browser", "Sign in to view your vault and connected phones. This dashboard is read-only."]
+          ["In this browser", "Sign in to see Health, Trends and Workouts. This dashboard is read-only."]
         ]));
         const signIn = el("a", {className: "choice", href: "/api/v1/auth/google/start"});
         signIn.append(el("img", {src:"/google-g.png", alt:"", width: "24", height:"24"}), "Continue with Google");
@@ -66,8 +78,9 @@ export const DASHBOARD_JS = `
         root.append(rail(rows));
       } else {
         const offline = data.state === "offline";
-        title.textContent = offline ? "Can’t reach your Mac vault" : "Can’t check your vault";
-        root.append(el("p", { role: "status" }, (offline
+        const paused = data.state === "paused";
+        title.textContent = paused ? "Vault sync is paused" : offline ? "Can’t reach your Mac vault" : "Can’t check your vault";
+        root.append(el("p", { role: "status" }, (paused ? "Resume sync on your Mac." : offline
           ? "Check that your Mac is awake and connected to the internet. Open Hearth Fit Vault to reconnect to " + data.name + "."
           : "Check your internet connection.") + " Retrying in 5 seconds."));
         root.append(retry);
@@ -83,25 +96,36 @@ export const DASHBOARD_JS = `
       if (loading) return;
       clearTimeout(timer);
       loading = true;
-      const controller = new AbortController();
+      const controller = request = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
       let data;
       try {
-        const response = await api("/api/v1/vaults/dashboard", {signal:controller.signal});
+        const response = await api("/api/v1/vaults/dashboard", {
+          signal:controller.signal, cache:"no-store", headers:{"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())}
+        });
         if (response.status === 401) data = {state:"signed-out"};
-        else if (response.ok && ["online","offline","unlinked"].includes(response.data.state)) data = response.data;
+        else if (response.ok && ["online","offline","paused","unlinked"].includes(response.data.state)) data = response.data;
       } catch {
         // A transport failure is not evidence that the account has no vault.
       } finally {
         clearTimeout(timeout);
-        loading = false;
+        if (controller === request) loading = false;
       }
+      if (request !== controller) return;
       data = data || {state:"unavailable"};
-      render(data);
+      try { render(data); } catch { data = {state:"unavailable"}; render(data); }
       if (data.state !== "signed-out") {
         timer = setTimeout(load, data.state === "online" ? 30000 : 5000);
       }
     }
+    window.addEventListener("pagehide", () => {
+      clearTimeout(timer);
+      request?.abort();
+      request = previous = undefined;
+      loading = false;
+      root.replaceChildren();
+    });
+    window.addEventListener("pageshow", event => { if (event.persisted) load(); });
     load();
   }
 `;

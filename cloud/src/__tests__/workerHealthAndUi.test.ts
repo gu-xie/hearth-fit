@@ -116,6 +116,7 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
     expect(names).toEqual([
       "account_devices",
       "mobile_auth_codes",
+      "oauth_states",
       "phone_approval_requests",
       "sessions",
       "users",

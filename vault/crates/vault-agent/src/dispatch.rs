@@ -1,7 +1,7 @@
 //! In-process Axum router dispatch for `TunnelHttpRequestFrame`.
 //! Enforces:
 //! - Unspoofable `x-pulsebridge-relayed: 1` marker so Axum enforces mandatory E2EE over Cloudflare relay.
-//! - Rejects unbounded SSE endpoints (`/api/v1/events`) over HTTP-over-WS frames (events use `sse_event` frames).
+//! - Rejects unbounded SSE endpoints (`/api/v1/events`) over HTTP-over-WS frames (events stay local).
 //! - Enforces a strict 20-second timeout and 16 MiB body cap so no abandoned request can leak Vault tasks.
 
 use crate::protocol::{TunnelHttpRequestFrame, TunnelHttpResponseFrame};
@@ -61,6 +61,19 @@ pub async fn dispatch_tunnel_request(
         );
     }
 
+    // The old owner-token dashboard remains LAN/Tailscale only.
+    if !(frame.path.starts_with("/api/v1/sync/")
+        || matches!(
+            frame.path.as_str(),
+            "/healthz" | "/api/v1/healthz" | "/api/v1/devices/pair/complete"
+        )
+        || (frame.path.starts_with("/api/v1/workouts/")
+            && frame.path.ends_with("/route")
+            && frame.path.split('/').count() == 6))
+    {
+        return json_error_frame(request_id, 403, "Remote owner access is disabled");
+    }
+
     // Canonical phone feed must NEVER traverse dashboard/owner paths.
     if is_forbidden_dashboard_canonical_path(&frame.path) {
         return json_error_frame(
@@ -90,7 +103,10 @@ pub async fn dispatch_tunnel_request(
                 "Device sync routes reject owner/dashboard tokens",
             );
         }
-        if matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+        if matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        ) {
             let has_e2ee_ct = frame.headers.iter().any(|(k, v)| {
                 k.eq_ignore_ascii_case("content-type") && v.starts_with(E2EE_CONTENT_TYPE)
             });
@@ -177,6 +193,34 @@ pub async fn dispatch_tunnel_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn owner_and_admin_routes_never_reach_the_local_router_from_a_relay() {
+        for path in [
+            "/api/v1/overview",
+            "/api/v1/export/full",
+            "/api/v1/pause",
+            "/api/v1/devices",
+            "/api/v1/policy",
+            "/api/v1/triage",
+            "/api/v1/workouts",
+        ] {
+            let response = dispatch_tunnel_request(
+                Router::new(),
+                TunnelHttpRequestFrame {
+                    kind: "http_request".into(),
+                    request_id: "test".into(),
+                    method: "GET".into(),
+                    path: path.into(),
+                    query: String::new(),
+                    body_base64: String::new(),
+                    headers: BTreeMap::from([("x-pulsebridge-owner-token".into(), "local".into())]),
+                },
+            )
+            .await;
+            assert_eq!(response.status, 403);
+        }
+    }
     use pulsebridge_core::canonical_triage::{
         CanonicalFeedResponse, CanonicalHealthIngestRequest, CanonicalHealthIngestResponse,
     };

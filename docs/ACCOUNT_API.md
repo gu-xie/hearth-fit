@@ -14,7 +14,9 @@ The Hearth Fit Account Control Plane is a standalone Cloudflare Worker (`hearth-
 3. Mac Vault account linking (8-character, 10-minute, single-use hashed code) and enforcement of exactly one active primary vault per account.
 4. Phone vault discovery, approval-request brokering (with Vault-sealed v2 E2EE enrollment), existing-device attachment, and revocation coordination.
 
-**What the control plane NEVER stores or sees:**
+5. Read-only dashboard summaries from the linked Mac over an outbound WSS connection. The browser uses HTTPS. Cloudflare and the relay can read these summaries in transit. Phone sync remains end-to-end encrypted.
+
+**What the control plane never persists**
 - Zero health values, workouts, sleep sessions, HRV, heart rate, or training logs.
 - Zero phone private keys or raw phone sync device tokens (enrollment tokens are sealed by the Mac Vault to the phone's X25519 public key before being posted here).
 - Zero plaintext session tokens, vault link tokens, pairing codes, or mobile auth codes (only SHA-256 hex hashes are stored in D1).
@@ -40,7 +42,9 @@ Every response sets:
 
 Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) to `/api/v1/*` enforces CSRF origin checking:
 - If an `Origin` header is present, it must be a single valid origin matching the request's `Host` or `PUBLIC_URL`. Multiple comma-joined origins, `null`, or mismatched origins return `403 csrf_origin_rejected`.
-- Cookie-authenticated mutating requests (without `Authorization: Bearer`) carrying `Sec-Fetch-Site: cross-site` return `403 csrf_origin_rejected`.
+- Mutations with cookies require `Origin` even when accompanied by an authorization header. Native bearer requests can omit it.
+
+The OAuth state cookie is bound to a one-use SHA-256 digest in `oauth_states`. Both sign-in flows consume it atomically before code exchange, including failed attempts. The digest expires after ten minutes. Apply migration `0002_oauth_states.sql` before switching to this Worker.
 
 ### 1.3 Standard Error Envelope
 
@@ -230,9 +234,9 @@ Response (`200 OK`):
 
 ### 4.7 Session Management & Sign-Out
 - `GET /api/v1/auth/sessions` (Session auth): Lists active sessions (metadata only).
-- `DELETE /api/v1/auth/sessions/:id` (Session auth, CSRF protected): Revokes one session.
+- `DELETE /api/v1/auth/sessions/:id` (Session auth, CSRF protected): Revokes one session. A web session can revoke only itself.
 - `POST /api/v1/auth/logout` (Cookie or Bearer): Deletes ONLY the caller's current session and clears the browser cookie if present. Leaves phone pairings and vault link intact.
-- `POST /api/v1/auth/logout-everywhere` (Session auth OR Vault Bearer auth; CSRF protected for browsers):
+- `POST /api/v1/auth/logout-everywhere` (Mobile session or Vault Bearer auth):
   - Request body: `{ "confirm": true }` (required, else `400 confirmation_required`).
   - Deletes ALL sessions (web + mobile) for the account.
   - Marks all active account-linked phones in `account_devices` as revoked (`revocation_source = "logout_everywhere"`, `vault_revocation_acked_at = NULL`) so the Mac Vault revokes them. Manually paired phones are unaffected.
@@ -298,7 +302,7 @@ Responses:
 - `200 OK` `{ "status": "linked", "vault_token": "hfv_...", "vault": { ... }, "account": { "user_id", "google_sub", "email", "display_name" } }`: minted **once** and code row deleted immediately; subsequent polls return `404`.
 
 ### 5.5 Vault Discovery, Heartbeat & Unlink
-- `GET /api/v1/vaults/dashboard` (Web session only) returns a read-only view of the session owner’s primary vault. An unlinked account receives `state: "unlinked"`. An offline vault returns `state: "offline"` with its name. An online vault returns `state: "online"`, its name, last heartbeat and the names and platforms of active account-linked phones. This endpoint uses the same 90-second window as primary discovery. Responses are never cached and contain no health records, vault IDs, keys or relay URLs.
+- `GET /api/v1/vaults/dashboard` without a timezone header (web session only) returns a read-only view of the session owner’s primary vault. An unlinked account receives `state: "unlinked"`. An offline vault returns `state: "offline"` with its name. An online vault returns `state: "online"`, its name, last heartbeat and the names and platforms of active account-linked phones. This endpoint uses the same 90-second window as primary discovery. Responses are never cached and contain no health records, vault IDs, keys or relay URLs.
 - `GET /api/v1/vaults/primary` (Session auth): Returns `{ "vault": VaultSummary | null, "reason"?: "no_vault_linked" }`. `online` is `true` when `last_seen_at` is within the last 90 seconds.
 - `GET /api/v1/vaults` (Session auth): Lists active and historical vaults for the account page.
 - `POST /api/v1/vaults/self/heartbeat` (Vault Bearer auth): Updates `last_seen_at` (and optional `device_name`, `app_version`, `relay_url`) and returns pending approval/revocation counts. Returns `401 vault_revoked` if the vault was replaced or unlinked so the old Mac Vault clears its account link and revokes account-linked phones.
@@ -306,6 +310,14 @@ Responses:
 - `DELETE /api/v1/vaults/:id` (Session auth, CSRF protected): Unlinks a vault from the website account page with the same cleanup.
 
 ---
+
+### 5.6 Read-only dashboard transport
+
+- `GET /api/v1/vaults/dashboard` with `X-Dashboard-Offset` (local minutes east of UTC, −720 to 840) requests a live report. The Worker resolves the allowlisted browser session and its primary vault before dispatch and again after the reply. No client-supplied identity or vault selector is forwarded.
+- `GET /api/v1/vaults/self/web` upgrades to WSS for a linked Mac using its active vault bearer. A vault-scoped Durable Object accepts only a single current connection. There is no storage API use. Each read sends only a random correlation ID and the offset. Late, mismatched, superseded and unsolicited replies are discarded. Reads time out after six seconds.
+- The Mac checks its link and pause switch before and after computing the report. Its socket has no HTTP dispatcher. It returns `paused` without a report, or `online` with the canonical revision, 90 dated daily readings, device- and method-specific HRV series, source labels, prior 28-day medians and canonical workout summaries. The Mac uses the synced sleep goal when available and the shared default otherwise. Only matching revisions are returned. No GPS, sample streams, review text, provider credentials or owner tokens are part of the schema.
+- The Worker rejects unknown fields. It returns `offline` when no live response is available and `unlinked` when there is no primary. The browser clears readings on failure, sign-out, pause, unlink or page exit. It refreshes every 30 seconds while online and retries after five seconds otherwise. Only the appearance preference is saved.
+- Browser access to `/api/v1/devices/*` and global sign-out is forbidden. Vault pairing, unlinking and signing out this browser remain available. The previous relay refuses owner APIs and the static dashboard. Its encrypted phone path remains available. The local owner dashboard remains accessible over LAN or Tailscale.
 
 ## 6. Phone Approval Requests, Sealing & Revocation (`/api/v1/devices/*` & `/api/v1/vaults/self/*`)
 
@@ -372,7 +384,7 @@ When an already manually-paired phone signs in with Google and verifies that `va
 
 ### 6.6 Device Listing & Revocation
 - `GET /api/v1/devices` (Session auth): Lists account-linked devices and revocation states.
-- `POST /api/v1/devices/:deviceId/revoke` (Session auth, CSRF protected): Used by web account page or phone sign-out (`{ "reason": "phone_sign_out" }`). Marks device revoked, deletes that device's account session(s), and queues a pending revocation for the Mac Vault.
+- `POST /api/v1/devices/:deviceId/revoke` (Mobile session only): Used by phone sign-out (`{ "reason": "phone_sign_out" }`). Marks device revoked, deletes that device's account session(s), and queues a pending revocation for the Mac Vault.
 - `POST /api/v1/vaults/self/devices/:deviceId/revoked` (Vault Bearer auth): Called by the Mac Vault immediately (or retried when back online) after locally revoking a device. Marks device revoked (`vault_revocation_acked_at = now`) and deletes that device's account session(s) so signing in again requires a fresh approval. Idempotent.
 - `GET /api/v1/vaults/self/revocations` (Vault Bearer auth): Lists unacknowledged revocations (`logout_everywhere`, `phone_sign_out`, `account_session`) for the Mac Vault to enforce locally.
 - `POST /api/v1/vaults/self/revocations/:deviceId/ack` (Vault Bearer auth): Acknowledges that the Mac Vault has locally revoked `device_id`.

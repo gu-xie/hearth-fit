@@ -16,7 +16,7 @@ import {
 } from "../store";
 import type { ApprovalActor, SealedEnrollmentEnvelope, VaultOs } from "../types";
 import type { AppEnv } from "./auth";
-import { publicBaseUrl, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
+import { publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
 
 export const VAULT_PAIR_TTL_SECONDS = 10 * 60; // 10 minutes
 export const APPROVAL_CLAIM_WINDOW_SECONDS = 5 * 60; // 5 minutes retry window
@@ -396,6 +396,34 @@ export function createVaultsRouter() {
     const { online } = await toVaultSummary(vault, c.get("now")());
     if (!online) return c.json({ state: "offline", name: vault.device_name });
 
+    const offset = c.req.header("X-Dashboard-Offset");
+    if (offset !== undefined) {
+      if (!c.req.url.startsWith("https://")) return c.json({ code: "https_required" }, 403);
+      if (!/^-?\d{1,3}$/.test(offset) || +offset < -720 || +offset > 840) {
+        return c.json({ code: "invalid_offset" }, 400);
+      }
+      const offline = () => c.json({ state: "offline", name: vault.device_name });
+      const ns = c.env.WEB_RELAY;
+      if (!ns) return offline();
+      try {
+        const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
+          headers: { "X-Dashboard-Offset": offset },
+        });
+        const data = await response.json<{ state: string; report?: unknown }>();
+        // A sign-out, unlink or replacement can race a slow Mac.
+        const current = await resolveSessionFromRequest(c);
+        if (current?.session.id !== session.id) return c.json({ code: "session_ended" }, 401);
+        if ((await store.findPrimaryVaultForUser(user.id))?.id !== vault.id) {
+          return c.json({ state: "unlinked" });
+        }
+        if (data.state === "paused") return c.json({ state: "paused" });
+        if (data.state !== "online" || !data.report) return offline();
+        return c.json({ state: "online", name: vault.device_name, report: data.report });
+      } catch {
+        return offline();
+      }
+    }
+
     const devices = await store.listDevicesForUser(user.id);
     return c.json({
       state: "online",
@@ -448,6 +476,17 @@ export function createVaultsRouter() {
   // --------------------------------------------------------------------------
   // Vault-authenticated Self Routes (Bearer hfv_... ONLY)
   // --------------------------------------------------------------------------
+
+  router.get("/self/web", requireVaultBearer, async (c) => {
+    if (!c.req.url.startsWith("https://") || c.req.header("Origin") !== undefined ||
+        c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+      return c.json({ code: "vault_socket_required" }, 403);
+    }
+    const ns = c.env.WEB_RELAY;
+    if (!ns) return c.json({ code: "relay_unavailable" }, 503);
+    const id = ns.idFromName(c.get("vaultAuth")!.vault.id);
+    return ns.get(id).fetch("https://internal/connect", { headers: { Upgrade: "websocket" } });
+  });
 
   router.post("/self/heartbeat", requireVaultBearer, async (c) => {
     const auth = c.get("vaultAuth")!;

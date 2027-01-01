@@ -24,7 +24,7 @@ const SKIP_REQ_HEADERS = new Set([
 const SKIP_RESP_HEADERS = new Set(["content-length", "transfer-encoding", "connection"]);
 
 /**
- * Hibernatable Cloudflare Durable Object bridging HTTP requests from iOS/Android/Web
+ * Hibernatable Cloudflare Durable Object bridging HTTP requests from iOS/Android
  * to the single outbound TLS WebSocket held by the Mac mini `pulsebridge-vault`.
  * Zero health records or E2EE keys are ever persisted here.
  */
