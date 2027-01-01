@@ -468,6 +468,8 @@ pub(crate) fn decode_maybe_e2ee<T: serde::de::DeserializeOwned>(
         // Strictly verify sender-authenticated dual-DH v2 envelope against enrolled device pubkey.
         let plain = open_authenticated_envelope(&state.e2ee, expected_sender_pub, method, path, &env)
             .map_err(|e| json_err(StatusCode::BAD_REQUEST, "e2ee_decrypt_failed", e.to_string()))?;
+        let plain = crate::batch_codec::decode(path, plain)
+            .map_err(|_| json_err(StatusCode::BAD_REQUEST, "invalid_batch", "Invalid compressed batch"))?;
         let parsed: T = serde_json::from_slice(&plain)
             .map_err(|e| json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()))?;
         Ok((parsed, true))

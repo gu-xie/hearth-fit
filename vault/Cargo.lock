@@ -2442,6 +2442,7 @@ dependencies = [
  "axum",
  "base64",
  "chrono",
+ "flate2",
  "futures-util",
  "hearth-dedupe",
  "hex",
