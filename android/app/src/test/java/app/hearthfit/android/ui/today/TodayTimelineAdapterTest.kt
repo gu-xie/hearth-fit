@@ -25,15 +25,21 @@ import app.hearthfit.core.TodayRingKind
 import app.hearthfit.core.TodayStrainFormatter
 import app.hearthfit.core.WorkoutStore
 import java.io.File
+import java.text.SimpleDateFormat
+import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.Locale
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class TodayTimelineAdapterTest {
+
+    private fun timeAt(now: Instant) =
+        TodayTime(Clock.fixed(now, ZoneOffset.UTC), SimpleDateFormat("HH:mm", Locale.US))
 
     private fun tempWorkoutStore(): WorkoutStore {
         val file = File.createTempFile("hearth-today-timeline-", ".json")
@@ -120,12 +126,13 @@ class TodayTimelineAdapterTest {
         val presentation = AndroidTodayTimelineAdapter.build(
             healthUi = ui,
             store = store,
-            now = Instant.parse("2026-06-16T14:15:00Z"),
-            zone = ZoneOffset.UTC,
+            time = timeAt(Instant.parse("2026-06-16T14:15:00Z")),
         )
 
         assertEquals(TodayPastFeedCardModel.Kind.Sleep, presentation.pastFeedItems.first().kind)
         assertEquals(TodayPastFeedCardModel.Kind.Steps, presentation.pastFeedItems.last().kind)
+        assertEquals("14:15", presentation.pastFeedItems.last().timestampLabel)
+        assertEquals("Today through 14:15", presentation.strainRing.latestReadingLabel)
         assertEquals(2, presentation.completedSessionCount) // Sleep + Morning Run (steps excluded)
 
         val sum = TodayStrainFormatter.roundTenth(presentation.pastFeedItems.sumOf { it.strainPoints })
@@ -158,8 +165,7 @@ class TodayTimelineAdapterTest {
         val presentation = AndroidTodayTimelineAdapter.build(
             healthUi = ui,
             store = store,
-            now = Instant.parse("2026-06-16T14:40:00Z"),
-            zone = ZoneOffset.UTC,
+            time = timeAt(Instant.parse("2026-06-16T14:40:00Z")),
         )
 
         val recDetail = presentation.detail(TodayRingKind.Recovery)
@@ -181,7 +187,8 @@ class TodayTimelineAdapterTest {
         val now = Instant.parse("2026-06-16T09:30:00Z")
         val presentation = AndroidTodayTimelineAdapter.build(
             healthUi = HealthV5UiState(scoreDate = now.atZone(ZoneOffset.UTC).toLocalDate()),
-            store = tempWorkoutStore(), now = now, zone = ZoneOffset.UTC,
+            store = tempWorkoutStore(),
+            time = timeAt(now),
         )
         assertEquals("Day 1 of 7", presentation.recoveryRing.subtitle)
         for (ring in listOf(presentation.recoveryRing, presentation.strainRing, presentation.sleepRing)) {

@@ -2,6 +2,7 @@ package app.hearthfit.android
 
 import android.content.Context
 import android.content.Intent
+import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -48,9 +50,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.Date
+import java.util.TimeZone
 import java.util.UUID
 
 /**
@@ -104,8 +109,8 @@ class HearthFitInstrumentedTests {
             finishSetup("Bodyweight")
 
             // Today screen shows planned lifts and primary controls
-            waitForTag("today.startWorkout").assertIsDisplayed()
-            waitForTag("today.guide").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
+            scrollAndAssertDisplayed(waitForTag("today.guide"))
             scrollAndAssertDisplayed(waitForTag("today.exercise.pushUp"))
 
             // Switch to manual clock before entering Active Workout so vsync video polling
@@ -150,7 +155,7 @@ class HearthFitInstrumentedTests {
 
             tapTag("summary.done")
             waitUntilTagGone("summary.done")
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
 
             // Verify Week, Muscles, and Journal tabs render and Journal shows the saved session
             tapTag("tab.week")
@@ -172,8 +177,11 @@ class HearthFitInstrumentedTests {
     fun exerciseDetailsAutoplayInlineAndRespectPauseOnReturn() {
         launchApp().use {
             finishSetup("Full gym")
+            // Allow the scorecard to collapse and the scroller to settle before freezing frames.
+            val bench = scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
             composeRule.mainClock.autoAdvance = false
-            tapTag("today.exercise.benchPress")
+            bench.performClick()
+            advanceFramesIfManual()
             waitForTag("inlinePlay").assertContentDescriptionEquals("Pause demo")
             tapTag("inlinePlay")
             waitForTag("inlinePlay").assertContentDescriptionEquals("Play demo")
@@ -183,7 +191,7 @@ class HearthFitInstrumentedTests {
             waitUntilTagGone("closePreview")
             waitForTag("inlinePlay").assertContentDescriptionEquals("Play demo")
             tapTag("exercise.close")
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
         }
     }
 
@@ -197,7 +205,7 @@ class HearthFitInstrumentedTests {
             finishSetup("Full gym")
 
             // Bench press anchors the default Full gym workout
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
             scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
             waitForText("Bench press", substring = true)
 
@@ -219,7 +227,7 @@ class HearthFitInstrumentedTests {
             waitForTagWithText("speedToggle", "0.5×")
             tapTag("closePreview")
             waitUntilTagGone("closePreview")
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
 
             // Start Full gym workout and verify initial barbell warm-up set
             tapTag("today.startWorkout")
@@ -255,6 +263,7 @@ class HearthFitInstrumentedTests {
     @Test
     fun testPersonalizeSetupFlowAndSettings() {
         launchApp().use {
+            openTrainingSetup()
             // Step 1: Training profile
             waitForText("Your training profile").assertIsDisplayed()
             tapTag("setup.experience.Training regularly")
@@ -282,7 +291,7 @@ class HearthFitInstrumentedTests {
             tapTag("setup.next")
 
             // Verify Today renders after personalized setup
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
             waitForTag("today.settings").assertIsDisplayed()
 
             // Open Settings and verify key sections and controls are accessible
@@ -300,7 +309,7 @@ class HearthFitInstrumentedTests {
             // Close Settings and confirm Today is visible again
             tapTag("settings.done")
             waitUntilTagGone("settings.done")
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
         }
     }
 
@@ -312,7 +321,7 @@ class HearthFitInstrumentedTests {
     fun testMusclesCoreRecoveryAndJournalSearch() {
         launchApp(healthMode = "fixture").use {
             finishSetup("Bodyweight")
-            waitForTag("today.startWorkout").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
 
             // Navigate to Muscles tab and verify RecoveryMap, Muscle groups, and Core row
             tapTag("tab.muscles")
@@ -367,16 +376,16 @@ class HearthFitInstrumentedTests {
         launchApp(appearance = "light").use {
             finishSetup("Bodyweight")
 
-            waitForTag("today.startWorkout").assertIsDisplayed()
-            waitForTag("today.guide").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
+            scrollAndAssertDisplayed(waitForTag("today.guide"))
             waitForTag("tab.today").assertIsDisplayed()
         }
 
         launchApp(appearance = "dark").use {
             finishSetup("Full gym")
 
-            waitForTag("today.startWorkout").assertIsDisplayed()
-            waitForTag("today.guide").assertIsDisplayed()
+            scrollAndAssertDisplayed(waitForTag("today.startWorkout"))
+            scrollAndAssertDisplayed(waitForTag("today.guide"))
             scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
         }
     }
@@ -435,10 +444,13 @@ class HearthFitInstrumentedTests {
             healthScenario = "first_morning_reminder",
         ).use {
             waitForTag("today.title").assertIsDisplayed()
-            waitForTagWithText("today.wakeVerdict", "Good day to train hard").assertIsDisplayed()
-            waitForTag("today.readinessBadge").assertIsDisplayed()
-            waitForText("High", substring = true).assertIsDisplayed()
-            waitForText("Usual 68–84", substring = true).assertIsDisplayed()
+            waitForTagWithText("today.wake.headline", "Good day to train hard").assertIsDisplayed()
+            waitForTag("today.ring.recovery").assertIsDisplayed()
+                .assertContentDescriptionContains("82 out of 100, High", substring = true)
+            tapTag("today.ring.recovery")
+            waitForText("within your usual range (68–84)", substring = true).assertIsDisplayed()
+            tapTag("today.ringDetail.close")
+            waitUntilTagGone("today.ringDetail.close")
 
             scrollAndAssertDisplayed(waitForTag("today.workoutCard"))
             waitForTag("today.customizeWorkout").assertIsDisplayed()
@@ -523,8 +535,8 @@ class HearthFitInstrumentedTests {
             tab = "today",
             healthScenario = "day1",
         ).use {
-            waitForTagWithText("today.wakeVerdict", "Follow your usual plan").assertIsDisplayed()
-            waitForText("0 of 7 nights", substring = true).assertIsDisplayed()
+            waitForTagWithText("today.wake.headline", "Follow your usual plan").assertIsDisplayed()
+            waitForTagWithText("today.wake.reason", "Baseline in 7 nights").assertIsDisplayed()
             waitForTagWithText("today.whyReadiness", "Why no score yet?").assertIsDisplayed()
             assertNoText("Why —?")
         }
@@ -534,8 +546,8 @@ class HearthFitInstrumentedTests {
             tab = "today",
             healthScenario = "day4",
         ).use {
-            waitForTagWithText("today.wakeVerdict", "Follow your usual plan").assertIsDisplayed()
-            waitForText("3 of 7 nights", substring = true).assertIsDisplayed()
+            waitForTagWithText("today.wake.headline", "Follow your usual plan").assertIsDisplayed()
+            waitForTagWithText("today.wake.reason", "Baseline in 4 nights").assertIsDisplayed()
             waitForTagWithText("today.whyReadiness", "Why no score yet?").assertIsDisplayed()
             assertNoText("Why —?")
         }
@@ -546,7 +558,7 @@ class HearthFitInstrumentedTests {
             healthScenario = "day7_ready",
         ).use {
             waitForText("Baseline ready", substring = true).assertIsDisplayed()
-            waitForText("68", substring = true).assertIsDisplayed()
+            waitForTag("today.ring.recovery").assertContentDescriptionContains("68 out of 100", substring = true)
             assertNoText("Why —?")
         }
     }
@@ -559,7 +571,7 @@ class HearthFitInstrumentedTests {
     fun testV5AllFiveEdgeDaysAndCollapsedAlerts() {
         // 1. Rest Day
         launchApp(seedGym = true, tab = "today", healthScenario = "rest").use {
-            waitForTagWithText("today.wakeVerdict", "Time to recover").assertIsDisplayed()
+            waitForTagWithText("today.wake.headline", "Time to recover").assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("today.restDayCard"))
             waitForText("Rest Day", substring = true).assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("today.logWorkoutAnyway"))
@@ -601,7 +613,7 @@ class HearthFitInstrumentedTests {
     }
 
     /**
-     * Health v5: Evening Mode (9:10 PM NOW divider above 11:02 pm Bedtime + Tomorrow preview)
+     * Health v5: Evening Mode (live NOW divider above 11:02 pm Bedtime + Tomorrow preview)
      * and BedtimeGoalSheet (6.0h–10.0h in 0.5h steps).
      */
     @Test
@@ -612,7 +624,7 @@ class HearthFitInstrumentedTests {
             healthScenario = "evening",
         ).use {
             scrollAndAssertDisplayed(waitForTag("today.nowDivider"))
-            waitForText("9:10", substring = true).assertIsDisplayed()
+            assertNow()
             scrollAndAssertDisplayed(waitForTag("today.bedtimeCard"))
             waitForText("11:02 pm", substring = true).assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("today.tomorrowCard"))
@@ -675,7 +687,7 @@ class HearthFitInstrumentedTests {
             waitForTagWithText("health.title", "Health").assertIsDisplayed()
             waitForTag("health.emptyCard").assertIsDisplayed()
             composeRule.onAllNodesWithTag("today.workoutCard").assertCountEquals(0)
-            composeRule.onAllNodesWithTag("today.wakeCard").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("today.hero.expanded").assertCountEquals(0)
             composeRule.onAllNodesWithTag("today.callCard").assertCountEquals(0)
 
             waitForTag("health.readinessValue", useUnmergedTree = true).assertTextEquals("—")
@@ -704,7 +716,7 @@ class HearthFitInstrumentedTests {
         launchApp(seedGym = true, tab = "health", healthScenario = "normal").use {
             waitForTagWithText("health.title", "Health").assertIsDisplayed()
             composeRule.onAllNodesWithTag("today.workoutCard").assertCountEquals(0)
-            composeRule.onAllNodesWithTag("today.wakeCard").assertCountEquals(0)
+            composeRule.onAllNodesWithTag("today.hero.expanded").assertCountEquals(0)
             waitForTag("health.readinessValue", useUnmergedTree = true).assertTextEquals("82")
             waitForText("Usual 68–84", substring = true).assertIsDisplayed()
 
@@ -758,7 +770,7 @@ class HearthFitInstrumentedTests {
             tab = "today",
             healthScenario = "low",
         ).use {
-            waitForTagWithText("today.wakeVerdict", "Lighter day suggested").assertIsDisplayed()
+            waitForTagWithText("today.wake.headline", "Lighter day suggested").assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("today.callCard"))
             scrollAndAssertDisplayed(waitForTag("today.exercise.benchPress"))
 
@@ -772,8 +784,8 @@ class HearthFitInstrumentedTests {
     }
 
     /**
-     * Health v5: Exact §5 TalkBack / accessibility contentDescriptions across Readiness gauge,
-     * Wake stop, Now divider, Reminder stop, Collapsed alerts stop, Bedtime stop, Tomorrow stop,
+     * Health v5: Exact §5 TalkBack / accessibility contentDescriptions across Recovery ring,
+     * wake headline, Now divider, Reminder stop, Collapsed alerts stop, Bedtime stop, Tomorrow stop,
      * and Travel banner.
      */
     @Test
@@ -783,11 +795,11 @@ class HearthFitInstrumentedTests {
             tab = "today",
             healthScenario = "first_morning_reminder",
         ).use {
-            waitForTag("today.readinessGauge").assertContentDescriptionEquals(
-                "Readiness gauge: 82 out of 100, High, within your usual range of 68 to 84.",
+            waitForTag("today.ring.recovery").assertContentDescriptionEquals(
+                "Recovery ring: 82 out of 100, High, Last night · 7:02 AM. Double tap for breakdown and usual range.",
             )
-            waitForContentDescriptionContains("Wake stop at 7:02 AM. Good day to train hard. Readiness 82, High.")
-            waitForContentDescriptionEquals("Current time 7:45 AM")
+            waitForTag("today.wake.headline").assertTextEquals("Good day to train hard")
+            assertNow()
             waitForContentDescriptionEquals("Morning reminder prompt. Optional local reminder at 7:00 AM.")
             waitForContentDescriptionEquals(
                 "Bedtime stop tonight at 11:02 pm. Based on your wake time. Sleep goal 8.0h.",
@@ -825,7 +837,7 @@ class HearthFitInstrumentedTests {
             val rootRight = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.right
             listOf(
                 "today.title",
-                "today.wakeCard",
+                "today.hero.expanded",
                 "today.workoutCard",
                 "today.customizeWorkout",
                 "today.startWorkout",
@@ -909,7 +921,7 @@ class HearthFitInstrumentedTests {
             tapTag("today.customizeWorkout")
             tapTag("today.split.Rest")
             tapTag("today.customizeWorkout")
-            waitForTagWithText("today.wakeVerdict", "Time to recover").assertIsDisplayed()
+            waitForText("Time to recover").assertIsDisplayed()
             scrollAndAssertDisplayed(waitForTag("today.restDayCard"))
             waitForText("Rest Day", substring = true).assertIsDisplayed()
 
@@ -934,46 +946,14 @@ class HearthFitInstrumentedTests {
         val prefs = context.getSharedPreferences("hearth_morning_reminder_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
 
-        val testDir = File(context.cacheDir, "uitest-morning-clock").apply { mkdirs() }
-        val store = WorkoutStore(
-            file = LocalLog(File(testDir, "store-${UUID.randomUUID()}.json")),
-            healthClient = null,
-            restActivityClient = DisabledRestActivityClient(),
-            restAlertClient = null,
-        ).apply {
-            finishSetup(
-                TrainingSetup(
-                    goal = TrainingGoal.balanced,
-                    days = 3,
-                    minutes = 45,
-                    gym = Gym.starters.first(),
-                    startWithSuggestions = true,
-                ),
-            )
-        }
-        val liveAccess = LiveAccess(context, account = "uitest-morning-${UUID.randomUUID()}")
         val zone = ZoneId.systemDefault()
         val morningClock = Clock.fixed(
             LocalDate.now(zone).atTime(LocalTime.of(8, 30)).atZone(zone).toInstant(),
             zone,
         )
 
-        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                activity.setContent {
-                    HearthFitTheme(darkTheme = true) {
-                        RootView(
-                            store = store,
-                            liveAccess = liveAccess,
-                            onRequestNotificationPermission = { onResult -> onResult(true) },
-                            launchTab = AppTab.Today,
-                            useApplicationHealthSession = false,
-                            clock = morningClock,
-                        )
-                    }
-                }
-            }
-
+        withTodayClock(morningClock) {
+            assertNow(morningClock)
             scrollAndAssertDisplayed(waitForTag("today.reminderPrompt"))
             waitForText("Get a quiet nudge when your day is ready", substring = true)
                 .assertIsDisplayed()
@@ -1028,11 +1008,106 @@ class HearthFitInstrumentedTests {
         }
     }
 
+    @Test
+    fun todayClockTicksAtTheMinuteAndRefreshesOnResume() {
+        val testZone = ZoneId.of("Asia/Kathmandu")
+        val clock = object : Clock() {
+            @Volatile var now = Instant.parse("2026-06-15T12:14:55Z")
+            override fun instant(): Instant = now
+            override fun getZone(): ZoneId = testZone
+            override fun withZone(zone: ZoneId): Clock = fixed(now, zone)
+        }
+
+        withTodayClock(clock) { scenario ->
+            assertNow(clock)
+            waitForText("· Morning", substring = true).assertIsDisplayed()
+            // 17:59:55 -> 18:00 in the injected zone. Only five seconds to the next tick.
+            clock.now = clock.now.plusSeconds(5)
+            composeRule.mainClock.advanceTimeBy(5_100L)
+            assertNow(clock)
+            waitForText("· Evening", substring = true).assertIsDisplayed()
+
+            // Another tick without a header phase change or user interaction.
+            clock.now = clock.now.plusSeconds(60)
+            composeRule.mainClock.advanceTimeBy(60_000L)
+            assertNow(clock)
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            clock.now = clock.now.plusSeconds(3_720)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            assertNow(clock)
+        }
+    }
+
+    private fun withTodayClock(clock: Clock, test: (ActivityScenario<ComponentActivity>) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val testDir = File(context.cacheDir, "uitest-morning-clock").apply { mkdirs() }
+        val store = WorkoutStore(
+            file = LocalLog(File(testDir, "store-${UUID.randomUUID()}.json")),
+            healthClient = null,
+            restActivityClient = DisabledRestActivityClient(),
+            restAlertClient = null,
+        ).apply {
+            finishSetup(
+                TrainingSetup(
+                    goal = TrainingGoal.balanced,
+                    days = 3,
+                    minutes = 45,
+                    gym = Gym.starters.first(),
+                    startWithSuggestions = true,
+                ),
+            )
+        }
+        val liveAccess = LiveAccess(context, account = "uitest-morning-${UUID.randomUUID()}")
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    HearthFitTheme(darkTheme = true) {
+                        RootView(
+                            store = store,
+                            liveAccess = liveAccess,
+                            onRequestNotificationPermission = { onResult -> onResult(true) },
+                            launchTab = AppTab.Today,
+                            useApplicationHealthSession = false,
+                            clock = clock,
+                        )
+                    }
+                }
+            }
+
+            test(scenario)
+        }
+    }
+
+    private fun assertNow(clock: Clock = Clock.systemDefaultZone()) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val format = DateFormat.getTimeFormat(context).apply { timeZone = TimeZone.getTimeZone(clock.zone) }
+        val pill = waitForTag("today.nowPill")
+        composeRule.waitUntil(DEFAULT_TIMEOUT_MS) {
+            val label = format.format(Date.from(clock.instant()))
+            val semantics = pill.fetchSemanticsNode().config
+            semantics[SemanticsProperties.Text].single().text == "Now · $label" &&
+                semantics[SemanticsProperties.ContentDescription].single() ==
+                "Now, $label. Double tap to anchor timeline at current time."
+        }
+        pill.assertIsDisplayed()
+    }
+
+    private fun openTrainingSetup() {
+        tapTag("onboarding.choice.offline")
+        tapTag("onboarding.health.notNow")
+        waitForTag("today.title").assertIsDisplayed()
+        tapTag("today.settings")
+        tapTag("settings.customizeTraining")
+    }
+
     private fun finishSetup(gym: String) {
+        openTrainingSetup()
         waitForText("Your training profile").assertIsDisplayed()
         waitForTag("profile.name")
         tapTag("setup.next")
         waitForText("How do you want to train?").assertIsDisplayed()
+        tapTag("setup.days.3")
         tapTag("setup.next")
         tapTag("setup.$gym")
         tapTag("setup.next")
@@ -1040,7 +1115,8 @@ class HearthFitInstrumentedTests {
         tapTag("setup.next")
         waitForText("Finish setup").assertIsDisplayed()
         tapTag("setup.next")
-        waitForTag("today.startWorkout").assertIsDisplayed()
+        waitUntilTagGone("setup.next")
+        waitForTag("today.title").assertIsDisplayed()
     }
 
     private fun launchApp(
@@ -1055,7 +1131,9 @@ class HearthFitInstrumentedTests {
         postWorkout: Boolean = false,
         fontScale: Float? = null,
     ): ActivityScenario<MainActivity> {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = ApplicationProvider.getApplicationContext<HearthFitApplication>()
+        // V2 completion is app-scoped, independent of each test's UUID training log.
+        if (!seedGym) context.onboardingStore.resetForAppReset()
         val intent = Intent(context, MainActivity::class.java).apply {
             putExtra(HearthFitApplication.EXTRA_UI_TEST_STORE, storeKey)
             putExtra(HearthFitApplication.EXTRA_TEST_LIVE_ACTIVITY, liveActivityMode)
@@ -1115,20 +1193,6 @@ class HearthFitInstrumentedTests {
         timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
     ): SemanticsNodeInteraction {
         val matcher = hasContentDescription(expected, substring = false)
-        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
-            composeRule
-                .onAllNodes(matcher, useUnmergedTree = false)
-                .fetchSemanticsNodes(atLeastOneRootRequired = false)
-                .isNotEmpty()
-        }
-        return composeRule.onAllNodes(matcher, useUnmergedTree = false).onFirst()
-    }
-
-    private fun waitForContentDescriptionContains(
-        expected: String,
-        timeoutMillis: Long = DEFAULT_TIMEOUT_MS,
-    ): SemanticsNodeInteraction {
-        val matcher = hasContentDescription(expected, substring = true)
         composeRule.waitUntil(timeoutMillis = timeoutMillis) {
             composeRule
                 .onAllNodes(matcher, useUnmergedTree = false)

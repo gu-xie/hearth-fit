@@ -133,6 +133,7 @@ import app.hearthfit.core.WorkoutTiming
 import app.hearthfit.core.defaultScheme
 import app.hearthfit.core.loadLabel
 import app.hearthfit.core.tier
+import java.time.Clock
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.abs
@@ -168,6 +169,7 @@ private sealed class WorkoutSheet {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkoutView(
+    clock: Clock,
     gym: Gym,
     healthUi: HealthV5UiState = HealthV5UiState(),
     onUiChange: (HealthV5UiState) -> Unit = {},
@@ -317,6 +319,7 @@ internal fun WorkoutView(
 
     if (!showFullWorkoutView) {
         TodayDayRail(
+            clock = clock,
             gym = gym,
             store = store,
             snapshot = snapshot,
