@@ -62,6 +62,10 @@ One-time setup steps for real Google sign-in on staging:
 - **Week activity classification & Duo split (#92, active once #92 lands):**
   - All 8 day types are distinguishable in grayscale (desaturate a screenshot and verify distinction by shape/icon/pattern or text label, never color alone).
   - On the iPhone Duo unfolded view, today is preselected in the right pane.
+- **Light mode launch & Appearance override (#86):**
+  - On every platform (`iPhone 18 Pro`, `iPhone Duo`, `Android`, `Mac Test Vault`, and `Web`), with the OS set to Light, the app opens in light mode with **no dark flash at launch**.
+  - Verify the opening frames with `scripts/qa/verify-launch-no-dark-flash.py` using either a launch screenshot burst (`--frames-dir`) or the first 1.0 s of a launch recording extracted to PNG frames (`--video <mp4> --extract-dir <dir> --duration 1.0 --fps 15`). Inspect PNG frames only — never feed video files to a model.
+  - Verify the in-app **Appearance** setting (`System` / `Light` / `Dark`) overrides the OS appearance and persists across relaunch.
 
 ## Self-Tests
 

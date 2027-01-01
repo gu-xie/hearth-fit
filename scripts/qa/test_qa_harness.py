@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parent / "generate-report.py"
@@ -26,6 +28,26 @@ PREAPPROVAL_SPEC = importlib.util.spec_from_file_location("qa_verify_preapproval
 assert PREAPPROVAL_SPEC is not None and PREAPPROVAL_SPEC.loader is not None
 qa_preapproval = importlib.util.module_from_spec(PREAPPROVAL_SPEC)
 PREAPPROVAL_SPEC.loader.exec_module(qa_preapproval)
+
+LIGHT_LAUNCH_PATH = Path(__file__).resolve().parent / "verify-launch-no-dark-flash.py"
+LIGHT_LAUNCH_SPEC = importlib.util.spec_from_file_location("qa_verify_light_launch", LIGHT_LAUNCH_PATH)
+assert LIGHT_LAUNCH_SPEC is not None and LIGHT_LAUNCH_SPEC.loader is not None
+qa_light_launch = importlib.util.module_from_spec(LIGHT_LAUNCH_SPEC)
+LIGHT_LAUNCH_SPEC.loader.exec_module(qa_light_launch)
+
+
+def _write_solid_png(path: Path, rgb: tuple[int, int, int], *, width: int = 24, height: int = 24, rgba: bool = False) -> None:
+    """Write a minimal valid 8-bit PNG (RGB or RGBA) with pure Python stdlib."""
+    def chunk(ctype: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+    color_type = 6 if rgba else 2
+    pixel = bytes((*rgb, 255)) if rgba else bytes(rgb)
+    raw = b"".join(b"\x00" + pixel * width for _ in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    path.write_bytes(png)
 
 
 class QaHarnessSafetyAndReportTests(unittest.TestCase):
@@ -133,6 +155,8 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertIn("rc-perm-84-preapproval-populated-vault", perm_ids)
         self.assertIn("rc-perm-92-week-grayscale-distinct", perm_ids)
         self.assertIn("rc-perm-92-week-duo-today-preselected", perm_ids)
+        self.assertIn("rc-perm-86-light-no-dark-flash", perm_ids)
+        self.assertIn("rc-perm-86-appearance-override", perm_ids)
 
     def test_preapproval_populated_vault_comparator(self) -> None:
         base_export = {
@@ -173,6 +197,40 @@ class QaHarnessSafetyAndReportTests(unittest.TestCase):
         self.assertFalse(res_fail["gyms_byte_identical"])
         self.assertFalse(res_fail["preferences_byte_identical"])
         self.assertEqual(res_fail["phantom_gyms"], ["Full gym"])
+
+    def test_light_launch_no_dark_flash_detector(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            burst_clean = Path(tmp) / "clean"
+            burst_clean.mkdir()
+            _write_solid_png(burst_clean / "frame_001.png", (247, 246, 242), rgba=True)
+            _write_solid_png(burst_clean / "frame_002.png", (242, 241, 238), rgba=False)
+            _write_solid_png(burst_clean / "frame_003.png", (255, 255, 255), rgba=True)
+
+            out_clean = Path(tmp) / "clean.json"
+            rc_clean = qa_light_launch.main(
+                ["--platform", "iPhone 18 Pro", "--frames-dir", str(burst_clean), "--json-out", str(out_clean)]
+            )
+            self.assertEqual(rc_clean, 0)
+            clean_data = json.loads(out_clean.read_text(encoding="utf-8"))
+            self.assertTrue(clean_data["passed"])
+            self.assertEqual(clean_data["dark_flash_count"], 0)
+            self.assertEqual(clean_data["frame_count"], 3)
+
+            burst_flash = Path(tmp) / "flash"
+            burst_flash.mkdir()
+            _write_solid_png(burst_flash / "frame_001.png", (16, 16, 18), rgba=True)
+            _write_solid_png(burst_flash / "frame_002.png", (247, 246, 242), rgba=True)
+            _write_solid_png(burst_flash / "frame_003.png", (247, 246, 242), rgba=True)
+
+            out_flash = Path(tmp) / "flash.json"
+            rc_flash = qa_light_launch.main(
+                ["--platform", "Android", "--frames-dir", str(burst_flash), "--json-out", str(out_flash)]
+            )
+            self.assertEqual(rc_flash, 1)
+            flash_data = json.loads(out_flash.read_text(encoding="utf-8"))
+            self.assertFalse(flash_data["passed"])
+            self.assertEqual(flash_data["dark_flash_count"], 1)
+            self.assertEqual(flash_data["dark_flash_frames"], ["frame_001.png"])
 
 
 if __name__ == "__main__":

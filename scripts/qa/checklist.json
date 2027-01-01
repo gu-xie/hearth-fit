@@ -63,6 +63,20 @@
       "name": "Duo unfolded Week view preselects today in the right pane",
       "platforms": "iPhone Duo (unfolded)",
       "description": "On the unfolded iPhone Duo Week split view, today is automatically preselected and shown in the right detail pane with zero extra taps."
+    },
+    {
+      "id": "rc-perm-86-light-no-dark-flash",
+      "source": "#86 (Light mode)",
+      "name": "OS Light mode launches in light with no dark flash",
+      "platforms": "iPhone 18 Pro, iPhone Duo, Android, Mac Test Vault, Web",
+      "description": "On each platform (iPhone 18 Pro, iPhone Duo, Android, Mac vault, web), with the OS set to Light, the app opens in light with NO dark flash at launch. Verify the first frames with a screenshot burst at launch or the first 1.0 s of a launch recording extracted to PNG frames (scripts/qa/verify-launch-no-dark-flash.py); inspect PNG frames only and never feed video files to the model."
+    },
+    {
+      "id": "rc-perm-86-appearance-override",
+      "source": "#86 (Light mode)",
+      "name": "Appearance setting (System/Light/Dark) overrides OS appearance",
+      "platforms": "iPhone 18 Pro, iPhone Duo, Android, Mac Test Vault, Web",
+      "description": "In-app Appearance setting (System / Light / Dark) overrides the OS theme on every platform (Dark while OS is Light, Light while OS is Dark, System following OS) and persists across relaunch."
     }
   ],
   "regression_flows": [
