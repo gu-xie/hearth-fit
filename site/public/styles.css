@@ -1209,6 +1209,7 @@ ul { padding: 0; list-style: none; }
 .g-label.push { color: var(--push); }
 .g-label.pull { color: var(--pull); }
 .g-label.legs { color: var(--legs); }
+.g-label.core { color: var(--success); }
 .g-track {
   height: 7px;
   background: var(--surface);
@@ -1222,10 +1223,12 @@ ul { padding: 0; list-style: none; }
 .g-fill.push { background: var(--push); }
 .g-fill.pull { background: var(--pull); }
 .g-fill.legs { background: var(--legs); }
+.g-fill.core { background: var(--success); }
 .g-num { font-size: 12px; text-align: right; color: var(--text); }
 
 .group-filter-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -1267,6 +1270,7 @@ ul { padding: 0; list-style: none; }
 .ex-item.push { border-left-color: var(--push); }
 .ex-item.pull { border-left-color: var(--pull); }
 .ex-item.legs { border-left-color: var(--legs); }
+.ex-item.core { border-left-color: var(--success); }
 .ex-item-title { font-size: 12.8px; font-weight: 600; color: var(--text); line-height: 1.2; }
 .ex-item-sub { font-size: 11px; color: var(--secondary); }
 @keyframes exPopIn {
