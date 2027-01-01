@@ -152,7 +152,9 @@ final class AccountVaultController {
         return try? AccountKeyMatching.publicKeyFingerprint(creds.vaultPubkeyHex)
     }
 
-    var settingsSummary: String {
+    var settingsSummary: String { settingsSummary(vaultSeparator: " · ") }
+
+    func settingsSummary(vaultSeparator: String) -> String {
         if case .vaultChanged = phase {
             return "Vault changed · Confirm"
         }
@@ -169,7 +171,7 @@ final class AccountVaultController {
                 return "\(session.user.email) · Sign in again"
             }
             if let vaultName = primaryVault?.deviceName ?? session.linkedVaultName, isPaired {
-                return "\(session.user.email) · \(vaultName)"
+                return "\(session.user.email)\(vaultSeparator)\(vaultName)"
             }
             return session.user.email
         }
@@ -1113,6 +1115,9 @@ final class AccountVaultController {
     /// account control plane (Spec §8.4).
     @discardableResult
     func revokeOtherDevice(_ device: AccountDeviceView) async -> Bool {
+        guard device.isActive, !device.deviceId.isEmpty,
+              device.deviceId != activeCredentials?.deviceId,
+              device.deviceId != session?.linkedDeviceId else { return false }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -1153,7 +1158,7 @@ final class AccountVaultController {
         }
 
         if vaultRevoked || controlPlaneRevoked {
-            statusMessage = "Revoked \(device.displayName). It must sign in again to reconnect."
+            statusMessage = "Revoked \(device.modelName) (…\(device.shortID)). It must sign in again to reconnect."
             await refreshDevicesList()
             return true
         }

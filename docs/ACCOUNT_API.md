@@ -356,7 +356,7 @@ When an already manually-paired phone signs in with Google and verifies that `va
 - Issues no device token; the phone continues syncing with its existing Keychain/Keystore device token and pinned E2EE v2 keys.
 
 ### 6.6 Device Listing & Revocation
-- `GET /api/v1/devices` (Session auth): Lists account-linked devices and revocation states.
+- `GET /api/v1/devices` (Session auth): Lists account-linked devices and revocation states. Each enrollment’s nullable `last_seen_at` is the UTC minute of its latest successful phone relay response. It stays null until observed. Clients must also handle the field being absent on older servers.
 - `POST /api/v1/devices/:deviceId/revoke` (Mobile session only): Used by phone sign-out (`{ "reason": "phone_sign_out" }`). Marks device revoked, deletes that device's account session(s), and queues a pending revocation for the Mac Vault.
 - `POST /api/v1/vaults/self/devices/:deviceId/revoked` (Vault Bearer auth): Called by the Mac Vault immediately (or retried when back online) after locally revoking a device. Marks device revoked (`vault_revocation_acked_at = now`) and deletes that device's account session(s) so signing in again requires a fresh approval. Idempotent.
 - `GET /api/v1/vaults/self/revocations` (Vault Bearer auth): Lists unacknowledged revocations (`logout_everywhere`, `phone_sign_out`, `account_session`) for the Mac Vault to enforce locally.

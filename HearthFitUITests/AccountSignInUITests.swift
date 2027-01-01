@@ -2,11 +2,12 @@ import XCTest
 
 @MainActor
 final class AccountSignInUITests: XCTestCase {
-    private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
+    private func launchApp(extraArgs: [String] = [], theme: String = "dark", devices: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["HEARTH_UI_TEST_STORE"] = UUID().uuidString
-        app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = "dark"
+        app.launchEnvironment["HEARTH_TEST_APPEARANCE"] = theme
+        if devices { app.launchEnvironment["HEARTH_TEST_DEVICES"] = "1" }
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launchArguments += extraArgs
         app.launch()
@@ -51,7 +52,90 @@ final class AccountSignInUITests: XCTestCase {
         assertNoPairingFields(app)
     }
 
-    private func openAccountSettings(_ app: XCUIApplication) {
+    func testRevokeSameModelDevices() {
+        for theme in ["light", "dark"] {
+            let app = launchApp(extraArgs: ["-healthv5-skip-setup"], theme: theme, devices: true)
+            let window = app.windows.firstMatch
+            let layout = app.isWideWindow ? "wide" : "compact"
+            if ProcessInfo.processInfo.environment["HEARTH_EXPECT_LAYOUT"] != nil {
+                let expected = layout == "wide" ? CGSize(width: 951, height: 669) : CGSize(width: 466, height: 678)
+                XCTAssertEqual(window.frame.size, expected)
+            }
+            let prefix = "\(layout)-\(theme)"
+            func capture(_ step: String) {
+                let name = "\(prefix)-\(step)"
+                XCTContext.runActivity(named: name) { activity in
+                    let attachment = XCTAttachment(screenshot: window.screenshot())
+                    attachment.name = name
+                    attachment.lifetime = .keepAlways
+                    activity.add(attachment)
+                    // Allow the bound driver to capture LCD-1 on runtimes where
+                    // XCTest screenshots come from the inactive cover display.
+                    if ProcessInfo.processInfo.environment["HEARTH_DUO_CAPTURE"] == "1" {
+                        Thread.sleep(forTimeInterval: 4)
+                    }
+                }
+            }
+
+            openAccountSettings(app, signedIn: true) { link in
+                XCTAssertTrue(link.label.contains("long.account.for.duplicate.phone.testing@example.com"), link.label)
+                XCTAssertTrue(link.label.contains("Staging Vault"), link.label)
+                XCTAssertGreaterThan(link.frame.height, 60, "The two summary lines need room below the title")
+                XCTAssertTrue(window.frame.contains(link.frame), "Scroll the full account summary into view")
+                capture("settings")
+            }
+            let first = app.buttons["account.revokeDevice.peer-A123"]
+            let second = app.buttons["account.revokeDevice.peer-B456"]
+            let current = app.buttons["account.revokeDevice.local-0000"]
+            let table = app.collectionViews.firstMatch
+            XCTAssertTrue(app.staticTexts["account.pairedVaultName"].waitForExistence(timeout: 5))
+            for _ in 0..<5 where !second.exists || !second.isHittable { table.swipeUp() }
+            XCTAssertTrue(first.isHittable && second.isHittable)
+            XCTAssertFalse(current.exists)
+            XCTAssertTrue(app.staticTexts["This phone"].exists)
+            XCTAssertEqual(app.staticTexts.matching(identifier: "iPhone Duo").count, 3)
+            capture("devices")
+
+            let confirm = app.buttons["account.confirmRevokeDevice"]
+            func checkTarget(_ button: XCUIElement, suffix: String, timestamp: String) {
+                let anchor = button.frame
+                button.tap()
+                XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+                XCTAssertTrue(app.staticTexts["Revoke iPhone Duo?"].exists)
+                XCTAssertTrue(app.staticTexts["Device ID …\(suffix)"].exists)
+                let date = try! Date(timestamp, strategy: .iso8601)
+                let seen = "Last seen \(date.formatted(date: .abbreviated, time: .shortened))"
+                XCTAssertTrue(app.staticTexts[seen].exists, seen)
+                let popover = app.popovers.firstMatch
+                XCTAssertTrue(popover.exists)
+                XCTAssertLessThan(popover.frame.width, window.frame.width)
+                XCTAssertTrue(window.frame.contains(popover.frame), "Offscreen popover: \(popover.frame)")
+                XCTAssertTrue(popover.frame.insetBy(dx: -20, dy: -20).intersects(anchor),
+                              "Popover \(popover.frame) detached from \(anchor)")
+                XCTAssertTrue(window.frame.contains(confirm.frame))
+                capture("confirm-\(suffix)")
+            }
+
+            checkTarget(first, suffix: "A123", timestamp: "2026-12-27T16:32:00Z")
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
+            XCTAssertTrue(first.isHittable)
+            checkTarget(second, suffix: "B456", timestamp: "2026-12-29T15:45:00Z")
+            confirm.tap()
+            XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(first.isHittable)
+            XCTAssertTrue(app.staticTexts["IOS · BBBB-2222 · Revoked"].exists)
+            XCTAssertTrue(app.staticTexts["IOS · AAAA-1111 · Active"].exists)
+            XCTAssertTrue(app.staticTexts["IOS · 0000-0000 · Active"].exists)
+            XCTAssertFalse(current.exists)
+            capture("revoked")
+            app.terminate()
+        }
+    }
+
+    private func openAccountSettings(
+        _ app: XCUIApplication, signedIn: Bool = false, inspect: (XCUIElement) -> Void = { _ in }
+    ) {
         let fullView = app.buttons["today.workout.fullView"]
         XCTAssertTrue(fullView.waitForExistence(timeout: 5))
         fullView.tap()
@@ -65,13 +149,16 @@ final class AccountSignInUITests: XCTestCase {
         let signIn = app.buttons["settingsSignInWithGoogle"]
         let table = app.collectionViews.firstMatch
         // The shorter window can materialize the first row before the next one.
-        for _ in 0..<4 where !accountLink.exists || !accountLink.isHittable || !signIn.exists {
+        for _ in 0..<4 {
+            if accountLink.exists, accountLink.isHittable,
+               signedIn ? table.frame.contains(accountLink.frame) : signIn.exists { break }
             let start = table.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
             let end = table.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
             start.press(forDuration: 0.05, thenDragTo: end)
         }
         XCTAssertTrue(accountLink.waitForExistence(timeout: 5))
-        XCTAssertTrue(signIn.exists)
+        XCTAssertEqual(signIn.exists, !signedIn)
+        inspect(accountLink)
         accountLink.tap()
     }
 

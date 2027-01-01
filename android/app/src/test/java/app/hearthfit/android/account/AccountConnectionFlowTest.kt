@@ -718,6 +718,7 @@ class AccountConnectionFlowTest {
         assertTrue(approved)
         assertEquals(listOf("par-iphone-duo-1" to "approve"), h.vaultPeerDecisions)
 
+        assertFalse(h.manager.revokeOtherDevice("android-approver-1"))
         val revoked = h.manager.revokeOtherDevice("lost-phone-9")
         assertTrue(revoked)
         assertEquals(listOf("lost-phone-9"), h.vaultRevokedDevices)

@@ -1137,6 +1137,20 @@ struct AccountVaultLinkingTests {
             revocationSource: nil,
             vaultRevocationAckedAt: nil
         )
+        let currentPhone = AccountDeviceView(
+            id: "current", vaultId: "vault-1", deviceId: "iphone-owner-1", ecosystem: "ios",
+            displayName: "iPhone Duo", devicePubkeyX25519: "", devicePubkeyFingerprint: "",
+            enrollmentMode: "account_approved", status: "active", createdAt: "",
+            revokedAt: nil, revocationSource: nil, vaultRevocationAckedAt: nil
+        )
+        let revokedSelf = await controller.revokeOtherDevice(currentPhone)
+        #expect(!revokedSelf)
+        #expect(!vaultE2EERevoked.value && !cpRevoked.value)
+        #expect(currentPhone.lastSeenLabel == "Last seen unavailable")
+        #expect(currentPhone.shortID == "er-1")
+        #expect(AccountDeviceView.modelName(for: "iPhone19,4") == "iPhone Duo")
+        #expect(AccountDeviceView.modelName(for: "iPhone20,1") == "iPhone20,1")
+
         let revokedOk = await controller.revokeOtherDevice(lostPhone)
         #expect(revokedOk == true)
         #expect(vaultE2EERevoked.value == true)

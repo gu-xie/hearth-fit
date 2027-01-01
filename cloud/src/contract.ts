@@ -399,6 +399,7 @@ export interface AccountDeviceView {
   status: AccountDeviceStatus;
   created_at: string;
   revoked_at: string | null;
+  last_seen_at: string | null;
   revocation_source: RevocationSource | null;
   vault_revocation_acked_at: string | null;
 }

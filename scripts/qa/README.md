@@ -28,6 +28,8 @@ With the iPhone Duo simulator booted, pass the path to its bound `agent-device` 
 
 This builds once and runs Account, Today launch and Week in both poses. The unfolded run also covers the default evening split after offline onboarding. Each run checks the window against the requested layout at the 720 pt breakpoint. The Week test checks that today's ring is selected and its date opens to the right before tapping another day. The result bundles include Today and Week PNGs.
 
+The Account suite includes `testRevokeSameModelDevices` in both poses and appearances. It uses an isolated simulator-only account transport. It verifies a long address and vault name, checks the popover position, device ID suffix and last-seen time for each of two identical models, cancels the first and revokes the second. It checks the first peer and current phone remain active. If CoreDevice cannot enumerate the panels, set `HEARTH_DUO_DEVICE_SET` to the resolved absolute path of the booted simulator set before opening a fresh driver session. On runtimes where XCTest captures the inactive screen, set `TEST_RUNNER_HEARTH_DUO_CAPTURE=1` to hold each named capture for four seconds while taking active-panel screenshots with the bound driver.
+
 For a manual run, position the simulator before each test run and prefix `xcodebuild test` with `TEST_RUNNER_HEARTH_EXPECT_LAYOUT=compact` or `TEST_RUNNER_HEARTH_EXPECT_LAYOUT=wide`. Without a requested layout the tests follow the current window. A compact run alone does not verify the unfolded split.
 
 ## Safety Invariants

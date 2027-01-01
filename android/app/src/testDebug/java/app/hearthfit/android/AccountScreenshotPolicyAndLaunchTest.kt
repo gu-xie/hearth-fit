@@ -127,7 +127,7 @@ class AccountScreenshotPolicyAndLaunchTest {
                                 onDisconnectManualVault = {},
                                 onConfirmSwitchVault = {},
                                 onRetryApproval = {},
-                                onRequestRevokeDevice = {},
+                                onRevokeDevice = {},
                             )
                         }
                     }

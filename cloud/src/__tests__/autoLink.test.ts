@@ -2,6 +2,7 @@ import { buildSync } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app";
 import { sha256Hex } from "../crypto";
+import { D1AccountStore } from "../store";
 import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, makeSealedEnrollment,
   OWNER_IDENTITY, signInMobile, signInWeb, TEST_DEVICE_PUBKEY_A } from "./testHelpers";
 
@@ -124,6 +125,8 @@ describe("automatic enrollment, device relay and hub", () => {
     const path = origin + "/phone/api/v1/sync/training/pull?since_revision=0";
     const auth = {authorization:"Bearer " + credential};
     expect((await mf.dispatchFetch(path, {headers:auth})).status).toBe(503);
+    const devices = async () => (await mf.dispatchFetch(api + "devices", {headers})).json();
+    expect(await devices()).toMatchObject({devices:[{device_id:"fixture", last_seen_at:null}]});
     const connection = await mf.dispatchFetch(api + "vaults/self/phone", {headers:{...mac,Upgrade:"websocket"}});
     const socket = connection.webSocket!;
     socket.accept();
@@ -143,12 +146,36 @@ describe("automatic enrollment, device relay and hub", () => {
       expect(await (await mf.dispatchFetch(path,{headers:{...auth,cookie}})).json()).toEqual(encrypted);
       expect(seen).toMatchObject({path:"/api/v1/sync/training/pull",query:"?since_revision=0",body_base64:""});
       expect(JSON.stringify(seen)).not.toContain("cookie");
+      await vi.waitFor(async () => expect(await devices()).toMatchObject({
+        devices:[{device_id:"fixture", last_seen_at:expect.stringMatching(/T\d\d:\d\d:00\.000Z$/)}],
+      }));
       const revoke = hub + "/devices/" + state.devices[0].id + "/revoke";
       expect((await mf.dispatchFetch(revoke,{method:"POST",headers:{cookie,origin:"https://other.invalid"}})).status).toBe(403);
       expect((await mf.dispatchFetch(revoke,{method:"POST",headers:{cookie,origin}})).status).toBe(200);
       expect((await mf.dispatchFetch(path,{headers:auth})).status).toBe(403);
       expect((await mf.dispatchFetch(api+"auth/me",{headers})).status).toBe(401);
     } finally { socket.close(); }
+  });
+
+  it("keeps last seen monotonic and scoped to the active enrollment", async () => {
+    const {approve, credential} = await setup();
+    expect((await approve()).status).toBe(200);
+    const store = new D1AccountStore(fixture.db);
+    const hash = await sha256Hex(credential);
+    const route = await store.phoneRoute(hash);
+    if (typeof route === "number" || !route.enrollmentId) throw new Error("Missing phone enrollment");
+    const first = "2026-12-29T15:45:00.000Z";
+    const later = "2026-12-29T15:46:00.000Z";
+    await store.markPhoneSeen(route.enrollmentId, later);
+    await store.markPhoneSeen(route.enrollmentId, first);
+    expect(await store.phoneRoute(hash)).toMatchObject({lastSeenAt: later});
+
+    await fixture.db.prepare("UPDATE account_devices SET revoked_at=? WHERE id=?")
+      .bind(later, route.enrollmentId).run();
+    await store.markPhoneSeen(route.enrollmentId, "2026-12-29T15:47:00.000Z");
+    expect(await store.phoneRoute(hash)).toBe(403);
+    expect(await fixture.db.prepare("SELECT last_seen_at FROM account_devices WHERE id=?")
+      .bind(route.enrollmentId).first("last_seen_at")).toBe(later);
   });
 
   it("reports only aggregate progress for the current enrollment", async () => {
