@@ -98,6 +98,34 @@
       "name": "AI provider keys in Mac Vault (last4 only), dual-phone Live Coach via mock endpoint, relay/web metadata-only, 7-day cache expiry",
       "platforms": "Mac Test Vault, Android (Pixel API 36), iPhone 18 Pro, Web, Relay",
       "description": "Phone A (Android emulator) saves a synthetic fake Gemini key (e.g. AIza...TEST; never a real key and never written to reports) and links to the isolated Mac Test Vault. The test Mac Vault exposes ONLY the key's last 4 characters. Live Coach starts on Phone A (Android) and on Phone B (iPhone 18 Pro) pointed at the debug-only local mock Gemini Live endpoint (scripts/qa/mock-gemini-live-server.py) without re-typing the key. Assert relay and web dashboard see only metadata (zero key material) via scripts/qa/verify-ai-provider-keys.py, and verify 7-day device cache expiry with an injected clock."
+    },
+    {
+      "id": "rc-perm-115-workout-detail-no-recovery-hours",
+      "source": "#115 (merged 4be8e29d)",
+      "name": "Workout detail shows no 24/36/48-hour recovery estimate anywhere",
+      "platforms": "iPhone 18 Pro, iPhone Duo (folded), Android (Pixel API 36)",
+      "description": "Inspect workout detail on iPhone 18 Pro, folded iPhone Duo, and Android (scripts/qa/verify-workout-detail.py): no 24/36/48-hour recovery estimate appears anywhere — no visible text, no label, and no accessibility string."
+    },
+    {
+      "id": "rc-perm-115-workout-detail-tomorrow-above-fold",
+      "source": "#115 (merged 4be8e29d)",
+      "name": "Workout detail Tomorrow line sits directly below strain strip and above the fold",
+      "platforms": "iPhone 18 Pro, iPhone Duo (folded), Android (Pixel API 36)",
+      "description": "At default text size on iPhone 18 Pro and folded iPhone Duo (and Android), the Tomorrow line sits directly below the compact strain strip and is completely visible above the fold with zero scrolling."
+    },
+    {
+      "id": "rc-perm-115-workout-detail-tomorrow-matches-week",
+      "source": "#115 & #110 (merged 4be8e29d)",
+      "name": "Workout detail Tomorrow line equals #110 suggestion and matches Week for the same day",
+      "platforms": "iPhone 18 Pro, iPhone Duo (folded), Android (Pixel API 36)",
+      "description": "The Tomorrow suggestion shown in workout detail comes solely from WeekActivitySummary.suggestion (#110) and matches the Week screen's suggestion for the same day."
+    },
+    {
+      "id": "rc-perm-116-mac-web-first-run",
+      "source": "#116 / #84 (merged 605270fa)",
+      "name": "Mac Vault first launch welcome and staging read-only web entry",
+      "platforms": "Mac Test Vault, Web (staging)",
+      "description": "A fresh isolated Mac Test Vault first launch presents the #116 welcome flow cleanly (never touching production PulseBridgeVault), and staging web entry serves the read-only account dashboard routes cleanly."
     }
   ],
   "regression_flows": [

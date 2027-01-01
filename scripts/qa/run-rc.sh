@@ -21,7 +21,7 @@ ACCOUNT_URL="${HEARTH_QA_ACCOUNT_URL:-https://staging-app.hearthfit.app}"
 VAULT_DATA_DIR="${HEARTH_QA_VAULT_DATA_DIR:-${HOME}/Library/Caches/HearthFitQA/test-vault}"
 VAULT_PORT="${HEARTH_QA_VAULT_PORT:-18787}"
 ANDROID_AVD="${HEARTH_QA_ANDROID_AVD:-medium_phone}"
-ISSUES_CSV="84,85,86,87,90,91,92,93"
+ISSUES_CSV="84,85,86,87,90,91,92,93,96,114,115,116"
 
 RUN_GUARD=1
 RUN_CLOUD=1
@@ -287,6 +287,10 @@ sys.exit(1)
 }
 
 if [[ "${RUN_IOS}" -eq 1 ]]; then
+  run_step "Workout detail bundle recovery-hours scan (#115)" "workout-detail-bundle-scan" \
+    python3 "${SCRIPT_DIR}/verify-workout-detail.py" --platform "CardioReport.bundle" --bundle-snapshots "${REPO_ROOT}/Tests/CardioReport/snapshots.json" --json-out "${REPORT_DIR}/logs/workout-detail-bundle.json" \
+    || OVERALL_FAIL=1
+
   run_step "iOS SwiftPM & PulseBridgeKit tests" "ios-swift-tests" \
     bash -c "cd '${REPO_ROOT}' && swift test && swift test --package-path vault/bridges/ios/PulseBridgeKit" \
     || OVERALL_FAIL=1
@@ -313,9 +317,9 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
           REC_PID=$!
           sleep 1
         fi
-        UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/TodayDayRailUITests"
+        UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/TodayDayRailUITests -only-testing:HearthFitUITests/WeekRingsUITests -only-testing:HearthFitUITests/CardioWorkoutDetailUITests"
         if [[ "${SIM_NAME}" == "iPhone Duo" ]]; then
-          UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/DuoHealthV5UITests"
+          UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/DuoHealthV5UITests -only-testing:HearthFitUITests/WeekRingsUITests -only-testing:HearthFitUITests/CardioWorkoutDetailUITests"
         fi
         # shellcheck disable=SC2086
         run_step "iOS XCUITest (${SIM_NAME})" "ios-uitest-${SLUG}" \

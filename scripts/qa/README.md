@@ -76,6 +76,13 @@ One-time setup steps for real Google sign-in on staging:
   - The test Mac Vault exposes only the key's last 4 characters (`last4 == "TEST"`).
   - Live Coach starts on Phone A (Android) and Phone B (`iPhone 18 Pro`) pointed at the debug-only local loopback mock Gemini Live server (`scripts/qa/mock-gemini-live-server.py`) without re-typing the key.
   - `scripts/qa/verify-ai-provider-keys.py` verifies Mac Vault metadata-only responses, zero raw key material in Vault export / relay / web dashboard, dual-phone mock Gemini Live sessions, and deterministic injected-clock 7-day device cache expiry tests.
+- **Workout detail invariants (#115, merged `4be8e29d`):**
+  - Verified on `iPhone 18 Pro`, folded `iPhone Duo`, and `Android (Pixel API 36)` using `scripts/qa/verify-workout-detail.py`:
+    - **(a)** No 24/36/48-hour recovery estimate appears anywhere (no visible text, no label, no accessibility string).
+    - **(b)** The Tomorrow line sits directly below the strain strip and is fully above the fold on `iPhone 18 Pro` and folded `iPhone Duo` at default text size.
+    - **(c)** The Tomorrow line equals `#110`'s `WeekActivitySummary.suggestion` and matches Week for the same day.
+- **Mac Vault first launch & staging read-only web entry (#116, merged `605270fa`):**
+  - Isolated Mac Test Vault first-run welcome screen and staging web read-only entry verified against isolated `--data-dir` and `https://staging-app.hearthfit.app`.
 
 ## Self-Tests
 
