@@ -39,7 +39,7 @@ describe("browser session controls", () => {
   it.each(failures)("allows sign-out before device loading finishes and reports %s", async (_, fail) => {
     const fetch = vi.fn(async (path: string) => {
       if (path === "/api/v1/auth/status") {
-        return Response.json({ authenticated: true, current_user: { email: "test@example.invalid" } });
+        return Response.json({ authenticated: true, current_user: { email: "test@example.com" } });
       }
       if (path === "/api/v1/vaults/hub") return new Promise<Response>(() => {});
       return fail();
