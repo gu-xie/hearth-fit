@@ -23,6 +23,12 @@ internal class VaultSyncRevokedException(
     message: String,
 ) : IOException(message)
 
+internal class VaultOfflineException : IOException("Your Mac vault is offline. Sync will resume when it reconnects.")
+
+internal class VaultSyncRoutingException(val statusCode: Int) : IOException(
+    if (statusCode == 410) "Your Mac vault was unlinked." else "Your account now uses a different vault.",
+)
+
 internal class VaultTrainingSyncClient(
     base: HttpUrl,
     private val deviceToken: () -> String,
@@ -130,6 +136,12 @@ internal class VaultTrainingSyncClient(
                         statusCode = response.code,
                         message = "Vault training sync request failed (${response.code})",
                     )
+                }
+                if (built.url.encodedPath.startsWith("/phone/")) {
+                    when (response.code) {
+                        409, 410 -> throw VaultSyncRoutingException(response.code)
+                        503 -> throw VaultOfflineException()
+                    }
                 }
                 throw IOException("Vault training sync request failed (${response.code})")
             }

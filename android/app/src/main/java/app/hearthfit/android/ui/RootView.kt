@@ -95,7 +95,6 @@ import app.hearthfit.android.ui.health.HealthV5UiState
 import app.hearthfit.android.ui.onboarding.OnboardingV2FlowView
 import app.hearthfit.android.ui.onboarding.OnboardingV2Path
 import app.hearthfit.android.ui.onboarding.OnboardingV2Store
-import app.hearthfit.android.ui.onboarding.OnboardingV2UiState
 import app.hearthfit.android.ui.health.HealthViewState
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.UnifiedWorkout
@@ -725,7 +724,7 @@ internal fun RootView(
     }
 
     LaunchedEffect(openVaultAccountSignal) {
-        if (openVaultAccountSignal > 0) {
+        if (openVaultAccountSignal > 0 && !onboardingState.shouldPresentOnboarding) {
             showVaultAccount = true
         }
     }
@@ -1224,9 +1223,6 @@ internal fun RootView(
                         onContinueFromVault = {
                             onboardingStore.advanceFromVaultConnection()
                         },
-                        onOpenManualPairing = {
-                            showVaultAccount = true
-                        },
                         onContinueHealth = {
                             if (!isRequestingOnboardingHealth) {
                                 isRequestingOnboardingHealth = true
@@ -1357,7 +1353,6 @@ internal fun RootView(
                                     onCoreChange = onCoreChange,
                                     onPermissions = { showHealthSettings = true },
                                     onSignInWithGoogle = { actions.startGoogleSignIn() },
-                                    onOpenVaultAccount = { showVaultAccount = true },
                                     onResolveVaultConflict = onResolveVaultConflict,
                                     onRefreshConflicts = onRefreshConflicts,
                                     onTriageDecision = onTriageDecision,

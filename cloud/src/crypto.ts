@@ -4,8 +4,6 @@ const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_ISSUERS = new Set(["https://accounts.google.com", "accounts.google.com"]);
 
-export const PAIRING_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
 interface CachedJwks {
   keys: JsonWebKeyWithKid[];
   expiresAtMs: number;
@@ -125,28 +123,6 @@ export function parseSingleAllowedEmail(raw?: string): string | null {
   }
   const normalized = trimmed.toLowerCase();
   return isValidEmail(normalized) ? normalized : null;
-}
-
-/** Generates an 8-character single-use vault link code formatted `XXXX-XXXX`. */
-export function generatePairingCode(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  let raw = "";
-  for (let i = 0; i < 8; i++) {
-    raw += PAIRING_CODE_ALPHABET[bytes[i] % PAIRING_CODE_ALPHABET.length];
-  }
-  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
-}
-
-export function normalizePairingCode(raw: string): string {
-  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (cleaned.length !== 8) return "";
-  for (const ch of cleaned) {
-    if (!PAIRING_CODE_ALPHABET.includes(ch)) {
-      return "";
-    }
-  }
-  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
 }
 
 /**

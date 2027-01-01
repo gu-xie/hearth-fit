@@ -14,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -133,7 +135,6 @@ class AccountConnectionFlowTest {
         var vaultRevokedDevices = mutableListOf<String>()
         var pendingPeerRequests = mutableListOf<VaultPendingEnrollmentView>()
         var accountDevicesList = mutableListOf<AccountDeviceView>()
-        var manualPairCode: String = "ABCD2345"
 
         private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
         private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
@@ -334,38 +335,12 @@ class AccountConnectionFlowTest {
             if (vaultOffline) {
                 throw java.io.IOException("Mac Vault offline")
             }
-            val path = req.url.encodedPath
+            val path = req.url.encodedPath.removePrefix("/phone")
 
-            if (req.method == "POST" && path == "/api/v1/devices/pair/complete") {
-                val rawBody = Buffer().also { req.body!!.writeTo(it) }.readUtf8()
-                val body = json.decodeFromString<ManualPairCompleteRequest>(rawBody)
-                if (AccountCrypto.normalizeCodeDigits(body.code) != manualPairCode) {
-                    return@addInterceptor Response.Builder()
-                        .request(req)
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(404)
-                        .message("Not Found")
-                        .header("Content-Type", "application/json")
-                        .body("""{"error":"Pairing code does not match","code":"code_mismatch"}""".toResponseBody(jsonMediaType))
-                        .build()
-                }
-                val respJson = json.encodeToString(
-                    ManualPairCompleteResponse(
-                        deviceId = body.deviceId,
-                        deviceToken = "manual_device_token_xyz",
-                        vaultPubkeyX25519 = vaultPubHex,
-                    ),
-                )
-                return@addInterceptor Response.Builder()
-                    .request(req)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
-                    .header("Content-Type", "application/json")
-                    .body(respJson.toResponseBody(jsonMediaType))
-                    .build()
+            if (req.url.encodedPath.startsWith("/phone/")) {
+                check(req.header("Authorization") == "Bearer ${currentVaultCreds?.relayBearer}")
+                check(req.header("Authorization") != "Bearer $rawDeviceTokenToMint")
             }
-
             if (vaultDeviceRevoked) {
                 return@addInterceptor Response.Builder()
                     .request(req)
@@ -514,7 +489,6 @@ class AccountConnectionFlowTest {
                 baseUrl = "https://app.hearthfit.app".toHttpUrl(),
                 client = controlPlaneHttp,
             ),
-            manualPairingClient = ManualVaultPairingClient(client = vaultHttp),
             vaultCredentialsProvider = { currentVaultCreds },
             applyVaultCredentials = { creds ->
                 currentVaultCreds = creds
@@ -593,8 +567,15 @@ class AccountConnectionFlowTest {
         assertNotNull(h.currentVaultCreds)
         assertEquals(h.rawDeviceTokenToMint, h.currentVaultCreds!!.deviceToken)
         assertEquals(h.vaultPubHex, h.currentVaultCreds!!.vaultPublicKeyHex)
-        assertEquals("https://relay.hearthfit.app", h.currentVaultCreds!!.baseUrl)
+        assertEquals("${AccountControlPlaneConfig.resolveDefaultBaseUrl()}phone", h.currentVaultCreds!!.baseUrl)
         assertEquals(1, h.ackCalls)
+        val file = tempFolder.newFile("credentials.json")
+        val saved = app.hearthfit.android.ui.health.VaultSyncCredentialsStore(file)
+        saved.save(h.currentVaultCreds!!)
+        assertFalse(file.readText().contains("base_url"))
+        assertFalse(file.readText().contains("https://"))
+        assertEquals(h.currentVaultCreds, saved.loadOrNull())
+        assertFalse(h.currentVaultCreds!!.copy(accountVaultId = "../different-route").isValid)
 
         // Criterion 9 & 16: Control-plane traffic contains ZERO raw device token, ZERO phone private key, ZERO health data.
         val allTraffic = h.capturedControlPlaneTraffic.joinToString("\n")
@@ -669,12 +650,19 @@ class AccountConnectionFlowTest {
     @Test
     fun upgradingAlreadyPairedPhoneKeepsExistingKeysDeviceIdAndQueuedChanges() = runBlocking {
         val h = MockHarness(tempFolder.newFolder("existing-phone"), testScope)
-        val legacyCreds = VaultSyncCredentials(
-            baseUrl = "https://relay.hearthfit.app",
-            deviceId = "android-legacy-paired-1",
-            deviceToken = "legacy_existing_token_must_survive",
-            vaultPublicKeyHex = h.vaultPubHex,
-        )
+        val file = tempFolder.newFile("legacy.json")
+        file.writeText("""{"base_url":"https://vault.invalid","device_id":"android-legacy-paired-1","device_token":"synthetic","vault_public_key_hex":"${h.vaultPubHex}"}""")
+        val queueFile = File(file.parent, "queue.json")
+        val queue = app.hearthfit.core.TrainingSyncQueueStore(queueFile)
+        queue.reconcileVaultIdentity("https://vault.invalid|android-legacy-paired-1")
+        queue.markNeedsReseed()
+        val saved = app.hearthfit.android.ui.health.VaultSyncCredentialsStore(file, queueFile)
+        val legacyCreds = checkNotNull(saved.loadOrNull())
+        assertFalse(file.readText().contains("base_url"))
+        assertEquals("synthetic", legacyCreds.deviceToken)
+        assertEquals("34f3dccb3bbef710cdaac53addb889ea0cc10175ed01316d143dcaf558ab8d01", legacyCreds.relayBearer)
+        assertEquals("${AccountControlPlaneConfig.resolveDefaultBaseUrl()}phone", legacyCreds.baseUrl)
+        assertEquals(queue.state.copy(vaultIdentity = legacyCreds.queueIdentity), app.hearthfit.core.TrainingSyncQueueStore(queueFile).state)
         h.currentVaultCreds = legacyCreds
         h.unsyncedCount = 4
         h.manager.restoreLocalState()
@@ -687,7 +675,10 @@ class AccountConnectionFlowTest {
         assertEquals(1, h.attachCalls)
         assertEquals(1, h.vaultAttachCalls)
         // Exact same credentials, token, deviceId, and queued changes preserved (Criterion 10).
-        assertEquals(legacyCreds, h.currentVaultCreds)
+        assertEquals(legacyCreds.copy(accountVaultId = h.vaultSummary.id), h.currentVaultCreds)
+        saved.save(legacyCreds.copy(syncPaused = true))
+        assertNull(saved.loadOrNull())
+        assertEquals(legacyCreds.copy(syncPaused = true), saved.loadOrNull(includePaused = true))
         assertEquals(4, h.manager.state.value.unsyncedLocalChangeCount)
     }
 
@@ -695,7 +686,7 @@ class AccountConnectionFlowTest {
     fun pairedPhoneApprovesDeniesAndRevokesOtherPhonesOverE2eeV2() = runBlocking {
         val h = MockHarness(tempFolder.newFolder("peer-approve"), testScope)
         h.currentVaultCreds = VaultSyncCredentials(
-            baseUrl = "https://relay.hearthfit.app",
+            debugBaseUrl = "https://relay.hearthfit.app",
             deviceId = "android-approver-1",
             deviceToken = "approver_token",
             vaultPublicKeyHex = h.vaultPubHex,
@@ -733,11 +724,32 @@ class AccountConnectionFlowTest {
     }
 
     @Test
+    fun changedKeyForSameVaultRefusesSwitchAndSendsNoEnrollment() = runBlocking {
+        val h = MockHarness(tempFolder.newFolder("key-changed"), testScope)
+        val original = VaultSyncCredentials(
+            accountVaultId = h.vaultSummary.id,
+            deviceId = "existing-android",
+            deviceToken = "synthetic",
+            vaultPublicKeyHex = E2eeKeypair.generate().publicHex(),
+        )
+        h.currentVaultCreds = original
+        h.manager.restoreLocalState()
+        val start = Uri.parse(h.manager.startGoogleSignIn { true }!!)
+        val state = start.getQueryParameter("state")!!
+        assertTrue(h.manager.handleAuthCallbackUri(Uri.parse("$ANDROID_AUTH_REDIRECT_URI?code=${h.activeMobileCode}&state=$state")))
+        h.manager.confirmSwitchToNewVault()
+        assertTrue(h.syncPausedKeepingKeys)
+        assertTrue(h.manager.state.value.errorMessage.orEmpty().contains("security key changed"))
+        assertEquals(original, h.currentVaultCreds)
+        assertNull(h.lastApprovalDeviceId)
+    }
+
+    @Test
     fun changingVaultPausesOldSyncAndRequiresExplicitConfirmationBeforeSwitching() = runBlocking {
         val h = MockHarness(tempFolder.newFolder("change-vault"), testScope)
         val oldVaultKeypair = E2eeKeypair.generate()
         val oldCreds = VaultSyncCredentials(
-            baseUrl = "https://old-relay.hearthfit.app",
+            debugBaseUrl = "https://old-relay.hearthfit.app",
             deviceId = "android-existing-1",
             deviceToken = "old_vault_token",
             vaultPublicKeyHex = oldVaultKeypair.publicHex(),
@@ -820,34 +832,10 @@ class AccountConnectionFlowTest {
     }
 
     @Test
-    fun manualPairingFallbackWorksWithControlPlaneOfflineAndNoGoogleSignIn() = runBlocking {
-        val h = MockHarness(tempFolder.newFolder("manual-fallback"), testScope)
-        h.controlPlaneOffline = true
-
-        val qrJson = """{"relay_url":"https://lan-vault.hearthfit.app","code":"ABCD-2345","vault_pubkey_x25519":"${h.vaultPubHex}"}"""
-        val parsed = h.manager.parseManualQrPayload(qrJson)
-        assertNotNull(parsed)
-        assertEquals("https://lan-vault.hearthfit.app", parsed!!.resolvedUrl())
-        assertEquals("ABCD-2345", parsed.code)
-
-        val ok = h.manager.pairManually(
-            vaultUrl = parsed.resolvedUrl()!!,
-            pairingCode = parsed.code,
-            expectedVaultPubkey = parsed.vaultPubkeyX25519,
-        )
-        assertTrue(ok)
-        assertNotNull(h.currentVaultCreds)
-        assertEquals("manual_device_token_xyz", h.currentVaultCreds!!.deviceToken)
-        assertEquals(h.vaultPubHex, h.currentVaultCreds!!.vaultPublicKeyHex)
-        assertNull(h.manager.state.value.signedInUser)
-        assertEquals(AccountPairingPhase.Paired, h.manager.state.value.phase)
-    }
-
-    @Test
-    fun vaultRevocationStopsSyncAndRequiresFreshApproval() = runBlocking {
+    fun vaultRevocationRequiresExplicitReconnectEvenAfterRelaunchAndSignIn() = runBlocking {
         val h = MockHarness(tempFolder.newFolder("vault-revoked"), testScope)
         h.currentVaultCreds = VaultSyncCredentials(
-            baseUrl = "https://relay.hearthfit.app",
+            debugBaseUrl = "https://relay.hearthfit.app",
             deviceId = "android-revoked-1",
             deviceToken = "revoked_token",
             vaultPublicKeyHex = h.vaultPubHex,
@@ -859,11 +847,43 @@ class AccountConnectionFlowTest {
 
         assertNull(h.currentVaultCreds)
         assertEquals(AccountPairingPhase.Idle, h.manager.state.value.phase)
-        assertTrue(h.manager.state.value.revokedNotice.orEmpty().contains("revoked"))
+        assertTrue(h.manager.state.value.revokedNotice.orEmpty().contains("removed"))
+        h.manager.restoreLocalState()
+        assertNotNull(h.manager.state.value.revokedNotice)
+        val start = Uri.parse(h.manager.startGoogleSignIn { true }!!)
+        val state = start.getQueryParameter("state")!!
+        assertTrue(h.manager.handleAuthCallbackUri(Uri.parse("$ANDROID_AUTH_REDIRECT_URI?code=${h.activeMobileCode}&state=$state")))
+        h.manager.refreshAccountStatus()
+        assertNull(h.lastApprovalDeviceId)
+        assertNotNull(h.manager.state.value.revokedNotice)
+        h.manager.connectAgain()
+        assertNotNull(h.lastApprovalDeviceId)
+        assertNull(h.manager.state.value.revokedNotice)
     }
 
     @Test
-    fun lanOnlyVaultWithoutRelayDoesNotAutoEnableRelayAndOffersManualFallback() = runBlocking {
+    fun foregroundPhoneWithLocalDataJoinsWhenVaultAppearsWithoutUserInput() = runBlocking {
+        val h = MockHarness(tempFolder.newFolder("waiting-foreground"), testScope)
+        h.unsyncedCount = 3
+        h.primaryVaultProvider = { null }
+        h.manager.onAppForegrounded()
+        val state = Uri.parse(h.manager.startGoogleSignIn { true }!!).getQueryParameter("state")!!
+        assertTrue(h.manager.handleAuthCallbackUri(Uri.parse("$ANDROID_AUTH_REDIRECT_URI?code=${h.activeMobileCode}&state=$state")))
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.NoVaultLinked)
+        h.primaryVaultProvider = { h.vaultSummary.copy(relayUrl = null) }
+        h.approvalStatus = "approved"
+        withTimeout(15_000) { h.manager.state.first { it.isPaired } }
+        assertEquals(1, h.ackCalls)
+        assertEquals(3, h.manager.state.value.unsyncedLocalChangeCount)
+        assertEquals(h.vaultSummary.id, h.currentVaultCreds?.accountVaultId)
+        h.manager.handleVaultRoutingChange(410)
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.NoVaultLinked)
+        assertTrue(h.manager.state.value.statusMessage.orEmpty().contains("unlinked"))
+        assertNull(h.currentVaultCreds)
+    }
+
+    @Test
+    fun autoLinksThroughAccountRouteWhenLegacyVaultHasNoRelayMetadata() = runBlocking {
         val h = MockHarness(tempFolder.newFolder("lan-only"), testScope)
         h.primaryVaultProvider = { h.vaultSummary.copy(relayUrl = null) }
 
@@ -875,8 +895,13 @@ class AccountConnectionFlowTest {
             ),
         )
 
-        assertTrue(h.manager.state.value.phase is AccountPairingPhase.VaultLanOnlyNoRelay)
+        assertTrue(h.manager.state.value.phase is AccountPairingPhase.AwaitingApproval)
         assertNull(h.currentVaultCreds)
+        h.approvalStatus = "approved"
+        h.manager.pollApprovalOnce()
+        assertEquals(AccountPairingPhase.Paired, h.manager.state.value.phase)
+        assertEquals("${AccountControlPlaneConfig.resolveDefaultBaseUrl()}phone", h.currentVaultCreds?.baseUrl)
+        assertEquals(1, h.ackCalls)
     }
 
     @Test
@@ -961,13 +986,12 @@ class AccountConnectionFlowTest {
                 h.manager.state.value.phase is AccountPairingPhase.AwaitingApproval,
             )
         }
-        // 4th expiry stops automatically renewing even on foreground/network events.
+        // 4th expiry pauses immediate renewals for a fresh discovery with backoff.
         h.approvalStatus = "expired"
         h.manager.pollApprovalOnce()
         assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalExpired)
         h.manager.onAppBackgrounded()
         h.manager.onAppForegrounded()
-        h.manager.waitForDiscoveryRetry()
         assertTrue(h.manager.state.value.phase is AccountPairingPhase.ApprovalExpired)
         assertEquals(3, h.manager.automaticRenewalCount)
 
@@ -1046,7 +1070,7 @@ class AccountConnectionFlowTest {
 
         // Onboarding v2 (#84) hook entry points invoke onVaultLinked cleanly.
         val dummyCreds = VaultSyncCredentials(
-            baseUrl = "https://relay.hearthfit.app",
+            debugBaseUrl = "https://relay.hearthfit.app",
             deviceId = "pixel-onboard-hook",
             deviceToken = "tok-onboard",
             vaultPublicKeyHex = h.vaultPubHex,

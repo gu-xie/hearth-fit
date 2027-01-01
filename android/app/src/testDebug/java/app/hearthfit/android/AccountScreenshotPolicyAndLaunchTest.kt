@@ -15,7 +15,6 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountPairingPhase
-import app.hearthfit.android.account.VaultPendingEnrollmentView
 import app.hearthfit.android.account.VaultSummary
 import app.hearthfit.android.ui.health.HealthV5DebugProvider
 import app.hearthfit.android.ui.settings.AccountConnectionSheetContent
@@ -29,9 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -92,7 +89,7 @@ class AccountScreenshotPolicyAndLaunchTest {
     }
 
     @Test
-    fun flagSecureAppliesOnlyWhenAccountPairingCodesOrManualPairingAreShown() {
+    fun automaticLinkingNeverDisplaysSensitivePairingScreens() {
         Robolectric.buildActivity(ComponentActivity::class.java).use { controller ->
             val activity = controller.create().get()
             val secureController = SecureWindowController { secure ->
@@ -113,7 +110,6 @@ class AccountScreenshotPolicyAndLaunchTest {
             )
 
             var uiState by mutableStateOf(AccountConnectionUiState(phase = AccountPairingPhase.Idle))
-            var showManual by mutableStateOf(false)
 
             withControlledComposition(
                 activity = activity,
@@ -122,8 +118,6 @@ class AccountScreenshotPolicyAndLaunchTest {
                         HearthFitTheme {
                             AccountConnectionSheetContent(
                                 state = uiState,
-                                showManualPairing = showManual,
-                                onToggleManualPairing = { showManual = !showManual },
                                 onDismiss = {},
                                 onRefresh = {},
                                 onSignInWithGoogle = {},
@@ -132,14 +126,8 @@ class AccountScreenshotPolicyAndLaunchTest {
                                 onRequestUnlinkVault = {},
                                 onDisconnectManualVault = {},
                                 onConfirmSwitchVault = {},
-                                onCheckApprovalNow = {},
-                                onCancelApproval = {},
                                 onRetryApproval = {},
-                                onApprovePeer = {},
-                                onDenyPeer = {},
                                 onRequestRevokeDevice = {},
-                                onParseQrPayload = { null },
-                                onSubmitManualPair = { _, _, _ -> },
                             )
                         }
                     }
@@ -152,7 +140,7 @@ class AccountScreenshotPolicyAndLaunchTest {
                 assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
                 assertFalse(secureController.isSecure)
 
-                // 2. Account-based pairing matching code screen applies FLAG_SECURE.
+                // Connecting only shows progress, with no matching code or input.
                 uiState = AccountConnectionUiState(
                     phase = AccountPairingPhase.AwaitingApproval(
                         requestId = "par-1",
@@ -165,49 +153,15 @@ class AccountScreenshotPolicyAndLaunchTest {
                     ),
                 )
                 pumpFrame()
-                assertNotEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
-                assertTrue(secureController.isSecure)
+                assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+                assertFalse(secureController.isSecure)
 
-                // 3. Leaving pairing code screen clears FLAG_SECURE.
+                // Connected state also contains no sensitive entry fields.
                 uiState = AccountConnectionUiState(phase = AccountPairingPhase.Paired)
                 pumpFrame()
                 assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
                 assertFalse(secureController.isSecure)
 
-                // 4. Showing peer approval matching codes applies FLAG_SECURE and clearing removes it.
-                uiState = AccountConnectionUiState(
-                    phase = AccountPairingPhase.Paired,
-                    pendingPeerApprovals = listOf(
-                        VaultPendingEnrollmentView(
-                            requestId = "par-peer-1",
-                            deviceId = "iphone-1",
-                            ecosystem = "ios",
-                            platform = "ios",
-                            displayName = "iPhone",
-                            devicePubkeyFingerprint = "32AF-5AFE",
-                            matchingCode = "707-216",
-                        ),
-                    ),
-                )
-                pumpFrame()
-                assertNotEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
-                assertTrue(secureController.isSecure)
-
-                uiState = AccountConnectionUiState(phase = AccountPairingPhase.Paired)
-                pumpFrame()
-                assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
-                assertFalse(secureController.isSecure)
-
-                // 5. Opening manual pairing code entry applies FLAG_SECURE and hiding clears it.
-                showManual = true
-                pumpFrame()
-                assertNotEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
-                assertTrue(secureController.isSecure)
-
-                showManual = false
-                pumpFrame()
-                assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
-                assertFalse(secureController.isSecure)
             }
         }
     }

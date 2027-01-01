@@ -28,11 +28,11 @@ import { type AppearanceMode, useAppearance } from "./theme";
 
 type Tab = "overview" | "triage" | "compare" | "audit";
 
-export function App({ showManualPairing = false }: { showManualPairing?: boolean }) {
+export function App({ showDevices = false }: { showDevices?: boolean }) {
   const [tab, setTab] = useState<Tab>("overview");
   const { appearance, setAppearance } = useAppearance();
-  const [drawerOpen, setDrawerOpen] = useState(showManualPairing);
-  const [focusPairing, setFocusPairing] = useState(showManualPairing);
+  const [drawerOpen, setDrawerOpen] = useState(showDevices);
+  const [joined, setJoined] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
@@ -101,6 +101,35 @@ export function App({ showManualPairing = false }: { showManualPairing?: boolean
     bootstrapOwnerTokenFromHash();
     void refreshAll();
   }, [refreshAll]);
+
+  const refreshAccount = useCallback(async () => {
+    setAccountStatus(await api.getAccountStatus());
+  }, []);
+
+  useEffect(() => {
+    if (!devices || needsAuth) return;
+    const previous = new Set(devices.devices.filter(d => !d.revoked).map(d => d.id));
+    let stopped = false;
+    async function refresh() {
+      const next = await api.getDevices();
+      if (stopped) return;
+      const added = next.devices.filter(d => !d.revoked && !previous.has(d.id));
+      if (added.length) setJoined(added.map(d => d.display_name).join(", "));
+      setDevices(next);
+      if (drawerOpen) await refreshAccount();
+    }
+    const timer = window.setInterval(() => void refresh().catch(() => {}), 5000);
+    const open = () => {
+      setDrawerOpen(true);
+      void refreshAccount().catch(() => {});
+    };
+    window.addEventListener("hearthfit-devices", open);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+      window.removeEventListener("hearthfit-devices", open);
+    };
+  }, [devices, drawerOpen, needsAuth, refreshAccount]);
 
   const sprintUnpaired = comparisons.length === 0 && unpairedSnapshot !== null;
 
@@ -232,11 +261,6 @@ export function App({ showManualPairing = false }: { showManualPairing?: boolean
               onClick={() => setDrawerOpen(true)}
             >
               Vault &amp; Devices
-              {(accountStatus?.pending_enrollments?.length ?? 0) > 0 && (
-                <span className="pill attention" style={{ marginLeft: 6 }} data-testid="pending-approvals-badge">
-                  {accountStatus?.pending_enrollments.length}
-                </span>
-              )}
             </button>
           </div>
         </header>
@@ -255,6 +279,11 @@ export function App({ showManualPairing = false }: { showManualPairing?: boolean
         </nav>
 
         <main className="content">
+          {joined && <div role="status" className="banner">
+            <span>{joined} joined your vault.</span>
+            <button className="btn sm" onClick={() => { setDrawerOpen(true); setJoined(""); }}>Review devices</button>
+            <button className="btn sm" onClick={() => setJoined("")}>Dismiss</button>
+          </div>}
           {error && (
             <div className="banner error" role="alert">
               <span>{error}</span>
@@ -348,8 +377,8 @@ export function App({ showManualPairing = false }: { showManualPairing?: boolean
         diagnostics={diagnostics}
         accountStatus={accountStatus}
         aiKeys={aiKeys}
-        focusPairing={focusPairing}
-        onClose={() => { setDrawerOpen(false); setFocusPairing(false); }}
+        refreshAccount={refreshAccount}
+        onClose={() => setDrawerOpen(false)}
         onSaveAiKey={async (provider, apiKey) => {
           await api.saveAiKey(provider, apiKey);
           await refreshAll();
@@ -362,36 +391,10 @@ export function App({ showManualPairing = false }: { showManualPairing?: boolean
           await api.setVaultPaused(paused);
           await refreshAll();
         }}
-        onInitPairing={async () => api.initPairing()}
         onRevokeDevice={async (id) => {
           const res = await api.revokeDevice(id);
           await refreshAll();
           return res;
-        }}
-        onStartAccountLink={async () => {
-          const res = await api.startAccountLink();
-          await refreshAll();
-          return res;
-        }}
-        onPollAccountLink={async () => {
-          await api.pollAccountLink();
-          await refreshAll();
-        }}
-        onCancelAccountLink={async () => {
-          await api.cancelAccountLink();
-          await refreshAll();
-        }}
-        onConfirmAccountLink={async (expectedSub, expectedEmail) => {
-          await api.confirmAccountLink(expectedSub, expectedEmail);
-          await refreshAll();
-        }}
-        onApproveEnrollment={async (requestId, matchingCode) => {
-          await api.approveEnrollment(requestId, matchingCode);
-          await refreshAll();
-        }}
-        onDenyEnrollment={async (requestId) => {
-          await api.denyEnrollment(requestId);
-          await refreshAll();
         }}
         onUnlinkAccount={async () => {
           await api.unlinkAccount();

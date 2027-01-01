@@ -72,6 +72,24 @@ async fn require_owner_auth(
     }
 }
 
+fn device_sync_routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/sync/push", post(sync_push))
+        .route("/api/v1/sync/pull", get(sync_pull))
+        .route("/api/v1/sync/ack", post(sync_ack))
+        .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
+        .merge(training_device_routes())
+        .merge(canonical_device_routes())
+        .merge(account_device_routes())
+        .merge(ai_keys_device_routes())
+}
+
+/// Dedicated in-process router. No HTTP header can opt a LAN request into relay authentication.
+pub fn phone_relay_router(mut state: AppState) -> Router {
+    state.phone_relay = true;
+    device_sync_routes().with_state(state)
+}
+
 pub fn build_router(state: AppState) -> Router {
     let allowed_origins: Vec<HeaderValue> = [
         "http://127.0.0.1:5173",
@@ -104,15 +122,7 @@ pub fn build_router(state: AppState) -> Router {
     //    training sync/conflict routes, canonical feed/triage/health routes, and account
     //    delegated routes enforce mandatory v2 E2EE everywhere on both LAN and relay and reject
     //    dashboard/owner auth)
-    let sync_routes = Router::new()
-        .route("/api/v1/sync/push", post(sync_push))
-        .route("/api/v1/sync/pull", get(sync_pull))
-        .route("/api/v1/sync/ack", post(sync_ack))
-        .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
-        .merge(training_device_routes())
-        .merge(canonical_device_routes())
-        .merge(account_device_routes())
-        .merge(ai_keys_device_routes());
+    let sync_routes = device_sync_routes();
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()
@@ -180,11 +190,29 @@ pub(crate) fn authenticate_device(state: &AppState, headers: &HeaderMap) -> Resu
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .ok_or_else(|| json_err(StatusCode::UNAUTHORIZED, "missing_token", "Bearer token required"))?;
-    let hash = sha256_hex(auth.trim().as_bytes());
     let db = state
         .db
         .lock()
         .map_err(|_| json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed"))?;
+    let hash = if state.phone_relay {
+        // A vault has only a handful of devices. Resolve the scoped bearer against local
+        // token digests without persisting an additional usable secret or trusting an ID.
+        let digest = || -> rusqlite::Result<Option<String>> {
+            let mut stmt = db.conn().prepare("SELECT api_token_hash FROM devices WHERE api_token_hash IS NOT NULL")?;
+            for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let hash = row?;
+                if crate::account::constant_time_hash_eq(&crate::account::relay_bearer(&hash), auth) {
+                    return Ok(Some(hash));
+                }
+            }
+            Ok(None)
+        };
+        digest().ok().flatten().ok_or_else(|| json_err(
+            StatusCode::UNAUTHORIZED, "invalid_token", "Unknown relay credential"
+        ))?
+    } else {
+        sha256_hex(auth.trim().as_bytes())
+    };
     let row: Option<(String, String, Option<String>, Option<String>)> = db
         .conn()
         .query_row(
@@ -686,7 +714,7 @@ async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
     let mut stmt = match db.conn().prepare(
-        "SELECT id, ecosystem, device_tier, display_name, watch_name, e2ee_public_key_hex, revoked_at, last_ack_at
+        "SELECT id, ecosystem, device_tier, display_name, watch_name, e2ee_public_key_hex, revoked_at, last_ack_at, created_at
          FROM devices ORDER BY ecosystem DESC, id ASC",
     ) {
         Ok(s) => s,
@@ -709,6 +737,7 @@ async fn list_devices(State(state): State<AppState>) -> impl IntoResponse {
                 "revoked_at": revoked,
                 "last_ack_at": r.get::<_, Option<String>>(7)?,
                 "account_linked": account_linked,
+                "linked_at": r.get::<_, String>(8)?,
             }))
         })
         .map(|rows| rows.filter_map(|r| r.ok()).collect())

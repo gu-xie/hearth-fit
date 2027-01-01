@@ -22,9 +22,8 @@ const VAULT_LINK_TOKEN_HEADER: &str = "x-hearthfit-vault-link-token";
 pub fn owner_routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/account/status", get(get_account_status))
-        .route("/api/v1/account/link/init", post(post_account_link_init))
-        .route("/api/v1/account/link/poll", post(post_account_link_poll))
-        .route("/api/v1/account/link/cancel", post(post_account_link_cancel))
+        .route("/api/v1/account/google/start", post(start_google))
+        .route("/api/v1/account/google/cancel", post(cancel_google))
         .route("/api/v1/account/confirm", post(post_account_confirm))
         .route(
             "/api/v1/account/enrollments/{request_id}/approve",
@@ -143,9 +142,6 @@ pub(crate) fn map_account_error(err: AccountError) -> Response {
         AccountError::AlreadyLinked => {
             json_err(StatusCode::CONFLICT, "already_linked", err.to_string())
         }
-        AccountError::NoPendingLink => {
-            json_err(StatusCode::NOT_FOUND, "no_pending_link", err.to_string())
-        }
         AccountError::LocalConfirmationRequired => json_err(
             StatusCode::FORBIDDEN,
             "local_confirmation_required",
@@ -153,9 +149,6 @@ pub(crate) fn map_account_error(err: AccountError) -> Response {
         ),
         AccountError::AccountMismatch(msg) => {
             json_err(StatusCode::FORBIDDEN, "account_mismatch", msg)
-        }
-        AccountError::LinkCodeExpired => {
-            json_err(StatusCode::GONE, "link_code_expired", err.to_string())
         }
         AccountError::EnrollmentNotFound => json_err(
             StatusCode::NOT_FOUND,
@@ -187,6 +180,9 @@ pub(crate) fn map_account_error(err: AccountError) -> Response {
             json_err(StatusCode::BAD_REQUEST, "invalid_input", msg)
         }
         AccountError::ControlPlane(cp) => match cp {
+            ControlPlaneError::ExistingVault { .. } => json_err(
+                StatusCode::CONFLICT, "existing_vault", "Another vault is already linked",
+            ),
             ControlPlaneError::Unreachable(msg) => json_err(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "control_plane_offline",
@@ -217,55 +213,28 @@ pub(crate) fn map_account_error(err: AccountError) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct GoogleStart {
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn start_google(State(state): State<AppState>, Json(body): Json<GoogleStart>) -> Response {
+    match state.account.start_google_sign_in(body.replace).await {
+        Ok(url) => Json(serde_json::json!({ "url": url })).into_response(),
+        Err(e) => map_account_error(e),
+    }
+}
+
+async fn cancel_google(State(state): State<AppState>) -> Response {
+    state.account.cancel_google_sign_in();
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
 async fn get_account_status(State(state): State<AppState>) -> Response {
     match state.account.status() {
         Ok(st) => Json(st).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, "account_status_error", e.to_string()),
-    }
-}
-
-async fn post_account_link_init(State(state): State<AppState>) -> Response {
-    match state.account.start_link().await {
-        Ok(res) => {
-            state.emit_event(
-                "account_state_changed",
-                serde_json::json!({ "phase": "pending_link" }),
-            );
-            Json(res).into_response()
-        }
-        Err(e) => map_account_error(e),
-    }
-}
-
-async fn post_account_link_poll(State(state): State<AppState>) -> Response {
-    match state.account.poll_link_once().await {
-        Ok(outcome) => {
-            if matches!(
-                outcome,
-                crate::account::PollLinkOutcome::AwaitingLocalConfirmation { .. }
-                    | crate::account::PollLinkOutcome::Expired
-            ) {
-                state.emit_event(
-                    "account_state_changed",
-                    serde_json::json!({ "event": "poll_transition" }),
-                );
-            }
-            Json(outcome).into_response()
-        }
-        Err(e) => map_account_error(e),
-    }
-}
-
-async fn post_account_link_cancel(State(state): State<AppState>) -> Response {
-    match state.account.cancel_pending_link() {
-        Ok(()) => {
-            state.emit_event(
-                "account_state_changed",
-                serde_json::json!({ "phase": "unlinked" }),
-            );
-            Json(serde_json::json!({ "ok": true })).into_response()
-        }
-        Err(e) => map_account_error(e),
     }
 }
 

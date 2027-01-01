@@ -89,7 +89,7 @@ describe("read-only Health, Trends and Workouts", () => {
     expect(root.querySelector("img,form,input")).toBeNull();
     click(".session:nth-child(2)");
     expect(root.querySelector(".workout")?.textContent).toContain("—");
-    for (const [state, title] of [["paused","Vault sync is paused"], ["offline","Can’t reach your Mac vault"], ["unlinked","Link your Mac vault"]]) {
+    for (const [state, title] of [["paused","Vault sync is paused"], ["offline","Can’t reach your Mac vault"], ["unlinked","Set up your Mac vault"]]) {
       await poll({ state, name:data.name });
       expect(root.textContent).toContain(title);
       expect(root.querySelector(".sheet")).toBeNull();

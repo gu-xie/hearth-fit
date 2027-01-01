@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VaultWelcome } from "../views/VaultWelcome";
 import { App } from "../App";
@@ -255,219 +255,6 @@ describe("PulseBridge Web Dashboard", () => {
     });
   });
 
-  it("supports Google account link, local confirmation, and one-tap phone enrollment approval in Vault Drawer", async () => {
-    let phase: "unlinked" | "pending_link" | "awaiting_local_confirmation" | "active" = "unlinked";
-    let pendingEnrollments: Array<{
-      request_id: string;
-      device_id: string;
-      ecosystem: "ios" | "android";
-      platform: string;
-      display_name: string;
-      watch_name: string | null;
-      device_pubkey_fingerprint: string;
-      matching_code: string;
-      status: "pending";
-      created_at: string;
-      expires_at: string;
-    }> = [];
-    const approvedIds: string[] = [];
-
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input.toString();
-        const method = init?.method ?? "GET";
-        const json = (data: unknown) =>
-          new Response(JSON.stringify(data), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-
-        if (url.includes("/api/v1/account/link/init") && method === "POST") {
-          phase = "pending_link";
-          return json({
-            code: "ABCD-EF23",
-            verify_url: "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
-            expires_at: "2026-12-31T20:10:00Z",
-            vault_key_fingerprint: "99AA-BBCC",
-          });
-        }
-        if (url.includes("/api/v1/account/link/poll") && method === "POST") {
-          phase = "awaiting_local_confirmation";
-          return json({
-            status: "awaiting_local_confirmation",
-            account: {
-              vault_id: "vault-01",
-              google_sub: "sub-synthetic-1",
-              email: "owner@example.com",
-              display_name: "Synthetic Owner",
-              relay_ws_url: null,
-              linked_at: "2026-12-31T20:01:00Z",
-              local_confirmed: false,
-              local_confirmed_at: null,
-              auto_phone_requests_enabled: false,
-              stored_in_keychain: true,
-            },
-          });
-        }
-        if (url.includes("/api/v1/account/confirm") && method === "POST") {
-          phase = "active";
-          pendingEnrollments = [
-            {
-              request_id: "req-iphone-1",
-              device_id: "iphone_new",
-              ecosystem: "ios",
-              platform: "ios",
-              display_name: "Synthetic iPhone",
-              watch_name: null,
-              device_pubkey_fingerprint: "1122-3344",
-              matching_code: "707-216",
-              status: "pending",
-              created_at: "2026-12-31T20:02:00Z",
-              expires_at: "2026-12-31T20:12:00Z",
-            },
-          ];
-          return json({ ok: true });
-        }
-        if (url.includes("/api/v1/account/enrollments/req-iphone-1/approve") && method === "POST") {
-          approvedIds.push("req-iphone-1");
-          pendingEnrollments = [];
-          return json({
-            request_id: "req-iphone-1",
-            device_id: "iphone_new",
-            matching_code: "707-216",
-            control_plane_notified: true,
-          });
-        }
-        if (url.includes("/api/v1/account/status")) {
-          return json({
-            phase,
-            lan_only: false,
-            control_plane_url: "https://app.hearthfit.app",
-            control_plane_connection: phase === "active" ? "connected" : "disconnected",
-            vault_name: "Mac mini Vault",
-            vault_pubkey_x25519: "abcd".repeat(16),
-            vault_key_fingerprint: "99AA-BBCC",
-            pending_link:
-              phase === "pending_link"
-                ? {
-                    code: "ABCD-EF23",
-                    verify_url: "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
-                    vault_name: "Mac mini Vault",
-                    expires_at: "2026-12-31T20:10:00Z",
-                    created_at: "2026-12-31T20:00:00Z",
-                  }
-                : null,
-            linked_account:
-              phase === "awaiting_local_confirmation" || phase === "active"
-                ? {
-                    vault_id: "vault-01",
-                    google_sub: "sub-synthetic-1",
-                    email: "owner@example.com",
-                    display_name: "Synthetic Owner",
-                    relay_ws_url: null,
-                    linked_at: "2026-12-31T20:01:00Z",
-                    local_confirmed: phase === "active",
-                    local_confirmed_at: phase === "active" ? "2026-12-31T20:02:00Z" : null,
-                    auto_phone_requests_enabled: phase === "active",
-                    stored_in_keychain: true,
-                  }
-                : null,
-            pending_enrollments: pendingEnrollments,
-            pending_revocations_count: 0,
-            account_linked_device_ids: approvedIds.length > 0 ? ["iphone_new"] : [],
-            replaced_at: null,
-            replaced_reason: null,
-          });
-        }
-        if (url.includes("/api/v1/healthz")) {
-          return json({
-            ok: true,
-            service: "pulsebridge-vault",
-            version: "0.2.0",
-            paused: false,
-            keychain_active: true,
-            db_size_bytes: 102400,
-            vault_pubkey_x25519: "abcd".repeat(16),
-            relay: { mode: "local", relay_url: null, latency_ms: 12 },
-          });
-        }
-        if (url.includes("/api/v1/overview")) {
-          return json({
-            date: "2026-12-30",
-            unified: {
-              steps: 1000,
-              apple_steps: 1000,
-              fitbit_steps: 0,
-              distance_km: 1.0,
-              active_kcal: 50,
-              active_kcal_partial_coverage: false,
-              active_kcal_note: "",
-            },
-            policy: { version: 1, primary_watch_id: "apple_watch_ultra_3" },
-            counts: { pending_gps: 0, needs_review: 0, active_pairs: 0 },
-            workouts: [],
-          });
-        }
-        if (url.includes("/api/v1/triage")) return json({ needs_review_count: 0, pairs: [] });
-        if (url.includes("/api/v1/comparisons")) return json({ comparisons: [] });
-        if (url.includes("/api/v1/audit")) return json({ intervals: [], raw_dual_minutes: [] });
-        if (url.includes("/api/v1/policy")) return json({ current: null, history: [] });
-        if (url.includes("/api/v1/devices")) {
-          return json({ devices: [], verified_keys_count: 0, vault_pubkey_x25519: "abcd".repeat(16) });
-        }
-        if (url.includes("/api/v1/diagnostics")) return json({ sensitive_values_hidden: true, outbox_pending: 0, logs: [] });
-        return json({});
-      }),
-    );
-
-    render(<App />);
-    await waitFor(() => {
-      expect(screen.getByTestId("open-vault-drawer-btn")).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByTestId("open-vault-drawer-btn"));
-    await waitFor(() => {
-      expect(screen.getByTestId("link-google-account-btn")).toBeInTheDocument();
-    });
-
-    // 1. Start link -> displays 8-char code and opens app.hearthfit.app with code.
-    fireEvent.click(screen.getByTestId("link-google-account-btn"));
-    await waitFor(() => {
-      expect(screen.getByTestId("account-link-code")).toHaveTextContent("ABCD-EF23");
-    });
-    expect(openSpy).toHaveBeenCalledWith(
-      "https://app.hearthfit.app/vault/pair?code=ABCD-EF23",
-      "_blank",
-      "noopener,noreferrer",
-    );
-
-    // 2. Poll completes -> asks local Mac confirmation before enabling auto phone pairing.
-    fireEvent.click(screen.getByTestId("poll-account-link-btn"));
-    await waitFor(() => {
-      expect(screen.getByTestId("local-confirmation-box")).toBeInTheDocument();
-      expect(screen.getByTestId("linked-account-email")).toHaveTextContent("owner@example.com");
-    });
-
-    // 3. Confirm locally -> shows active account & pending phone approval with matching code.
-    fireEvent.click(screen.getByTestId("confirm-local-account-btn"));
-    await waitFor(() => {
-      expect(screen.getByTestId("active-account-email")).toHaveTextContent("owner@example.com");
-      expect(screen.getByTestId("matching-code-req-iphone-1")).toHaveTextContent("707-216");
-    });
-
-    // 4. One-tap approve enrolls the phone and clears the pending card.
-    fireEvent.click(screen.getByTestId("approve-enrollment-req-iphone-1"));
-    await waitFor(() => {
-      expect(screen.queryByTestId("pending-enrollments-card")).not.toBeInTheDocument();
-    });
-    expect(approvedIds).toEqual(["req-iphone-1"]);
-
-    openSpy.mockRestore();
-  });
-
   it("displays AI provider key metadata only (never the raw key) and supports save/rotate/remove", async () => {
     let geminiMeta: {
       provider: string;
@@ -598,50 +385,51 @@ describe("PulseBridge Web Dashboard", () => {
   });
 });
 
-describe("Mac vault first launch (#84, criterion 29)", () => {
+describe("Mac vault Google setup", () => {
   function setup() {
     mockFetch();
     const dashboard = window.fetch;
     let phase = "unlinked";
+    let signIn = "idle";
+    let joined = false;
+    let revoked = false;
     const calls: string[] = [];
-    const pending = { code: "ABCD-2345", verify_url: "http://localhost/vault/pair" };
-    const account = { email: "test account", google_sub: "subject" };
+    const postMessage = vi.fn();
+    vi.stubGlobal("ipc", { postMessage });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push(url);
       switch (url) {
         case "/api/v1/account/status":
           return Response.json({
-            phase, pending_enrollments: [],
-            pending_link: phase === "pending_link" ? pending : null,
-            linked_account: phase === "awaiting_local_confirmation" || phase === "active" ? account : null,
+            phase, google_sign_in: { phase: signIn, device_name: "Other Mac" },
+            linked_account: phase === "active" ? { email: "Test account" } : null,
           });
-        case "/api/v1/account/link/init":
-          phase = "pending_link";
-          return Response.json(pending);
-        case "/api/v1/account/link/cancel":
-          phase = "unlinked";
+        case "/api/v1/account/google/start":
+          expect(JSON.parse(String(init?.body)).replace).toBe(signIn === "replace");
+          signIn = "pending";
+          return Response.json({ url: "https://staging-app.hearthfit.app/api/v1/auth/mobile/start" });
+        case "/api/v1/account/google/cancel":
+          signIn = "idle";
           return Response.json({ ok: true });
-        case "/api/v1/account/link/poll":
-          phase = "awaiting_local_confirmation";
-          return Response.json({ status: phase });
-        case "/api/v1/account/confirm":
-          if (phase !== "awaiting_local_confirmation") return new Response(null, { status: 409 });
-          expect(JSON.parse(String(init?.body))).toEqual({
-            expected_google_sub: account.google_sub, expected_email: account.email,
-          });
-          phase = "active";
+        case "/api/v1/devices":
+          return Response.json({ devices: joined ? [{
+            id: "phone", display_name: "Staging phone", ecosystem: "ios",
+            linked_at: "2026-12-31T20:00:00Z", revoked, account_linked: true,
+          }] : [] });
+        case "/api/v1/devices/phone/revoke":
+          revoked = true;
           return Response.json({ ok: true });
-        case "/api/v1/devices/pair/init":
-          return Response.json({ code: "PAIR-2345", vault_pubkey_x25519: "public" });
         default:
           return dashboard(input, init);
       }
     }));
-    const postMessage = vi.fn();
-    vi.stubGlobal("ipc", { postMessage });
     render(<VaultWelcome />);
-    return { calls, postMessage };
+    return {
+      calls, postMessage,
+      replace: () => { signIn = "replace"; },
+      finish: () => { signIn = "idle"; phase = "active"; joined = true; },
+    };
   }
 
   afterEach(() => {
@@ -650,41 +438,48 @@ describe("Mac vault first launch (#84, criterion 29)", () => {
     document.documentElement.removeAttribute("data-theme");
   });
 
-  it.each(["light", "dark"])("opens manual pairing without linking in %s", async theme => {
+  it.each(["light", "dark"])("keeps offline mode local without pairing controls in %s", async theme => {
     const { calls, postMessage } = setup();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
+    await screen.findByText("Continue with Google");
     fireEvent.change(screen.getByLabelText("Appearance"), { target: { value: theme } });
     expect(document.documentElement.dataset.theme).toBe(theme);
-    fireEvent.click(screen.getByRole("button", { name: /Use offline/ }));
-    const generate = await screen.findByTestId("init-pairing-btn");
-    expect(generate).toHaveFocus();
-    fireEvent.click(generate);
-    expect(await screen.findByTestId("pairing-code-value")).toHaveTextContent("PAIR-2345");
-    expect(calls.some(url => url.includes("/account/link"))).toBe(false);
+    fireEvent.click(screen.getByText("Use offline"));
+    fireEvent.click(await screen.findByTestId("open-vault-drawer-btn"));
+    expect(await screen.findByText("Continue with Google")).toBeVisible();
+    expect(screen.queryByText(/manual|pairing code|generate code/i)).toBeNull();
+    expect(calls.some(url => url.includes("/google/") || url.includes("/pair/"))).toBe(false);
     expect(postMessage).not.toHaveBeenCalled();
   });
 
-  it("requires the browser link and then explicit local confirmation for the expected account", async () => {
-    const { calls, postMessage } = setup();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
-    fireEvent.click(screen.getByText("Continue with Google"));
-    expect(await screen.findByText("ABCD-2345")).toBeVisible();
-    expect(postMessage).toHaveBeenCalledWith("open-pending-link");
-    const confirm = await screen.findByRole("button", { name: "Confirm on this Mac" }, { timeout: 4000 });
-    expect(calls).not.toContain("/api/v1/account/confirm");
-    expect(screen.queryByTestId("nav-overview")).toBeNull();
-    fireEvent.click(confirm);
-    expect(await screen.findByTestId("nav-overview")).toBeVisible();
-    expect(calls).toContain("/api/v1/account/confirm");
+  it("hands off to the system browser and lists and revokes the automatically linked phone", async () => {
+    const { calls, postMessage, finish } = setup();
+    fireEvent.click(await screen.findByText("Continue with Google"));
+    expect(await screen.findByText(/Finish signing in/)).toBeVisible();
+    expect(postMessage).toHaveBeenCalledWith("open-google-sign-in");
+    finish();
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("This account’s vault")).toBeVisible();
+    expect(within(screen.getByRole("dialog")).getByText("Staging phone")).toBeVisible();
+    expect(screen.getByText(/iOS · Linked/)).toBeVisible();
+    expect(screen.queryByText(/approve|pairing code|confirm on this mac/i)).toBeNull();
+    fireEvent.click(screen.getByText("Revoke Access"));
+    expect(await within(screen.getByRole("dialog")).findByText("Revoked")).toBeVisible();
+    expect(calls).toContain("/api/v1/devices/phone/revoke");
+    expect(calls.some(url => url.includes("/link/") || url.includes("/pair/"))).toBe(false);
   });
 
-  it("cancels pending browser approval and retains the offline choice", async () => {
-    const { calls } = setup();
-    await waitFor(() => expect(screen.getByRole("button", { name: /Continue with Google/ })).toBeEnabled());
-    fireEvent.click(screen.getByText("Continue with Google"));
-    fireEvent.click(await screen.findByText("Cancel"));
+  it("requires explicit replacement and allows cancellation", async () => {
+    const { calls, replace } = setup();
+    fireEvent.click(await screen.findByText("Continue with Google"));
+    await screen.findByText(/Finish signing in/);
+    replace();
+    fireEvent(window, new Event("focus"));
+    expect(await screen.findByText("Your account already has a vault")).toBeVisible();
+    expect(calls.filter(u => u.endsWith("/start"))).toHaveLength(1);
+    fireEvent.click(screen.getByText("Replace vault"));
+    await screen.findByText(/Finish signing in/);
+    fireEvent.click(screen.getByText("Cancel"));
     expect(await screen.findByText("Use offline")).toBeVisible();
-    expect(calls).toContain("/api/v1/account/link/cancel");
-    expect(calls).not.toContain("/api/v1/account/confirm");
+    expect(calls).toContain("/api/v1/account/google/cancel");
   });
 });

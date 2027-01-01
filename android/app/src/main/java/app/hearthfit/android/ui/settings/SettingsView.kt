@@ -235,15 +235,13 @@ fun SettingsSheet(
                     Panel(padding = 0.dp) {
                         val accountStatusLabel = when {
                             accountState == null -> "Set up"
-                            accountState.pendingPeerApprovals.isNotEmpty() ->
-                                "${accountState.pendingPeerApprovals.size} to approve"
-                            accountState.phase is AccountPairingPhase.AwaitingApproval -> "Waiting for approval"
+                            accountState.phase is AccountPairingPhase.AwaitingApproval -> "Connecting…"
                             accountState.phase is AccountPairingPhase.VaultChangedConfirmation -> "Vault changed"
                             accountState.sessionExpired -> "Sign in again"
                             accountState.isPaired && accountState.isSignedIn ->
                                 accountState.pairedVault?.vaultName ?: "Connected"
-                            accountState.isPaired -> "Paired manually"
-                            accountState.phase is AccountPairingPhase.NoVaultLinked -> "Link Mac first"
+                            accountState.isPaired -> "Connected"
+                            accountState.phase is AccountPairingPhase.NoVaultLinked -> "Waiting for Mac"
                             accountState.isSignedIn -> accountState.signedInUser?.email ?: "Signed in"
                             else -> "Not signed in"
                         }
@@ -266,7 +264,7 @@ fun SettingsSheet(
                         }
                     }
                     Text(
-                        text = "Sign in with Google to find your linked Mac vault automatically with end-to-end encryption. Offline workouts and manual pairing still work without signing in.",
+                        text = "Sign in with Google to find your linked Mac vault automatically with end-to-end encryption. You can log workouts offline without signing in.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Brand.secondary,
                         modifier = Modifier.padding(horizontal = 4.dp),

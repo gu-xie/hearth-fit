@@ -29,7 +29,7 @@ struct HealthSettingsView: View {
                     }
 
                     Section("Mac vault · Read only") {
-                        Text("Choose which workouts, sleep, heart rate, HRV, breathing, oxygen, temperature, fitness, activity, blood pressure and body measurements to sync to your paired Mac vault for recovery and trends. Hearth Fit never writes to Apple Health.")
+                        Text("Choose which types of Apple Health data to sync for recovery and trends. Hearth Fit sends the full available history of each type you allow to your Mac vault with end-to-end encryption. GPS workout routes require a separate one-time action. Hearth Fit never writes to Apple Health.")
                         Button(importer.enabled ? "Review Apple Health access" : "Connect Apple Health to vault") {
                             Task { await importer.connect() }
                         }

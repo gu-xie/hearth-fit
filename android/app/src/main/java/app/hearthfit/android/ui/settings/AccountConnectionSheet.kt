@@ -1,14 +1,11 @@
 package app.hearthfit.android.ui.settings
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,7 +19,6 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
@@ -35,9 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,21 +46,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.hearthfit.android.HearthFitApplication
 import app.hearthfit.android.account.AccountConnectionManager
 import app.hearthfit.android.account.AccountConnectionUiState
 import app.hearthfit.android.account.AccountDeviceView
 import app.hearthfit.android.account.AccountPairingPhase
 import app.hearthfit.android.account.ChromeCustomTabsAuthLauncher
-import app.hearthfit.android.account.VaultPendingEnrollmentView
 import app.hearthfit.android.ui.LocalLiveAccess
 import app.hearthfit.android.ui.LocalOnboardingV2Store
 import app.hearthfit.android.ui.onboarding.OnboardingV2Path
@@ -75,23 +63,10 @@ import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.IndexLabel
 import app.hearthfit.android.ui.theme.MainActionButton
 import app.hearthfit.android.ui.theme.Panel
-import app.hearthfit.android.ui.theme.PlateShape
 import app.hearthfit.android.ui.theme.Rule
-import app.hearthfit.android.ui.theme.SecureScreenEffect
 import app.hearthfit.android.ui.theme.tabular
 import kotlinx.coroutines.launch
 
-/**
- * Full-screen sheet for Google account sign-in, automatic Mac Vault discovery,
- * approval matching codes, paired-phone peer approvals, revocation, sign-out,
- * vault switching, unlinking, and manual QR/code fallback (spec §8 & §13).
- *
- * Screenshot policy:
- * - Foreground screenshots are allowed on the normal Account & Vault overview.
- * - `FLAG_SECURE` is applied ONLY via [SecureScreenEffect] while a pairing code
- *   or approval matching code screen is mounted (awaiting approval, peer approval
- *   cards showing matching codes, or manual pairing code entry).
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AccountConnectionSheet(
@@ -111,7 +86,6 @@ internal fun AccountConnectionSheet(
         localHealthStore?.snapshotData()?.consent?.localReadEnabled == true
     }
 
-    var showManualPairing by remember { mutableStateOf(false) }
     var alsoSyncOfflineHealth by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmSignOutEverywhere by remember { mutableStateOf(false) }
@@ -125,14 +99,13 @@ internal fun AccountConnectionSheet(
     AccountConnectionSheetContent(
         state = state,
         aiKeyLinkNotice = aiKeyLinkNotice,
-        showManualPairing = showManualPairing,
         isOfflineLinkingLater = isOfflineLinkingLater,
         offlineHealthGranted = offlineHealthGranted,
         alsoSyncOfflineHealth = alsoSyncOfflineHealth,
         onToggleAlsoSyncOfflineHealth = { alsoSyncOfflineHealth = it },
-        onToggleManualPairing = { showManualPairing = !showManualPairing },
         onDismiss = onDismiss,
         onRefresh = { scope.launch { manager.refreshAccountStatus() } },
+        onConnectAgain = { scope.launch { manager.connectAgain() } },
         onSignInWithGoogle = {
             if (isOfflineLinkingLater && offlineHealthGranted && alsoSyncOfflineHealth) {
                 localHealthStore?.grantPendingAccountVaultUploadConsent(expectedVaultPubkeyHex = null)
@@ -144,27 +117,10 @@ internal fun AccountConnectionSheet(
         onRequestUnlinkVault = { confirmUnlinkVault = true },
         onDisconnectManualVault = { manager.disconnectManualVaultLocally() },
         onConfirmSwitchVault = { scope.launch { manager.confirmSwitchToNewVault() } },
-        onCheckApprovalNow = { scope.launch { manager.pollApprovalOnce() } },
-        onCancelApproval = { manager.cancelPendingApproval() },
         onRetryApproval = { vault ->
             scope.launch { manager.requestApprovalForVault(vault) }
         },
-        onApprovePeer = { req ->
-            scope.launch { manager.decidePeerEnrollment(req.requestId, approve = true, matchingCode = req.matchingCode) }
-        },
-        onDenyPeer = { req ->
-            scope.launch { manager.decidePeerEnrollment(req.requestId, approve = false, matchingCode = null) }
-        },
         onRequestRevokeDevice = { device -> pendingRevokeDevice = device },
-        onParseQrPayload = { raw -> manager.parseManualQrPayload(raw) },
-        onSubmitManualPair = { url, code, pubkey ->
-            scope.launch {
-                val ok = manager.pairManually(url, code, pubkey)
-                if (ok) {
-                    showManualPairing = false
-                }
-            }
-        },
     )
 
     if (confirmSignOut) {
@@ -276,7 +232,7 @@ internal fun AccountConnectionSheet(
             title = { Text("Revoke ${revokeTarget.displayName.ifBlank { revokeTarget.deviceId }}?", color = Brand.text) },
             text = {
                 Text(
-                    "This sends an encrypted revocation to your Mac vault. Its next sync will fail, its account session will end, and signing in again will require a new approval.",
+                    "This sends an encrypted revocation to your Mac vault. Its next sync will fail, its account session will end, and the phone will have to sign in again.",
                     color = Brand.secondary,
                 )
             },
@@ -305,28 +261,21 @@ internal fun AccountConnectionSheet(
 internal fun AccountConnectionSheetContent(
     state: AccountConnectionUiState,
     aiKeyLinkNotice: String? = null,
-    showManualPairing: Boolean,
     isOfflineLinkingLater: Boolean = false,
     offlineHealthGranted: Boolean = false,
     alsoSyncOfflineHealth: Boolean = false,
     onToggleAlsoSyncOfflineHealth: (Boolean) -> Unit = {},
-    onToggleManualPairing: () -> Unit,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
+    onConnectAgain: () -> Unit = {},
     onSignInWithGoogle: () -> Unit,
     onRequestSignOut: () -> Unit,
     onRequestSignOutEverywhere: () -> Unit,
     onRequestUnlinkVault: () -> Unit,
     onDisconnectManualVault: () -> Unit,
     onConfirmSwitchVault: () -> Unit,
-    onCheckApprovalNow: () -> Unit,
-    onCancelApproval: () -> Unit,
     onRetryApproval: (app.hearthfit.android.account.VaultSummary) -> Unit,
-    onApprovePeer: (VaultPendingEnrollmentView) -> Unit,
-    onDenyPeer: (VaultPendingEnrollmentView) -> Unit,
     onRequestRevokeDevice: (AccountDeviceView) -> Unit,
-    onParseQrPayload: (String) -> app.hearthfit.android.account.ManualPairingQrPayload?,
-    onSubmitManualPair: (url: String, code: String, expectedPubkey: String?) -> Unit,
 ) {
     Scaffold(
         modifier = Modifier
@@ -394,6 +343,14 @@ internal fun AccountConnectionSheetContent(
                     message = notice,
                     testTag = "account.revokedBanner",
                 )
+                if (state.isSignedIn) {
+                    MainActionButton(
+                        text = "Connect again",
+                        onClick = onConnectAgain,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("account.connectAgain"),
+                    )
+                }
             }
 
             state.errorMessage?.let { err ->
@@ -442,7 +399,7 @@ internal fun AccountConnectionSheetContent(
                                 text = if (isOfflineLinkingLater) {
                                     "Your workouts and settings on this phone will sync, end-to-end encrypted, to your Mac vault."
                                 } else {
-                                    "Sign in with Google using Chrome Custom Tabs to find your linked Mac vault automatically and enroll with end-to-end encryption. Offline workouts and manual pairing work without signing in."
+                                    "Sign in with the Google account you use on your Mac. This phone will find your vault and start encrypted sync automatically."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Brand.secondary,
@@ -508,7 +465,7 @@ internal fun AccountConnectionSheetContent(
 
                             if (state.sessionExpired) {
                                 Text(
-                                    text = "Session expired. Your encrypted vault sync still works — sign in again to manage your account or approve new phones.",
+                                    text = "Session expired. Your encrypted vault sync still works — sign in again to manage your account.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Brand.caution,
                                     modifier = Modifier.testTag("account.sessionExpiredNotice"),
@@ -567,15 +524,6 @@ internal fun AccountConnectionSheetContent(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 IndexLabel("Mac Vault")
                 when (val phase = state.phase) {
-                    is AccountPairingPhase.AwaitingApproval -> {
-                        AwaitingApprovalSecureCard(
-                            phase = phase,
-                            busy = state.busy,
-                            onCheckNow = onCheckApprovalNow,
-                            onCancel = onCancelApproval,
-                        )
-                    }
-
                     is AccountPairingPhase.VaultChangedConfirmation -> {
                         VaultChangedConfirmationCard(
                             phase = phase,
@@ -588,12 +536,12 @@ internal fun AccountConnectionSheetContent(
                         Panel(padding = 14.dp, modifier = Modifier.testTag("account.noVaultLinked")) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Link your Mac vault first",
+                                    text = "Waiting for your Mac vault",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = Brand.text,
                                 )
                                 Text(
-                                    text = "Open Hearth Fit on your Mac, choose “Link to Google account”, and confirm in your browser. Then check again here — or use manual QR/code pairing below.",
+                                    text = "Set it up at app.hearthfit.app with the same Google account. This phone will connect automatically.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Brand.secondary,
                                 )
@@ -605,32 +553,6 @@ internal fun AccountConnectionSheetContent(
                                     ) {
                                         Text("Check again", color = Brand.accent, fontWeight = FontWeight.SemiBold)
                                     }
-                                    TextButton(
-                                        onClick = onToggleManualPairing,
-                                        modifier = Modifier.testTag("account.noVaultManualPair"),
-                                    ) {
-                                        Text("Manual pairing", color = Brand.secondary, fontWeight = FontWeight.Medium)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    is AccountPairingPhase.VaultLanOnlyNoRelay -> {
-                        Panel(padding = 14.dp, modifier = Modifier.testTag("account.lanOnlyVault")) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = "Automatic pairing needs the relay",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Brand.text,
-                                )
-                                Text(
-                                    text = "${phase.vault.deviceName} is currently set to LAN/Tailscale only. Hearth Fit won’t enable the relay automatically — pair manually over LAN/Tailscale below, or turn on relay sync on your Mac.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Brand.secondary,
-                                )
-                                TextButton(onClick = onToggleManualPairing) {
-                                    Text("Use manual pairing", color = Brand.accent, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -640,7 +562,7 @@ internal fun AccountConnectionSheetContent(
                         Panel(padding = 14.dp, modifier = Modifier.testTag("account.approvalDenied")) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Approval denied",
+                                    text = "Connection declined",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = Brand.danger,
                                 )
@@ -650,7 +572,7 @@ internal fun AccountConnectionSheetContent(
                                     color = Brand.secondary,
                                 )
                                 MainActionButton(
-                                    text = "Request approval again",
+                                    text = "Try again",
                                     onClick = { onRetryApproval(phase.vault) },
                                     enabled = !state.busy,
                                     modifier = Modifier.testTag("account.retryApproval"),
@@ -663,17 +585,17 @@ internal fun AccountConnectionSheetContent(
                         Panel(padding = 14.dp, modifier = Modifier.testTag("account.approvalExpired")) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Approval request expired",
+                                    text = "Connection timed out",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = Brand.caution,
                                 )
                                 Text(
-                                    text = "The 10-minute approval window ended before it was approved. This phone remains unpaired and no health data was sent.",
+                                    text = "Make sure Hearth Fit Vault is open on your Mac. Your data is still on this phone.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Brand.secondary,
                                 )
                                 MainActionButton(
-                                    text = "Send new approval request",
+                                    text = "Try again",
                                     onClick = { onRetryApproval(phase.vault) },
                                     enabled = !state.busy,
                                     modifier = Modifier.testTag("account.retryApproval"),
@@ -682,12 +604,16 @@ internal fun AccountConnectionSheetContent(
                         }
                     }
 
+                    is AccountPairingPhase.AwaitingApproval,
                     AccountPairingPhase.AwaitingBrowserCallback,
                     AccountPairingPhase.ExchangingCode,
                     AccountPairingPhase.DiscoveringVault,
                     AccountPairingPhase.CompletingEnrollment,
                     -> {
                         val statusLabel = when (phase) {
+                            is AccountPairingPhase.AwaitingApproval ->
+                                if (phase.vaultReachable) "Connecting securely to ${phase.vault.deviceName}…"
+                                else "Your Mac vault is offline. Open Hearth Fit Vault on your Mac to connect automatically."
                             AccountPairingPhase.AwaitingBrowserCallback ->
                                 "Waiting for Google sign-in in Chrome Custom Tabs…"
                             AccountPairingPhase.ExchangingCode ->
@@ -804,7 +730,7 @@ internal fun AccountConnectionSheetContent(
                         } else {
                             Panel(padding = 14.dp) {
                                 Text(
-                                    text = "Not paired with a Mac vault yet. Sign in with Google above for automatic discovery, or use manual QR/code pairing below.",
+                                    text = "No Mac vault connected yet. Sign in with the same Google account on both devices.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Brand.secondary,
                                 )
@@ -814,17 +740,7 @@ internal fun AccountConnectionSheetContent(
                 }
             }
 
-            // Section 3: Pending Approvals from Other Phones (paired phones can approve — spec §8.3 step 5)
-            if (state.pendingPeerApprovals.isNotEmpty()) {
-                PendingPeerApprovalsSecureSection(
-                    requests = state.pendingPeerApprovals,
-                    busy = state.busy,
-                    onApprove = onApprovePeer,
-                    onDeny = onDenyPeer,
-                )
-            }
-
-            // Section 4: Other Account-Linked Devices (paired phone remote revocation — spec §8.4)
+            // Section 3: Other Account-Linked Devices (paired phone remote revocation — spec §8.4)
             val otherDevices = remember(state.accountDevices, state.deviceId) {
                 state.accountDevices.filter { it.deviceId != state.deviceId }
             }
@@ -872,260 +788,6 @@ internal fun AccountConnectionSheetContent(
                 }
             }
 
-            // Section 5: Manual QR / Code Pairing Fallback (spec §6, §13 criterion 11)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                IndexLabel("Manual fallback")
-                Panel(padding = 14.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 40.dp)
-                                .clickable(onClick = onToggleManualPairing)
-                                .testTag("account.manualPairingToggle"),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Key,
-                                contentDescription = null,
-                                tint = Brand.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Manual QR or pairing code",
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = Brand.text,
-                                )
-                                Text(
-                                    text = "Pair directly over LAN, Tailscale, or relay without a Google account.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Brand.secondary,
-                                )
-                            }
-                            Text(
-                                text = if (showManualPairing) "Hide" else "Open",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = Brand.accent,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-
-                        if (showManualPairing) {
-                            Rule()
-                            ManualPairingSecurePanel(
-                                busy = state.busy,
-                                onParseQrPayload = onParseQrPayload,
-                                onSubmit = onSubmitManualPair,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Displays the locally computed 6-digit pairing matching code (`XXX-XXX`) while waiting for
- * approval on the Mac vault or an already paired phone.
- *
- * Applies `FLAG_SECURE` strictly while mounted via [SecureScreenEffect] (Android screenshot policy).
- */
-@Composable
-internal fun AwaitingApprovalSecureCard(
-    phase: AccountPairingPhase.AwaitingApproval,
-    busy: Boolean,
-    onCheckNow: () -> Unit,
-    onCancel: () -> Unit,
-) {
-    SecureScreenEffect(enabled = true)
-
-    Panel(padding = 16.dp, modifier = Modifier.testTag("account.awaitingApprovalCard")) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Approve on ${phase.vault.deviceName}",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Brand.text,
-            )
-
-            if (!phase.vaultReachable) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(PlateShape(cut = 6.dp))
-                        .background(Brand.raised)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudOff,
-                        contentDescription = null,
-                        tint = Brand.caution,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Can’t reach your Mac vault right now. This request stays pending until it expires — wake your Mac or approve from a paired phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Brand.caution,
-                        modifier = Modifier.testTag("account.vaultOfflineNotice"),
-                    )
-                }
-            }
-
-            Text(
-                text = "Confirm that this 6-digit security code matches the code shown on your Mac vault or paired phone:",
-                style = MaterialTheme.typography.bodySmall,
-                color = Brand.secondary,
-            )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(PlateShape(cut = 8.dp))
-                    .background(Brand.raised)
-                    .border(1.dp, Brand.accent, PlateShape(cut = 8.dp))
-                    .padding(vertical = 16.dp, horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = phase.matchCode,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 3.sp,
-                        ).tabular,
-                        color = Brand.accent,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("account.matchCode"),
-                    )
-                    Text(
-                        text = "Vault key ${phase.vaultFingerprint}",
-                        style = MaterialTheme.typography.labelSmall.tabular,
-                        color = Brand.secondary,
-                    )
-                }
-            }
-
-            Text(
-                text = "No health data is sent until approved. Screenshots are paused while this pairing code is visible.",
-                style = MaterialTheme.typography.bodySmall,
-                color = Brand.secondary,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = onCheckNow,
-                    enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("account.checkApprovalNow"),
-                ) {
-                    Text("Check now", color = Brand.accent)
-                }
-                TextButton(
-                    onClick = onCancel,
-                    enabled = !busy,
-                    modifier = Modifier.testTag("account.cancelApproval"),
-                ) {
-                    Text("Cancel", color = Brand.secondary)
-                }
-            }
-        }
-    }
-}
-
-/**
- * Displays pending enrollment requests from other phones so an already-paired Android phone
- * can verify the matching code and approve or deny via E2EE v2 (spec §8.3 step 5).
- *
- * Applies `FLAG_SECURE` strictly while mounted via [SecureScreenEffect].
- */
-@Composable
-internal fun PendingPeerApprovalsSecureSection(
-    requests: List<VaultPendingEnrollmentView>,
-    busy: Boolean,
-    onApprove: (VaultPendingEnrollmentView) -> Unit,
-    onDeny: (VaultPendingEnrollmentView) -> Unit,
-) {
-    SecureScreenEffect(enabled = true)
-
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.testTag("account.peerApprovalsSection"),
-    ) {
-        IndexLabel("Approve new phone")
-        requests.forEach { req ->
-            Panel(padding = 14.dp, modifier = Modifier.testTag("account.peerApproval.${req.requestId}")) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "${req.displayName} (${req.platform.ifBlank { req.ecosystem }})",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Brand.text,
-                    )
-                    Text(
-                        text = "Verify the matching code on the new phone before approving:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Brand.secondary,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(PlateShape(cut = 6.dp))
-                            .background(Brand.raised)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = req.matchingCode,
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 2.sp,
-                            ).tabular,
-                            color = Brand.accent,
-                            modifier = Modifier.testTag("account.peerMatchCode.${req.requestId}"),
-                        )
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (req.devicePubkeyFingerprint.isNotBlank()) {
-                            Text(
-                                text = req.devicePubkeyFingerprint,
-                                style = MaterialTheme.typography.labelSmall.tabular,
-                                color = Brand.secondary,
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        MainActionButton(
-                            text = "Approve",
-                            onClick = { onApprove(req) },
-                            enabled = !busy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("account.approvePeer.${req.requestId}"),
-                        )
-                        OutlinedButton(
-                            onClick = { onDeny(req) },
-                            enabled = !busy,
-                            modifier = Modifier.testTag("account.denyPeer.${req.requestId}"),
-                        ) {
-                            Text("Deny", color = Brand.danger)
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -1160,10 +822,10 @@ private fun VaultChangedConfirmationCard(
                     append("Your account’s primary vault is now ${phase.newVault.deviceName} (${phase.newVaultFingerprint}). ")
                     if (phase.unsyncedChangeCount > 0) {
                         append(
-                            "You have ${phase.unsyncedChangeCount} unsynced local ${if (phase.unsyncedChangeCount == 1) "change" else "changes"}; nothing will be sent to the new vault until you confirm and approve pairing.",
+                            "You have ${phase.unsyncedChangeCount} unsynced local ${if (phase.unsyncedChangeCount == 1) "change" else "changes"}; nothing will be sent to the new vault until you confirm the switch.",
                         )
                     } else {
-                        append("Confirm below to enroll with the new vault with approval.")
+                        append("Confirm below to connect to this vault.")
                     }
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1178,92 +840,6 @@ private fun VaultChangedConfirmationCard(
                     .testTag("account.confirmSwitchVault"),
             )
         }
-    }
-}
-
-/**
- * Manual pairing code & QR payload entry panel.
- * Applies `FLAG_SECURE` strictly while mounted via [SecureScreenEffect].
- */
-@Composable
-internal fun ManualPairingSecurePanel(
-    busy: Boolean,
-    onParseQrPayload: (String) -> app.hearthfit.android.account.ManualPairingQrPayload?,
-    onSubmit: (url: String, code: String, expectedPubkey: String?) -> Unit,
-) {
-    SecureScreenEffect(enabled = true)
-
-    var qrText by remember { mutableStateOf("") }
-    var vaultUrl by remember { mutableStateOf("") }
-    var pairingCode by remember { mutableStateOf("") }
-    var expectedPubkey by remember { mutableStateOf<String?>(null) }
-
-    Column(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.testTag("account.manualPairingPanel"),
-    ) {
-        OutlinedTextField(
-            value = qrText,
-            onValueChange = { raw ->
-                qrText = raw
-                val parsed = onParseQrPayload(raw)
-                if (parsed != null) {
-                    parsed.resolvedUrl()?.let { vaultUrl = it }
-                    pairingCode = parsed.code
-                    expectedPubkey = parsed.vaultPubkeyX25519
-                }
-            },
-            label = { Text("Paste Mac Vault QR payload (optional)") },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Brand.accent,
-                unfocusedBorderColor = Brand.separator,
-                focusedTextColor = Brand.text,
-                unfocusedTextColor = Brand.text,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("account.manualQrInput"),
-        )
-        OutlinedTextField(
-            value = vaultUrl,
-            onValueChange = { vaultUrl = it },
-            label = { Text("Mac Vault HTTPS URL") },
-            placeholder = { Text("https://relay.hearthfit.app") },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Brand.accent,
-                unfocusedBorderColor = Brand.separator,
-                focusedTextColor = Brand.text,
-                unfocusedTextColor = Brand.text,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("account.manualUrlInput"),
-        )
-        OutlinedTextField(
-            value = pairingCode,
-            onValueChange = { pairingCode = it },
-            label = { Text("8-character pairing code (XXXX-XXXX)") },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Brand.accent,
-                unfocusedBorderColor = Brand.separator,
-                focusedTextColor = Brand.text,
-                unfocusedTextColor = Brand.text,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("account.manualCodeInput"),
-        )
-        MainActionButton(
-            text = "Pair manually",
-            onClick = { onSubmit(vaultUrl.trim(), pairingCode.trim(), expectedPubkey) },
-            enabled = !busy && vaultUrl.isNotBlank() && pairingCode.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("account.manualPairSubmit"),
-        )
     }
 }
 

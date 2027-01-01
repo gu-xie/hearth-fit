@@ -1,8 +1,6 @@
 //! Native macOS Menu Bar app (`Hearth Fit Vault`) using `tao` + `tray-icon` + `wry`.
 //!
-//! Includes the Google account link flow (8-char code, opening `app.hearthfit.app` in the default
-//! browser, background polling, Keychain storage, local confirmation on Mac) and one-tap approval
-//! or denial of incoming phone enrollment requests with matching key codes (spec §8.1, §8.3–§8.5).
+//! The native browser opens a Worker PKCE URL created by the local account service.
 
 use crate::account_tunnel::run_account_tunnel_with_shutdown;
 use crate::storage::{
@@ -11,16 +9,14 @@ use crate::storage::{
 use crate::tunnel::run_tunnel_with_shutdown;
 use anyhow::{Context, Result};
 use pulsebridge_core::db::Database;
-use pulsebridge_server::account::{AccountLinkPhase, PollLinkOutcome};
+use pulsebridge_server::account::AccountLinkPhase;
 use pulsebridge_server::control_plane::DEFAULT_CONTROL_PLANE_URL;
 use pulsebridge_server::{build_router, seed_canonical_scenario, AppState};
-use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
@@ -36,19 +32,12 @@ static TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../assets/tray-icon-template.p
 const ID_OPEN_DASH: &str = "open_dash";
 const ID_OPEN_PANEL: &str = "open_panel";
 const ID_LINK_GOOGLE: &str = "link_google";
-const ID_COPY_LINK_CODE: &str = "copy_link_code";
-const ID_OPEN_LINK_BROWSER: &str = "open_link_browser";
-const ID_CANCEL_LINK: &str = "cancel_link";
-const ID_CONFIRM_ACCOUNT: &str = "confirm_account";
-const ID_REJECT_ACCOUNT: &str = "reject_account";
 const ID_MANAGE_ACCOUNT: &str = "manage_account";
 const ID_PAUSE: &str = "pause";
 const ID_COPY_KEY: &str = "copy_key";
 const ID_OPEN_DATA: &str = "open_data";
 const ID_LOGIN: &str = "login";
 const ID_QUIT: &str = "quit";
-const PREFIX_APPROVE: &str = "approve:";
-const PREFIX_DENY: &str = "deny:";
 
 enum GuiEvent {
     Menu(MenuEvent),
@@ -62,9 +51,6 @@ struct UiWindow {
 
 struct MenuSnapshot {
     menu: Menu,
-    pending_code: Option<String>,
-    pending_verify_url: Option<String>,
-    enrollment_codes: HashMap<String, String>,
     tooltip: String,
 }
 
@@ -131,10 +117,7 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
     let _ = menu.append(&MenuItem::new(status_label, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
 
-    let mut pending_code = None;
-    let mut pending_verify_url = None;
-    let mut enrollment_codes = HashMap::new();
-    let mut tooltip = "Hearth Fit Vault".to_string();
+    let tooltip = "Hearth Fit Vault".to_string();
 
     if let Ok(acct) = state.account.status() {
         match acct.phase {
@@ -148,65 +131,23 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
                 }
                 if acct.lan_only {
                     let _ = menu.append(&MenuItem::new(
-                        "LAN-only mode (manual 5-min pairing only)",
+                        "Local only · Google sign-in unavailable",
                         false,
                         None,
                     ));
                 } else {
                     let _ = menu.append(&MenuItem::with_id(
                         MenuId::new(ID_LINK_GOOGLE),
-                        "Link to Google account",
-                        true,
-                        None,
-                    ));
-                }
-            }
-            AccountLinkPhase::PendingLink => {
-                if let Some(pending) = acct.pending_link {
-                    tooltip = format!("Hearth Fit Vault · Link code {}", pending.code);
-                    pending_code = Some(pending.code.clone());
-                    pending_verify_url = Some(pending.verify_url);
-                    let _ = menu.append(&MenuItem::with_id(
-                        MenuId::new(ID_COPY_LINK_CODE),
-                        format!("Link code: {} (Copy)", pending.code),
-                        true,
-                        None,
-                    ));
-                    let _ = menu.append(&MenuItem::with_id(
-                        MenuId::new(ID_OPEN_LINK_BROWSER),
-                        "Open app.hearthfit.app in Browser…",
-                        true,
-                        None,
-                    ));
-                    let _ = menu.append(&MenuItem::with_id(
-                        MenuId::new(ID_CANCEL_LINK),
-                        "Cancel Google Account Link",
+                        "Continue with Google…",
                         true,
                         None,
                     ));
                 }
             }
             AccountLinkPhase::AwaitingLocalConfirmation => {
-                if let Some(linked) = acct.linked_account {
-                    tooltip = "Hearth Fit Vault · Confirm linked Google account".to_string();
-                    let _ = menu.append(&MenuItem::new(
-                        format!("Linked: {} (Confirm on Mac)", linked.email),
-                        false,
-                        None,
-                    ));
-                    let _ = menu.append(&MenuItem::with_id(
-                        MenuId::new(ID_CONFIRM_ACCOUNT),
-                        format!("✓ Confirm {} & Enable Auto Pairing", linked.email),
-                        true,
-                        None,
-                    ));
-                    let _ = menu.append(&MenuItem::with_id(
-                        MenuId::new(ID_REJECT_ACCOUNT),
-                        "✕ Reject & Unlink Account",
-                        true,
-                        None,
-                    ));
-                }
+                let _ = menu.append(&MenuItem::with_id(
+                    MenuId::new(ID_LINK_GOOGLE), "Finish account setup…", true, None,
+                ));
             }
             AccountLinkPhase::Active => {
                 if let Some(linked) = acct.linked_account {
@@ -219,41 +160,9 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
                         None,
                     ));
                 }
-                if !acct.pending_enrollments.is_empty() {
-                    tooltip = format!(
-                        "Hearth Fit Vault · {} phone approval(s) pending",
-                        acct.pending_enrollments.len()
-                    );
-                    let _ = menu.append(&PredefinedMenuItem::separator());
-                    let _ = menu.append(&MenuItem::new("Approve new phone", false, None));
-                    for req in acct.pending_enrollments.iter().take(5) {
-                        enrollment_codes
-                            .insert(req.request_id.clone(), req.matching_code.clone());
-                        let _ = menu.append(&MenuItem::new(
-                            format!(
-                                "{} ({}) · Match code {}",
-                                req.display_name, req.platform, req.matching_code
-                            ),
-                            false,
-                            None,
-                        ));
-                        let _ = menu.append(&MenuItem::with_id(
-                            MenuId::new(format!("{PREFIX_APPROVE}{}", req.request_id)),
-                            format!("✓ Approve {} ({})", req.display_name, req.matching_code),
-                            true,
-                            None,
-                        ));
-                        let _ = menu.append(&MenuItem::with_id(
-                            MenuId::new(format!("{PREFIX_DENY}{}", req.request_id)),
-                            format!("✕ Deny {}", req.display_name),
-                            true,
-                            None,
-                        ));
-                    }
-                }
                 let _ = menu.append(&MenuItem::with_id(
                     MenuId::new(ID_MANAGE_ACCOUNT),
-                    "Manage Google Account / Unlink…",
+                    "Manage Account & Devices…",
                     true,
                     None,
                 ));
@@ -321,48 +230,8 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
 
     MenuSnapshot {
         menu,
-        pending_code,
-        pending_verify_url,
-        enrollment_codes,
         tooltip,
     }
-}
-
-fn spawn_link_polling_task(rt: &Arc<tokio::runtime::Runtime>, state: AppState) {
-    rt.spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
-        for _ in 0..310 {
-            interval.tick().await;
-            match state.account.poll_link_once().await {
-                Ok(PollLinkOutcome::Pending { .. }) => continue,
-                Ok(PollLinkOutcome::AwaitingLocalConfirmation { .. }) => {
-                    state.emit_event(
-                        "account_state_changed",
-                        serde_json::json!({ "phase": "awaiting_local_confirmation" }),
-                    );
-                    break;
-                }
-                Ok(PollLinkOutcome::AlreadyLinked { .. }) => {
-                    state.emit_event(
-                        "account_state_changed",
-                        serde_json::json!({ "phase": "active" }),
-                    );
-                    break;
-                }
-                Ok(PollLinkOutcome::Expired) => {
-                    state.emit_event(
-                        "account_state_changed",
-                        serde_json::json!({ "phase": "unlinked", "reason": "expired" }),
-                    );
-                    break;
-                }
-                Err(pulsebridge_server::account::AccountError::NoPendingLink) => break,
-                Err(err) => {
-                    tracing::warn!(error = %err, "link poll attempt failed; will retry");
-                }
-            }
-        }
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,12 +339,27 @@ pub fn run_gui(
         let _ = proxy.send_event(GuiEvent::Menu(ev));
     }));
 
-    // Refresh the macOS tray menu whenever account state, enrollment requests, or pause state changes.
+    // The local sign-in callback and menu changes both update the tray.
+    {
+        let proxy = event_loop.create_proxy();
+        let mut changed = state.account.subscribe_tunnel_signal();
+        rt.spawn(async move {
+            while changed.changed().await.is_ok() {
+                let _ = proxy.send_event(GuiEvent::RefreshMenu);
+            }
+        });
+    }
     {
         let refresh_proxy = event_loop.create_proxy();
         let mut events_rx = state.events_tx.subscribe();
         rt.spawn(async move {
             while let Ok(evt) = events_rx.recv().await {
+                if evt.event == "device_paired" {
+                    // Never interpolate a device name or other user input into AppleScript.
+                    let _ = Command::new("/usr/bin/osascript")
+                        .args(["-e", r#"display notification "A phone joined your vault. Review it in Vault & Devices." with title "Hearth Fit Vault""#])
+                        .status();
+                }
                 if matches!(
                     evt.event.as_str(),
                     "account_state_changed"
@@ -501,11 +385,18 @@ pub fn run_gui(
     let mut ui_window: Option<UiWindow> = None;
     let mut snapshot = build_menu_snapshot(&state, port);
 
-    let open_window = move |target: &EventLoopWindowTarget<GuiEvent>, ui_window: &mut Option<UiWindow>| {
+    let open_window = move |target: &EventLoopWindowTarget<GuiEvent>,
+                            ui_window: &mut Option<UiWindow>,
+                            show_devices: bool| {
         target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
         if let Some(ref ui) = ui_window {
             ui.window.set_visible(true);
             ui.window.set_focus();
+            if show_devices {
+                let _ = ui._webview.evaluate_script(
+                    "window.dispatchEvent(new Event('hearthfit-devices'))",
+                );
+            }
             return;
         }
         if let Ok(window) = WindowBuilder::new()
@@ -516,15 +407,19 @@ pub fn run_gui(
             .build(target)
         {
             let account = panel_account.clone();
+            // A just-created webview can't receive menu events until React mounts.
+            let url = if show_devices {
+                format!("{dashboard_url_win}&devices=1")
+            } else {
+                dashboard_url_win.clone()
+            };
             let builder = WebViewBuilder::new()
-                .with_url(&dashboard_url_win)
+                .with_url(&url)
                 .with_ipc_handler(move |request| {
                     // Never accept a URL or command from the webview.
-                    if request.body() == "open-pending-link" {
-                        if let Ok(status) = account.status() {
-                            if let Some(link) = status.pending_link {
-                                let _ = Command::new("open").arg(link.verify_url).spawn();
-                            }
+                    if request.body() == "open-google-sign-in" {
+                        if let Some(url) = account.pending_google_url() {
+                            let _ = Command::new("open").arg(url).spawn();
                         }
                     }
                 });
@@ -541,7 +436,7 @@ pub fn run_gui(
         match event {
             Event::NewEvents(StartCause::Init) => {
                 if first_run {
-                    open_window(target, &mut ui_window);
+                    open_window(target, &mut ui_window, false);
                 }
                 if let Ok(icon) = load_tray_icon().and_then(|ic| {
                     TrayIconBuilder::new()
@@ -572,93 +467,16 @@ pub fn run_gui(
                 let id = ev.id.0.as_str();
                 if id == ID_OPEN_DASH {
                     let _ = Command::new("open").arg(&dashboard_url).spawn();
-                } else if id == ID_OPEN_PANEL || id == ID_MANAGE_ACCOUNT {
-                    open_window(target, &mut ui_window);
-                } else if id == ID_LINK_GOOGLE {
-                    let st = state.clone();
-                    let rt_clone = rt.clone();
-                    rt.spawn(async move {
-                        match st.account.start_link().await {
-                            Ok(res) => {
-                                let _ = copy_to_clipboard(&res.code);
-                                let _ = Command::new("open").arg(&res.verify_url).spawn();
-                                st.emit_event(
-                                    "account_state_changed",
-                                    serde_json::json!({ "phase": "pending_link" }),
-                                );
-                                spawn_link_polling_task(&rt_clone, st);
+                } else if id == ID_OPEN_PANEL || id == ID_MANAGE_ACCOUNT || id == ID_LINK_GOOGLE {
+                    open_window(target, &mut ui_window, id != ID_OPEN_PANEL);
+                    if id == ID_LINK_GOOGLE {
+                        let account = state.account.clone();
+                        rt.spawn(async move {
+                            if let Ok(url) = account.start_google_sign_in(false).await {
+                                let _ = Command::new("open").arg(url).spawn();
                             }
-                            Err(err) => {
-                                tracing::warn!(error = %err, "failed to start Google account link from menu bar");
-                            }
-                        }
-                    });
-                } else if id == ID_COPY_LINK_CODE {
-                    if let Some(ref code) = snapshot.pending_code {
-                        let _ = copy_to_clipboard(code);
+                        });
                     }
-                } else if id == ID_OPEN_LINK_BROWSER {
-                    if let Some(ref url) = snapshot.pending_verify_url {
-                        let _ = Command::new("open").arg(url).spawn();
-                    }
-                } else if id == ID_CANCEL_LINK {
-                    let _ = state.account.cancel_pending_link();
-                    state.emit_event(
-                        "account_state_changed",
-                        serde_json::json!({ "phase": "unlinked" }),
-                    );
-                } else if id == ID_CONFIRM_ACCOUNT {
-                    if state.account.confirm_local_link(None, None).is_ok() {
-                        state.emit_event(
-                            "account_state_changed",
-                            serde_json::json!({ "phase": "active" }),
-                        );
-                    }
-                } else if id == ID_REJECT_ACCOUNT {
-                    let st = state.clone();
-                    rt.spawn(async move {
-                        let _ = st.account.unlink(true).await;
-                        st.emit_event(
-                            "account_state_changed",
-                            serde_json::json!({ "phase": "unlinked" }),
-                        );
-                    });
-                } else if let Some(request_id) = id.strip_prefix(PREFIX_APPROVE) {
-                    let req_id = request_id.to_string();
-                    let matching_code = snapshot.enrollment_codes.get(&req_id).cloned();
-                    let st = state.clone();
-                    rt.spawn(async move {
-                        if let Ok(outcome) = st
-                            .account
-                            .approve_enrollment(&req_id, matching_code.as_deref(), "mac_vault")
-                            .await
-                        {
-                            st.emit_event(
-                                "device_paired",
-                                serde_json::json!({ "device_id": outcome.device_id, "via": "mac_menu" }),
-                            );
-                            st.emit_event(
-                                "account_state_changed",
-                                serde_json::json!({ "event": "enrollment_approved", "request_id": req_id }),
-                            );
-                        }
-                    });
-                } else if let Some(request_id) = id.strip_prefix(PREFIX_DENY) {
-                    let req_id = request_id.to_string();
-                    let st = state.clone();
-                    rt.spawn(async move {
-                        if st
-                            .account
-                            .deny_enrollment(&req_id, "mac_vault", Some("denied_in_menu"))
-                            .await
-                            .is_ok()
-                        {
-                            st.emit_event(
-                                "account_state_changed",
-                                serde_json::json!({ "event": "enrollment_denied", "request_id": req_id }),
-                            );
-                        }
-                    });
                 } else if id == ID_PAUSE {
                     let next = !state.is_paused();
                     state.set_paused(next);

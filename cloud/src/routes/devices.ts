@@ -55,6 +55,9 @@ export function createDevicesRouter() {
       );
     }
 
+    if (session.session.device_id !== deviceId || session.session.platform !== ecosystem) {
+      return c.json({ code: "session_device_mismatch" }, 403);
+    }
     const primaryVault = await c.get("store").findPrimaryVaultForUser(session.user.id);
     if (!primaryVault) {
       return c.json(
@@ -74,6 +77,9 @@ export function createDevicesRouter() {
 
     const nowMs = c.get("now")();
     const nowIso = new Date(nowMs).toISOString();
+    if (!await c.get("store").enrollmentAllowed(session.user.id, new Date(nowMs - 60_000).toISOString())) {
+      return c.json({ code: "rate_limited" }, 429);
+    }
     const expiresAt = new Date(nowMs + APPROVAL_REQUEST_TTL_SECONDS * 1000).toISOString();
 
     const created = await c.get("store").createPhoneApprovalRequest({
@@ -119,7 +125,7 @@ export function createDevicesRouter() {
     const record = await c
       .get("store")
       .getPhoneApprovalRequestForUser(session.user.id, requestId, nowIso);
-    if (!record) {
+    if (!record || record.session_id !== session.session.id) {
       return c.json(
         { error: "approval request not found", code: "approval_request_not_found" },
         404,
@@ -149,6 +155,8 @@ export function createDevicesRouter() {
   router.post("/approval-requests/:requestId/ack", async (c) => {
     const session = c.get("session")!;
     const requestId = c.req.param("requestId");
+    const record = await c.get("store").getPhoneApprovalRequestForUser(session.user.id, requestId, new Date(c.get("now")()).toISOString());
+    if (!record || record.session_id !== session.session.id) return c.json({ code: "approval_request_not_found" }, 404);
     const acked = await c.get("store").ackPhoneApprovalRequest(session.user.id, requestId);
     if (!acked) {
       return c.json(
@@ -197,6 +205,14 @@ export function createDevicesRouter() {
       );
     }
 
+    if (session.session.device_id !== deviceId || session.session.platform !== ecosystem) {
+      return c.json({ code: "session_device_mismatch" }, 403);
+    }
+    const previous = (await c.get("store").listDevicesForUser(session.user.id))
+      .filter(d => d.vault_id === vaultId && d.device_id === deviceId);
+    if (previous.length && previous.every(d => d.revoked_at)) {
+      return c.json({ code: "device_revoked" }, 403);
+    }
     const primaryVault = await c.get("store").findPrimaryVaultForUser(session.user.id);
     if (!primaryVault) {
       return c.json({ error: "Link your Mac vault first", code: "no_vault_linked" }, 409);

@@ -934,7 +934,8 @@ internal class VaultHealthUploadClient(
                 if (!debugPrivateHex.isNullOrBlank()) {
                     VaultHealthUploadClient(
                         base = url,
-                        deviceToken = { credentialsStore.loadOrNull()?.deviceToken ?: creds.deviceToken },
+                        deviceToken = { credentialsStore.loadOrNull()?.takeIf { it.queueIdentity == creds.queueIdentity }?.relayBearer
+                            ?: throw IOException("Vault sync is no longer active") },
                         localKeypair = E2eeKeypair.fromSecretHex(debugPrivateHex),
                         vaultPublicKeyHex = creds.vaultPublicKeyHex,
                         deviceId = creds.deviceId,
@@ -944,7 +945,8 @@ internal class VaultHealthUploadClient(
                 } else {
                     VaultHealthUploadClient(
                         base = url,
-                        deviceToken = { credentialsStore.loadOrNull()?.deviceToken ?: creds.deviceToken },
+                        deviceToken = { credentialsStore.loadOrNull()?.takeIf { it.queueIdentity == creds.queueIdentity }?.relayBearer
+                            ?: throw IOException("Vault sync is no longer active") },
                         keyStore = keyStore,
                         vaultPublicKeyHex = creds.vaultPublicKeyHex,
                         deviceId = creds.deviceId,

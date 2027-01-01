@@ -65,6 +65,12 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
         debug {
+            if (project.findProperty("hearth.stagingGate") == "true") {
+                require(stagingAccountUrlProp.trimEnd('/') == "https://staging-app.hearthfit.app") {
+                    "The isolated QA app must use the staging account service."
+                }
+                applicationIdSuffix = ".staginggate"
+            }
             isMinifyEnabled = false
             buildConfigField(
                 "String",

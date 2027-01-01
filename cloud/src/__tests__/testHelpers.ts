@@ -12,7 +12,7 @@ import type { Env, GoogleOAuthClient, VerifiedGoogleIdentity } from "../types";
 const MIGRATION_SQL = readFileSync(
   resolve(process.cwd(), "migrations/0001_account_control_plane.sql"),
   "utf8",
-) + "\n" + readFileSync(resolve(process.cwd(), "migrations/0002_oauth_states.sql"), "utf8");
+) + "\n" + readFileSync(resolve(process.cwd(), "migrations/0002_oauth_states.sql"), "utf8") + "\n" + readFileSync(resolve(process.cwd(), "migrations/0003_phone_relay.sql"), "utf8");
 
 export const OWNER_EMAIL = "owner@example.com";
 export const INTRUDER_EMAIL = "intruder@example.com";
@@ -238,76 +238,33 @@ export async function signInMobile(
   };
 }
 
+export async function macGrant(app: ReturnType<typeof createApp>, env: Env, sessionCookie: string) {
+  const redirect_uri = "http://127.0.0.1:54321/callback";
+  const code_verifier = "mac-test-" + crypto.randomUUID();
+  const fields = new URLSearchParams({ platform: "macos", redirect_uri,
+    code_challenge: await pkceS256Challenge(code_verifier), code_challenge_method: "S256",
+    state: crypto.randomUUID(), device_name: "Test Mac" });
+  const headers = { origin: "https://app.hearthfit.app", cookie: SECURE_SESSION_COOKIE_NAME + "=" + sessionCookie };
+  const page = await app.request(headers.origin + "/api/v1/auth/mobile/start?" + fields, { headers }, env);
+  if (page.status !== 200 || !(await page.text()).includes(">Connect</button>")) throw Error("Missing handoff");
+  const result = await app.request(headers.origin + "/api/v1/auth/mac/connect", { method: "POST", headers, body: fields }, env);
+  const url = new URL(result.headers.get("location")!);
+  if (result.status !== 303 || url.searchParams.get("state") !== fields.get("state")) throw Error("Invalid handoff");
+  return { code: url.searchParams.get("code")!, code_verifier, redirect_uri };
+}
+
 export async function linkPrimaryVault(
-  app: ReturnType<typeof createApp>,
-  env: Env,
-  sessionCookie: string,
-  opts: {
-    deviceName?: string;
-    pubkey?: string;
-    relayUrl?: string | null;
-    replacePrimary?: boolean;
-    expectedPrimaryVaultId?: string;
-  } = {},
-): Promise<{ vaultId: string; vaultToken: string; pubkey: string }> {
+  app: ReturnType<typeof createApp>, env: Env, sessionCookie: string,
+  opts: {deviceName?: string; pubkey?: string; expectedPrimaryVaultId?: string} = {},
+) {
   const pubkey = opts.pubkey ?? TEST_VAULT_PUBKEY_A;
-  const initRes = await app.request(
-    "https://app.hearthfit.app/api/v1/vaults/pair/init",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        device_name: opts.deviceName ?? "Mac mini",
-        vault_pubkey_x25519: pubkey,
-        relay_url: opts.relayUrl === undefined ? "https://relay.hearthfit.app" : opts.relayUrl,
-        os: "macos",
-        app_version: "0.2.0",
-      }),
-    },
-    env,
-  );
-  if (initRes.status !== 201) {
-    throw new Error(`pair/init failed: ${initRes.status} ${await initRes.text()}`);
-  }
-  const initData = (await initRes.json()) as { code: string; poll_token: string };
-
-  const confirmRes = await app.request(
-    "https://app.hearthfit.app/api/v1/vaults/pair/confirm",
-    {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        cookie: `${SECURE_SESSION_COOKIE_NAME}=${sessionCookie}`,
-        origin: "https://app.hearthfit.app",
-      },
-      body: JSON.stringify({
-        code: initData.code,
-        replace_primary: opts.replacePrimary ?? false,
-        expected_primary_vault_id: opts.expectedPrimaryVaultId,
-      }),
-    },
-    env,
-  );
-  if (confirmRes.status !== 200) {
-    throw new Error(`pair/confirm failed: ${confirmRes.status} ${await confirmRes.text()}`);
-  }
-
-  const pollRes = await app.request(
-    "https://app.hearthfit.app/api/v1/vaults/pair/poll",
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ poll_token: initData.poll_token }),
-    },
-    env,
-  );
-  if (pollRes.status !== 200) {
-    throw new Error(`pair/poll failed: ${pollRes.status} ${await pollRes.text()}`);
-  }
-  const pollData = (await pollRes.json()) as { vault_token: string; vault: { id: string } };
-  return {
-    vaultId: pollData.vault.id,
-    vaultToken: pollData.vault_token,
-    pubkey,
-  };
+  const response = await app.request("https://app.hearthfit.app/api/v1/vaults/register", {
+    method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({
+      ...await macGrant(app, env, sessionCookie), device_name: opts.deviceName ?? "Mac mini",
+      vault_pubkey_x25519: pubkey, app_version: "0.2.0", replace_vault_id: opts.expectedPrimaryVaultId,
+    }),
+  }, env);
+  if (!response.ok) throw Error("registration failed " + response.status);
+  const data = await response.json() as { vault_token: string; vault: { id: string } };
+  return { vaultId: data.vault.id, vaultToken: data.vault_token, pubkey };
 }

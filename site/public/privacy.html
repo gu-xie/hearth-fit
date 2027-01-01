@@ -107,7 +107,7 @@
           <h2>4. Google Sign-In</h2>
           <p>
             Signing in with Google on <code>app.hearthfit.app</code> or in the mobile apps is
-            optional; offline workout logging and manual QR/code pairing work without a Google
+            optional for offline workout logging. To sync with your Mac, sign in with the same Google
             account. When you sign in with Google, Hearth Fit requests only the basic identity
             scopes <code>openid</code>, <code>email</code>, and <code>profile</code>. Hearth Fit
             does not request Google Fit, Google Health, Fitbit, or any other Google API access.
@@ -146,12 +146,14 @@
             Browser sessions use a host-only, <code>HttpOnly</code>, <code>Secure</code>,
             <code>SameSite=Lax</code> cookie on <code>app.hearthfit.app</code> with a 14-day
             lifetime. Mobile sessions are stored in iOS Keychain or Android Keystore. Server-side
-            session tokens, vault link tokens, and single-use pairing codes are stored only as
+            session tokens, relay credentials, vault link tokens, and single-use sign-in grants are stored only as
             SHA-256 hashes, never in plaintext.
           </p>
           <p>
-            Enrolling a new phone via your Google account requires explicit approval on your Mac
-            Vault (or an already paired phone) with a matching verification code. You can revoke a
+            Phones signed in to the same Google account join your Mac Vault automatically.
+            The account service supplies the initial public keys. If someone takes over the
+            account or service, they could enroll a device or substitute keys during setup.
+            Devices remember keys after joining. Review new devices on the Mac or web and revoke a
             phone, sign out of one browser, sign out everywhere, or unlink your Mac Vault at any
             time.
           </p>

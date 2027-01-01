@@ -212,12 +212,12 @@ internal object AccountCrypto {
             vaultPubkey = payloadVaultHex,
         )
         if (normalizeCodeDigits(recomputedMatchCode) != normalizeCodeDigits(expectedMatchCode)) {
-            throw GeneralSecurityException("Vault key does not match displayed pairing code")
+            throw GeneralSecurityException("Vault key does not match the account connection request")
         }
         if (!payload.matchingCode.isNullOrBlank() &&
             normalizeCodeDigits(payload.matchingCode) != normalizeCodeDigits(expectedMatchCode)
         ) {
-            throw GeneralSecurityException("Decrypted matching code does not match displayed pairing code")
+            throw GeneralSecurityException("The encrypted response does not match the account connection request")
         }
         return payload
     }

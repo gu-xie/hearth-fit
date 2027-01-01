@@ -14,6 +14,10 @@ enum AccountControlPlaneConfig {
         "app.hearthfit.ios://auth/callback"
     ]
 
+    /// New and migrated phones only know the account host. The service resolves
+    /// the destination from a device-scoped bearer, never from a URL or vault ID.
+    static var syncRoute: URL { resolveBaseURL().appending(path: "phone") }
+
     static func resolveBaseURL(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
@@ -55,7 +59,7 @@ enum AccountKeyError: LocalizedError, Equatable, Sendable {
         case .deviceIdMismatch:
             "The enrollment response did not match this device."
         case .matchingCodeMismatch:
-            "The matching key code did not match the vault public key."
+            "The connection keys could not be verified."
         case .decryptionFailed:
             "Could not decrypt the vault enrollment response."
         }
@@ -824,110 +828,6 @@ struct RevokeDeviceResponse: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Paired-Phone E2EE Vault Account Models (vault/crates/server/src/account_routes.rs)
-
-struct VaultPendingEnrollmentItem: Codable, Equatable, Identifiable, Sendable {
-    var id: String { requestId }
-    let requestId: String
-    let deviceId: String
-    let ecosystem: String
-    let displayName: String
-    let devicePubkeyX25519: String
-    let matchingCode: String
-    let createdAt: String
-    let expiresAt: String
-    let status: String
-
-    enum CodingKeys: String, CodingKey {
-        case ecosystem, status
-        case requestId = "request_id"
-        case deviceId = "device_id"
-        case displayName = "display_name"
-        case devicePubkeyX25519 = "device_pubkey_x25519"
-        case matchingCode = "matching_code"
-        case createdAt = "created_at"
-        case expiresAt = "expires_at"
-    }
-}
-
-struct VerifiedPendingPeerApproval: Equatable, Identifiable, Sendable {
-    var id: String { requestId }
-    let requestId: String
-    let deviceId: String
-    let ecosystem: String
-    let displayName: String
-    let devicePubkeyFingerprint: String
-    /// Computed locally on this paired phone from its own pinned vault public key.
-    let localMatchCode: String
-    let expiresAt: String
-}
-
-// MARK: - Manual QR / Code Pairing Payload (Fallback, zero Google account needed)
-
-struct ManualPairingPayload: Equatable, Sendable {
-    let baseURL: URL
-    let pairingCode: String
-    let vaultPubkeyHex: String
-    let vaultPubkeyFingerprint: String
-
-    /// Parses a scanned QR string (JSON or `hearthfit://pair?...`) or manual entry fields.
-    static func parse(qrString: String) -> ManualPairingPayload? {
-        let trimmed = qrString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        // 1. JSON payload: { "url"|"base_url"|"vault_url", "code"|"pairing_code", "vault_pubkey_x25519"|"pubkey" }
-        if trimmed.hasPrefix("{"),
-           let data = trimmed.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let rawURL = (obj["url"] ?? obj["base_url"] ?? obj["vault_url"]) as? String
-            let rawCode = (obj["code"] ?? obj["pairing_code"]) as? String
-            let rawPubkey = (obj["vault_pubkey_x25519"] ?? obj["pubkey"] ?? obj["vault_pubkey"]) as? String
-            if let rawURL, let rawCode, let rawPubkey {
-                return fromFields(urlString: rawURL, code: rawCode, vaultPubkey: rawPubkey)
-            }
-        }
-
-        // 2. Deep-link URL: hearthfit://pair?url=...&code=...&pubkey=...
-        if let components = URLComponents(string: trimmed),
-           let items = components.queryItems {
-            let params = Dictionary(
-                items.compactMap { item -> (String, String)? in
-                    guard let value = item.value else { return nil }
-                    return (item.name.lowercased(), value)
-                },
-                uniquingKeysWith: { first, _ in first }
-            )
-            let rawURL = params["url"] ?? params["base_url"] ?? params["vault_url"]
-            let rawCode = params["code"] ?? params["pairing_code"]
-            let rawPubkey = params["vault_pubkey_x25519"] ?? params["pubkey"] ?? params["vault_pubkey"]
-            if let rawURL, let rawCode, let rawPubkey {
-                return fromFields(urlString: rawURL, code: rawCode, vaultPubkey: rawPubkey)
-            }
-        }
-
-        return nil
-    }
-
-    static func fromFields(urlString: String, code: String, vaultPubkey: String) -> ManualPairingPayload? {
-        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmedURL),
-              VaultEndpointPolicy.isAllowedBaseURL(url),
-              !trimmedCode.isEmpty,
-              let hex = try? AccountKeyMatching.canonicalHexPublicKey(vaultPubkey),
-              let fingerprint = try? AccountKeyMatching.publicKeyFingerprint(hex)
-        else {
-            return nil
-        }
-        return ManualPairingPayload(
-            baseURL: url,
-            pairingCode: trimmedCode,
-            vaultPubkeyHex: hex,
-            vaultPubkeyFingerprint: fingerprint
-        )
-    }
-}
-
 // MARK: - Keychain Persistence (Account Session, Local Device Identity, Vault Credentials Protocol)
 
 struct StoredAccountSession: Codable, Equatable, Sendable {
@@ -1128,7 +1028,12 @@ struct KeychainDeviceIdentityStore: DeviceIdentityStoring {
     }
 }
 
+enum VaultSyncHold: String {
+    case changedKey, changedVault, revoked
+}
+
 protocol VaultCredentialsStoring: Sendable {
+    var syncHold: VaultSyncHold? { get nonmutating set }
     func load() -> SyncCredentials?
     @discardableResult func save(_ credentials: SyncCredentials) -> Bool
     func clear()

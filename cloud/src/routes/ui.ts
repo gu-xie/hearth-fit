@@ -185,109 +185,6 @@ const ACCOUNT_UI_JS = `
     return { status: res.status, ok: res.ok, data };
   }
 
-  async function renderPairPage() {
-    const params = new URLSearchParams(window.location.search);
-    const code = (params.get("code") || "").trim();
-    const auth = await api("/api/v1/auth/status");
-    root.textContent = "";
-
-    root.appendChild(el("h1", null, "Link Mac Vault"));
-    if (!auth.ok || !auth.data.authenticated) {
-      root.appendChild(el("p", null, "Sign in with Google to review and confirm this Mac Vault link."));
-      const next = "/vault/pair" + (code ? "?code=" + encodeURIComponent(code) : "");
-      root.appendChild(
-        el("a", { className: "btn btn-primary", href: "/api/v1/auth/google/start?next=" + encodeURIComponent(next) }, "Continue with Google"),
-      );
-      return;
-    }
-
-    if (!code) {
-      const form = el("form");
-      form.appendChild(el("label", { for: "codeInput" }, "8-character vault code"));
-      const input = el("input", { id: "codeInput", type: "text", placeholder: "XXXX-XXXX", autocomplete: "off" });
-      form.appendChild(input);
-      const actions = el("div", { className: "actions" });
-      actions.appendChild(el("button", { type: "submit", className: "btn btn-primary" }, "Review vault"));
-      form.appendChild(actions);
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        window.location.search = "?code=" + encodeURIComponent(input.value.trim());
-      });
-      root.appendChild(form);
-      return;
-    }
-
-    const preview = await api("/api/v1/vaults/pair/preview?code=" + encodeURIComponent(code));
-    if (!preview.ok) {
-      root.appendChild(el("p", { className: "status-err" }, preview.data.error || "Code invalid or expired."));
-      return;
-    }
-
-    const d = preview.data;
-    const card = el("div", { className: "card" });
-    card.appendChild(el("div", { className: "row" }, "Vault: " + d.device_name));
-    card.appendChild(el("div", { className: "row mono" }, "Public key fingerprint: " + d.vault_pubkey_fingerprint));
-    card.appendChild(el("div", { className: "row mono" }, "Code: " + d.code_normalized));
-    root.appendChild(card);
-
-    const statusMsg = el("p");
-    const actions = el("div", { className: "actions" });
-
-    if (d.existing_primary_vault) {
-      root.appendChild(
-        el(
-          "p",
-          { className: "status-err" },
-          "This account is already linked to " +
-            d.existing_primary_vault.device_name +
-            " (" +
-            d.existing_primary_vault.vault_pubkey_fingerprint +
-            "). Confirming will replace it and stop account-linked phones from syncing to the old vault.",
-        ),
-      );
-      const replaceBtn = el(
-        "button",
-        { type: "button", className: "btn btn-danger" },
-        "Replace " + d.existing_primary_vault.device_name,
-      );
-      replaceBtn.addEventListener("click", async () => {
-        replaceBtn.disabled = true;
-        const res = await api("/api/v1/vaults/pair/confirm", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            code: d.code_normalized,
-            replace_primary: true,
-            expected_primary_vault_id: d.existing_primary_vault.id,
-          }),
-        });
-        statusMsg.className = res.ok ? "status-ok" : "status-err";
-        statusMsg.textContent = res.ok
-          ? "Primary vault replaced. Return to your Mac Vault to finish."
-          : res.data.error || "Replacement failed.";
-      });
-      actions.appendChild(replaceBtn);
-    } else {
-      const confirmBtn = el("button", { type: "button", className: "btn btn-primary" }, "Confirm vault link");
-      confirmBtn.addEventListener("click", async () => {
-        confirmBtn.disabled = true;
-        const res = await api("/api/v1/vaults/pair/confirm", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ code: d.code_normalized }),
-        });
-        statusMsg.className = res.ok ? "status-ok" : "status-err";
-        statusMsg.textContent = res.ok
-          ? "Vault linked. Return to your Mac Vault to confirm locally."
-          : res.data.error || "Linking failed.";
-      });
-      actions.appendChild(confirmBtn);
-    }
-
-    root.appendChild(actions);
-    root.appendChild(statusMsg);
-  }
-
   async function renderAccountPage() {
     const auth = await api("/api/v1/auth/status");
     const params = new URLSearchParams(window.location.search);
@@ -306,43 +203,51 @@ const ACCOUNT_UI_JS = `
 
     root.appendChild(el("a", {href:"/", className:"btn"}, "Back to Health"));
     root.appendChild(el("p", null, "Signed in as " + auth.data.current_user.email));
-    const [primaryRes, devicesRes] = await Promise.all([
-      api("/api/v1/vaults/primary"),
-      api("/api/v1/vaults/dashboard"),
-    ]);
-
-    root.appendChild(el("h2", null, "Linked Mac Vault"));
-    const vaultCard = el("div", { className: "card" });
-    if (primaryRes.ok && primaryRes.data.vault) {
-      const v = primaryRes.data.vault;
-      vaultCard.appendChild(el("div", null, v.device_name + " (" + (v.online ? "Online" : "Offline") + ")"));
-      vaultCard.appendChild(el("div", { className: "mono" }, "Key fingerprint: " + v.vault_pubkey_fingerprint));
-      const unlinkBtn = el("button", { type: "button", className: "btn btn-danger" }, "Unlink vault");
-      unlinkBtn.addEventListener("click", async () => {
-        if (!window.confirm("Unlink this vault? Account-linked phones will stop syncing and need to pair again.")) return;
-        await api("/api/v1/vaults/" + encodeURIComponent(v.id), { method: "DELETE" });
-        window.location.assign("/");
-      });
-      const act = el("div", { className: "actions" });
-      act.appendChild(unlinkBtn);
-      vaultCard.appendChild(act);
-    } else {
-      vaultCard.appendChild(el("div", null, "No Mac Vault linked yet."));
-    }
-    root.appendChild(vaultCard);
-
-    root.appendChild(el("h2", null, "Account-linked devices"));
-    const devCard = el("div", { className: "card" });
-    const devices = (devicesRes.ok && devicesRes.data.phones) || [];
-    if (devices.length === 0) {
-      devCard.appendChild(el("div", null, devicesRes.data.state === "offline" ? "Connect your Mac to see phones." : "No account-linked phones."));
-    } else {
-      for (const dev of devices) {
-        devCard.appendChild(el("div", null, dev.name + " (" + dev.platform + ")"));
+    const panel = el("section");
+    root.appendChild(panel);
+    let last;
+    async function refresh() {
+      try {
+        const response = await api("/api/v1/vaults/hub");
+        if (response.status === 401) return window.location.reload();
+        if (!response.ok) throw Error();
+        const { vault, devices } = response.data;
+        const key = JSON.stringify(response.data);
+        if (key === last) return;
+        last = key;
+        panel.replaceChildren();
+        if (!vault) {
+          panel.append(el("a", {href:"/"}, "Set up your Mac vault"));
+          return;
+        }
+        panel.append(el("h2", null, vault.name),
+          el("p", null, (vault.online ? "Vault connected" : "Vault offline") + " · " + vault.version +
+            (vault.last_seen_at ? " · Last seen " + new Date(vault.last_seen_at).toLocaleString() : "")));
+        panel.append(el("h2", null, "Linked devices"));
+        if (!devices.length) panel.append(el("p", null, "Sign in with Google on your phone to connect it."));
+        for (const device of devices) {
+          const row = el("div", {className:"card"});
+          const revoke = el("button", {type:"button", className:"btn btn-danger"}, "Revoke");
+          revoke.onclick = async () => {
+            if (!window.confirm("Stop sync for " + device.name + "? Its local data will stay on the phone.")) return;
+            revoke.disabled = true;
+            try {
+              const result = await api("/api/v1/vaults/hub/devices/" + encodeURIComponent(device.id) + "/revoke", {method:"POST"});
+              if (!result.ok) throw Error();
+              await refresh();
+            } catch { revoke.disabled = false; revoke.textContent = "Retry revoke"; }
+          };
+          row.append(el("strong", null, device.name), el("p", null, device.platform + " · Linked " +
+            new Date(device.linked_at).toLocaleString()), revoke);
+          panel.append(row);
+        }
+      } catch {
+        last = undefined;
+        panel.replaceChildren(el("p", {role:"alert"}, "Can’t check your vault. Retrying…"));
       }
     }
-    root.appendChild(devCard);
-
+    await refresh();
+    window.setInterval(refresh, 5000);
     const actions = el("div", { className: "actions" });
     const signOutBtn = el("button", { type: "button", className: "btn" }, "Sign out this browser");
     signOutBtn.addEventListener("click", async () => {
@@ -355,12 +260,11 @@ const ACCOUNT_UI_JS = `
 
   ${DASHBOARD_JS}
   if (page === "dashboard") startDashboard();
-  else if (page === "pair") renderPairPage();
   else renderAccountPage();
 })();
 `.trim();
 
-function renderShellHtml(title: string, page: "account" | "pair" | "dashboard"): string {
+function renderShellHtml(title: string, page: "account" | "dashboard"): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -416,7 +320,7 @@ export function createUiRouter() {
 
   router.get("/vault/pair", (c) => {
     c.header("Cache-Control", "no-store");
-    return c.html(renderShellHtml("Link Mac Vault", "pair"));
+    return c.redirect("/account", 303);
   });
 
   router.get("/account", (c) => {

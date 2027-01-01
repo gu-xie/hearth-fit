@@ -468,7 +468,7 @@ struct PairedVaultTrendsClient: VaultTrendsFetching, Sendable {
             .appending(queryItems: queryItems)
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
-        request.setValue("Bearer " + credentials.deviceToken, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + credentials.transportBearer, forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.setValue(Self.e2eeContentType, forHTTPHeaderField: "Accept")
 

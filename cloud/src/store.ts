@@ -22,7 +22,6 @@ import type {
   SessionSummary,
   VaultAuthContext,
   VaultOs,
-  VaultPairingCodePreview,
   VaultPendingApprovalRequest,
   VaultPendingRevocation,
   VaultRecord,
@@ -31,24 +30,15 @@ import type {
 
 export const VAULT_ONLINE_WINDOW_MS = 90 * 1000;
 
-export class ExistingPrimaryVaultError extends Error {
-  readonly code: "existing_primary_vault" | "primary_vault_changed";
-  readonly existingVault: {
-    id: string;
-    device_name: string;
-    vault_pubkey_x25519: string;
-  } | null;
-
-  constructor(
-    code: "existing_primary_vault" | "primary_vault_changed",
-    message: string,
-    existingVault: { id: string; device_name: string; vault_pubkey_x25519: string } | null = null,
-  ) {
-    super(message);
-    this.name = "ExistingPrimaryVaultError";
-    this.code = code;
-    this.existingVault = existingVault;
-  }
+interface RegisterVault {
+  userId: string;
+  deviceName: string;
+  appVersion: string;
+  publicKey: string;
+  tokenHash: string;
+  origin: string;
+  replaceId?: string;
+  now: string;
 }
 
 export class DevicePubkeyConflictError extends Error {
@@ -228,39 +218,11 @@ export interface AccountControlPlaneStore {
   consumeMobileAuthCode(id: string, nowIso: string): Promise<boolean>;
 
   // Mac Vault pairing & registry
-  createVaultPairingCode(params: {
-    codeHash: string;
-    tempSecretHash: string;
-    deviceName: string;
-    os: VaultOs;
-    appVersion: string;
-    vaultPubkeyX25519: string;
-    relayUrl: string | null;
-    expiresAt: string;
-    nowIso: string;
-  }): Promise<string>;
-  previewVaultPairingCode(
-    codeHash: string,
-    nowIso: string,
-  ): Promise<VaultPairingCodePreview | null>;
-  confirmVaultPairingCode(params: {
-    codeHash: string;
-    userId: string;
-    deviceNameOverride?: string;
-    replacePrimary: boolean;
-    expectedPrimaryVaultId?: string;
-    nowIso: string;
-  }): Promise<{ vault: VaultRecord; replacedVaultId: string | null } | null>;
-  pollAndConsumeVaultPairingCode(params: {
-    tempSecretHash: string;
-    newTokenHash: string;
-    nowIso: string;
-  }): Promise<
-    | { status: "not_found" }
-    | { status: "pending" }
-    | { status: "linked"; vault: VaultRecord; user: AccountUserView }
-  >;
-
+  registerVault(params: RegisterVault): Promise<VaultRecord | null>;
+  activeRoute(vaultId: string): Promise<string | null>;
+  phoneRoute(hash: string): Promise<string | number>;
+  publishRoutes(vaultId: string, devices: {device_id: string; bearer_hash: string}[]): Promise<void>;
+  enrollmentAllowed(userId: string, since: string): Promise<boolean>;
   findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null>;
   findPrimaryVaultForUser(userId: string): Promise<VaultRecord | null>;
   listVaultsForUser(userId: string): Promise<VaultRecord[]>;
@@ -672,323 +634,78 @@ export class D1AccountStore implements AccountControlPlaneStore {
     return (res.meta?.changes ?? 0) === 1;
   }
 
-  async createVaultPairingCode(params: {
-    codeHash: string;
-    tempSecretHash: string;
-    deviceName: string;
-    os: VaultOs;
-    appVersion: string;
-    vaultPubkeyX25519: string;
-    relayUrl: string | null;
-    expiresAt: string;
-    nowIso: string;
-  }): Promise<string> {
-    const id = makeId("vpair");
-    await this.db
-      .prepare(
-        `INSERT INTO vault_pairing_codes
-           (id, code_hash, temp_secret_hash, device_name, os, app_version, vault_pubkey_x25519, relay_url, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        id,
-        params.codeHash,
-        params.tempSecretHash,
-        params.deviceName,
-        params.os,
-        params.appVersion,
-        params.vaultPubkeyX25519,
-        params.relayUrl,
-        params.expiresAt,
-        params.nowIso,
-      )
-      .run();
-    return id;
+  // Use the bearer digest as an internal connection generation. Retiring or
+  // rotating a link immediately stops routing requests to the old WebSocket.
+  async activeRoute(vaultId: string): Promise<string | null> {
+    return this.db.prepare("SELECT token_hash FROM vaults WHERE id = ? AND is_primary = 1 AND revoked_at IS NULL")
+      .bind(vaultId).first<string>("token_hash");
   }
 
-  async previewVaultPairingCode(
-    codeHash: string,
-    nowIso: string,
-  ): Promise<VaultPairingCodePreview | null> {
-    const row = await this.db
-      .prepare(
-        `SELECT id, device_name, os, app_version, vault_pubkey_x25519, relay_url, expires_at
-         FROM vault_pairing_codes
-         WHERE code_hash = ? AND issued_vault_id IS NULL AND expires_at > ?`,
-      )
-      .bind(codeHash, nowIso)
-      .first<Record<string, unknown>>();
-    if (!row) return null;
-    const os: VaultOs =
-      row.os === "linux" ? "linux" : row.os === "windows" ? "windows" : "macos";
-    return {
-      id: String(row.id),
-      device_name: String(row.device_name),
-      os,
-      app_version: String(row.app_version ?? ""),
-      vault_pubkey_x25519: String(row.vault_pubkey_x25519),
-      relay_url: row.relay_url == null ? null : String(row.relay_url),
-      expires_at: String(row.expires_at),
-    };
+  async enrollmentAllowed(userId: string, since: string) {
+    const count = await this.db.prepare("SELECT COUNT(*) AS n FROM phone_approval_requests WHERE user_id=? AND created_at>=?")
+      .bind(userId, since).first<number>("n");
+    return count !== null && count < 12;
   }
 
-  async confirmVaultPairingCode(params: {
-    codeHash: string;
-    userId: string;
-    deviceNameOverride?: string;
-    replacePrimary: boolean;
-    expectedPrimaryVaultId?: string;
-    nowIso: string;
-  }): Promise<{ vault: VaultRecord; replacedVaultId: string | null } | null> {
-    const codeRow = await this.db
-      .prepare(
-        `SELECT * FROM vault_pairing_codes
-         WHERE code_hash = ? AND issued_vault_id IS NULL AND expires_at > ?`,
-      )
-      .bind(params.codeHash, params.nowIso)
-      .first<Record<string, unknown>>();
-    if (!codeRow) {
-      return null;
-    }
+  async publishRoutes(vaultId: string, devices: {device_id: string; bearer_hash: string}[]) {
+    if (!devices.length) return;
+    await this.db.batch(devices.map(d => this.db.prepare(`INSERT INTO phone_routes (vault_id,device_id,bearer_hash)
+        VALUES (?,?,?) ON CONFLICT(vault_id,device_id) DO UPDATE SET bearer_hash=excluded.bearer_hash
+        WHERE phone_routes.bearer_hash <> excluded.bearer_hash`).bind(vaultId, d.device_id, d.bearer_hash)));
+  }
 
-    const existingPrimary = await this.findPrimaryVaultForUser(params.userId);
-    if (existingPrimary) {
-      if (!params.replacePrimary) {
-        throw new ExistingPrimaryVaultError(
-          "existing_primary_vault",
-          `A primary vault (${existingPrimary.device_name}) is already linked. Explicitly confirm replacement to switch vaults.`,
-          {
-            id: existingPrimary.id,
-            device_name: existingPrimary.device_name,
-            vault_pubkey_x25519: existingPrimary.vault_pubkey_x25519,
-          },
-        );
-      }
-      if (
-        !params.expectedPrimaryVaultId ||
-        params.expectedPrimaryVaultId !== existingPrimary.id
-      ) {
-        throw new ExistingPrimaryVaultError(
-          "primary_vault_changed",
-          `The active primary vault (${existingPrimary.device_name}) does not match expected_primary_vault_id. Refresh and confirm replacement again.`,
-          {
-            id: existingPrimary.id,
-            device_name: existingPrimary.device_name,
-            vault_pubkey_x25519: existingPrimary.vault_pubkey_x25519,
-          },
-        );
-      }
-    } else if (params.expectedPrimaryVaultId) {
-      throw new ExistingPrimaryVaultError(
-        "primary_vault_changed",
-        "The previously linked primary vault is no longer active. Refresh and confirm linking again.",
-        null,
-      );
-    }
+  async phoneRoute(hash: string) {
+    // A paired phone can outlive its Google session. Check revocation even while
+    // the Mac is offline, but allow pre-account phones attested by this Mac.
+    const row = await this.db.prepare(`SELECT v.token_hash, v.revoked_at,
+        EXISTS(SELECT 1 FROM vaults n WHERE n.user_id=v.user_id AND n.is_primary=1 AND n.revoked_at IS NULL) AS has_primary,
+        (SELECT d.revoked_at FROM account_devices d WHERE d.vault_id=v.id AND d.device_id=r.device_id
+         ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1) AS removed
+        FROM phone_routes r JOIN vaults v ON v.id=r.vault_id WHERE r.bearer_hash=?`)
+      .bind(hash).first<{ token_hash:string; revoked_at:string|null; has_primary:number; removed:string|null }>();
+    if (!row) return 503;
+    if (row.revoked_at) return row.has_primary ? 409 : 410;
+    return row.removed ? 403 : row.token_hash;
+  }
 
-    const vaultId = makeId("vault");
-    const deviceName = params.deviceNameOverride?.trim() || String(codeRow.device_name);
-    const pendingTokenHash = `pending:${vaultId}`;
-    const codeId = String(codeRow.id);
-
+  async registerVault(p: RegisterVault): Promise<VaultRecord | null> {
+    const prior = await this.findPrimaryVaultForUser(p.userId);
+    const sameKey = prior?.vault_pubkey_x25519 === p.publicKey;
+    if (!sameKey && prior?.id !== p.replaceId) return null;
+    const id = sameKey ? prior!.id : makeId("vault");
+    const route = p.origin + "/phone/" + id;
     try {
-      if (existingPrimary && params.replacePrimary) {
-        const results = await this.db.batch([
-          this.db
-            .prepare(
-              `UPDATE vaults
-               SET revoked_at = ?, is_primary = 0
-               WHERE id = ? AND user_id = ? AND is_primary = 1 AND revoked_at IS NULL`,
-            )
-            .bind(params.nowIso, existingPrimary.id, params.userId),
-          this.db
-            .prepare(
-              `UPDATE phone_approval_requests
-               SET status = 'expired', sealed_enrollment_json = NULL
-               WHERE vault_id = ? AND status IN ('pending', 'approved')`,
-            )
-            .bind(existingPrimary.id),
-          this.db
-            .prepare(
-              `UPDATE account_devices
-               SET revoked_at = ?, revocation_source = 'vault_replaced'
-               WHERE vault_id = ? AND revoked_at IS NULL`,
-            )
-            .bind(params.nowIso, existingPrimary.id),
-          this.db
-            .prepare(
-              `INSERT INTO vaults
-                 (id, user_id, pairing_code_id, device_name, os, app_version, vault_pubkey_x25519, relay_url, token_hash, is_primary, last_seen_at, revoked_at, created_at)
-               SELECT ?, ?, id, ?, os, app_version, vault_pubkey_x25519, relay_url, ?, 1, NULL, NULL, ?
-               FROM vault_pairing_codes
-               WHERE id = ? AND issued_vault_id IS NULL AND expires_at > ?
-                 AND EXISTS (SELECT 1 FROM vaults WHERE id = ? AND user_id = ? AND revoked_at = ?)`,
-            )
-            .bind(
-              vaultId,
-              params.userId,
-              deviceName,
-              pendingTokenHash,
-              params.nowIso,
-              codeId,
-              params.nowIso,
-              existingPrimary.id,
-              params.userId,
-              params.nowIso,
-            ),
-          this.db
-            .prepare(
-              `UPDATE vault_pairing_codes
-               SET claimed_by_user_id = ?, issued_vault_id = ?
-               WHERE id = ? AND issued_vault_id IS NULL AND expires_at > ?
-                 AND EXISTS (SELECT 1 FROM vaults WHERE id = ?)`,
-            )
-            .bind(params.userId, vaultId, codeId, params.nowIso, vaultId),
-        ]);
-
-        const revokedOld = results[0]?.meta?.changes ?? 0;
-        const insertedNew = results[3]?.meta?.changes ?? 0;
-        if (revokedOld !== 1) {
-          const latestPrimary = await this.findPrimaryVaultForUser(params.userId);
-          throw new ExistingPrimaryVaultError(
-            "primary_vault_changed",
-            "The active primary vault changed before confirmation. Refresh and confirm replacement again.",
-            latestPrimary
-              ? {
-                  id: latestPrimary.id,
-                  device_name: latestPrimary.device_name,
-                  vault_pubkey_x25519: latestPrimary.vault_pubkey_x25519,
-                }
-              : null,
-          );
-        }
-        if (insertedNew !== 1) {
-          return null;
-        }
+      if (sameKey) {
+        // A re-login on this Mac must preserve phone links and the sync route.
+        await this.db.prepare(`UPDATE vaults SET token_hash=?, device_name=?, app_version=?,
+          relay_url=?, last_seen_at=? WHERE id=? AND user_id=? AND is_primary=1 AND revoked_at IS NULL`)
+          .bind(p.tokenHash, p.deviceName, p.appVersion, route, p.now, id, p.userId).run();
       } else {
-        const results = await this.db.batch([
-          this.db
-            .prepare(
-              `INSERT INTO vaults
-                 (id, user_id, pairing_code_id, device_name, os, app_version, vault_pubkey_x25519, relay_url, token_hash, is_primary, last_seen_at, revoked_at, created_at)
-               SELECT ?, ?, id, ?, os, app_version, vault_pubkey_x25519, relay_url, ?, 1, NULL, NULL, ?
-               FROM vault_pairing_codes
-               WHERE id = ? AND issued_vault_id IS NULL AND expires_at > ?`,
-            )
-            .bind(
-              vaultId,
-              params.userId,
-              deviceName,
-              pendingTokenHash,
-              params.nowIso,
-              codeId,
-              params.nowIso,
-            ),
-          this.db
-            .prepare(
-              `UPDATE vault_pairing_codes
-               SET claimed_by_user_id = ?, issued_vault_id = ?
-               WHERE id = ? AND issued_vault_id IS NULL AND expires_at > ?
-                 AND EXISTS (SELECT 1 FROM vaults WHERE id = ?)`,
-            )
-            .bind(params.userId, vaultId, codeId, params.nowIso, vaultId),
-        ]);
-
-        const insertedNew = results[0]?.meta?.changes ?? 0;
-        if (insertedNew !== 1) {
-          return null;
+        const statements: D1PreparedStatement[] = [];
+        if (prior) {
+          statements.push(this.db.prepare(`UPDATE vaults SET is_primary=0, revoked_at=?
+            WHERE id=? AND user_id=? AND is_primary=1 AND revoked_at IS NULL`).bind(p.now, prior.id, p.userId));
         }
-      }
-    } catch (err) {
-      if (isSqliteUniqueConstraintError(err)) {
-        const currentPrimary = await this.findPrimaryVaultForUser(params.userId);
-        if (currentPrimary && (!existingPrimary || currentPrimary.id !== existingPrimary.id)) {
-          throw new ExistingPrimaryVaultError(
-            params.replacePrimary ? "primary_vault_changed" : "existing_primary_vault",
-            `A primary vault (${currentPrimary.device_name}) is already linked.`,
-            {
-              id: currentPrimary.id,
-              device_name: currentPrimary.device_name,
-              vault_pubkey_x25519: currentPrimary.vault_pubkey_x25519,
-            },
+        // changes() binds replacement to the exact preceding successful CAS.
+        statements.push(this.db.prepare(`INSERT INTO vaults
+          (id, user_id, device_name, os, app_version, vault_pubkey_x25519, relay_url, token_hash, last_seen_at, created_at)
+          SELECT ?, ?, ?, 'macos', ?, ?, ?, ?, ?, ? ${prior ? "WHERE changes() = 1" : ""}`)
+          .bind(id, p.userId, p.deviceName, p.appVersion, p.publicKey, route, p.tokenHash, p.now, p.now));
+        if (prior) {
+          statements.push(
+            this.db.prepare(`UPDATE phone_approval_requests SET status='expired', sealed_enrollment_json=NULL
+              WHERE vault_id=? AND status IN ('pending','approved') AND EXISTS(SELECT 1 FROM vaults WHERE id=?)`).bind(prior.id, id),
+            this.db.prepare(`UPDATE account_devices SET revoked_at=?, revocation_source='vault_replaced'
+              WHERE vault_id=? AND revoked_at IS NULL AND EXISTS(SELECT 1 FROM vaults WHERE id=?)`).bind(p.now, prior.id, id),
           );
         }
-        return null;
+        await this.db.batch(statements);
       }
-      throw err;
+    } catch (error) {
+      if (isSqliteUniqueConstraintError(error)) return null;
+      throw error;
     }
-
-    const inserted = await this.db
-      .prepare("SELECT * FROM vaults WHERE id = ?")
-      .bind(vaultId)
-      .first<Record<string, unknown>>();
-    if (!inserted) return null;
-
-    return {
-      vault: mapVault(inserted),
-      replacedVaultId: existingPrimary ? existingPrimary.id : null,
-    };
-  }
-
-  async pollAndConsumeVaultPairingCode(params: {
-    tempSecretHash: string;
-    newTokenHash: string;
-    nowIso: string;
-  }): Promise<
-    | { status: "not_found" }
-    | { status: "pending" }
-    | { status: "linked"; vault: VaultRecord; user: AccountUserView }
-  > {
-    const row = await this.db
-      .prepare(
-        `SELECT id, issued_vault_id, claimed_by_user_id
-         FROM vault_pairing_codes
-         WHERE temp_secret_hash = ? AND expires_at > ?`,
-      )
-      .bind(params.tempSecretHash, params.nowIso)
-      .first<Record<string, unknown>>();
-
-    if (!row) {
-      return { status: "not_found" };
-    }
-    if (!row.issued_vault_id || !row.claimed_by_user_id) {
-      return { status: "pending" };
-    }
-
-    const codeId = String(row.id);
-    const vaultId = String(row.issued_vault_id);
-    const userId = String(row.claimed_by_user_id);
-    const expectedPendingHash = `pending:${vaultId}`;
-
-    const results = await this.db.batch([
-      this.db
-        .prepare(
-          `UPDATE vaults
-           SET token_hash = ?, last_seen_at = ?
-           WHERE id = ? AND token_hash = ? AND revoked_at IS NULL`,
-        )
-        .bind(params.newTokenHash, params.nowIso, vaultId, expectedPendingHash),
-      this.db.prepare("DELETE FROM vault_pairing_codes WHERE id = ?").bind(codeId),
-    ]);
-
-    if ((results[0]?.meta?.changes ?? 0) !== 1) {
-      return { status: "not_found" };
-    }
-
-    const [vaultRow, userRow] = await Promise.all([
-      this.db.prepare("SELECT * FROM vaults WHERE id = ?").bind(vaultId).first<Record<string, unknown>>(),
-      this.db.prepare("SELECT * FROM users WHERE id = ?").bind(userId).first<Record<string, unknown>>(),
-    ]);
-
-    if (!vaultRow || !userRow) {
-      return { status: "not_found" };
-    }
-
-    return {
-      status: "linked",
-      vault: mapVault(vaultRow),
-      user: mapUser(userRow),
-    };
+    return (await this.findActiveVaultByTokenHash(p.tokenHash))?.vault ?? null;
   }
 
   async findActiveVaultByTokenHash(tokenHash: string): Promise<VaultAuthContext | null> {
@@ -1310,11 +1027,15 @@ export class D1AccountStore implements AccountControlPlaneStore {
   ): Promise<VaultPendingApprovalRequest[]> {
     const res = await this.db
       .prepare(
-        `SELECT * FROM phone_approval_requests
-         WHERE vault_id = ? AND status = 'pending' AND expires_at > ?
-         ORDER BY created_at ASC`,
+        `SELECT p.*, u.google_sub FROM phone_approval_requests p
+         JOIN vaults v ON v.id=p.vault_id AND v.user_id=p.user_id AND v.is_primary=1 AND v.revoked_at IS NULL
+         JOIN users u ON u.id=v.user_id
+         JOIN sessions s ON s.id=p.session_id AND s.user_id=u.id AND s.kind='mobile'
+            AND s.platform=p.ecosystem AND s.device_id=p.device_id
+         WHERE p.vault_id = ? AND p.status = 'pending' AND p.expires_at > ? AND s.expires_at > ?
+         ORDER BY p.created_at ASC`,
       )
-      .bind(vaultId, nowIso)
+      .bind(vaultId, nowIso, nowIso)
       .all<Record<string, unknown>>();
 
     const rows = res.results ?? [];
@@ -1334,6 +1055,9 @@ export class D1AccountStore implements AccountControlPlaneStore {
         ]);
         return {
           request_id: requestId,
+          session_id: String(r.session_id),
+          account_sub: String(r.google_sub),
+          auto_approve: true as const,
           device_id: deviceId,
           ecosystem: r.ecosystem === "android" ? "android" : "ios",
           display_name: String(r.display_name),
@@ -1399,7 +1123,13 @@ export class D1AccountStore implements AccountControlPlaneStore {
                sealed_enrollment_json = ?,
                approved_at = ?,
                claim_expires_at = ?
-           WHERE id = ? AND vault_id = ? AND status = 'pending' AND expires_at > ?`,
+           WHERE id = ? AND vault_id = ? AND status = 'pending' AND expires_at > ?
+             AND user_id = ? AND EXISTS (
+               SELECT 1 FROM sessions s JOIN vaults v ON v.user_id=s.user_id
+               WHERE v.id=phone_approval_requests.vault_id AND v.is_primary=1 AND v.revoked_at IS NULL
+                 AND s.id=phone_approval_requests.session_id AND s.user_id=phone_approval_requests.user_id
+                 AND s.kind='mobile' AND s.expires_at > ? AND s.device_id=phone_approval_requests.device_id
+                 AND s.platform=phone_approval_requests.ecosystem)`,
         )
         .bind(
           params.approvedBy,
@@ -1410,13 +1140,15 @@ export class D1AccountStore implements AccountControlPlaneStore {
           params.requestId,
           params.vaultId,
           params.nowIso,
+          params.userId,
+          params.nowIso,
         ),
       this.db
         .prepare(
           `INSERT INTO account_devices
              (id, user_id, vault_id, session_id, device_id, ecosystem, display_name, device_pubkey_x25519, enrollment_mode, created_at)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'account_approved', ?
-           WHERE EXISTS (
+           WHERE changes() = 1 AND EXISTS (
              SELECT 1 FROM phone_approval_requests
              WHERE id = ? AND status = 'approved' AND approved_at = ?
            )`,

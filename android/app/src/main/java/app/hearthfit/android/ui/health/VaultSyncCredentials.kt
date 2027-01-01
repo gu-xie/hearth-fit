@@ -1,9 +1,12 @@
 package app.hearthfit.android.ui.health
 
 import app.hearthfit.android.BuildConfig
+import app.hearthfit.android.account.AccountControlPlaneConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import app.hearthfit.core.TrainingSyncQueueStore
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
@@ -11,6 +14,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl
 
 private val vaultCredsJson = Json {
@@ -53,31 +58,58 @@ internal fun validateVaultBaseUrl(
  */
 @Serializable
 internal data class VaultSyncCredentials(
-    @SerialName("base_url") val baseUrl: String,
+    // Only the debug variant's isolated Vault fixture can use a local test server.
+    @SerialName("debug_base_url") private val debugBaseUrl: String? = null,
+    @SerialName("account_vault_id") val accountVaultId: String? = null,
+    @SerialName("sync_paused") val syncPaused: Boolean = false,
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_token") val deviceToken: String,
     @SerialName("vault_public_key_hex") val vaultPublicKeyHex: String,
     @SerialName("allow_debug_loopback_http") val allowDebugLoopbackHttp: Boolean = false,
     @SerialName("debug_private_key_hex") val debugPrivateKeyHex: String? = null,
 ) {
+    val baseUrl: String
+        get() = if (BuildConfig.DEBUG && debugBaseUrl != null) debugBaseUrl
+            else AccountControlPlaneConfig.resolveDefaultBaseUrl().newBuilder()
+                .addPathSegment("phone").build().toString()
+
+    // Derive the account relay credential locally. Never send the stored token
+    // to the Worker or include the relay prefix in the E2EE canonical path.
+    val relayBearer: String
+        get() = if (BuildConfig.DEBUG && debugBaseUrl != null) deviceToken
+            else sha256Hex("hearthfit-relay-v1:" + sha256Hex(deviceToken))
+
+    val queueIdentity: String
+        get() = "x25519:${vaultPublicKeyHex.lowercase()}|$deviceId"
+
     val isValid: Boolean
-        get() = baseUrl.isNotBlank() &&
+        get() = (accountVaultId == null || isAccountVaultId(accountVaultId)) &&
+            baseUrl.isNotBlank() &&
             deviceId.isNotBlank() &&
             deviceToken.isNotBlank() &&
             vaultPublicKeyHex.trim().length == 64 &&
-            (BuildConfig.DEBUG || (!allowDebugLoopbackHttp && debugPrivateKeyHex == null))
+            (BuildConfig.DEBUG || (!allowDebugLoopbackHttp && debugPrivateKeyHex == null && debugBaseUrl == null))
+
+    companion object {
+        private val accountIdPattern = Regex("[a-zA-Z0-9_-]{1,128}")
+        fun isAccountVaultId(value: String) = accountIdPattern.matches(value)
+
+        private fun sha256Hex(value: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
 }
 
 /**
- * Persists paired Vault endpoint metadata and device token atomically with owner-only `0600`
+ * Persists vault identity and device token atomically with owner-only `0600`
  * permissions inside `noBackupFilesDir`. Never persists raw X25519 private keys in release builds.
  */
 internal class VaultSyncCredentialsStore(
     val file: File,
+    private val queueFile: File? = null,
 ) {
     private val lock = Any()
 
-    fun loadOrNull(): VaultSyncCredentials? = synchronized(lock) {
+    fun loadOrNull(includePaused: Boolean = false): VaultSyncCredentials? = synchronized(lock) {
         if (!file.exists()) return null
         val text = runCatching { file.readText(StandardCharsets.UTF_8) }.getOrNull() ?: return null
         if (text.isBlank()) return null
@@ -89,7 +121,22 @@ internal class VaultSyncCredentialsStore(
         } else {
             parsed.copy(allowDebugLoopbackHttp = false, debugPrivateKeyHex = null)
         }
-        sanitized.takeIf { it.isValid }
+        if (!sanitized.isValid) return null
+        if (text.contains("\"base_url\"")) {
+            // Upgrade in place before first sync. Keep the cursor and pending
+            // mutations only if the old queue belonged to this exact pairing.
+            val oldEndpoint = runCatching {
+                vaultCredsJson.parseToJsonElement(text).jsonObject["base_url"]?.jsonPrimitive?.content
+            }.getOrNull()
+            runCatching {
+                if (oldEndpoint != null && queueFile?.exists() == true) {
+                    val queue = TrainingSyncQueueStore(queueFile)
+                    queue.migrateVaultIdentity("${oldEndpoint.trimEnd('/')}|${sanitized.deviceId}", sanitized.queueIdentity)
+                }
+                save(sanitized)
+            }
+        }
+        sanitized.takeIf { includePaused || !it.syncPaused }
     }
 
     fun save(credentials: VaultSyncCredentials) = synchronized(lock) {

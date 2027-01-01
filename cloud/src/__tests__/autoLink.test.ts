@@ -1,0 +1,102 @@
+import { buildSync } from "esbuild";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createApp } from "../app";
+import { sha256Hex } from "../crypto";
+import { createTestD1, linkPrimaryVault, makeEnv, makeOAuthClient, makeSealedEnrollment,
+  OWNER_IDENTITY, signInMobile, signInWeb, TEST_DEVICE_PUBKEY_A } from "./testHelpers";
+
+const origin = "https://app.hearthfit.app";
+const api = origin + "/api/v1/";
+const script = buildSync({ entryPoints:["src/index.ts"], bundle:true, write:false, format:"esm", target:"es2022" })
+  .outputFiles[0].text;
+
+describe("automatic enrollment, device relay and hub", () => {
+  let fixture: Awaited<ReturnType<typeof createTestD1>>;
+  const app = createApp({ oauthClient:makeOAuthClient(OWNER_IDENTITY) });
+  beforeEach(async () => { fixture = await createTestD1(script); });
+  afterEach(async () => fixture.dispose());
+
+  async function setup() {
+    const env = makeEnv(fixture.db);
+    const first = await signInWeb(app, env);
+    const before = await app.request(api + "vaults/hub", {headers:{ cookie:first.sessionCookieHeader! }}, env);
+    expect(await before.json()).toEqual({vault:null,devices:[]});
+    const vault = await linkPrimaryVault(app,env,first.sessionCookieValue!);
+    const mac = { authorization:"Bearer " + vault.vaultToken };
+    const phone = await signInMobile(app,env,{platform:"ios", deviceId:"fixture"});
+    const headers = { authorization:"Bearer " + phone.sessionToken };
+    const request = (id = "fixture") => app.request(api + "devices/approval-requests", {
+      method:"POST", headers, body:JSON.stringify({vault_id:vault.vaultId, device_id:id,
+        ecosystem:"ios", display_name:"Phone", device_pubkey_x25519:TEST_DEVICE_PUBKEY_A}),
+    },env);
+    expect((await request("wrong")).status).toBe(403);
+    const created = await request();
+    expect(created.status).toBe(201);
+    const grant = (await created.json() as {request_id:string}).request_id;
+    const list = async () => (await app.request(api + "vaults/self/approval-requests", {headers:mac},env)).json();
+    expect(await list()).toMatchObject({requests:[{request_id:grant,auto_approve:true,
+      account_sub:OWNER_IDENTITY.sub,session_id:phone.sessionId}]});
+    const credential = await sha256Hex("test scoped relay credential");
+    const approve = async () => app.request(api + "vaults/self/approval-requests/" + grant + "/approve", {
+      method:"POST", headers:mac, body:JSON.stringify({approved_by:"vault",
+        relay_bearer_hash: await sha256Hex(credential), sealed_enrollment:makeSealedEnrollment()}),
+    }, env);
+    return {env,mac,headers,approve,list,request,credential,phone};
+  }
+
+  it("rechecks a live matching mobile session at both delivery and approval", async () => {
+    const {list,approve,phone} = await setup();
+    await fixture.db.prepare("DELETE FROM sessions WHERE id=?").bind(phone.sessionId).run();
+    expect(await list()).toEqual({requests:[]});
+    expect((await approve()).status).toBe(404);
+    expect(await fixture.db.prepare("SELECT COUNT(*) AS n FROM account_devices").first("n")).toBe(0);
+  });
+
+  it("limits enrollment attempts", async () => {
+    const {request} = await setup();
+    for(let i=1;i<12;i++) expect((await request()).status).toBe(201);
+    expect((await request()).status).toBe(429);
+  });
+
+  it("routes ciphertext only, exposes safe hub metadata, and blocks the next sync on web revoke", async () => {
+    const {env,mac,headers,approve,credential} = await setup();
+    expect((await approve()).status).toBe(200);
+    const {mf} = fixture;
+    const cookie = (await signInWeb(app,env)).sessionCookieHeader!;
+    const hub = api + "vaults/hub";
+    expect((await mf.dispatchFetch(hub)).status).toBe(401);
+    expect((await mf.dispatchFetch(hub,{headers})).status).toBe(403);
+    const state = await (await mf.dispatchFetch(hub,{headers:{cookie}})).json() as {devices:{id:string}[]};
+    expect(state).toMatchObject({vault:{online:true,version:"0.2.0",last_seen_at:expect.any(String)},
+      devices:[{name:"Phone",platform:"ios",linked_at:expect.any(String)}]});
+    expect(JSON.stringify(state)).not.toMatch(/pubkey|token|relay_url|google_sub/);
+    const path = origin + "/phone/api/v1/sync/training/pull?since_revision=0";
+    const auth = {authorization:"Bearer " + credential};
+    expect((await mf.dispatchFetch(path, {headers:auth})).status).toBe(503);
+    const connection = await mf.dispatchFetch(api + "vaults/self/phone", {headers:{...mac,Upgrade:"websocket"}});
+    const socket = connection.webSocket!;
+    socket.accept();
+    try {
+      const media = "application/vnd.pulsebridge.e2ee+json";
+      expect((await mf.dispatchFetch(path,{method:"POST",headers:{...auth,"content-type":media},body:"{}"})).status).toBe(415);
+      expect((await mf.dispatchFetch(origin + "/phone/api/v1/devices",{headers:auth})).status).toBe(404);
+      const encrypted = {version:2, device_id:"fixture", ephemeral_pubkey_b64:TEST_DEVICE_PUBKEY_A,
+        nonce_b64:btoa("0".repeat(24)), ciphertext_b64:btoa("x".repeat(32))};
+      let seen;
+      socket.addEventListener("message", event => {
+        const frame = JSON.parse(String(event.data));
+        seen = frame;
+        socket.send(JSON.stringify({type:"http_response", request_id:frame.request_id, status:200,
+          headers:{"content-type":media},body_base64:btoa(JSON.stringify(encrypted))}));
+      });
+      expect(await (await mf.dispatchFetch(path,{headers:{...auth,cookie}})).json()).toEqual(encrypted);
+      expect(seen).toMatchObject({path:"/api/v1/sync/training/pull",query:"?since_revision=0",body_base64:""});
+      expect(JSON.stringify(seen)).not.toContain("cookie");
+      const revoke = hub + "/devices/" + state.devices[0].id + "/revoke";
+      expect((await mf.dispatchFetch(revoke,{method:"POST",headers:{cookie,origin:"https://other.invalid"}})).status).toBe(403);
+      expect((await mf.dispatchFetch(revoke,{method:"POST",headers:{cookie,origin}})).status).toBe(200);
+      expect((await mf.dispatchFetch(path,{headers:auth})).status).toBe(403);
+      expect((await mf.dispatchFetch(api+"auth/me",{headers})).status).toBe(401);
+    } finally { socket.close(); }
+  });
+});

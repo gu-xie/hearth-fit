@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -312,7 +311,7 @@ fun HealthSettingsSheet(
                                     text = if (isOfflineOnly) {
                                         "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone. Nothing is sent to a vault. Hearth Fit never writes to Health Connect."
                                     } else {
-                                        "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone and syncs end-to-end to your Mac vault once paired and approved. Hearth Fit never writes to Health Connect."
+                                        "Hearth Fit reads your workouts, sleep, heart rate, HRV, resting heart rate, breathing rate, blood oxygen, wrist temperature, VO2 max, activity, blood pressure, and body measurements from Health Connect. Data stays on this phone and syncs end-to-end to your Mac vault once connected. Hearth Fit never writes to Health Connect."
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Brand.secondary,

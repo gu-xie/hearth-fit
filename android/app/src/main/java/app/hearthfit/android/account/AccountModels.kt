@@ -285,38 +285,6 @@ internal data class PairedPhoneRevokeOutcome(
 )
 
 // ============================================================================
-// Manual Fallback Pairing (spec §6, §13 criterion 11)
-// ============================================================================
-
-@Serializable
-internal data class ManualPairingQrPayload(
-    @SerialName("relay_url") val relayUrl: String? = null,
-    @SerialName("base_url") val baseUrl: String? = null,
-    val url: String? = null,
-    val code: String,
-    @SerialName("vault_pubkey_x25519") val vaultPubkeyX25519: String? = null,
-) {
-    fun resolvedUrl(): String? =
-        listOf(relayUrl, baseUrl, url).firstOrNull { !it.isNullOrBlank() }?.trim()
-}
-
-@Serializable
-internal data class ManualPairCompleteRequest(
-    val code: String,
-    @SerialName("device_id") val deviceId: String,
-    val ecosystem: String = "android",
-    @SerialName("display_name") val displayName: String,
-    @SerialName("device_pubkey_x25519") val devicePubkeyX25519: String,
-)
-
-@Serializable
-internal data class ManualPairCompleteResponse(
-    @SerialName("device_id") val deviceId: String,
-    @SerialName("device_token") val deviceToken: String,
-    @SerialName("vault_pubkey_x25519") val vaultPubkeyX25519: String,
-)
-
-// ============================================================================
 // Persisted Keystore-Backed Session & OAuth State
 // ============================================================================
 

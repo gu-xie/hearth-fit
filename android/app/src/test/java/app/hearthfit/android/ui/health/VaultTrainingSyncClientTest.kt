@@ -225,6 +225,38 @@ class VaultTrainingSyncClientTest {
     }
 
     @Test
+    fun relayStatusDistinguishesOfflineRevokeReplaceAndUnlink() = runBlocking {
+        val credentials = VaultSyncCredentials(
+            deviceId = "test-phone",
+            deviceToken = "synthetic",
+            vaultPublicKeyHex = E2eeKeypair.generate().publicHex(),
+        )
+        for (status in listOf(503, 403, 409, 410)) {
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                assertEquals("/phone/api/v1/sync/training/pull", request.url.encodedPath)
+                assertEquals("Bearer 34f3dccb3bbef710cdaac53addb889ea0cc10175ed01316d143dcaf558ab8d01", request.header("Authorization"))
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(status).message("Relay").body("".toResponseBody()).build()
+            }.build()
+            val transport = VaultTrainingSyncClient(
+                base = credentials.baseUrl.toHttpUrl(),
+                deviceToken = { credentials.relayBearer },
+                localKeypair = E2eeKeypair.generate(),
+                vaultPublicKeyHex = credentials.vaultPublicKeyHex,
+                deviceId = credentials.deviceId,
+                client = client,
+            )
+            val err = runCatching { transport.pullTraining(0L) }.exceptionOrNull()
+            when (status) {
+                503 -> assertTrue(err is IOException && err.message.orEmpty().contains("offline"))
+                403 -> assertTrue(err is VaultSyncRevokedException)
+                else -> assertEquals(status, (err as VaultSyncRoutingException).statusCode)
+            }
+        }
+    }
+
+    @Test
     fun pullFailsClosedOnPlaintextResponse() = runBlocking {
         val phoneKeypair = E2eeKeypair.generate()
         val vaultKeypair = E2eeKeypair.generate()

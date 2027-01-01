@@ -2483,6 +2483,8 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "keyring",
  "pulsebridge-core",
@@ -2500,6 +2502,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "url",
  "wry",
  "zeroize",
 ]

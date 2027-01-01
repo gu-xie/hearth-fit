@@ -1,3 +1,4 @@
+import { html } from "hono/html";
 import type { Context, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import {
@@ -42,6 +43,17 @@ export const MOBILE_REDIRECT_URIS = [
 ] as const;
 
 const MOBILE_REDIRECT_URI_SET = new Set<string>(MOBILE_REDIRECT_URIS);
+
+// Native Mac clients use a short-lived listener bound only to IPv4 loopback.
+// No arbitrary hosts, paths, credentials, query parameters or fragments.
+export function isMacRedirect(uri: string): boolean {
+  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{3,4})\/callback$/.exec(uri)?.[1];
+  return !!port && Number(port) >= 1024 && Number(port) <= 65535;
+}
+
+function validNativeRedirect(uri: string): boolean {
+  return MOBILE_REDIRECT_URI_SET.has(uri) || isMacRedirect(uri);
+}
 
 export interface AppVariables {
   session?: SessionContext;
@@ -222,7 +234,7 @@ function isValidPkceChallenge(raw: string): boolean {
   return /^[A-Za-z0-9_-]{43}$/.test(raw);
 }
 
-function isValidPkceVerifier(raw: string): boolean {
+export function isValidPkceVerifier(raw: string): boolean {
   // RFC 7636 verifier: 43..128 unreserved characters.
   return /^[A-Za-z0-9._~-]{43,128}$/.test(raw);
 }
@@ -407,6 +419,29 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     return c.redirect(authUrl.toString(), 302);
   });
 
+  // An existing browser session can authorize this Mac in one click.
+  // The POST is same-origin, cookie-authenticated and never sees the verifier.
+  router.post("/mac/connect", requireSession, async c => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web" || c.req.header("origin") !== publicBaseUrl(c.env)) {
+      return c.json({ code: "web_session_required" }, 403);
+    }
+    const form = await c.req.parseBody();
+    const { redirect_uri: uri, state, code_challenge: challenge } = form;
+    if (typeof uri !== "string" || !isMacRedirect(uri) || typeof state !== "string" ||
+        state.length < 16 || state.length > 256 || typeof challenge !== "string" || !isValidPkceChallenge(challenge)) {
+      return c.json({ code: "invalid_request" }, 400);
+    }
+    const now = c.get("now")();
+    const code = randomBase64Url(32);
+    await c.get("store").createMobileAuthCode({
+      codeHash: await sha256Hex(code), userId: user.id, redirectUri: uri,
+      codeChallenge: challenge, platform: null, deviceName: null,
+      nowIso: new Date(now).toISOString(), expiresAt: new Date(now + MOBILE_CODE_TTL_SECONDS * 1000).toISOString(),
+    });
+    return c.redirect(uri + "?" + new URLSearchParams({ code, state }), 303);
+  });
+
   router.get("/mobile/start", async (c) => {
     const clientId = c.env?.GOOGLE_OAUTH_CLIENT_ID?.trim();
     const clientSecret = c.env?.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
@@ -427,7 +462,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     }
 
     const mobileRedirectUri = c.req.query("redirect_uri")?.trim() ?? "";
-    if (!MOBILE_REDIRECT_URI_SET.has(mobileRedirectUri)) {
+    if (c.req.query("platform") === "macos" ? !isMacRedirect(mobileRedirectUri) : !MOBILE_REDIRECT_URI_SET.has(mobileRedirectUri)) {
       return c.json(
         { error: "redirect_uri is not on the mobile callback allowlist", code: "invalid_redirect_uri" },
         400,
@@ -457,6 +492,22 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     const platform = parseOptionalEcosystem(c.req.query("platform")?.trim());
     const deviceName = c.req.query("device_name")?.trim().slice(0, 80) || null;
 
+    if (isMacRedirect(mobileRedirectUri)) {
+      const signedIn = await resolveSessionFromRequest(c);
+      if (signedIn?.session.kind === "web") {
+        return c.html(html`<!doctype html><html lang="en"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <link rel="stylesheet" href="/account-ui.css"><title>Connect Mac · Hearth Fit</title></head>
+          <body><main><h1>Connect this Mac to your Hearth Fit account?</h1>
+          <p>${deviceName ?? "Mac Vault"} · ${signedIn.user.email}</p>
+          <form method="post" action="/api/v1/auth/mac/connect">
+          <input type="hidden" name="state" value="${mobileState}">
+          <input type="hidden" name="redirect_uri" value="${mobileRedirectUri}">
+          <input type="hidden" name="code_challenge" value="${mobileChallenge}">
+          <button class="btn btn-primary" type="submit">Connect</button>
+          <a class="btn" href="/">Cancel</a></form></main></body></html>`);
+      }
+    }
     const state = randomBase64Url(24);
     const nonce = randomBase64Url(24);
     const codeVerifier = randomBase64Url(32);
@@ -530,7 +581,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     const failRedirect = (errCode: string) => {
       if (
         parsedState?.flow === "mobile" &&
-        MOBILE_REDIRECT_URI_SET.has(parsedState.mobile_redirect_uri)
+        validNativeRedirect(parsedState.mobile_redirect_uri)
       ) {
         return c.redirect(
           redirectMobileError(parsedState.mobile_redirect_uri, errCode, parsedState.mobile_state),
@@ -603,7 +654,7 @@ export function createAuthRouter(oauthClient: GoogleOAuthClient) {
     });
 
     if (parsedState.flow === "mobile") {
-      if (!MOBILE_REDIRECT_URI_SET.has(parsedState.mobile_redirect_uri)) {
+      if (!validNativeRedirect(parsedState.mobile_redirect_uri)) {
         return c.redirect(`${base}/?auth_error=invalid_redirect_uri`, 302);
       }
       const mobileCode = randomBase64Url(32);

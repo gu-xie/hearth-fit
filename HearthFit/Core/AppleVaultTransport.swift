@@ -12,7 +12,7 @@ struct AppleVaultTransport: Sendable {
         let media = "application/vnd.pulsebridge.e2ee+json"
         var request = URLRequest(url: credentials.baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
-        request.setValue("Bearer " + credentials.deviceToken, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + credentials.transportBearer, forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
         request.setValue(media, forHTTPHeaderField: "Accept")
         if let body {

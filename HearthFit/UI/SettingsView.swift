@@ -168,7 +168,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Account & sync").foregroundStyle(Brand.secondary)
                 } footer: {
-                    Text("Sign in with Google to find your linked Mac vault automatically, or pair manually with a code. Offline workout logging always works without signing in.")
+                    Text("Use the same Google account on this phone and your Mac to connect automatically. Offline workout logging always works without signing in.")
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

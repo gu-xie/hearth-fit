@@ -241,7 +241,7 @@ internal class VaultAiKeysClient(
             return VaultAiKeysClient(
                 base = baseUrl,
                 expectedVaultPubkeyHex = credentials.vaultPublicKeyHex,
-                deviceToken = { credentials.deviceToken },
+                deviceToken = { credentials.relayBearer },
                 e2eeCodec = codec,
                 client = client,
                 allowDebugLoopbackHttp = allowLoopback,

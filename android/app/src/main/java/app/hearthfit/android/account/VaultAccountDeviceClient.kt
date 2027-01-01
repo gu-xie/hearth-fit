@@ -29,7 +29,6 @@ private val vaultAccountJson = Json {
     explicitNulls = false
 }
 
-private val plainJsonMediaType = "application/json; charset=utf-8".toMediaType()
 private val e2eeMediaType = PULSEBRIDGE_E2EE_MEDIA_TYPE.toMediaType()
 
 internal class VaultDeviceHttpException(
@@ -38,7 +37,7 @@ internal class VaultDeviceHttpException(
     override val message: String,
 ) : IOException(message) {
     val isRevokedOrUnauthorized: Boolean
-        get() = statusCode == 401 || errorCode == "device_revoked"
+        get() = statusCode == 401 || statusCode == 403 || errorCode == "device_revoked"
 }
 
 /**
@@ -201,103 +200,10 @@ internal class VaultAccountDeviceClient(
                 }
             return VaultAccountDeviceClient(
                 base = baseUrl,
-                deviceToken = { credentials.deviceToken },
+                deviceToken = { credentials.relayBearer },
                 e2eeCodec = codec,
                 client = client,
                 allowDebugLoopbackHttp = allowLoopback,
-            )
-        }
-    }
-}
-
-/**
- * Manual QR / 8-character pairing code client (`POST /api/v1/devices/pair/complete`,
- * `vault/docs/API_SPEC.md` §1.1). Works without a Google account or control plane
- * over LAN/Tailscale or relay (spec §6, §13 criterion 11).
- */
-internal class ManualVaultPairingClient(
-    client: OkHttpClient = OkHttpClient(),
-) {
-    private val http: OkHttpClient = client.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
-
-    fun parseQrPayload(raw: String): ManualPairingQrPayload? {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("{")) return null
-        return runCatching {
-            vaultAccountJson.decodeFromString<ManualPairingQrPayload>(trimmed)
-        }.getOrNull()?.takeIf { it.code.isNotBlank() }
-    }
-
-    suspend fun completeManualPairing(
-        vaultBaseUrl: String,
-        pairingCode: String,
-        deviceId: String,
-        displayName: String,
-        devicePubkeyHex: String,
-        expectedVaultPubkey: String? = null,
-        allowDebugLoopbackHttp: Boolean = false,
-    ): VaultSyncCredentials = withContext(Dispatchers.IO) {
-        val parsedUrl = vaultBaseUrl.trim().trimEnd('/').toHttpUrl()
-        val effectiveAllowLoopback = BuildConfig.DEBUG && allowDebugLoopbackHttp
-        validateVaultBaseUrl(
-            base = parsedUrl,
-            allowDebugLoopbackHttp = effectiveAllowLoopback,
-            label = "Vault pairing endpoint",
-        )
-        val normalizedCode = AccountCrypto.normalizeCodeDigits(pairingCode)
-        require(normalizedCode.length == 8) {
-            "Pairing code must be 8 characters (XXXX-XXXX)"
-        }
-        val normalizedDevicePubkeyHex = AccountCrypto.normalizeX25519PubkeyHex(devicePubkeyHex)
-        val endpoint = parsedUrl.newBuilder()
-            .addPathSegments("api/v1/devices/pair/complete")
-            .build()
-        val payload = ManualPairCompleteRequest(
-            code = normalizedCode,
-            deviceId = deviceId,
-            ecosystem = "android",
-            displayName = displayName.trim().take(80).ifEmpty { "Android Phone" },
-            devicePubkeyX25519 = normalizedDevicePubkeyHex,
-        )
-        val request = Request.Builder()
-            .url(endpoint)
-            .post(vaultAccountJson.encodeToString(payload).toRequestBody(plainJsonMediaType))
-            .header("Accept", "application/json")
-            .build()
-
-        http.newCall(request).execute().use { response ->
-            val rawBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val parsedErr = runCatching {
-                    vaultAccountJson.decodeFromString<ApiErrorEnvelope>(rawBody)
-                }.getOrNull()
-                throw VaultDeviceHttpException(
-                    statusCode = response.code,
-                    errorCode = parsedErr?.code?.takeIf { it.isNotBlank() },
-                    message = parsedErr?.error?.takeIf { it.isNotBlank() }
-                        ?: "Manual pairing failed (${response.code})",
-                )
-            }
-            val result = vaultAccountJson.decodeFromString<ManualPairCompleteResponse>(rawBody)
-            if (result.deviceToken.isBlank()) {
-                throw IOException("Vault pairing response did not include a device token")
-            }
-            val returnedVaultHex = AccountCrypto.normalizeX25519PubkeyHex(result.vaultPubkeyX25519)
-            if (!expectedVaultPubkey.isNullOrBlank()) {
-                val expectedHex = AccountCrypto.normalizeX25519PubkeyHex(expectedVaultPubkey)
-                if (!AccountCrypto.constantTimeEquals(returnedVaultHex, expectedHex)) {
-                    throw IOException("Vault public key did not match the scanned pairing QR code")
-                }
-            }
-            VaultSyncCredentials(
-                baseUrl = parsedUrl.toString().trimEnd('/'),
-                deviceId = result.deviceId.ifBlank { deviceId },
-                deviceToken = result.deviceToken,
-                vaultPublicKeyHex = returnedVaultHex,
-                allowDebugLoopbackHttp = effectiveAllowLoopback,
             )
         }
     }

@@ -347,7 +347,7 @@ class OnboardingV2StateAndScreenshotTest {
             assertEquals(412, bmp.width)
         }
 
-        // 3. Screen 2 Vault Connection with 6-digit matching code (both themes)
+        // 3. Screen 2 Vault Connection during automatic linking (both themes)
         for (dark in listOf(true, false)) {
             val bmp = renderSnapshot(darkTheme = dark) {
                 OnboardingV2VaultConnectionScreen(
@@ -356,7 +356,6 @@ class OnboardingV2StateAndScreenshotTest {
                     accountState = awaitingAccount,
                     onBack = {},
                     onContinue = {},
-                    onPairManually = {},
                 )
             }
             assertEquals(412, bmp.width)
@@ -403,9 +402,7 @@ class OnboardingV2StateAndScreenshotTest {
                     OnboardingV2BodyweightQuickLogCard(candidate = bwCandidate, onSaveSet = {})
                     OnboardingV2PendingApprovalCard(
                         vaultName = "Studio Mac Vault",
-                        matchCode = "482-917",
                         onDismiss = {},
-                        onManualPair = {},
                     )
                     OnboardingV2UpgradeLinkGoogleCard(onLinkGoogle = {}, onDismiss = {})
                 }

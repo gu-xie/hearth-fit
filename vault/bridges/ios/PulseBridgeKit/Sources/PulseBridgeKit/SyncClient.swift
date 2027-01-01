@@ -18,6 +18,14 @@ public struct SyncCredentials: Sendable {
     public let vaultPubkeyHex: String
     public let devicePrivateKey: X25519Identity
 
+    /// Only the Mac keeps the device token digest. The account relay authenticates
+    /// a separate scoped bearer and forwards v2 envelopes unchanged.
+    public var transportBearer: String {
+        guard baseURL.path == "/phone", !deviceToken.isEmpty else { return deviceToken }
+        let digest = E2EECrypto.hexEncode(Data(SHA256.hash(data: Data(deviceToken.utf8))))
+        return E2EECrypto.hexEncode(Data(SHA256.hash(data: Data(("hearthfit-relay-v1:" + digest).utf8))))
+    }
+
     public init(
         baseURL: URL,
         deviceId: String,
@@ -90,7 +98,7 @@ public actor SyncClient {
 
         var req = URLRequest(url: credentials.baseURL.appendingPathComponent(path))
         req.httpMethod = "POST"
-        req.setValue("Bearer \(credentials.deviceToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(credentials.transportBearer)", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try encoder.encode(envelope)
 
@@ -111,7 +119,7 @@ public actor SyncClient {
         let url = URL(string: "\(credentials.baseURL.absoluteString)\(path)?after_seq=\(afterSeq)")!
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
-        req.setValue("Bearer \(credentials.deviceToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(credentials.transportBearer)", forHTTPHeaderField: "Authorization")
         req.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")
 
         let (data, resp) = try await session.data(for: req)
@@ -143,7 +151,7 @@ public actor SyncClient {
 
         var req = URLRequest(url: credentials.baseURL.appendingPathComponent(path))
         req.httpMethod = "POST"
-        req.setValue("Bearer \(credentials.deviceToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(credentials.transportBearer)", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.pulsebridge.e2ee+json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try encoder.encode(envelope)
 

@@ -556,6 +556,7 @@ struct VaultAIKeySyncTests {
             func clear() { lock.withLock { stored = nil } }
         }
         final class MemCredsStore: VaultCredentialsStoring, @unchecked Sendable {
+            var syncHold: VaultSyncHold?
             private let lock = NSLock()
             private var stored: SyncCredentials?
             func load() -> SyncCredentials? { lock.withLock { stored } }

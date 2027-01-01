@@ -71,7 +71,7 @@ class HearthFitApplication : Application() {
     internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal val vaultCredentialsStore by lazy {
-        VaultSyncCredentialsStore(File(noBackupFilesDir, "hearthfit/vault-credentials-v1.json"))
+        VaultSyncCredentialsStore(File(noBackupFilesDir, "hearthfit/vault-credentials-v1.json"), defaultSyncQueueFile())
     }
 
     internal val phoneE2eeKeyStore by lazy {
@@ -91,7 +91,7 @@ class HearthFitApplication : Application() {
             sessionStore = accountSessionStore,
             keyStoreProvider = { phoneE2eeKeyStore },
             controlPlaneClient = accountControlPlaneClient,
-            vaultCredentialsProvider = { vaultCredentialsStore.loadOrNull() },
+            vaultCredentialsProvider = { vaultCredentialsStore.loadOrNull(includePaused = true) },
             applyVaultCredentials = { creds -> configureVaultCredentials(creds) },
             pauseVaultSyncWithoutDeletingKeys = { pauseVaultSyncKeepingKeys() },
             unsyncedCountProvider = {
@@ -102,7 +102,6 @@ class HearthFitApplication : Application() {
                 }
             },
             scope = applicationScope,
-            allowDebugLoopbackHttp = BuildConfig.DEBUG,
             onVaultLinked = { creds ->
                 if (::liveAccess.isInitialized) {
                     liveAccess.onVaultLinked(creds)
@@ -252,6 +251,7 @@ class HearthFitApplication : Application() {
     }
 
     internal fun configureVaultCredentials(credentials: VaultSyncCredentials?) {
+        activeDebugVaultCredentials = null
         if (credentials == null) {
             vaultCredentialsStore.clear()
             if (::liveAccess.isInitialized) {
@@ -280,6 +280,8 @@ class HearthFitApplication : Application() {
      * (used when the account switches to a different vault and waits for explicit owner confirmation).
      */
     internal fun pauseVaultSyncKeepingKeys() {
+        activeDebugVaultCredentials = null
+        vaultCredentialsStore.loadOrNull()?.let { vaultCredentialsStore.save(it.copy(syncPaused = true)) }
         wireTrainingSync(
             credentials = null,
             queueFile = activeQueueFile(),
@@ -437,7 +439,14 @@ class HearthFitApplication : Application() {
                 }
             },
             onDeviceRevoked = {
-                accountConnectionManager.handleRevokedByVault()
+                if (credentials == vaultCredentialsStore.loadOrNull()) {
+                    accountConnectionManager.handleRevokedByVault()
+                }
+            },
+            onVaultRoutingChanged = { status ->
+                if (credentials == vaultCredentialsStore.loadOrNull()) {
+                    accountConnectionManager.handleVaultRoutingChange(status)
+                }
             },
         )
         _trainingSyncControllerFlow.value = trainingSyncController

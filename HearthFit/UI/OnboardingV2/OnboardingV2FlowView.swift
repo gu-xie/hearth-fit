@@ -9,7 +9,6 @@ struct OnboardingV2FlowView: View {
     @Environment(AppleHealthImport.self) private var healthImport
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var showManualPairSheet = false
     @State private var activeLegalSheet: LegalSheet?
     @State private var isRequestingHealth = false
 
@@ -47,7 +46,15 @@ struct OnboardingV2FlowView: View {
                     errorMessage: accountVault.errorMessage,
                     onBack: { onboarding.goBack() },
                     onContinue: { onboarding.advanceFromVaultConnection() },
-                    onPairManually: { showManualPairSheet = true }
+                    onRetry: {
+                        Task {
+                            if !accountVault.isSignedIn || accountVault.accountSessionExpired {
+                                _ = await accountVault.signInWithGoogle()
+                            } else {
+                                await accountVault.discoverVaultAndReconcile()
+                            }
+                        }
+                    }
                 )
             case .healthPermissions:
                 OnboardingV2HealthScreen(
@@ -60,9 +67,6 @@ struct OnboardingV2FlowView: View {
                     onNotNow: skipHealthAndFinish
                 )
             }
-        }
-        .sheet(isPresented: $showManualPairSheet) {
-            AccountVaultSheet(initialMode: .manual)
         }
         .sheet(item: $activeLegalSheet) { sheet in
             OnboardingV2LegalSheet(isPrivacy: sheet == .privacy)
@@ -80,8 +84,11 @@ struct OnboardingV2FlowView: View {
             let signedIn = await accountVault.signInWithGoogle()
             if signedIn {
                 onboarding.handleGoogleSignInSucceeded()
+                if accountVault.isPaired { onboarding.advanceFromVaultConnection() }
+            } else if let message = accountVault.errorMessage {
+                onboarding.handleGoogleSignInError(nil, message: message)
             } else {
-                onboarding.handleGoogleSignInError(nil, message: accountVault.errorMessage)
+                onboarding.handleGoogleSignInCancelled()
             }
         }
     }
@@ -613,17 +620,12 @@ struct OnboardingV2VaultConnectionScreen: View {
     let errorMessage: String?
     let onBack: () -> Void
     let onContinue: () -> Void
-    let onPairManually: () -> Void
-
-    @ScaledMetric(relativeTo: .largeTitle) private var compactCodeSize: CGFloat = 32
-    @ScaledMetric(relativeTo: .largeTitle) private var wideCodeSize: CGFloat = 38
+    let onRetry: () -> Void
 
     private var vaultName: String {
         switch phase {
         case .awaitingApproval(let pending):
             return pending.vault.deviceName
-        case .relayRequired(let vault):
-            return vault.deviceName
         case .paired(let name, _, _):
             return name ?? primaryVault?.deviceName ?? "Mac Vault"
         case .approvalDenied(let name), .approvalExpired(let name):
@@ -633,27 +635,18 @@ struct OnboardingV2VaultConnectionScreen: View {
         }
     }
 
-    private var matchingCode: String? {
-        if case .awaitingApproval(let pending) = phase {
-            return pending.matchCode
-        }
-        return nil
-    }
-
     private var statusChip: (label: String, tint: Color) {
         switch phase {
         case .awaitingApproval(let pending):
             return pending.vaultOnline
-                ? ("Waiting for approval", Brand.accent)
+                ? ("Connecting…", Brand.accent)
                 : ("Mac offline", Brand.caution)
         case .discoveringVault, .signingIn:
             return ("Finding vault…", Brand.accent)
         case .noVaultLinked:
-            return ("No vault linked", Brand.caution)
-        case .relayRequired:
-            return ("LAN-only vault", Brand.caution)
+            return ("Waiting for Mac", Brand.secondary)
         case .paired:
-            return ("Approved", Brand.success)
+            return ("Connected", Brand.success)
         case .approvalDenied:
             return ("Denied", Brand.danger)
         case .approvalExpired:
@@ -666,32 +659,33 @@ struct OnboardingV2VaultConnectionScreen: View {
     }
 
     private var detailMessage: String {
+        if let errorMessage, !errorMessage.isEmpty { return errorMessage }
         switch phase {
         case .awaitingApproval(let pending):
-            if !pending.vaultOnline {
-                return "Can’t reach your Mac vault right now. Your request stays pending — continue now and Hearth Fit will keep checking in the background."
-            }
-            return "Your first training estimate unlocks after 7 nights of sleep — or restores your vault history automatically once approved."
+            if let statusMessage { return statusMessage }
+            return pending.vaultOnline
+                ? "Setting up end-to-end encrypted sync. Your history will appear automatically."
+                : "Your Mac vault is offline. Open Hearth Fit Vault on your Mac and this phone will reconnect automatically."
         case .noVaultLinked:
-            return "No Mac vault is linked yet. Open Hearth Fit Vault on your Mac to link it, or pair manually. Hearth Fit checks automatically when you return."
-        case .relayRequired:
-            return "Automatic pairing needs the relay. Pair manually over LAN or Tailscale, or continue locally for now."
+            return "Waiting for your Mac vault. Set it up at app.hearthfit.app with the same Google account."
         case .approvalDenied:
-            return "Approval was denied. No data was sent. You can continue locally and request approval again in Settings."
+            return "The Mac declined the connection. No data was sent."
         case .approvalExpired:
-            return "Your approval request expired. Continue locally or request a new approval in Settings."
+            return "Open Hearth Fit Vault on your Mac. This phone will keep trying automatically."
         case .keyMismatch(let detail):
             return detail
         case .paired:
-            return "Approved. End-to-end encrypted sync is ready."
+            return "Connected. End-to-end encrypted sync is ready."
         default:
-            if let errorMessage, !errorMessage.isEmpty {
-                return errorMessage
-            }
-            if let statusMessage, !statusMessage.isEmpty {
-                return statusMessage
-            }
-            return "Checking for your Mac vault. You can continue right away without waiting."
+            return statusMessage ?? "Checking for your Mac vault. You can continue without waiting."
+        }
+    }
+
+    private var canRetry: Bool {
+        if errorMessage != nil { return true }
+        switch phase {
+        case .approvalDenied, .approvalExpired, .keyMismatch, .idle, .revoked: return true
+        default: return false
         }
     }
 
@@ -710,7 +704,7 @@ struct OnboardingV2VaultConnectionScreen: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("onboarding.vault.headline")
 
-                    Text("Approve this phone on your Mac vault or another paired phone. Check that both show the same code.")
+                    Text("Your Google account connects this phone to your Mac. You can keep logging workouts while we connect.")
                         .font(.subheadline)
                         .foregroundStyle(Brand.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -729,22 +723,14 @@ struct OnboardingV2VaultConnectionScreen: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(MainActionStyle())
-                .accessibilityHint("Opens health permissions while Mac vault approval stays pending in background.")
+                .accessibilityHint("Opens health permissions while Hearth Fit keeps checking for your vault.")
                 .accessibilityIdentifier("onboarding.vault.continue")
 
-                Button(action: onPairManually) {
-                    Text("Pair with QR or code")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Brand.text)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(Brand.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Brand.separator, lineWidth: 1)
-                        )
+                if canRetry {
+                    Button("Try again", action: onRetry)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("onboarding.vault.retry")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("onboarding.vault.manualPair")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -776,33 +762,6 @@ struct OnboardingV2VaultConnectionScreen: View {
                     .accessibilityIdentifier("onboarding.vault.statusChip")
             }
 
-            if let matchingCode {
-                let formatted = formatMatchingCode(matchingCode)
-                VStack(spacing: 6) {
-                    Text(formatted)
-                        .font(.system(size: min(isWideLayout ? wideCodeSize : compactCodeSize, 52), weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .tracking(3)
-                        .foregroundStyle(Brand.text)
-                        .minimumScaleFactor(0.6)
-                        .lineLimit(1)
-                        .accessibilityLabel(spokenMatchingCode(matchingCode))
-                        .accessibilityIdentifier("onboarding.vault.matchCode")
-
-                    Text("Locally computed 6-digit matching code")
-                        .font(.caption)
-                        .foregroundStyle(Brand.secondary)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .padding(.horizontal, 12)
-                .background(Brand.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(Brand.accent.opacity(0.38), lineWidth: 1)
-                )
-            }
-
             Text(detailMessage)
                 .font(.footnote)
                 .foregroundStyle(Brand.secondary)
@@ -818,19 +777,6 @@ struct OnboardingV2VaultConnectionScreen: View {
         )
     }
 
-    private func formatMatchingCode(_ raw: String) -> String {
-        let digits = raw.filter(\.isNumber)
-        guard digits.count == 6 else { return raw }
-        return "\(digits.prefix(3))  \(digits.suffix(3))"
-    }
-
-    private func spokenMatchingCode(_ raw: String) -> String {
-        let digits = raw.filter(\.isNumber)
-        guard digits.count == 6 else { return "Matching code: \(raw)" }
-        let first = digits.prefix(3).map(String.init).joined(separator: " ")
-        let second = digits.suffix(3).map(String.init).joined(separator: " ")
-        return "6-digit matching code: \(first), \(second)"
-    }
 }
 
 // MARK: - Screen 3 of 3 (Google) / Screen 2 of 2 (Offline): Health Permissions
@@ -847,10 +793,10 @@ struct OnboardingV2HealthScreen: View {
     @State private var showTypesList = false
 
     private var bodyCopy: String {
-        let base = "Hearth Fit can read up to 33 types from Apple Health, including sleep, heart rate, HRV, workouts, activity, and body measurements. It is read-only and never writes to Apple Health."
+        let base = "Choose which Apple Health data Hearth Fit can read, including sleep, heart rate and workouts. Hearth Fit never writes to Apple Health. GPS workout routes require separate permission each time you send them."
         switch path {
         case .google:
-            return "\(base) Data stays on this phone and syncs end-to-end to your Mac vault after this phone is approved."
+            return "\(base) Once connected, this phone syncs the full available history of each type you allow to your Mac vault with end-to-end encryption."
         case .offline:
             return "\(base) Data stays on this phone. Nothing is sent to a vault."
         }
@@ -1066,10 +1012,10 @@ private struct OnboardingV2LegalSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if isPrivacy {
                         Text("Offline mode keeps your workouts and local Apple Health reads on this iPhone with zero network requests and manual JSON export.")
-                        Text("If you continue with Google, your Mac vault and approved devices sync end-to-end encrypted. Hearth Fit never writes to Apple Health, never runs third-party analytics, and never sells your data.")
+                        Text("If you continue with Google, your Mac vault and linked devices sync end-to-end encrypted. Hearth Fit never writes to Apple Health, never runs third-party analytics, and never sells your data.")
                     } else {
                         Text("Hearth Fit is a personal training and readiness tracker. Readiness estimates are informational and not medical advice.")
-                        Text("You control your local training log, JSON backups, and which devices are approved on your Mac vault.")
+                        Text("You control your local training log, JSON backups, and which devices connect to your Mac vault.")
                     }
                 }
                 .font(.subheadline)
