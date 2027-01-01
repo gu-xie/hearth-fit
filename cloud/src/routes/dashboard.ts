@@ -4,13 +4,74 @@ import { HEALTH_JS } from "./health";
 export const DASHBOARD_JS = `
   ${HEALTH_JS}
   function startDashboard() {
-    let view = {page:"Health",metric:"readiness",range:30,workout:0};
+    let view = {page:"Health",metric:"readiness",range:30};
     let request;
     let timer;
     let loading = false;
     let previous;
     let current;
-    let synced;
+    let synced, scope, failedAt, ageTimer, expiryTimer;
+    let failures = 0;
+    let stopped = false;
+    const banner = el("div", {className:"snapshot"});
+    const status = el("span", {role:"status"});
+    const signOutButton = el("button", {type:"button",className:"btn"}, "Sign out");
+    signOutButton.addEventListener("click", () => { clearView(); signOut(); });
+    function clearView() {
+      stopped = true;
+      clearTimeout(timer);
+      clearTimeout(expiryTimer);
+      clearInterval(ageTimer);
+      request?.abort();
+      request = previous = current = synced = scope = failedAt = undefined;
+      failures = 0;
+      view = {page:"Health",metric:"readiness",range:30};
+      loading = false;
+      banner.remove();
+      status.textContent = "";
+      root.classList.remove("stale");
+      root.replaceChildren();
+    }
+    if (authEvents) authEvents.onmessage = event => {
+      if (event.data !== "sign-out") return;
+      clearView();
+      render({state:"signed-out"});
+    };
+
+    function endSession() {
+      clearView();
+      snapshot();
+      render({state:"signed-out"});
+    }
+    function showSnapshot(paused, progress) {
+      const time = new Date(synced).toLocaleString(undefined, {dateStyle:"medium",timeStyle:"short"});
+      function tick() {
+        const minutes = Math.floor(Math.max(0, Date.now() - synced) / 60000);
+        const age = minutes < 1 ? "just now" : minutes < 60 ? minutes + " min ago" :
+          Math.floor(minutes/60) + " h " + minutes%60 + " min ago";
+        // Allow three missed 25s pings and a reconnect before declaring an outage.
+        const message = progress ? busy(progress) + " · Last synced " + age :
+          paused || Date.now() - failedAt >= 90000
+          ? "Mac vault offline · showing data from " + time + " (" + age + ")" + (paused ? " · Sync paused" : "")
+          : "Last synced " + age;
+        if (status.textContent !== message) status.textContent = message;
+      }
+      root.classList.add("stale");
+      if (!banner.contains(retry) || !banner.isConnected) {
+        banner.replaceChildren(status,retry,signOutButton);
+        root.before(banner);
+      }
+      tick();
+      clearInterval(ageTimer);
+      ageTimer = setInterval(tick, 10000);
+    }
+    function clearBanner() {
+      clearInterval(ageTimer);
+      root.classList.remove("stale");
+      banner.remove();
+      failedAt = undefined;
+      failures = 0;
+    }
     // Cancel an in-flight poll before changing selection. A late response
     // must never replace a newer night or restore a disconnected session.
     function selectSleep(night, trends = false) {
@@ -35,7 +96,7 @@ export const DASHBOARD_JS = `
         view.page = "Sleep";
         view.night = night;
         view.sleepTab = trends ? "Trends" : "Night";
-        root.replaceChildren(el("p", { role:"status" }, "Loading sleep…"));
+        // Leave the last successful view intact until the requested read arrives.
       }
       load();
     }
@@ -52,6 +113,10 @@ export const DASHBOARD_JS = `
       return list;
     }
 
+    function busy(progress) {
+      return "Vault busy importing " + progress.completed.toLocaleString() + " of " + progress.total.toLocaleString();
+    }
+
     function render(data) {
       // Keep keyboard focus on the retry or account link across unchanged polls.
       const key = JSON.stringify(data);
@@ -60,11 +125,10 @@ export const DASHBOARD_JS = `
       root.closest("main").classList.toggle("wide", !!data.report);
       current = data.report ? data : undefined;
       if (data.report) {
-        view.workout = 0;
         showHealth(data,view,selectSleep);
         return;
       }
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
+      view = {page:"Health",metric:"readiness",range:30};
       root.replaceChildren();
       const brand = el("div", {className: "brand"});
       brand.append(el("span", {"aria-hidden":"true"}, "HF"), "Hearth Fit");
@@ -108,13 +172,14 @@ export const DASHBOARD_JS = `
         }
         if (!data.phones.length) rows.push(["No connected phones", "Sign in with the same Google account on your phone."]);
         root.append(rail(rows));
+        root.append(el("p", null, "When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history."));
       } else {
-        const offline = data.state === "offline";
         const paused = data.state === "paused";
-        title.textContent = paused ? "Vault sync is paused" : offline ? "Can’t reach your Mac vault" : "Can’t check your vault";
-        root.append(el("p", { role: "status" }, (paused ? "Resume sync on your Mac." : offline
-          ? "Check that your Mac is awake and connected to the internet. Open Hearth Fit Vault to reconnect to " + data.name + "."
-          : "Check your internet connection.") + " Retrying in 5 seconds."));
+        const offline = data.state === "offline";
+        title.className = "reconnecting";
+        title.textContent = data.progress ? busy(data.progress) : paused ? "Vault sync is paused" : offline ? "Mac vault offline" : "Connecting to your Mac vault…";
+        root.append(el("p", { role: "status" }, paused ? "Resume sync on your Mac." :
+          offline && !data.progress ? "Open Hearth Fit Vault on your Mac to reconnect." : "We’ll keep trying automatically."));
         root.append(retry);
       }
       if (data.state !== "unavailable") {
@@ -125,11 +190,11 @@ export const DASHBOARD_JS = `
     }
 
     async function load() {
-      if (loading) return;
+      if (loading || stopped) return;
       clearTimeout(timer);
       loading = true;
       const controller = request = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      const timeout = setTimeout(() => controller.abort(), 32000);
       const night = view.sleepTab === "Trends" && view.supportsSchedule ? "trends" : view.night;
       const headers = {"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())};
       if (night) headers["X-Dashboard-Night"] = night;
@@ -138,7 +203,28 @@ export const DASHBOARD_JS = `
         const response = await api("/api/v1/vaults/dashboard", {
           signal:controller.signal, cache:"no-store", headers
         });
-        if (response.status === 401) data = {state:"signed-out"};
+        if (request !== controller) return;
+        if (response.scope && scope && scope !== response.scope) {
+          snapshot();
+          clearView();
+          stopped = false;
+          load();
+          return;
+        }
+        if (response.scope) scope = response.scope;
+        if (response.expires) {
+          clearTimeout(expiryTimer);
+          const expires = Date.parse(response.expires);
+          const expire = () => {
+            const left = expires - Date.now();
+            if (!Number.isFinite(left) || left <= 0) endSession();
+            else expiryTimer = setTimeout(expire, Math.min(left, 86400000));
+          };
+          expire();
+          if (stopped) return;
+        }
+        if ([401,403].includes(response.status) || response.data.code === "session_ended" ||
+            ["signed-out","session-ended"].includes(response.data.state)) data = {state:"signed-out"};
         else if (response.status === 400 && night && night !== "latest" && night !== "trends" &&
                  response.data.code === "invalid_night" && request === controller) {
           // The oldest day can leave the rolling window while open.
@@ -147,24 +233,54 @@ export const DASHBOARD_JS = `
         }
         else if (response.ok && ["online","offline","paused","unlinked"].includes(response.data.state)) data = response.data;
       } catch {
-        // An explicit offline/paused/unlinked response always clears the
-        // dashboard. Only network loss can retain the current in-memory view.
-        if (view.page === "Sleep" && current?.selector) {
-          data = {...current, cached:synced};
-        }
+        // Without an authenticated scope only the open view can be retained.
       } finally {
         clearTimeout(timeout);
         if (controller === request) loading = false;
       }
       if (request !== controller) return;
-      if (data?.cached && current.selector !== night) {
-        // Offline navigation can still use the visible snapshot. Never put
-        // another date's detail under the requested date.
-        view.night = current.selector === "trends" ? view.night : current.selector;
-        if (current.selector === "trends") view.sleepTab = "Trends";
+      if (data?.state === "signed-out" || data?.state === "unlinked") {
+        clearView();
+        snapshot();
+        render(data);
+        if (data.state === "unlinked") {
+          stopped = false;
+          timer = setTimeout(load, 5000);
+        }
+        return;
       }
-      if (data?.report && !data.cached) {
-        synced = new Date().toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+      if (!data || data.state === "offline" || data.state === "paused") {
+        failedAt ??= Date.now();
+        const paused = data?.state === "paused";
+        if (!current && scope && data) {
+          const saved = await snapshot(scope, undefined, () => request === controller);
+          if (request !== controller) return;
+          if (saved) {
+            synced = saved.synced;
+            failedAt = Math.min(failedAt, Date.now() - 90000);
+            try { render({state:"online",name:data.name,report:saved.report}); }
+            catch { snapshot(); render({state:"offline"}); }
+          }
+        }
+        if (current) {
+          // A failed navigation must not put another night's details under a new date.
+          if (view.page === "Sleep" && current.selector !== night) {
+            if (!current.selector) view.page = "Health";
+            else {
+              view.sleepTab = current.selector === "trends" ? "Trends" : "Night";
+              view.night = current.requestedNight;
+            }
+          }
+          showSnapshot(paused, data?.progress);
+        } else {
+          render({progress:data?.progress, state:paused ? "paused" : Date.now()-failedAt >= 90000 ? "offline" : "connecting"});
+        }
+        timer = setTimeout(load, Math.min(30000, 1000 * 2 ** failures++));
+        return;
+      }
+      clearBanner();
+      if (data.report) {
+        data.requestedNight = view.night;
         data.selector = night;
         if (night && night !== "trends") {
           view.supportsSchedule = !!data.report.sleep_date;
@@ -176,21 +292,25 @@ export const DASHBOARD_JS = `
           }
         }
       }
-      data = data || {state:"unavailable"};
-      try { render(data); } catch { data = {state:"unavailable"}; render(data); }
-      if (data.state !== "signed-out") {
-        timer = setTimeout(load, data.state === "online" && !data.cached ? 30000 : 5000);
+      try {
+        render(data);
+        if (data.report) {
+          synced = Date.now();
+          const responseScope = scope;
+          if (scope) snapshot(scope, {synced, report:data.report}, () => scope === responseScope && !stopped);
+        }
+        if (data.progress && data.report) {
+          status.textContent = busy(data.progress);
+          banner.replaceChildren(status);
+          root.before(banner);
+        }
       }
+      catch { render({state:"connecting"}); }
+      timer = setTimeout(load, 30000);
     }
-    window.addEventListener("pagehide", () => {
-      clearTimeout(timer);
-      request?.abort();
-      request = previous = current = undefined;
-      view = {page:"Health",metric:"readiness",range:30,workout:0};
-      loading = false;
-      root.replaceChildren();
-    });
-    window.addEventListener("pageshow", event => { if (event.persisted) load(); });
+    window.addEventListener("pagehide", clearView);
+    window.addEventListener("pageshow", event => { if (event.persisted) { stopped = false; load(); } });
+    window.addEventListener("online", load);
     load();
   }
 `;

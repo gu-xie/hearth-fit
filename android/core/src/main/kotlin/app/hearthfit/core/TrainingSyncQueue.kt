@@ -51,6 +51,7 @@ data class QueuedTrainingMutation(
     @SerialName("has_user_edit") val hasUserEdit: Boolean = true,
     @SerialName("changed_fields") val changedFields: List<String>? = null,
     val op: JsonObject,
+    @SerialName("field_edits") val fieldEdits: Map<String, String>? = null,
 ) {
     val opKind: String
         get() = op["kind"]?.jsonPrimitive?.content.orEmpty()
@@ -84,6 +85,7 @@ data class TrainingSyncQueueState(
     @SerialName("needs_reseed") val needsReseed: Boolean = false,
     @SerialName("last_tracked_log_sha256") val lastTrackedLogSha256: String? = null,
     @SerialName("synced_live_keys") val syncedLiveKeys: Set<String>? = null,
+    @SerialName("last_synced_at") val lastSyncedAt: String? = null,
     @SerialName("vault_identity") val vaultIdentity: String? = null,
 ) {
     companion object {
@@ -208,6 +210,7 @@ class TrainingSyncQueueStore(
             _state.copy(
                 hasCompletedInitialSync = false,
                 lastPulledRevision = 0L,
+                lastSyncedAt = null,
                 entityRevisions = emptyMap(),
                 inFlightBatch = _state.inFlightBatch?.let { batch ->
                     batch.copy(mutations = batch.mutations.map { it.copy(baseRevision = 0L) })
@@ -227,8 +230,14 @@ class TrainingSyncQueueStore(
     }
 
     /**
-     * Marks that local state should be reseeded before the next pull (e.g. after edits while unpaired).
+     * Keep the original edit times while unpaired and reseed missing records on reconnect.
      */
+    fun recordOfflineEdits(before: TrainingLog, after: TrainingLog) {
+        val changes = TrainingLogSyncMapper.timedDiff(before, after, entityRevisions, lastPulledRevision, now())
+        if (changes.isNotEmpty()) enqueue(changes, TrainingLogSyncMapper.computeLogSha256(after))
+        markNeedsReseed()
+    }
+
     fun markNeedsReseed() = synchronized(lock) {
         val err = _queueError
         if (err != null && !err.isTransientWriteError) return@synchronized
@@ -260,7 +269,14 @@ class TrainingSyncQueueStore(
                 val prev = byKey[incoming.entityKey]
                 // Preserve the first queued baseRevision when coalescing multiple offline edits to the same entity.
                 val merged = if (prev != null) {
-                    incoming.copy(baseRevision = minOf(prev.baseRevision, incoming.baseRevision))
+                    val combine = prev.opKind == incoming.opKind && incoming.changedFields != null
+                    incoming.copy(
+                        baseRevision = minOf(prev.baseRevision, incoming.baseRevision),
+                        changedFields = if (combine) prev.changedFields?.union(incoming.changedFields.orEmpty())?.toList()
+                            else incoming.changedFields,
+                        fieldEdits = if (combine) prev.fieldEdits.orEmpty() + incoming.fieldEdits.orEmpty()
+                            else incoming.fieldEdits,
+                    )
                 } else {
                     incoming
                 }
@@ -421,6 +437,7 @@ class TrainingSyncQueueStore(
         val mergedRevs = mergeRevisions(_state.entityRevisions, updatedEntityRevisions)
         val next = _state.copy(
             hasCompletedInitialSync = _state.hasCompletedInitialSync || markInitialSyncComplete,
+            lastSyncedAt = now().toString(),
             lastPulledRevision = maxOf(_state.lastPulledRevision, newRevision),
             entityRevisions = mergedRevs,
             needsReseed = false,

@@ -36,6 +36,7 @@ struct ActiveWorkoutView: View {
     var body: some View {
         ScrollViewReader { scroll in
             workout
+                .modifier(WorkoutScreenAwakeModifier())
                 .onChange(of: session.next?.lift) { _, _ in
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                         scroll.scrollTo("activeTop", anchor: .top)

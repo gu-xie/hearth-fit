@@ -14,6 +14,17 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
     let acceptedByDeviceId: String
     let incomingByDeviceId: String
     let status: String
+    private var acceptedName: String?
+    private var incomingName: String?
+    var acceptedDevice: String { acceptedName ?? "First device" }
+    var incomingDevice: String { incomingName ?? "Second device" }
+
+    private static func deviceName(_ name: String?, id: String) -> String? {
+        guard let name, name != id, UUID(uuidString: name) == nil,
+              name.range(of: #"^[\p{L}][\p{L}0-9 .’'()-]{0,39}$"#, options: .regularExpression) != nil,
+              name.range(of: #"^[a-fA-F0-9-]{16,}$"#, options: .regularExpression) == nil else { return nil }
+        return name
+    }
 
     var id: String { conflictId }
 
@@ -29,6 +40,8 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
         case incomingValue = "incoming_value"
         case acceptedByDeviceId = "accepted_by_device_id"
         case incomingByDeviceId = "incoming_by_device_id"
+        case acceptedName = "accepted_device_name"
+        case incomingName = "incoming_device_name"
         case status
     }
 
@@ -74,6 +87,8 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
         acceptedByDeviceId = try container.decode(String.self, forKey: .acceptedByDeviceId)
         incomingByDeviceId = try container.decode(String.self, forKey: .incomingByDeviceId)
         status = try container.decode(String.self, forKey: .status)
+        acceptedName = Self.deviceName(try container.decodeIfPresent(String.self, forKey: .acceptedName), id: acceptedByDeviceId)
+        incomingName = Self.deviceName(try container.decodeIfPresent(String.self, forKey: .incomingName), id: incomingByDeviceId)
     }
 
     private static func decodeFlexibleValue(
@@ -90,26 +105,7 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
     }
 
     var displayTitle: String {
-        switch entityType {
-        case "day_plan_override":
-            return "Day plan · \(entityId)"
-        case "workout":
-            return "Workout edit · \(fieldName)"
-        case "set":
-            return "Logged set · \(fieldName)"
-        case "routine":
-            return "Saved routine · \(fieldName)"
-        case "gym":
-            return "Gym profile · \(fieldName)"
-        case "preference":
-            return "Training setting · \(entityId)"
-        case "review":
-            return "Workout review · \(fieldName)"
-        case "triage_decision":
-            return "Duplicate workout decision"
-        default:
-            return "\(entityType.capitalized) · \(fieldName)"
-        }
+        entityType == "triage_decision" ? "Duplicate workout decision" : "Training update"
     }
 
     var acceptedLabel: String {
@@ -129,7 +125,7 @@ struct VaultConflict: Decodable, Equatable, Identifiable, Sendable {
         case "keep_separate": return "Keep separate"
         case "undo": return "Undo"
         default:
-            return raw.isEmpty ? "—" : raw
+            return "Review workout"
         }
     }
 }

@@ -152,7 +152,7 @@ class HealthV5FoundationTest {
             HealthV5Copy.pmDuplicateStopA11yLabel("Indoor Cycling", 1),
         )
         assertEquals(
-            "PM offline conflict. Indoor Cycling: iPhone chose Merge, Pixel chose Keep separate.",
+            "Possible duplicate workout. Indoor Cycling: iPhone chose Merge, Pixel chose Keep separate.",
             HealthV5Copy.pmConflictStopA11yLabel(
                 title = "Indoor Cycling",
                 firstDevice = "iPhone",

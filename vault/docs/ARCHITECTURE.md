@@ -40,11 +40,13 @@ The `hearth-dedupe` crate is integrated directly into the `vault/` Rust workspac
 
 ---
 
-## 4. Offline Triage Decision Conflict Handling
+## 4. Offline editing and duplicate recordings
+
+When you edit the same field on two phones, the latest edit wins. Your Mac vault keeps the other value in history. Training sync tracks each field separately. The encrypted request includes the original edit time and a live clock sample for correcting device skew. Undoing a duplicate match does not delete either source.
 
 Both phones can triage ambiguous workout clusters while offline. Triage decisions carry a serialized `base_revision` and idempotent `mutation_id`:
 1. **Non-conflict path:** A decision submitted against the current revision updates `canonical_triage_decisions`, advances the Vault revision, and propagates via the canonical feed.
-2. **Concurrent conflicting offline decisions:** When Phone A and Phone B submit conflicting decisions offline against the same `base_revision`, **neither decision wins automatically**. Inside one serialized SQLite transaction, the Vault:
+2. **Ambiguous matches.** When two proposals disagree about grouping overlapping source recordings and there is no clear winner, the Vault performs these steps in one SQLite transaction.
    - Reverts the tentative first decision back to unresolved triage (never deleting any original raw workout).
    - Persists an open `canonical_triage_conflicts` record containing both competing proposals and device attribution.
    - Exposes the unresolved triage state and open conflict with both proposals to **both phones** over `/api/v1/sync/canonical/feed`.

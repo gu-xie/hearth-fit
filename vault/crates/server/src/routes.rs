@@ -530,7 +530,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
         .map(|r| r.clone())
         .unwrap_or_default();
     let cutover = state
-        .db
+        .dashboard_db
         .lock()
         .ok()
         .and_then(|db| read_cutover_status(&db).ok())
