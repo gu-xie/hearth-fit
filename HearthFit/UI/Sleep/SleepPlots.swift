@@ -23,6 +23,7 @@ struct SleepPlot: View {
     let night: SleepNight
     @Binding var cursor: Double
     let heart: Bool
+    @GestureState private var horizontalDrag: Bool?
     @Environment(\.dynamicTypeSize) private var size
     @ScaledMetric(relativeTo: .caption2) private var row: CGFloat = 27
     private var rate: SleepVital? { night.vitals?.readings["heart_rate"] }
@@ -113,9 +114,24 @@ struct SleepPlot: View {
                 context.stroke(line, with: .color(SleepColor.text), style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { event in
-                cursor = min(1, max(0, event.location.x / max(1, proxy.size.width)))
-            })
+            .onTapGesture { point in
+                cursor = min(1, max(0, point.x / max(1, proxy.size.width)))
+            }
+            // Give the scroll view first chance at vertical pans. Lock direction
+            // in screen coordinates so movement of the plot cannot change it.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .global)
+                    .updating($horizontalDrag) { event, horizontal, _ in
+                        if horizontal == nil {
+                            horizontal = abs(event.translation.width) > abs(event.translation.height)
+                        }
+                    }
+                    .onChanged { event in
+                        guard horizontalDrag == true else { return }
+                        let x = event.location.x - proxy.frame(in: .global).minX
+                        cursor = min(1, max(0, x / max(1, proxy.size.width)))
+                    }
+            )
         }.frame(height: heart ? 102 : row * CGFloat(night.stages.count))
     }
 
