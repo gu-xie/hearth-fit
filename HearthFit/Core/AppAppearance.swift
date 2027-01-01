@@ -76,6 +76,11 @@ public final class AppAppearanceStore {
         }
     }
 
+    private static let captureKey = "hearthfit.privacy.shieldCapture"
+    var shieldScreenCapture: Bool {
+        didSet { defaults.set(shieldScreenCapture, forKey: Self.captureKey) }
+    }
+
     private let defaults: UserDefaults
     private let storageKey: String
 
@@ -84,6 +89,7 @@ public final class AppAppearanceStore {
         storageKey: String = AppAppearance.storageKey
     ) {
         self.defaults = defaults
+        self.shieldScreenCapture = defaults.bool(forKey: Self.captureKey)
         self.storageKey = storageKey
         self.appearance = AppAppearance(storageValue: defaults.string(forKey: storageKey))
     }

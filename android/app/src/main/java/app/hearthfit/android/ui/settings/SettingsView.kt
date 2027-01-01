@@ -108,6 +108,7 @@ import app.hearthfit.android.ui.motion.WatchExerciseButton
 import app.hearthfit.android.ui.rememberStoreRevision
 import app.hearthfit.android.ui.setup.StrengthProfileSheet
 import app.hearthfit.android.ui.theme.Brand
+import app.hearthfit.android.ui.theme.LocalAppAppearanceStore
 import app.hearthfit.android.ui.theme.IndexLabel
 import app.hearthfit.android.ui.theme.Panel
 import app.hearthfit.android.ui.theme.PlateShape
@@ -215,6 +216,18 @@ fun SettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 AppearanceSettingsSection()
+
+                LocalAppAppearanceStore.current?.let { preferences ->
+                    val blocked by preferences.blockScreenshots.collectAsState()
+                    Panel(padding = 0.dp) {
+                        SettingsToggleRow(
+                            title = "Block screenshots",
+                            checked = blocked,
+                            tag = "settings.blockScreenshots",
+                            onCheckedChange = preferences::setBlockScreenshots,
+                        )
+                    }
+                }
 
                 // Section 0: Account & Mac Vault
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

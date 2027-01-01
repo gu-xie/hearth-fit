@@ -40,6 +40,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -354,6 +355,8 @@ fun SecureScreenEffect(
     enabled: Boolean = true,
 ) {
     if (!enabled) return
+    // App windows follow the same opt-in policy, including nested dialogs.
+    if (LocalAppAppearanceStore.current?.blockScreenshots?.collectAsState()?.value == false) return
     val controller = LocalSecureWindowController.current
     val view = LocalView.current
     val context = LocalContext.current

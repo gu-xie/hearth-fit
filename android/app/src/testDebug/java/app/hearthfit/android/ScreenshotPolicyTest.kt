@@ -95,6 +95,29 @@ class ScreenshotPolicyTest {
     }
 
     @Test
+    fun screenshotBlockingIsOffByDefaultAndPersistsOnlyAfterOptIn() {
+        Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+            val activity = controller.create().start().resume().visible().get()
+            val preferences = (activity.application as HearthFitApplication).appearanceStore
+            fun blocked() = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+            idle()
+            assertFalse(preferences.blockScreenshots.value)
+            assertFalse(blocked())
+            try {
+                preferences.setBlockScreenshots(true)
+                idle()
+                assertTrue(blocked())
+                assertTrue(app.hearthfit.android.ui.theme.AppAppearanceStore(activity).blockScreenshots.value)
+            } finally {
+                preferences.setBlockScreenshots(false)
+            }
+            idle()
+            assertFalse(blocked())
+            assertFalse(app.hearthfit.android.ui.theme.AppAppearanceStore(activity).blockScreenshots.value)
+        }
+    }
+
+    @Test
     fun foregroundTabsAllowScreenshotsWithHealthImportEnabled() {
         for (tab in listOf("today", "week", "muscles", "journal", "health")) {
             val intent = Intent()

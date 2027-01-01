@@ -55,6 +55,14 @@ class AppAppearanceStore(
     )
     val appearance: StateFlow<AppAppearance> = _appearance.asStateFlow()
 
+    private val _blockScreenshots = MutableStateFlow(prefs.getBoolean(KEY_BLOCK_SCREENSHOTS, false))
+    val blockScreenshots = _blockScreenshots.asStateFlow()
+
+    fun setBlockScreenshots(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, enabled).apply()
+        _blockScreenshots.value = enabled
+    }
+
     fun setAppearance(next: AppAppearance) {
         if (_appearance.value == next && prefs.getString(KEY_APPEARANCE, null) == next.storageValue) {
             return
@@ -83,6 +91,7 @@ class AppAppearanceStore(
     companion object {
         const val PREFS_NAME = "hearthfit_appearance"
         const val KEY_APPEARANCE = "appearance"
+        private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
 
         fun isConfigurationDark(configuration: Configuration): Boolean =
             (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES

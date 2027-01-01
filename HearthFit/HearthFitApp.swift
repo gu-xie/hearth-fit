@@ -327,7 +327,7 @@ private final class PrivacyShield {
             else { return }
             let cover = UIWindow(windowScene: scene)
             cover.windowLevel = .alert + 1
-            cover.isUserInteractionEnabled = false
+            cover.isUserInteractionEnabled = true
             cover.overrideUserInterfaceStyle = appearance.uiUserInterfaceStyle
             let host = UIHostingController(rootView: PrivacyShieldView())
             host.view.backgroundColor = UIColor(Brand.canvas)
@@ -408,6 +408,7 @@ struct RootView: View {
     @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(OnboardingV2Store.self) private var onboarding
     @Environment(\.scenePhase) private var scene
+    @Environment(\.isSceneCaptured) private var isSceneCaptured
 
     private func tabBadge(for destination: Tab) -> DuoTabBadge {
         guard destination == .health else { return .none }
@@ -417,7 +418,8 @@ struct RootView: View {
     }
 
     private var shouldConcealDetails: Bool {
-        scene != .active && (healthImport.enabled || trainingSync.isConfigured || accountVault.isSignedIn || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
+        (appearanceStore.shieldScreenCapture && isSceneCaptured)
+            || scene != .active && (healthImport.enabled || trainingSync.isConfigured || accountVault.isSignedIn || liveAccess.configured || store.log.health?.importWorkouts == true || !store.health.workouts.isEmpty)
     }
 
     var body: some View {
