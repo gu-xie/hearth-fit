@@ -182,6 +182,7 @@ final class HealthSync {
     private(set) var metricsIssue: String?
     private(set) var reviewIssue: String?
     private(set) var busy = false
+    @ObservationIgnored var onWorkoutImportChange: ((Bool) -> Void)?
     private var refreshRequested = false
     private var generation = 0
 
@@ -452,7 +453,11 @@ final class HealthSync {
               let client, client.available else { return }
         guard !busy else { refreshRequested = true; return }
         busy = true
-        defer { busy = false }
+        onWorkoutImportChange?(true)
+        defer {
+            busy = false
+            onWorkoutImportChange?(false)
+        }
         repeat {
             let run = generation
             refreshRequested = false

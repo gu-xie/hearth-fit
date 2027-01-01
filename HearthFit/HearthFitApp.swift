@@ -91,6 +91,9 @@ struct HearthFitApp: App {
             deviceDisplayNameProvider: { deviceName }
         )
         let healthImport = AppleHealthImport(trends: trainingSync, healthV5: healthV5)
+        store.health.onWorkoutImportChange = { [weak healthImport] importing in
+            healthImport?.workoutImportChanged(importing)
+        }
         healthImport.registerBackgroundImport()
         healthImport.history.onRevoked = { [weak accountVault] in
             accountVault?.handleLocalDeviceRevoked()

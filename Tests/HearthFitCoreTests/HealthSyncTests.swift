@@ -784,3 +784,26 @@ private struct HealthContext {
     await store.health.set(.read, enabled: false, in: store)
     #expect(store.split == .legs && store.log.nextDay == .legs)
 }
+
+@MainActor @Test func workoutHistoryImportBlocksReportsUntilBothReadersFinish() async {
+    let ctx = HealthContext()
+    defer { ctx.cleanup() }
+    let reports = VaultReportRefresh()
+    let request = VaultReportRefresh.Request(scope: "fixture", date: .now, calendar: .current)
+    var reads = 0
+    ctx.store.health.onWorkoutImportChange = { reports.importingWorkouts = $0 }
+    ctx.client.whileReading = {
+        #expect(reports.busy)
+        for _ in 0..<100 {
+            _ = await reports.refresh(.sleep, request: request) { reads += 1 }.value
+        }
+        reports.importing = { true }
+    }
+    await ctx.store.health.set(.read, enabled: true, in: ctx.store)
+    #expect(!reports.importingWorkouts)
+    _ = await reports.refresh(.sleep, request: request) { reads += 1 }.value
+    #expect(reads == 0)
+    reports.importing = { false }
+    _ = await reports.refresh(.sleep, request: request) { reads += 1 }.value
+    #expect(reads == 1)
+}

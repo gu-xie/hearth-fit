@@ -116,6 +116,27 @@ struct CachedSleep: Codable, Sendable {
     }
 }
 
+extension VaultReportRefresh {
+    @discardableResult
+    func refreshSleep(using transport: AppleVaultTransport, through date: Date, calendar: Calendar, goal: SleepGoal,
+                      apply: @escaping @MainActor (Result<CachedSleep, Error>) throws -> Void) -> Task<Bool, Never> {
+        let credentials = transport.credentials
+        let request = Request(scope: credentials.vaultPubkeyHex + ":" + credentials.deviceId,
+                              date: date, calendar: calendar, goalMinutes: goal.minutes)
+        return refresh(.sleep, request: request) {
+            do {
+                let cache = try await transport.fetchSleepDetail(through: date, calendar: calendar, goal: goal)
+                try Task.checkCancellation()
+                try apply(.success(cache))
+            } catch {
+                try Task.checkCancellation()
+                try apply(.failure(error))
+                throw error
+            }
+        }
+    }
+}
+
 extension AppleVaultTransport {
     func fetchSleepDetail(through date: Date, calendar: Calendar, goal: SleepGoal) async throws -> CachedSleep {
         let data = try await perform(path: "/api/v1/sync/canonical/health/sleep", query: [

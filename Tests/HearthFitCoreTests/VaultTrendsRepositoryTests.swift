@@ -760,6 +760,34 @@ struct VaultTrendsRepositoryTests {
         #expect(!store.trendsWindow(for: .d90).hasAnyData)
     }
 
+    @Test @MainActor func importAndConcurrentAppearancesDoNotRepeatTrendsReads() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = WorkoutStore(file: LocalLog(url: dir.appending(path: "log.json")))
+        let clock = MutableClockBox(date: Date(timeIntervalSince1970: 1_800_000_000))
+        let health = HealthV5Store(clock: { clock.date }, calendar: utcCalendar())
+        let mock = MockVaultTrendsFetcher()
+        await mock.setResult(.success(VaultTrendsResponse(vaultRevision: 1,
+            from: "2026-10-17", through: "2027-01-15", days: [])))
+        let controller = TrainingSyncController(store: store, healthV5: health, vault: NoOpTrainingVault(),
+            trendsClient: mock, credentials: makeCredentials().0, now: { clock.date })
+        defer { controller.stop() }
+        controller.reports.importing = { true }
+        for _ in 0..<100 {
+            controller.triggerTrendsRefresh()
+            await health.onRefreshTrends?()
+        }
+        #expect(await mock.callCount == 0)
+        controller.reports.importing = { false }
+        await mock.setDelayNanoseconds(30_000_000)
+        let callers = (0..<50).map { _ in Task { @MainActor in await controller.refreshTrendsNow() } }
+        for caller in callers { #expect(await caller.value) }
+        #expect(await mock.callCount == 1)
+        for _ in 0..<100 { await health.onRefreshTrends?() }
+        #expect(await mock.callCount == 1)
+        #expect(controller.trendsRefreshCount == 1)
+    }
+
     // MARK: - 4. Lifecycle: Pairing, Unpairing, Offline Cache Preservation, Day Change, Sleep Goal & Race Guard
 
     @Test("TrainingSyncController handles unpaired inline reason, pairing refresh, offline cache preservation, day-change, sleep-goal refresh, and mid-flight unpair")
@@ -824,6 +852,7 @@ struct VaultTrendsRepositoryTests {
         #expect(healthV5.detailReading(\.readiness, current: nil)?.label == "Jun 14, 2026")
 
         // 3. Offline error AFTER load preserves cached vault trends (never wipes or invents)
+        clockBox.date.addTimeInterval(VaultReportRefresh.interval)
         await mockTrends.setResult(.failure(VaultTrendsError.httpStatus(503)))
         #expect(await controller.refreshTrendsNow() == false)
         #expect(healthV5.snapshot.connection != .offline)
@@ -862,6 +891,7 @@ struct VaultTrendsRepositoryTests {
         #expect(await mockTrends.lastSleepGoalHours == 7.5)
 
         // 6. Mid-flight unpair discards late Vault response and keeps store strictly unpaired
+        clockBox.date.addTimeInterval(VaultReportRefresh.interval)
         await mockTrends.setDelayNanoseconds(80_000_000)
         let inFlight = Task { @MainActor in
             await controller.refreshTrendsNow()

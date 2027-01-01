@@ -86,6 +86,11 @@ private struct HistoryFixture: Sendable {
     }
 }
 
+@MainActor private final class ReportClock {
+    var date = Date(timeIntervalSince1970: 1_800_000_000)
+    var importing = false
+}
+
 struct VaultHistoryTests {
     @Test func encryptedSleepReportSurvivesOfflineReopen() async throws {
         let fixture = HistoryFixture()
@@ -148,10 +153,11 @@ struct VaultHistoryTests {
         #expect(bytes.range(of: Data("Health Connect".utf8)) == nil)
         #expect(bytes.range(of: Data("2026-01-01".utf8)) == nil)
         #expect(throws: (any Error).self) { try cache.load(using: HistoryFixture().credentials()) }
-        let store = VaultHistoryStore(cache: cache)
+        let clock = ReportClock()
+        let store = VaultHistoryStore(cache: cache, reports: VaultReportRefresh(now: { clock.date }))
         store.restore(using: fixture.credentials())
         let offline = AppleVaultTransport(credentials: fixture.credentials()) { _ in throw URLError(.notConnectedToInternet) }
-        await store.refresh(using: offline).value
+        _ = await store.refresh(using: offline).value
         #expect(store.snapshot == snapshot)
         #expect(store.unavailable)
         let revoked = AppleVaultTransport(credentials: fixture.credentials()) { request in
@@ -159,7 +165,8 @@ struct VaultHistoryTests {
         }
         var revokedCalled = false
         store.onRevoked = { revokedCalled = true }
-        await store.refresh(using: revoked).value
+        clock.date.addTimeInterval(VaultReportRefresh.interval)
+        _ = await store.refresh(using: revoked).value
         #expect(revokedCalled)
         #expect(store.snapshot == nil)
         #expect(!FileManager.default.fileExists(atPath: cache.file.path))
@@ -167,7 +174,7 @@ struct VaultHistoryTests {
         store.restore(using: fixture.credentials())
         let pending = store.refresh(using: fixture.reader().transport)
         store.clear()
-        await pending.value
+        _ = await pending.value
         #expect(store.snapshot == nil)
         #expect(!FileManager.default.fileExists(atPath: cache.file.path))
     }
@@ -561,4 +568,87 @@ private actor BusyRelay {
     #expect(retry.nextDelay(draw: 0) == .milliseconds(2500))
     #expect(retry.nextDelay(draw: 0.5) == .milliseconds(7500))
     #expect(retry.message == expected)
+}
+
+private actor ReportRequests {
+    private(set) var paths: [String] = []
+    func record(_ request: URLRequest) { paths.append(request.url!.lastPathComponent) }
+}
+
+extension VaultHistoryTests {
+    @Test @MainActor func sleepSharesOneReadAndBacksOffAfterRelayErrors() async throws {
+        let fixture = HistoryFixture()
+        let clock = ReportClock()
+        let reports = VaultReportRefresh(now: { clock.date })
+        reports.importing = { clock.importing }
+        let requests = ReportRequests()
+        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            await requests.record(request)
+            let code = await requests.paths.count == 1 ? 429 : 503
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!)
+        }
+        var failures = 0
+        func appear() -> Task<Bool, Never> {
+            reports.refreshSleep(using: transport, through: clock.date, calendar: fixture.calendar, goal: SleepGoal()) {
+                if case .failure = $0 { failures += 1 }
+            }
+        }
+        clock.importing = true
+        for _ in 0..<100 { _ = await appear().value }
+        #expect(await requests.paths.isEmpty)
+        clock.importing = false
+        let callers = (0..<50).map { _ in appear() }
+        #expect(Set(callers).count == 1)
+        for caller in callers { #expect(await caller.value == false) }
+        #expect(failures == 1)
+        #expect(await requests.paths == ["sleep"])
+        clock.date.addTimeInterval(299)
+        _ = await appear().value
+        #expect(await requests.paths.count == 1)
+        clock.date.addTimeInterval(1)
+        _ = await appear().value
+        #expect(await requests.paths.count == 2)
+        clock.date.addTimeInterval(599)
+        _ = await appear().value
+        #expect(await requests.paths.count == 2)
+        clock.date.addTimeInterval(1)
+        _ = await appear().value
+        #expect(await requests.paths.count == 3)
+    }
+
+    @Test @MainActor func historyStopsBetweenReportsAndCoalescesOnResume() async throws {
+        let fixture = HistoryFixture()
+        let clock = ReportClock()
+        let reports = VaultReportRefresh(now: { clock.date })
+        reports.importing = { clock.importing }
+        let requests = ReportRequests()
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = VaultHistoryStore(cache: VaultHistoryCache(file: folder.appending(path: "history")), reports: reports)
+        let source = fixture.reader().transport
+        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
+            await requests.record(request)
+            if await requests.paths == ["feed", "trends"] {
+                await MainActor.run { clock.importing = true }
+            }
+            return try await source.send(request)
+        }
+        clock.importing = true
+        for _ in 0..<100 { _ = await store.refresh(using: transport).value }
+        #expect(await requests.paths.isEmpty)
+        clock.importing = false
+        _ = await store.refresh(using: transport).value
+        #expect(await requests.paths == ["feed", "trends"])
+        #expect(!store.unavailable && store.snapshot == nil)
+        clock.importing = false
+        let callers = (0..<50).map { _ in store.refresh(using: transport) }
+        #expect(Set(callers).count == 1)
+        for caller in callers { #expect(await caller.value) }
+        let paths = await requests.paths
+        #expect(paths.filter { $0 == "feed" }.count == 2)
+        #expect(paths.contains("sleep"))
+        #expect(store.snapshot != nil)
+        for _ in 0..<20 { _ = await store.refresh(using: transport).value }
+        #expect(await requests.paths == paths)
+    }
 }
