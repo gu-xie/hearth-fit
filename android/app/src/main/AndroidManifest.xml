@@ -61,6 +61,7 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode"
             android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:launchMode="singleTop"

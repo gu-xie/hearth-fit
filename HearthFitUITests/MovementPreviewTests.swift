@@ -45,9 +45,14 @@ final class MovementPreviewTests: XCTestCase {
                 let shot = XCUIScreen.main.screenshot()
                 photo("Studio-\(appearance)-\(angle)-\(studio)", shot: shot)
                 XCTAssertFalse(app.staticTexts["This demo is unavailable."].exists)
-                let view = try checkStudio(shot.image, above: app.otherElements["previewSeek"].frame,
-                                           dark: appearance == "dark",
-                                           target: studio == "teal" ? (130, 182, 177) : (200, 205, 211))
+                let view = try checkStudio(
+                    shot.image,
+                    above: app.otherElements["previewSeek"].frame,
+                    dark: appearance == "dark",
+                    target: studio == "teal"
+                        ? (130, 182, 177)
+                        : (appearance == "dark" ? (32, 45, 64) : (226, 235, 244))
+                )
                 if let firstView {
                     // A loading thumbnail has the same background but cannot switch angles.
                     let changed = zip(firstView, view).count { abs(Int($0.0) - Int($0.1)) > 24 }

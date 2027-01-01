@@ -7,9 +7,9 @@ enum StageBlend {
     case preview
 }
 
-/// The transparent films and covers share one studio color in both appearances.
+/// The exercise demo follows the resolved app appearance via Brand semantic tokens.
 enum MovementStagePalette {
-    static let studioBackdrop: Color = {
+    static var studioBackdrop: Color {
         #if DEBUG
         let environment = ProcessInfo.processInfo.environment
         if let key = environment["HEARTH_UI_TEST_STORE"], UUID(uuidString: key) != nil,
@@ -17,11 +17,11 @@ enum MovementStagePalette {
             return Color(red: 0x82 / 255.0, green: 0xB6 / 255.0, blue: 0xB1 / 255.0)
         }
         #endif
-        return Color(red: 0xC8 / 255.0, green: 0xCD / 255.0, blue: 0xD3 / 255.0)
-    }()
-    static let darkGlassFill = Color(red: 0.07, green: 0.11, blue: 0.18).opacity(0.80)
-    static let darkGlassStroke = Color.black.opacity(0.15)
-    static let progressTrack = Color.white.opacity(0.50)
+        return Brand.raised
+    }
+    static var darkGlassFill: Color { Brand.surface }
+    static var darkGlassStroke: Color { Brand.separator }
+    static var progressTrack: Color { Brand.surface }
     static let thumbnailShadow = Color.black.opacity(0.10)
 
     static func shadowColor(for colorScheme: ColorScheme) -> Color {
@@ -30,24 +30,12 @@ enum MovementStagePalette {
             : Color(red: 0.04, green: 0.07, blue: 0.12).opacity(0.10)
     }
 
-    /// Luminous accents for labels and icons seated inside dark frosted pills.
     static func tint(for group: TrainingGroup) -> Color {
-        switch group {
-        case .push: Color(red: 0x69 / 255.0, green: 0xCE / 255.0, blue: 0xFF / 255.0)
-        case .pull: Color(red: 0xBC / 255.0, green: 0xA6 / 255.0, blue: 0xFF / 255.0)
-        case .legs: Color(red: 0xFF / 255.0, green: 0xB4 / 255.0, blue: 0x7E / 255.0)
-        case .core: Color(red: 0x72 / 255.0, green: 0xDD / 255.0, blue: 0xB6 / 255.0)
-        }
+        Brand.color(for: group)
     }
 
-    /// Use the same dark ink on the studio floor and progress track in either appearance.
     static func traceTint(for group: TrainingGroup) -> Color {
-        switch group {
-        case .push: Color(red: 0x09 / 255.0, green: 0x64 / 255.0, blue: 0xBB / 255.0)
-        case .pull: Color(red: 0x68 / 255.0, green: 0x51 / 255.0, blue: 0xB7 / 255.0)
-        case .legs: Color(red: 0x9E / 255.0, green: 0x51 / 255.0, blue: 0x1C / 255.0)
-        case .core: Color(red: 0x0A / 255.0, green: 0x71 / 255.0, blue: 0x56 / 255.0)
-        }
+        Brand.color(for: group)
     }
 }
 
@@ -63,7 +51,7 @@ struct MovementThumbnail: View {
                 MovementStagePalette.studioBackdrop.aspectRatio(1.2, contentMode: .fit)
                     .overlay(
                         Image(systemName: "figure.strengthtraining.traditional")
-                            .foregroundStyle(Color.black.opacity(0.50))
+                            .foregroundStyle(Brand.secondary)
                     )
             }
         }
@@ -94,7 +82,7 @@ struct WatchExerciseButton: View {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 14, weight: .semibold))
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, MovementStagePalette.darkGlassFill)
+                        .foregroundStyle(Brand.text, MovementStagePalette.darkGlassFill)
                         .padding(2)
                 }
                 .clipShape(shape)
@@ -144,11 +132,16 @@ struct ClipDisplay: UIViewRepresentable {
 }
 
 struct MotionPath: View {
+    @Environment(\.colorScheme) private var colorScheme
     let tracks: [[MovementGuide.Point]]
     let position: MovementGuide.Position
     let tint: Color
 
     var body: some View {
+        let tokens = ThemePalette.tokens(for: colorScheme)
+        let haloColor = tokens.surface.swiftUIColor
+        let dashedColor = tokens.secondary.swiftUIColor
+
         Canvas { context, size in
             let sample = position.sample
             for path in tracks {
@@ -159,12 +152,12 @@ struct MotionPath: View {
                 all.addLines(points)
                 context.stroke(
                     all,
-                    with: .color(.white.opacity(0.78)),
+                    with: .color(haloColor),
                     style: StrokeStyle(lineWidth: 3.0, lineCap: .round, lineJoin: .round)
                 )
                 context.stroke(
                     all,
-                    with: .color(.black.opacity(0.42)),
+                    with: .color(dashedColor),
                     style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round, dash: [3, 5])
                 )
                 var trace = Path()
@@ -172,7 +165,7 @@ struct MotionPath: View {
                 trace.addLines(Array(returning ? points[sample...] : points[...sample]))
                 context.stroke(
                     trace,
-                    with: .color(.white.opacity(0.82)),
+                    with: .color(haloColor),
                     style: StrokeStyle(lineWidth: 4.0, lineCap: .round, lineJoin: .round)
                 )
                 context.stroke(
@@ -185,13 +178,13 @@ struct MotionPath: View {
                     context.fill(Path(ellipseIn: frame), with: .color(color))
                 }
                 for p in [points[0], points[points.count - 1]] {
-                    dot(p, 3.4, .white.opacity(0.92))
+                    dot(p, 3.4, haloColor)
                     dot(p, 2.2, tint)
                 }
                 dot(points[sample], 6.6, .black.opacity(0.22))
-                dot(points[sample], 5.6, .white.opacity(0.95))
+                dot(points[sample], 5.6, haloColor)
                 dot(points[sample], 4.2, tint)
-                dot(points[sample], 1.8, .white)
+                dot(points[sample], 1.8, haloColor)
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -199,6 +192,7 @@ struct MotionPath: View {
 
 /// Fit the video and its projected path to exactly the same 1.2 aspect bounds at every size.
 struct MovementFilm: View {
+    @Environment(\.colorScheme) private var colorScheme
     let exercise: Exercise
     let player: MovementPlayer
     let angle: Int
@@ -208,7 +202,8 @@ struct MovementFilm: View {
 
     var body: some View {
         let guide = MovementGuide.library[exercise]
-        let traceTint = MovementStagePalette.traceTint(for: exercise.muscle.group)
+        let tokens = ThemePalette.tokens(for: colorScheme)
+        let traceTint = tokens.trainingGroupColor(rawValue: exercise.muscle.group.rawValue).swiftUIColor
 
         ZStack {
             MovementStagePalette.studioBackdrop
@@ -226,7 +221,7 @@ struct MovementFilm: View {
             if player.failed {
                 Text("This demo is unavailable.")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Brand.text)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(MovementStagePalette.darkGlassFill, in: Capsule())
@@ -240,7 +235,7 @@ struct MovementFilm: View {
 }
 
 extension View {
-    /// Only the surrounding border and shadow adapt to the app's appearance.
+    /// Adapts the stage backdrop, border, and shadow to the app's resolved appearance.
     func stageViewportFrame(colorScheme: ColorScheme, cornerRadius: CGFloat = 16) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return self

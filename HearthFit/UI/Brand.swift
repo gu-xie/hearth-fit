@@ -14,6 +14,8 @@ enum Brand {
     static let success = Color("HearthSuccess")
     static let danger = Color("HearthDanger")
     static let caution = Color("HearthCaution")
+    static let onCaution = ThemePalette.adaptive(\.onCaution)
+    static let plateShadow = ThemePalette.adaptive(\.plateShadow)
 
     static func color(for group: TrainingGroup) -> Color {
         switch group {
@@ -186,6 +188,7 @@ extension View {
         padding(inset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Brand.surface, in: Plate(cut: 8))
+            .shadow(color: Brand.plateShadow, radius: 6, x: 0, y: 2)
     }
 
     func pageSurface() -> some View {

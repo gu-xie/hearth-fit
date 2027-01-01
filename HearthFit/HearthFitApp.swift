@@ -10,9 +10,13 @@ struct HearthFitApp: App {
     @State private var healthImport: AppleHealthImport
     @State private var trainingSync: TrainingSyncController
     @State private var accountVault: AccountVaultController
+    @State private var appearanceStore: AppAppearanceStore
 
     init() {
         Self.configureOpaqueTabBar()
+        let defaults = Self.healthV5Defaults
+        let appearanceStore = AppAppearanceStore(defaults: defaults)
+        Self.applyWindowAppearance(Self.resolvedInitialAppearance(stored: appearanceStore.appearance))
         let logFile = Self.logFile
         let store = WorkoutStore(
             file: logFile,
@@ -81,6 +85,7 @@ struct HearthFitApp: App {
         _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync, healthV5: healthV5))
         _trainingSync = State(initialValue: trainingSync)
         _accountVault = State(initialValue: accountVault)
+        _appearanceStore = State(initialValue: appearanceStore)
         RestTimerIntentBridge.adjustRest = { [weak store] seconds, sessionID, restToken in
             await store?.adjustRestFromIntent(by: seconds, sessionID: sessionID, restToken: restToken)
         }
@@ -198,7 +203,7 @@ struct HearthFitApp: App {
 
     #if DEBUG
     // Exercise both appearances without changing the simulator's system settings.
-    private static var testAppearance: ColorScheme? {
+    private static var testAppearanceOverride: AppAppearance? {
         let environment = ProcessInfo.processInfo.environment
         let hasTestStore = environment["HEARTH_UI_TEST_STORE"].flatMap(UUID.init(uuidString:)) != nil
         guard hasTestStore || HealthV5DebugLaunch.hasAnyHealthV5Arg() else { return nil }
@@ -210,7 +215,32 @@ struct HearthFitApp: App {
     }
     #endif
 
+    private static func resolvedInitialAppearance(stored: AppAppearance) -> AppAppearance {
+        #if DEBUG
+        if let override = testAppearanceOverride {
+            return override
+        }
+        #endif
+        return stored
+    }
+
+    private var effectiveAppearance: AppAppearance {
+        Self.resolvedInitialAppearance(stored: appearanceStore.appearance)
+    }
+
+    private static func applyWindowAppearance(_ appearance: AppAppearance) {
+        let style = appearance.uiUserInterfaceStyle
+        let canvas = UIColor(Brand.canvas)
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+                window.backgroundColor = canvas
+            }
+        }
+    }
+
     var body: some Scene {
+        let activeAppearance = effectiveAppearance
         WindowGroup {
             Group {
                 #if DEBUG
@@ -230,9 +260,14 @@ struct HearthFitApp: App {
             .environment(trainingSync)
             .environment(healthImport)
             .environment(accountVault)
-            #if DEBUG
-            .preferredColorScheme(Self.testAppearance)
-            #endif
+            .environment(appearanceStore)
+            .preferredColorScheme(activeAppearance.preferredColorScheme)
+            .onAppear {
+                Self.applyWindowAppearance(activeAppearance)
+            }
+            .onChange(of: activeAppearance) { _, next in
+                Self.applyWindowAppearance(next)
+            }
         }
     }
 }
@@ -242,11 +277,13 @@ struct HearthFitApp: App {
 @MainActor
 private final class PrivacyShield {
     private var window: UIWindow?
+    private var appearance: AppAppearance = .system
 
     func setVisible(_ visible: Bool) {
         if visible {
-            guard window == nil else {
-                UIView.performWithoutAnimation { window?.isHidden = false }
+            if let existing = window {
+                existing.overrideUserInterfaceStyle = appearance.uiUserInterfaceStyle
+                UIView.performWithoutAnimation { existing.isHidden = false }
                 return
             }
             guard let scene = UIApplication.shared.connectedScenes
@@ -257,6 +294,7 @@ private final class PrivacyShield {
             let cover = UIWindow(windowScene: scene)
             cover.windowLevel = .alert + 1
             cover.isUserInteractionEnabled = false
+            cover.overrideUserInterfaceStyle = appearance.uiUserInterfaceStyle
             let host = UIHostingController(rootView: PrivacyShieldView())
             host.view.backgroundColor = UIColor(Brand.canvas)
             cover.rootViewController = host
@@ -271,6 +309,11 @@ private final class PrivacyShield {
             }
             window = nil
         }
+    }
+
+    func updateAppearance(_ next: AppAppearance) {
+        appearance = next
+        window?.overrideUserInterfaceStyle = next.uiUserInterfaceStyle
     }
 }
 
@@ -328,6 +371,7 @@ struct RootView: View {
     @Environment(AppleHealthImport.self) private var healthImport
     @Environment(TrainingSyncController.self) private var trainingSync
     @Environment(AccountVaultController.self) private var accountVault
+    @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.scenePhase) private var scene
 
     private func tabBadge(for destination: Tab) -> DuoTabBadge {
@@ -406,6 +450,7 @@ struct RootView: View {
             }
         }
         .onChange(of: scene, initial: true) {
+            privacyShield.updateAppearance(appearanceStore.appearance)
             privacyShield.setVisible(shouldConcealDetails)
             replicaConnectivity.attach(to: healthV5)
             if scene == .active {
@@ -463,6 +508,9 @@ struct RootView: View {
         }
         .onChange(of: shouldConcealDetails) {
             privacyShield.setVisible(shouldConcealDetails)
+        }
+        .onChange(of: appearanceStore.appearance, initial: true) { _, next in
+            privacyShield.updateAppearance(next)
         }
         .onChange(of: store.log.history.first?.id) { refreshHealth() }
         .onChange(of: tab) { if tab == .journal { refreshHealth() } }

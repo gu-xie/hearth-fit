@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -20,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.core.app.NotificationManagerCompat
@@ -36,7 +38,11 @@ import app.hearthfit.android.ui.health.HealthV5DebugProvider
 import app.hearthfit.android.ui.health.HealthV5LaunchBundle
 import app.hearthfit.android.ui.health.TrainingSyncTrigger
 import app.hearthfit.android.ui.health.VaultHealthRepository
+import app.hearthfit.android.ui.theme.AppAppearanceStore
+import app.hearthfit.android.ui.theme.DarkHearthColors
 import app.hearthfit.android.ui.theme.HearthFitTheme
+import app.hearthfit.android.ui.theme.LightHearthColors
+import app.hearthfit.android.ui.theme.LocalAppAppearanceStore
 import app.hearthfit.android.ui.theme.LocalSecureWindowController
 import app.hearthfit.android.ui.theme.SecureWindowController
 import app.hearthfit.core.LogImportPreview
@@ -201,8 +207,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    internal var appliedSystemBarDarkTheme: Boolean? = null
+        private set
+
+    private fun applySystemBarsAndWindowBackground(darkTheme: Boolean) {
+        val barStyle = if (darkTheme) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
+        )
+        val canvasArgb = (if (darkTheme) DarkHearthColors else LightHearthColors).canvas.toArgb()
+        window.setBackgroundDrawable(ColorDrawable(canvasArgb))
+        appliedSystemBarDarkTheme = darkTheme
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // Suppress only the system's task thumbnail. Foreground captures stay available.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -212,24 +235,24 @@ class MainActivity : ComponentActivity() {
         bindPlatformRequesters()
         handleLaunchIntent(intent)
 
+        // Apply the resolved canvas background and bar icon contrast before the first frame
+        // renders so there is no flash of the wrong theme on launch.
+        val initialDark = appearanceOverride ?: hearthApp.appearanceStore.appearance.value.resolvesDark(
+            AppAppearanceStore.isConfigurationDark(resources.configuration),
+        )
+        applySystemBarsAndWindowBackground(initialDark)
+
         setContent {
             val epoch = storeEpoch
             val activeStore = hearthApp.store
             val activeLiveAccess = hearthApp.liveAccess
             val activeSyncController by hearthApp.trainingSyncControllerFlow.collectAsState()
+            val selectedAppearance by hearthApp.appearanceStore.appearance.collectAsState()
             val systemDark = isSystemInDarkTheme()
-            val darkTheme = appearanceOverride ?: systemDark
+            val darkTheme = appearanceOverride ?: selectedAppearance.resolvesDark(systemDark)
 
             SideEffect {
-                val barStyle = if (darkTheme) {
-                    SystemBarStyle.dark(Color.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
+                applySystemBarsAndWindowBackground(darkTheme)
             }
 
             val baseDensity = LocalDensity.current
@@ -245,6 +268,7 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalDensity provides effectiveDensity,
                 LocalSecureWindowController provides secureWindowController,
+                LocalAppAppearanceStore provides hearthApp.appearanceStore,
             ) {
                 HearthFitTheme(darkTheme = darkTheme) {
                     // Reference epoch so test intent switches recompose cleanly.

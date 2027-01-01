@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -117,24 +118,7 @@ data class HearthColors(
     }
 }
 
-val LightHearthColors = HearthColors(
-    canvas = Color(0xFFF0F4F8),
-    surface = Color(0xFFFFFFFF),
-    raised = Color(0xFFE4EDF7),
-    text = Color(0xFF101925),
-    secondary = Color(0xFF4E6073),
-    separator = Color(0xFFD1DCE7),
-    control = Color(0xFF63768B),
-    accent = Color(0xFF0964BB),
-    onAccent = Color(0xFFFFFFFF),
-    success = Color(0xFF0A7156),
-    caution = Color(0xFF87520B),
-    danger = Color(0xFFAF2E42),
-    push = Color(0xFF0964BB),
-    pull = Color(0xFF6851B7),
-    legs = Color(0xFF9E511C),
-    isDark = false,
-)
+val LightHearthColors: HearthColors = LightPaletteProvisional.brandColors
 
 val DarkHearthColors = HearthColors(
     canvas = Color(0xFF0B111B),
@@ -143,7 +127,7 @@ val DarkHearthColors = HearthColors(
     text = Color(0xFFF4F8FF),
     secondary = Color(0xFFAAB9CD),
     separator = Color(0xFF304055),
-    control = Color(0xFF758AA3),
+    control = Color(0xFF8598AE),
     accent = Color(0xFF69CEFF),
     onAccent = Color(0xFF071828),
     success = Color(0xFF72DDB6),
@@ -214,6 +198,14 @@ object Brand {
 
     val isDark: Boolean
         @Composable @ReadOnlyComposable get() = colors.isDark
+
+    val plateShadow: Color
+        @Composable @ReadOnlyComposable
+        get() = if (colors.isDark) {
+            Color(0xFF04080F).copy(alpha = 0.35f)
+        } else {
+            LightPaletteProvisional.health.plateShadow
+        }
 
     @Composable
     @ReadOnlyComposable
@@ -870,9 +862,12 @@ fun Panel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = remember(cut) { PlateShape(cut) }
+    val shadowColor = Brand.plateShadow
+    val elevation = if (Brand.isDark) 1.dp else 2.dp
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .shadow(elevation = elevation, shape = shape, ambientColor = shadowColor, spotColor = shadowColor)
             .clip(shape)
             .background(Brand.surface, shape)
             .padding(padding),
@@ -885,8 +880,11 @@ fun Modifier.hearthPanel(
     cut: Dp = 8.dp,
 ): Modifier = composed {
     val shape = remember(cut) { PlateShape(cut) }
+    val shadowColor = Brand.plateShadow
+    val elevation = if (Brand.isDark) 1.dp else 2.dp
     this
         .fillMaxWidth()
+        .shadow(elevation = elevation, shape = shape, ambientColor = shadowColor, spotColor = shadowColor)
         .clip(shape)
         .background(Brand.surface, shape)
         .padding(padding)

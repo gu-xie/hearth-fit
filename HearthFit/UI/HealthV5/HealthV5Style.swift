@@ -3,134 +3,118 @@ import SwiftUI
 import UIKit
 #endif
 
-/// Blue Steel Dark (default) and Blue Steel Light adaptive tokens matching
-/// Health v5 tokens.json / tokens.css (WCAG 2.1 AA verified pairings).
+/// Blue Steel Dark (default) and Provisional Light adaptive tokens sourced from
+/// `ThemePalette` / `LightPaletteProvisional` (WCAG 2.1 AA verified pairings).
 enum HealthV5Colors {
-    private static func adaptive(dark: UInt32, darkAlpha: CGFloat = 1, light: UInt32, lightAlpha: CGFloat = 1) -> Color {
-        #if canImport(UIKit)
-        Color(uiColor: UIColor { traits in
-            let hex = traits.userInterfaceStyle == .light ? light : dark
-            let alpha = traits.userInterfaceStyle == .light ? lightAlpha : darkAlpha
-            return UIColor(
-                red: CGFloat((hex >> 16) & 0xFF) / 255.0,
-                green: CGFloat((hex >> 8) & 0xFF) / 255.0,
-                blue: CGFloat(hex & 0xFF) / 255.0,
-                alpha: alpha
-            )
-        })
-        #else
-        Color(
-            red: Double((dark >> 16) & 0xFF) / 255.0,
-            green: Double((dark >> 8) & 0xFF) / 255.0,
-            blue: Double(dark & 0xFF) / 255.0,
-            opacity: Double(darkAlpha)
-        )
-        #endif
+    private static func adaptive(_ keyPath: KeyPath<ThemePaletteTokens, ThemeRGBA>) -> Color {
+        ThemePalette.adaptive(keyPath)
     }
 
     // MARK: - Brand Core
-    static let canvas = adaptive(dark: 0x0B111B, light: 0xF0F4F8)
-    static let surface = adaptive(dark: 0x151E2C, light: 0xFFFFFF)
-    static let raised = adaptive(dark: 0x202D40, light: 0xE4EDF7)
-    static let text = adaptive(dark: 0xF4F8FF, light: 0x101925)
-    static let secondary = adaptive(dark: 0xAAB9CD, light: 0x4E6073)
-    static let separator = adaptive(dark: 0x304055, light: 0xD1DCE7)
-    static let control = adaptive(dark: 0x758AA3, light: 0x63768B)
-    static let accent = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let onAccent = adaptive(dark: 0x071828, light: 0xFFFFFF)
-    static let success = adaptive(dark: 0x72DDB6, light: 0x0A7156)
-    static let caution = adaptive(dark: 0xF6C567, light: 0x87520B)
-    static let danger = adaptive(dark: 0xFF92A1, light: 0xAF2E42)
-    static let push = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let pull = adaptive(dark: 0xBCA6FF, light: 0x6851B7)
-    static let legs = adaptive(dark: 0xFFB47E, light: 0x9E511C)
+    static let canvas = adaptive(\.canvas)
+    static let surface = adaptive(\.surface)
+    static let raised = adaptive(\.raised)
+    static let text = adaptive(\.text)
+    static let secondary = adaptive(\.secondary)
+    static let separator = adaptive(\.separator)
+    static let control = adaptive(\.control)
+    static let accent = adaptive(\.accent)
+    static let onAccent = adaptive(\.onAccent)
+    static let success = adaptive(\.success)
+    static let caution = adaptive(\.caution)
+    static let onCaution = adaptive(\.onCaution)
+    static let danger = adaptive(\.danger)
+    static let push = adaptive(\.push)
+    static let pull = adaptive(\.pull)
+    static let legs = adaptive(\.legs)
 
-    // MARK: - Subtle Surfaces & Borders
-    static let surfaceHover = adaptive(dark: 0x1B2738, light: 0xF7FAFD)
-    static let raisedHover = adaptive(dark: 0x28374E, light: 0xD8E5F3)
-    static let accentSubtle = adaptive(dark: 0x69CEFF, darkAlpha: 0.12, light: 0x0964BB, lightAlpha: 0.09)
-    static let accentBorder = adaptive(dark: 0x69CEFF, darkAlpha: 0.32, light: 0x0964BB, lightAlpha: 0.28)
-    static let successSubtle = adaptive(dark: 0x72DDB6, darkAlpha: 0.12, light: 0x0A7156, lightAlpha: 0.09)
-    static let successBorder = adaptive(dark: 0x72DDB6, darkAlpha: 0.30, light: 0x0A7156, lightAlpha: 0.26)
-    static let cautionSubtle = adaptive(dark: 0xF6C567, darkAlpha: 0.12, light: 0x87520B, lightAlpha: 0.09)
-    static let cautionBorder = adaptive(dark: 0xF6C567, darkAlpha: 0.34, light: 0x87520B, lightAlpha: 0.28)
-    static let dangerSubtle = adaptive(dark: 0xFF92A1, darkAlpha: 0.12, light: 0xAF2E42, lightAlpha: 0.09)
-    static let dangerBorder = adaptive(dark: 0xFF92A1, darkAlpha: 0.32, light: 0xAF2E42, lightAlpha: 0.26)
-    static let neutralSubtle = adaptive(dark: 0x758AA3, darkAlpha: 0.14, light: 0x63768B, lightAlpha: 0.11)
-    static let neutralBorder = adaptive(dark: 0x758AA3, darkAlpha: 0.30, light: 0x63768B, lightAlpha: 0.28)
+    // MARK: - Subtle Surfaces, Borders & Elevation
+    static let surfaceHover = adaptive(\.surfaceHover)
+    static let raisedHover = adaptive(\.raisedHover)
+    static let plateShadow = adaptive(\.plateShadow)
+    static let accentSubtle = adaptive(\.accentSubtle)
+    static let accentBorder = adaptive(\.accentBorder)
+    static let successSubtle = adaptive(\.successSubtle)
+    static let successBorder = adaptive(\.successBorder)
+    static let cautionSubtle = adaptive(\.cautionSubtle)
+    static let cautionBorder = adaptive(\.cautionBorder)
+    static let dangerSubtle = adaptive(\.dangerSubtle)
+    static let dangerBorder = adaptive(\.dangerBorder)
+    static let neutralSubtle = adaptive(\.neutralSubtle)
+    static let neutralBorder = adaptive(\.neutralBorder)
 
     // MARK: - Day Rail Spine & Moment Atmosphere
-    static let rail = adaptive(dark: 0x2C3E56, light: 0xC5D3E2)
-    static let node = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let nodeMuted = adaptive(dark: 0x5C728E, light: 0x7C90A6)
-    static let now = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let nowLine = adaptive(dark: 0x69CEFF, darkAlpha: 0.42, light: 0x0964BB, lightAlpha: 0.36)
-    static let nowHalo = adaptive(dark: 0x69CEFF, darkAlpha: 0.16, light: 0x0964BB, lightAlpha: 0.14)
-    static let bedtimeTokenBg = adaptive(dark: 0xBCA6FF, darkAlpha: 0.14, light: 0x6851B7, lightAlpha: 0.10)
-    static let bedtimeTokenBorder = adaptive(dark: 0xBCA6FF, darkAlpha: 0.42, light: 0x6851B7, lightAlpha: 0.34)
-    static let bedtimeTokenFg = adaptive(dark: 0xD7C8FF, light: 0x543D9E)
-    static let morningTint = adaptive(dark: 0x69CEFF, darkAlpha: 0.08, light: 0x0964BB, lightAlpha: 0.07)
-    static let morningWarm = adaptive(dark: 0xF6C567, darkAlpha: 0.08, light: 0x87520B, lightAlpha: 0.07)
-    static let eveningTint = adaptive(dark: 0xBCA6FF, darkAlpha: 0.10, light: 0x6851B7, lightAlpha: 0.08)
+    static let rail = adaptive(\.rail)
+    static let node = adaptive(\.node)
+    static let nodeMuted = adaptive(\.nodeMuted)
+    static let now = adaptive(\.now)
+    static let nowLine = adaptive(\.nowLine)
+    static let nowHalo = adaptive(\.nowHalo)
+    static let bedtimeTokenBg = adaptive(\.bedtimeTokenBg)
+    static let bedtimeTokenBorder = adaptive(\.bedtimeTokenBorder)
+    static let bedtimeTokenFg = adaptive(\.bedtimeTokenFg)
+    static let morningTint = adaptive(\.morningTint)
+    static let morningWarm = adaptive(\.morningWarm)
+    static let eveningTint = adaptive(\.eveningTint)
 
     // MARK: - Readiness Scale (Zero Circular Rings)
-    static let scaleTrack = adaptive(dark: 0x1B2738, light: 0xE4EDF7)
-    static let scaleTrackBorder = adaptive(dark: 0x2C3D54, light: 0xC4D4E5)
-    static let usualRangeFill = adaptive(dark: 0x69CEFF, darkAlpha: 0.17, light: 0x0964BB, lightAlpha: 0.14)
-    static let usualRangeBorder = adaptive(dark: 0x69CEFF, darkAlpha: 0.42, light: 0x0964BB, lightAlpha: 0.36)
-    static let scaleTick = adaptive(dark: 0x445974, light: 0xAFC1D4)
-    static let scaleTickMajor = adaptive(dark: 0x687F9C, light: 0x7B91A8)
-    static let usualMidpoint = adaptive(dark: 0xF4F8FF, light: 0x101925)
-    static let cursorGlow = adaptive(dark: 0x69CEFF, darkAlpha: 0.24, light: 0x0964BB, lightAlpha: 0.18)
-    static let cursorRing = adaptive(dark: 0x0B111B, light: 0xFFFFFF)
+    static let scaleTrack = adaptive(\.scaleTrack)
+    static let scaleTrackBorder = adaptive(\.scaleTrackBorder)
+    static let usualRangeFill = adaptive(\.usualRangeFill)
+    static let usualRangeBorder = adaptive(\.usualRangeBorder)
+    static let scaleTick = adaptive(\.scaleTick)
+    static let scaleTickMajor = adaptive(\.scaleTickMajor)
+    static let usualMidpoint = adaptive(\.usualMidpoint)
+    static let cursorGlow = adaptive(\.cursorGlow)
+    static let cursorRing = adaptive(\.cursorRing)
 
     // MARK: - Sleep Stages
-    static let sleepDeep = adaptive(dark: 0x5B8EF4, light: 0x1D4ED8)
-    static let sleepRem = adaptive(dark: 0xBCA6FF, light: 0x6851B7)
-    static let sleepCore = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let sleepAwake = adaptive(dark: 0xFFB47E, light: 0x9E511C)
+    static let sleepDeep = adaptive(\.sleepDeep)
+    static let sleepRem = adaptive(\.sleepRem)
+    static let sleepCore = adaptive(\.sleepCore)
+    static let sleepAwake = adaptive(\.sleepAwake)
 
     // MARK: - Readiness Bands
-    static let readinessHigh = adaptive(dark: 0x72DDB6, light: 0x0A7156)
-    static let readinessHighSurface = adaptive(dark: 0x72DDB6, darkAlpha: 0.12, light: 0x0A7156, lightAlpha: 0.09)
-    static let readinessHighBorder = adaptive(dark: 0x72DDB6, darkAlpha: 0.30, light: 0x0A7156, lightAlpha: 0.26)
+    static let readinessHigh = adaptive(\.readinessHigh)
+    static let readinessHighSurface = adaptive(\.readinessHighSurface)
+    static let readinessHighBorder = adaptive(\.readinessHighBorder)
 
-    static let readinessModerate = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let readinessModerateSurface = adaptive(dark: 0x69CEFF, darkAlpha: 0.12, light: 0x0964BB, lightAlpha: 0.09)
-    static let readinessModerateBorder = adaptive(dark: 0x69CEFF, darkAlpha: 0.32, light: 0x0964BB, lightAlpha: 0.26)
+    static let readinessModerate = adaptive(\.readinessModerate)
+    static let readinessModerateSurface = adaptive(\.readinessModerateSurface)
+    static let readinessModerateBorder = adaptive(\.readinessModerateBorder)
 
-    static let readinessLow = adaptive(dark: 0xF6C567, light: 0x87520B)
-    static let readinessLowSurface = adaptive(dark: 0xF6C567, darkAlpha: 0.12, light: 0x87520B, lightAlpha: 0.09)
-    static let readinessLowBorder = adaptive(dark: 0xF6C567, darkAlpha: 0.34, light: 0x87520B, lightAlpha: 0.28)
+    static let readinessLow = adaptive(\.readinessLow)
+    static let readinessLowSurface = adaptive(\.readinessLowSurface)
+    static let readinessLowBorder = adaptive(\.readinessLowBorder)
 
-    static let readinessUnavailable = adaptive(dark: 0x758AA3, light: 0x63768B)
-    static let readinessUnavailableSurface = adaptive(dark: 0x758AA3, darkAlpha: 0.14, light: 0x63768B, lightAlpha: 0.11)
-    static let readinessUnavailableBorder = adaptive(dark: 0x758AA3, darkAlpha: 0.30, light: 0x63768B, lightAlpha: 0.28)
+    static let readinessUnavailable = adaptive(\.readinessUnavailable)
+    static let readinessUnavailableSurface = adaptive(\.readinessUnavailableSurface)
+    static let readinessUnavailableBorder = adaptive(\.readinessUnavailableBorder)
 
     // MARK: - Daily Activity Load
-    static let loadLifting = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let loadCardio = adaptive(dark: 0xBCA6FF, light: 0x6851B7)
-    static let loadSteps = adaptive(dark: 0x72DDB6, light: 0x0A7156)
-    static let loadTotal = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let loadAverageMarker = adaptive(dark: 0xF4F8FF, light: 0x101925)
-    static let loadTrack = adaptive(dark: 0x1E2C3E, light: 0xDCE6F1)
+    static let loadLifting = adaptive(\.loadLifting)
+    static let loadCardio = adaptive(\.loadCardio)
+    static let loadSteps = adaptive(\.loadSteps)
+    static let loadTotal = adaptive(\.loadTotal)
+    static let loadAverageMarker = adaptive(\.loadAverageMarker)
+    static let loadTrack = adaptive(\.loadTrack)
 
     // MARK: - Heart & Vitals
-    static let hrvSDNN = adaptive(dark: 0x72DDB6, light: 0x0A7156)
-    static let hrvRMSSD = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let rhrPulse = adaptive(dark: 0xBCA6FF, light: 0x6851B7)
-    static let heartBand = adaptive(dark: 0x69CEFF, darkAlpha: 0.12, light: 0x0964BB, lightAlpha: 0.10)
-    static let heartBandStroke = adaptive(dark: 0x69CEFF, darkAlpha: 0.28, light: 0x0964BB, lightAlpha: 0.26)
+    static let hrvSDNN = adaptive(\.hrvSDNN)
+    static let hrvRMSSD = adaptive(\.hrvRMSSD)
+    static let rhrPulse = adaptive(\.rhrPulse)
+    static let heartBand = adaptive(\.heartBand)
+    static let heartBandStroke = adaptive(\.heartBandStroke)
 
     // MARK: - First Week & Travel
-    static let nightFilled = adaptive(dark: 0x69CEFF, light: 0x0964BB)
-    static let nightEmpty = adaptive(dark: 0x1B2738, light: 0xE4EDF7)
-    static let nightEmptyBorder = adaptive(dark: 0x3A4E68, light: 0x9CB2C9)
-    static let travelBg = adaptive(dark: 0x69CEFF, darkAlpha: 0.12, light: 0x0964BB, lightAlpha: 0.09)
-    static let travelBorder = adaptive(dark: 0x69CEFF, darkAlpha: 0.36, light: 0x0964BB, lightAlpha: 0.30)
+    static let nightFilled = adaptive(\.nightFilled)
+    static let nightEmpty = adaptive(\.nightEmpty)
+    static let nightEmptyBorder = adaptive(\.nightEmptyBorder)
+    static let travelBg = adaptive(\.travelBg)
+    static let travelBorder = adaptive(\.travelBorder)
 
     // MARK: - Opaque Chrome
-    static let tabBarBg = adaptive(dark: 0x0B111B, light: 0xF0F4F8)
+    static let tabBarBg = adaptive(\.tabBarBg)
 
     static func foreground(for band: HealthV5ReadinessBand) -> Color {
         switch band {

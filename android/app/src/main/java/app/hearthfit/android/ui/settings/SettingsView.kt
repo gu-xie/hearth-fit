@@ -210,6 +210,8 @@ fun SettingsSheet(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
+                AppearanceSettingsSection()
+
                 // Section 0: Account & Mac Vault
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     IndexLabel("Account & Mac Vault")
@@ -1135,7 +1137,7 @@ private fun ImportPreviewSheet(
                     Text(
                         text = "Replace local log",
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
+                        color = Brand.onAccent,
                     )
                 }
             }

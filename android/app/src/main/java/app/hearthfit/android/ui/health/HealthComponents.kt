@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -875,6 +876,12 @@ internal fun ChamferedPlate(
         .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
         .then(if (onClick != null) Modifier.defaultMinSize(minHeight = HealthLayout.minTouchTarget) else Modifier)
         .alpha(if (pressed && onClick != null) 0.90f else 1f)
+        .shadow(
+            elevation = if (Brand.isDark) 1.dp else 2.dp,
+            shape = outerShape,
+            ambientColor = colors.plateShadow,
+            spotColor = colors.plateShadow,
+        )
         .clip(outerShape)
         .background(resolvedBorder, outerShape)
         .then(

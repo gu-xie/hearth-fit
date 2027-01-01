@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(AccountVaultController.self) private var accountVault
     @Environment(WorkoutStore.self) private var store
     @Environment(LiveAccess.self) private var liveAccess
+    @Environment(AppAppearanceStore.self) private var appearanceStore
     @Environment(\.dismiss) private var dismiss
     @State private var methodPicker = false
     @State private var openAccountVault = false
@@ -19,6 +20,24 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Appearance", selection: Binding(
+                        get: { appearanceStore.appearance },
+                        set: { appearanceStore.setAppearance($0) }
+                    )) {
+                        ForEach(AppAppearance.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("appearancePicker")
+                } header: {
+                    Text("Appearance").foregroundStyle(Brand.secondary)
+                } footer: {
+                    Text("System follows your iPhone appearance automatically. Light and Dark apply right away without restarting.")
+                        .foregroundStyle(Brand.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Section {
                     Button { methodPicker = true } label: {
                         HStack(spacing: 11) {

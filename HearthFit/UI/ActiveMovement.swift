@@ -187,12 +187,12 @@ struct ActiveMovement: View {
                 Button { player.changeSpeed() } label: {
                     Text(player.halfSpeed ? "½×" : "1×")
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(player.halfSpeed ? stageTint : .white)
+                        .foregroundStyle(player.halfSpeed ? stageTint : Brand.text)
                         .frame(width: 36, height: 36)
                         .background(MovementStagePalette.darkGlassFill, in: Circle())
                         .overlay {
                             Circle().stroke(
-                                player.halfSpeed ? stageTint.opacity(0.65) : MovementStagePalette.darkGlassStroke,
+                                player.halfSpeed ? stageTint : MovementStagePalette.darkGlassStroke,
                                 lineWidth: 0.75
                             )
                         }
@@ -216,7 +216,7 @@ struct ActiveMovement: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Brand.text)
                 .frame(width: 36, height: 36)
                 .background(MovementStagePalette.darkGlassFill, in: Circle())
                 .overlay {

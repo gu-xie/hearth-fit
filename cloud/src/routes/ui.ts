@@ -1,19 +1,13 @@
 import { Hono } from "hono";
 import type { AppEnv } from "./auth";
+import {
+  ACCOUNT_APPEARANCE_STORAGE_KEY,
+  buildAccountThemeCss,
+  THEME_INIT_JS,
+} from "../themeTokens";
 
 const ACCOUNT_UI_CSS = `
-:root {
-  --bg: #0b111b;
-  --surface: #151e2c;
-  --raised: #202d40;
-  --border: #304055;
-  --text: #f4f8ff;
-  --muted: #aab9cd;
-  --accent: #69ceff;
-  --on-accent: #071828;
-  --danger: #ff92a1;
-  --success: #72ddb6;
-}
+${buildAccountThemeCss()}
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -30,6 +24,7 @@ main {
   width: min(100%, 560px);
   background: var(--surface);
   border: 1px solid var(--border);
+  box-shadow: var(--plate-shadow);
   padding: 28px;
 }
 h1 { margin: 0 0 8px; font-size: 24px; letter-spacing: -0.02em; }
@@ -69,8 +64,24 @@ input[type="text"] {
   border: 1px solid var(--border);
   font: inherit;
 }
-footer { margin-top: 22px; font-size: 12px; color: var(--muted); display: flex; gap: 16px; }
+footer { margin-top: 22px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+footer .footer-links { display: flex; gap: 16px; }
 footer a { color: var(--accent); text-decoration: none; }
+.theme-switcher { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); background: var(--bg); }
+.theme-btn {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.theme-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
 `.trim();
 
 const ACCOUNT_UI_JS = `
@@ -78,6 +89,43 @@ const ACCOUNT_UI_JS = `
   const root = document.getElementById("app");
   if (!root) return;
   const page = root.dataset.page || "account";
+
+  function currentAppearance() {
+    if (window.hearthTheme && typeof window.hearthTheme.get === "function") {
+      return window.hearthTheme.get();
+    }
+    try {
+      const v = window.localStorage.getItem("${ACCOUNT_APPEARANCE_STORAGE_KEY}");
+      return v === "light" || v === "dark" ? v : "system";
+    } catch (e) {
+      return "system";
+    }
+  }
+
+  function syncThemeButtons() {
+    const mode = currentAppearance();
+    const btns = document.querySelectorAll("[data-appearance-option]");
+    for (const btn of btns) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-appearance-option") === mode ? "true" : "false");
+    }
+  }
+
+  function initThemeControls() {
+    syncThemeButtons();
+    const btns = document.querySelectorAll("[data-appearance-option]");
+    for (const btn of btns) {
+      btn.addEventListener("click", () => {
+        const next = btn.getAttribute("data-appearance-option") || "system";
+        if (window.hearthTheme && typeof window.hearthTheme.set === "function") {
+          window.hearthTheme.set(next);
+        }
+        syncThemeButtons();
+      });
+    }
+    window.addEventListener("hearth-theme-change", syncThemeButtons);
+  }
+
+  initThemeControls();
 
   function el(tag, attrs, text) {
     const node = document.createElement(tag);
@@ -286,7 +334,10 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0B111B">
   <title>${title} — Hearth Fit</title>
+  <script src="/theme-init.js"></script>
   <link rel="stylesheet" href="/account-ui.css">
   <script defer src="/account-ui.js"></script>
 </head>
@@ -294,9 +345,16 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
   <main>
     <div id="app" data-page="${page}">Loading…</div>
     <footer>
-      <a href="https://hearthfit.app/privacy">Privacy</a>
-      <a href="https://hearthfit.app/terms">Terms</a>
-      <a href="https://hearthfit.app/">hearthfit.app</a>
+      <div class="footer-links">
+        <a href="https://hearthfit.app/privacy">Privacy</a>
+        <a href="https://hearthfit.app/terms">Terms</a>
+        <a href="https://hearthfit.app/">hearthfit.app</a>
+      </div>
+      <div class="theme-switcher" role="group" aria-label="Appearance">
+        <button type="button" class="theme-btn" data-appearance-option="system" aria-pressed="true">System</button>
+        <button type="button" class="theme-btn" data-appearance-option="light" aria-pressed="false">Light</button>
+        <button type="button" class="theme-btn" data-appearance-option="dark" aria-pressed="false">Dark</button>
+      </div>
     </footer>
   </main>
 </body>
@@ -305,6 +363,12 @@ function renderShellHtml(title: string, page: "account" | "pair"): string {
 
 export function createUiRouter() {
   const router = new Hono<AppEnv>();
+
+  router.get("/theme-init.js", (c) => {
+    c.header("Content-Type", "application/javascript; charset=utf-8");
+    c.header("Cache-Control", "public, max-age=300");
+    return c.body(THEME_INIT_JS);
+  });
 
   router.get("/account-ui.css", (c) => {
     c.header("Content-Type", "text/css; charset=utf-8");

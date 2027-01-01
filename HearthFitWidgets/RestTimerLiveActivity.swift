@@ -7,7 +7,7 @@ import WidgetKit
 
 private let deepLinkURL = URL(string: "hearthfit://active-workout")
 
-/// Blue Steel tokens from design/brand/palettes.json.
+/// Semantic tokens sourced from the shared `ThemePalette` / `LightPaletteProvisional`.
 private enum BlueSteel {
     struct Palette {
         let canvas: Color
@@ -21,6 +21,19 @@ private enum BlueSteel {
         let pull: Color
         let legs: Color
 
+        init(tokens: ThemePaletteTokens) {
+            self.canvas = tokens.canvas.swiftUIColor
+            self.surface = tokens.surface.swiftUIColor
+            self.raised = tokens.raised.swiftUIColor
+            self.text = tokens.text.swiftUIColor
+            self.secondary = tokens.secondary.swiftUIColor
+            self.accent = tokens.accent.swiftUIColor
+            self.success = tokens.success.swiftUIColor
+            self.push = tokens.push.swiftUIColor
+            self.pull = tokens.pull.swiftUIColor
+            self.legs = tokens.legs.swiftUIColor
+        }
+
         func group(_ rawValue: String) -> Color {
             switch rawValue {
             case "Pull": pull
@@ -31,46 +44,11 @@ private enum BlueSteel {
         }
     }
 
-    static let light = Palette(
-        canvas: Color(hex: 0xF0F4F8),
-        surface: Color(hex: 0xFFFFFF),
-        raised: Color(hex: 0xE4EDF7),
-        text: Color(hex: 0x101925),
-        secondary: Color(hex: 0x4E6073),
-        accent: Color(hex: 0x0964BB),
-        success: Color(hex: 0x0A7156),
-        push: Color(hex: 0x0964BB),
-        pull: Color(hex: 0x6851B7),
-        legs: Color(hex: 0x9E511C)
-    )
-
-    static let dark = Palette(
-        canvas: Color(hex: 0x0B111B),
-        surface: Color(hex: 0x151E2C),
-        raised: Color(hex: 0x202D40),
-        text: Color(hex: 0xF4F8FF),
-        secondary: Color(hex: 0xAAB9CD),
-        accent: Color(hex: 0x69CEFF),
-        success: Color(hex: 0x72DDB6),
-        push: Color(hex: 0x69CEFF),
-        pull: Color(hex: 0xBCA6FF),
-        legs: Color(hex: 0xFFB47E)
-    )
+    static let light = Palette(tokens: ThemePalette.light)
+    static let dark = Palette(tokens: ThemePalette.dark)
 
     static func palette(for scheme: ColorScheme) -> Palette {
         scheme == .dark ? dark : light
-    }
-}
-
-private extension Color {
-    init(hex: UInt32) {
-        self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255.0,
-            green: Double((hex >> 8) & 0xFF) / 255.0,
-            blue: Double(hex & 0xFF) / 255.0,
-            opacity: 1.0
-        )
     }
 }
 

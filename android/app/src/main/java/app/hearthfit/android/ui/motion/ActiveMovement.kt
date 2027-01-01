@@ -312,7 +312,7 @@ fun ActiveMovement(
                                     .border(
                                         width = 0.75.dp,
                                         color = if (player.halfSpeed) {
-                                            stageTint.copy(alpha = 0.65f)
+                                            stageTint
                                         } else {
                                             MovementStagePalette.darkGlassStroke
                                         },
@@ -324,7 +324,7 @@ fun ActiveMovement(
                                     text = if (player.halfSpeed) "½×" else "1×",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (player.halfSpeed) stageTint else Color.White,
+                                    color = if (player.halfSpeed) stageTint else Brand.text,
                                 )
                             }
                         }
@@ -421,7 +421,7 @@ private fun StageIconButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
+                tint = Brand.text,
                 modifier = Modifier.size(18.dp),
             )
         }

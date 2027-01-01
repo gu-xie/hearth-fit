@@ -23,12 +23,13 @@ import { IntervalAuditView } from "./views/IntervalAuditView";
 import { OverviewView } from "./views/OverviewView";
 import { TriageView } from "./views/TriageView";
 import { VaultDevicesDrawer } from "./views/VaultDevicesDrawer";
+import { type AppearanceMode, useAppearance } from "./theme";
 
 type Tab = "overview" | "triage" | "compare" | "audit";
 
 export function App() {
   const [tab, setTab] = useState<Tab>("overview");
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const { appearance, setAppearance } = useAppearance();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [needsAuth, setNeedsAuth] = useState(false);
@@ -49,10 +50,6 @@ export function App() {
     android_workout_id: string;
     title: string;
   } | null>(null);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -204,14 +201,25 @@ export function App() {
             <span className="pill">Wed, Dec 30, 2026</span>
           </div>
           <div className="topbar-actions">
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="theme-toggle-btn"
-              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            <div
+              className="theme-segmented"
+              role="group"
+              aria-label="Appearance"
+              data-testid="appearance-selector"
             >
-              {theme === "dark" ? "Light Theme" : "Dark Theme"}
-            </button>
+              {(["system", "light", "dark"] as AppearanceMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className="theme-segmented-btn"
+                  aria-pressed={appearance === mode}
+                  data-testid={`appearance-${mode}`}
+                  onClick={() => setAppearance(mode)}
+                >
+                  {mode === "system" ? "System" : mode === "light" ? "Light" : "Dark"}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               className="btn sm"

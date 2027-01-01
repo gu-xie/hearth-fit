@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.hearthfit.android.ui.theme.Brand
 import app.hearthfit.android.ui.theme.HearthColors
+import app.hearthfit.android.ui.theme.LightPaletteProvisional
 import app.hearthfit.android.ui.theme.TabularFontFeatureSettings
 
 /**
@@ -139,58 +140,73 @@ internal data class SleepColors(
 @Immutable
 internal class HealthColors(val brand: HearthColors) {
     private val dark = brand.isDark
-    private fun tone(darkColor: Long, lightColor: Long) = Color(if (dark) darkColor else lightColor)
+    private val lightHealth = LightPaletteProvisional.health
+    private fun tone(darkColor: Long, lightColor: Color) = if (dark) Color(darkColor) else lightColor
 
     // ---- Subtle Interactive & Elevation Surfaces ----
-    val surfaceHover = tone(0xFF1B2738, 0xFFF7FAFD)
-    val raisedHover = tone(0xFF28374E, 0xFFD8E5F3)
-    val scrim = if (dark) Color(0xFF04080F).copy(alpha = 0.68f) else Color(0xFF101925).copy(alpha = 0.48f)
+    val surfaceHover = tone(0xFF1B2738, lightHealth.surfaceHover)
+    val raisedHover = tone(0xFF28374E, lightHealth.raisedHover)
+    val plateShadow = if (dark) Color(0xFF04080F).copy(alpha = 0.35f) else lightHealth.plateShadow
+    val scrim = if (dark) Color(0xFF04080F).copy(alpha = 0.68f) else lightHealth.scrim
 
     // ---- Day Rail Spine, Live Now Line & Bedtime Token ----
     val dayRail = DayRailColors(
-        rail = tone(0xFF2C3E56, 0xFFC5D3E2),
+        rail = tone(0xFF536276, lightHealth.dayRailSpine),
         node = brand.accent,
-        nodeMuted = tone(0xFF5C728E, 0xFF7C90A6),
+        nodeMuted = tone(0xFF5C728E, lightHealth.dayRailNodeMuted),
         now = brand.accent,
-        nowLine = brand.accent.copy(alpha = if (dark) 0.42f else 0.36f),
-        nowHalo = brand.accent.copy(alpha = if (dark) 0.16f else 0.14f),
-        bedtimeTokenBg = brand.pull.copy(alpha = if (dark) 0.14f else 0.10f),
-        bedtimeTokenBorder = brand.pull.copy(alpha = if (dark) 0.42f else 0.34f),
-        bedtimeTokenFg = tone(0xFFD7C8FF, 0xFF543D9E),
-        morningTint = brand.accent.copy(alpha = if (dark) 0.08f else 0.07f),
-        morningWarm = brand.caution.copy(alpha = if (dark) 0.08f else 0.07f),
-        eveningTint = brand.pull.copy(alpha = if (dark) 0.10f else 0.08f),
+        nowLine = if (dark) brand.accent.copy(alpha = 0.45f) else lightHealth.nowLine,
+        nowHalo = if (dark) brand.accent.copy(alpha = 0.16f) else lightHealth.nowHalo,
+        bedtimeTokenBg = if (dark) brand.pull.copy(alpha = 0.14f) else lightHealth.bedtimeTokenBg,
+        bedtimeTokenBorder = if (dark) brand.pull.copy(alpha = 0.51f) else lightHealth.bedtimeTokenBorder,
+        bedtimeTokenFg = tone(0xFFD7C8FF, lightHealth.bedtimeTokenFg),
+        morningTint = if (dark) brand.accent.copy(alpha = 0.08f) else lightHealth.morningTint,
+        morningWarm = if (dark) brand.caution.copy(alpha = 0.08f) else lightHealth.morningWarm,
+        eveningTint = if (dark) brand.pull.copy(alpha = 0.10f) else lightHealth.eveningTint,
     )
 
     // ---- Labeled Readiness Scale / Usual Range Bar ----
     val scale = ReadinessScaleColors(
-        track = tone(0xFF1B2738, 0xFFE4EDF7),
-        trackBorder = tone(0xFF2C3D54, 0xFFC4D4E5),
-        usualRangeFill = brand.accent.copy(alpha = if (dark) 0.17f else 0.14f),
-        usualRangeBorder = brand.accent.copy(alpha = if (dark) 0.42f else 0.36f),
-        tick = tone(0xFF445974, 0xFFAFC1D4),
-        tickMajor = tone(0xFF687F9C, 0xFF7B91A8),
-        usualMidpoint = tone(0xFFF4F8FF, 0xFF101925),
-        cursorGlow = brand.accent.copy(alpha = if (dark) 0.24f else 0.18f),
-        cursorRing = tone(0xFF0B111B, 0xFFFFFFFF),
+        track = tone(0xFF1B2738, lightHealth.scaleTrack),
+        trackBorder = tone(0xFF5D6A7B, lightHealth.scaleTrackBorder),
+        usualRangeFill = if (dark) brand.accent.copy(alpha = 0.17f) else lightHealth.usualRangeFill,
+        usualRangeBorder = if (dark) brand.accent.copy(alpha = 0.48f) else lightHealth.usualRangeBorder,
+        tick = tone(0xFF445974, lightHealth.scaleTick),
+        tickMajor = tone(0xFF687F9C, lightHealth.scaleTickMajor),
+        usualMidpoint = tone(0xFFF4F8FF, lightHealth.usualMidpoint),
+        cursorGlow = if (dark) brand.accent.copy(alpha = 0.24f) else lightHealth.cursorGlow,
+        cursorRing = tone(0xFF0B111B, lightHealth.cursorRing),
     )
 
     // ---- Sleep Stages ----
     val sleep = SleepColors(
-        deep = tone(0xFF5B8EF4, 0xFF1D4ED8),
-        rem = brand.pull,
-        core = brand.accent,
-        awake = brand.legs,
+        deep = tone(0xFF5B8EF4, lightHealth.sleepDeep),
+        rem = tone(0xFFA592E0, lightHealth.sleepRem),
+        core = if (dark) brand.accent else lightHealth.sleepCore,
+        awake = if (dark) brand.legs else lightHealth.sleepAwake,
     )
 
     // ---- Readiness Bands (lower is calm amber, never alarm red) ----
-    private fun readiness(color: Color, fill: Float, stroke: Float) =
-        ReadinessColors(color, color.copy(alpha = fill), color.copy(alpha = stroke))
-
-    val high = readiness(brand.success, if (dark) 0.12f else 0.09f, if (dark) 0.30f else 0.26f)
-    val moderate = readiness(brand.accent, if (dark) 0.12f else 0.09f, if (dark) 0.32f else 0.26f)
-    val low = readiness(brand.caution, if (dark) 0.12f else 0.09f, if (dark) 0.34f else 0.28f)
-    val unavailable = readiness(brand.control, if (dark) 0.14f else 0.11f, if (dark) 0.30f else 0.28f)
+    val high = ReadinessColors(
+        foreground = brand.success,
+        surface = if (dark) brand.success.copy(alpha = 0.12f) else lightHealth.successSubtle,
+        border = if (dark) brand.success.copy(alpha = 0.30f) else lightHealth.successBorder,
+    )
+    val moderate = ReadinessColors(
+        foreground = brand.accent,
+        surface = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.accentSubtle,
+        border = if (dark) brand.accent.copy(alpha = 0.32f) else lightHealth.accentBorder,
+    )
+    val low = ReadinessColors(
+        foreground = brand.caution,
+        surface = if (dark) brand.caution.copy(alpha = 0.12f) else lightHealth.cautionSubtle,
+        border = if (dark) brand.caution.copy(alpha = 0.34f) else lightHealth.cautionBorder,
+    )
+    val unavailable = ReadinessColors(
+        foreground = brand.control,
+        surface = if (dark) brand.control.copy(alpha = 0.14f) else lightHealth.neutralSubtle,
+        border = if (dark) brand.control.copy(alpha = 0.30f) else lightHealth.neutralBorder,
+    )
 
     val steady: ReadinessColors get() = moderate
     val lower: ReadinessColors get() = low
@@ -205,38 +221,38 @@ internal class HealthColors(val brand: HearthColors) {
 
     // ---- First-Week 7-Night Blocks & Travel Tokens ----
     val nightFilled = brand.accent
-    val nightEmpty = tone(0xFF1B2738, 0xFFE4EDF7)
-    val nightEmptyBorder = tone(0xFF3A4E68, 0xFF9CB2C9)
-    val travelBg = brand.accent.copy(alpha = if (dark) 0.12f else 0.09f)
-    val travelBorder = brand.accent.copy(alpha = if (dark) 0.36f else 0.30f)
+    val nightEmpty = tone(0xFF1B2738, lightHealth.nightEmpty)
+    val nightEmptyBorder = tone(0xFF5A6B80, lightHealth.nightEmptyBorder)
+    val travelBg = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.travelBg
+    val travelBorder = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.travelBorder
 
     // ---- Status / Pill / Banner Tones ----
     val neutral = ToneColors(
         foreground = brand.secondary,
-        surface = brand.control.copy(alpha = if (dark) 0.14f else 0.11f),
-        border = brand.control.copy(alpha = if (dark) 0.30f else 0.28f),
+        surface = if (dark) brand.control.copy(alpha = 0.14f) else lightHealth.neutralSubtle,
+        border = if (dark) brand.control.copy(alpha = 0.63f) else lightHealth.neutralBorder,
     )
     val info = ToneColors(
         foreground = brand.accent,
-        surface = brand.accent.copy(alpha = if (dark) 0.12f else 0.09f),
-        border = brand.accent.copy(alpha = if (dark) 0.32f else 0.28f),
+        surface = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.accentSubtle,
+        border = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.accentBorder,
     )
     val successTone = ToneColors(
         foreground = brand.success,
-        surface = brand.success.copy(alpha = if (dark) 0.12f else 0.09f),
-        border = brand.success.copy(alpha = if (dark) 0.30f else 0.26f),
+        surface = if (dark) brand.success.copy(alpha = 0.12f) else lightHealth.successSubtle,
+        border = if (dark) brand.success.copy(alpha = 0.44f) else lightHealth.successBorder,
     )
     val cautionTone = ToneColors(
         foreground = brand.caution,
-        surface = brand.caution.copy(alpha = if (dark) 0.12f else 0.09f),
-        border = brand.caution.copy(alpha = if (dark) 0.34f else 0.28f),
+        surface = if (dark) brand.caution.copy(alpha = 0.12f) else lightHealth.cautionSubtle,
+        border = if (dark) brand.caution.copy(alpha = 0.44f) else lightHealth.cautionBorder,
     )
     val dangerTone = ToneColors(
         foreground = brand.danger,
-        surface = brand.danger.copy(alpha = if (dark) 0.12f else 0.09f),
-        border = brand.danger.copy(alpha = if (dark) 0.32f else 0.26f),
+        surface = if (dark) brand.danger.copy(alpha = 0.12f) else lightHealth.dangerSubtle,
+        border = if (dark) brand.danger.copy(alpha = 0.52f) else lightHealth.dangerBorder,
     )
-    val onCaution = Color(0xFF141008)
+    val onCaution = tone(0xFF141008, lightHealth.onCaution)
 
     fun toneColors(tone: HealthTone): ToneColors = when (tone) {
         HealthTone.Neutral -> neutral
@@ -249,11 +265,11 @@ internal class HealthColors(val brand: HearthColors) {
     // ---- Daily Activity Load (Lifting / Cardio / Steps) ----
     val dailyActivityLoad = DailyActivityLoadColors(
         lifting = brand.accent,
-        cardio = brand.pull,
+        cardio = tone(0xFFA592E0, lightHealth.loadCardio),
         steps = brand.success,
         total = brand.accent,
         averageMarker = brand.text,
-        track = tone(0xFF1E2C3E, 0xFFDCE6F1),
+        track = tone(0xFF1E2C3E, lightHealth.dailyActivityLoadTrack),
     )
 
     // ---- Heart & Trend Bands (SDNN and RMSSD kept strictly separate) ----
@@ -261,22 +277,22 @@ internal class HealthColors(val brand: HearthColors) {
         appleHeartbeatSpacing = brand.success,
         fitbitHeartbeatSpacing = brand.accent,
         restingPulse = brand.pull,
-        usualRangeBand = brand.accent.copy(alpha = if (dark) 0.12f else 0.10f),
-        usualRangeStroke = brand.accent.copy(alpha = if (dark) 0.28f else 0.26f),
+        usualRangeBand = if (dark) brand.accent.copy(alpha = 0.12f) else lightHealth.heartBand,
+        usualRangeStroke = if (dark) brand.accent.copy(alpha = 0.46f) else lightHealth.heartBandStroke,
     )
 
     // ---- Material 3 Surface & Navigation Tokens (100% Opaque Chrome) ----
-    val m3SurfaceContainerLow = tone(0xFF121B28, 0xFFEBF1F8)
-    val m3SurfaceContainer = tone(0xFF172233, 0xFFE3ECF6)
-    val m3SurfaceContainerHigh = tone(0xFF1E2C41, 0xFFD9E5F2)
-    val m3PrimaryContainer = tone(0xFF163956, 0xFFCEE5FC)
-    val m3OnPrimaryContainer = tone(0xFFC6ECFF, 0xFF063A6D)
-    val m3SecondaryContainer = tone(0xFF223247, 0xFFDCE7F3)
-    val m3OnSecondaryContainer = tone(0xFFD5E4F7, 0xFF1C3147)
-    val m3OutlineVariant = tone(0xFF32445C, 0xFFBACAE0)
-    val tabBarBg = tone(0xFF0B111B, 0xFFF0F4F8)
-    val m3NavBg = tone(0xFF121B28, 0xFFE6EDF6)
-    val m3PillBg = brand.accent.copy(alpha = if (dark) 0.20f else 0.15f)
+    val m3SurfaceContainerLow = tone(0xFF121B28, lightHealth.m3SurfaceContainerLow)
+    val m3SurfaceContainer = tone(0xFF172233, lightHealth.m3SurfaceContainer)
+    val m3SurfaceContainerHigh = tone(0xFF1E2C41, lightHealth.m3SurfaceContainerHigh)
+    val m3PrimaryContainer = tone(0xFF163956, lightHealth.m3PrimaryContainer)
+    val m3OnPrimaryContainer = tone(0xFFC6ECFF, lightHealth.m3OnPrimaryContainer)
+    val m3SecondaryContainer = tone(0xFF223247, lightHealth.m3SecondaryContainer)
+    val m3OnSecondaryContainer = tone(0xFFD5E4F7, lightHealth.m3OnSecondaryContainer)
+    val m3OutlineVariant = tone(0xFF32445C, lightHealth.m3OutlineVariant)
+    val tabBarBg = tone(0xFF0B111B, lightHealth.tabBarBg)
+    val m3NavBg = tone(0xFF121B28, lightHealth.m3NavBg)
+    val m3PillBg = if (dark) brand.accent.copy(alpha = 0.20f) else lightHealth.m3PillBg
     val m3PillFg = brand.accent
 
     // ---- Convenience Flat Aliases ----

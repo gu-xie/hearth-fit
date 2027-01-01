@@ -13,6 +13,8 @@
 		E10000000000000000000003 /* HearthFitWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* HearthFitWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		E10000000000000000000004 /* RestTimerIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* RestTimerIntents.swift */; };
 		E10000000000000000000005 /* RestTimerIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* RestTimerIntents.swift */; };
+		E10000000000000000000006 /* LightPaletteProvisional.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000007 /* LightPaletteProvisional.swift */; };
+		E10000000000000000000007 /* ThemePalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000008 /* ThemePalette.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -53,6 +55,8 @@
 		F10000000000000000000004 /* HearthFitWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = HearthFitWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F10000000000000000000005 /* RestTimerAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestTimerAttributes.swift; sourceTree = "<group>"; };
 		F10000000000000000000006 /* RestTimerIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestTimerIntents.swift; sourceTree = "<group>"; };
+		F10000000000000000000007 /* LightPaletteProvisional.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LightPaletteProvisional.swift; path = HearthFit/Core/LightPaletteProvisional.swift; sourceTree = SOURCE_ROOT; };
+		F10000000000000000000008 /* ThemePalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ThemePalette.swift; path = HearthFit/Core/ThemePalette.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -329,6 +333,8 @@
 			files = (
 				E10000000000000000000002 /* RestTimerAttributes.swift in Sources */,
 				E10000000000000000000005 /* RestTimerIntents.swift in Sources */,
+				E10000000000000000000006 /* LightPaletteProvisional.swift in Sources */,
+				E10000000000000000000007 /* ThemePalette.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -400,7 +406,6 @@
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit is read-only and never writes to Apple Health.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.hearthfit.ios;
@@ -426,7 +431,6 @@
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Hearth Fit is read-only and never writes to Apple Health.";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.hearthfit.ios;
