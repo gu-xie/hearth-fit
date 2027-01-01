@@ -134,7 +134,7 @@ enum BackfillScheduler {
 
 /// Opt-in debug timing. The API accepts no labels, dates, identifiers or payloads.
 enum ImportTiming: String {
-    case query, convert, encode, seal, roundTrip
+    case query, convert, encode, seal, roundTrip, checkpoint
 
     func record(since start: ContinuousClock.Instant, count: Int) {
         #if DEBUG

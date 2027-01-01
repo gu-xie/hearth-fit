@@ -96,6 +96,7 @@ final class AppleHealthImport {
     private var reportTask: Task<Void, Never>?
     private var lastReport: Date?
     private var pace = WindowPace()
+    private var timingStart = ContinuousClock.now
     private(set) var progress: HistoryProgress?
     private(set) var enabled = false
     private(set) var localReadEnabled = false
@@ -488,6 +489,7 @@ final class AppleHealthImport {
         let first: [AppleReadType] = [.sleepAnalysis, .heartRateVariabilitySDNN, .heartRateVariabilityRMSSD, .restingHeartRate]
         let kinds = first + AppleReadType.standard.filter { !first.contains($0) }
         if enabled {
+            timingStart = .now
             pace = WindowPace()
             phase = .recent
             publishProgress(force: true)
@@ -600,6 +602,9 @@ final class AppleHealthImport {
         let queueReady = finishedQueue || previous?.finished == true
         progress = HistoryProgress.windowed(ledgers: ledgers, kinds: kinds, phase: phase,
             queueReady: queueReady && failed.isDisjoint(with: kinds), pace: &pace, now: .now)
+        if let progress, force || previous?.completed != progress.completed {
+            ImportTiming.checkpoint.record(since: timingStart, count: progress.completed)
+        }
         guard let progress, force || previous != progress,
               force || progress.finished || lastReport.map({ Date().timeIntervalSince($0) >= 5 }) != false else { return }
         lastReport = .now
