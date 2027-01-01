@@ -1345,7 +1345,7 @@ internal fun RootView(
                                     }
                                 }
 
-                                AppTab.Week -> WeekView()
+                                AppTab.Week -> WeekView(healthUi) { handleForegroundSync() }
 
                                 AppTab.Muscles -> MusclesView()
 

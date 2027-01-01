@@ -285,13 +285,28 @@ object TodayTimelinePresentationBuilder {
         hrvSummary: String? = null,
         rhrSummary: String? = null,
         sleepStages: List<TodayPastFeedSegment> = emptyList(),
+        dayWorkouts: List<HealthWorkout> = emptyList(),
+        includeOvernightSummary: Boolean = false,
         timeFormatter: (Instant) -> String = { instant ->
             instant.atZone(zone).format(defaultTimeFormatter)
         },
     ): TodayTimelinePresentation {
         val cards = mutableListOf<TodayPastFeedCardModel>()
 
+        if (includeOvernightSummary && historicalSleep != null && historicalSleep.asleepMinutes > 0 &&
+            snapshot.pastItems.none { it.kind == TodayTimelineItem.Kind.sleep }
+        ) {
+            val minutes = historicalSleep.asleepMinutes
+            val percent = round(minutes * 100.0 / sleepGoalMinutes.coerceAtLeast(1)).toInt()
+            cards += TodayPastFeedCardModel(
+                id = "sleep:overnight", kind = TodayPastFeedCardModel.Kind.Sleep,
+                timestampLabel = historicalSleep.dateLabel, sourceLabel = historicalSleep.source,
+                title = "Sleep · ${formatSleepSpaced(minutes)}", metricSummary = "$percent% of ${formatGoalShort(sleepGoalMinutes)}",
+                strainPoints = 0.0, segments = sleepStages, detailTarget = TodayRingKind.Sleep,
+            )
+        }
         for (item in snapshot.pastItems) {
+            val workout = dayWorkouts.firstOrNull { it.id == item.importedWorkoutId }
             val roundedStrain = TodayStrainFormatter.roundTenth(item.strainContribution)
             val kind: TodayPastFeedCardModel.Kind
             val target: TodayRingKind
@@ -306,9 +321,14 @@ object TodayTimelinePresentationBuilder {
                     mergeStatus = TodayMergeStatus.None
                 }
                 TodayTimelineItem.Kind.importedWorkout -> {
-                    kind = TodayPastFeedCardModel.Kind.CardioWorkout
+                    kind = if (workout != null && WeekActivity.from(workout).isStrength) {
+                        TodayPastFeedCardModel.Kind.StrengthSession
+                    } else TodayPastFeedCardModel.Kind.CardioWorkout
                     target = TodayRingKind.Strain
-                    segments = emptyList()
+                    segments = workout?.heartRateZones.orEmpty().filter { it.fraction > 0 }.map {
+                        TodayPastFeedSegment(it.zone.shortLabel, it.zone.shortLabel, it.fraction,
+                            TodayPastFeedSegment.Tone.entries[TodayPastFeedSegment.Tone.Zone1.ordinal + it.zone.ordinal])
+                    }
                     mergeStatus = TodayMergeStatus.None
                 }
                 TodayTimelineItem.Kind.hearthFitSession -> {
@@ -342,6 +362,7 @@ object TodayTimelinePresentationBuilder {
                     title = if (item.kind == TodayTimelineItem.Kind.sleep) "Sleep · ${item.keyMetric}" else item.title,
                     metricSummary = item.keyMetric,
                     strainPoints = roundedStrain,
+                    takeaway = workout?.averageHeartRate?.let { "Average heart rate · ${round(it).toInt()} bpm" },
                     segments = segments,
                     mergeStatus = mergeStatus,
                     detailTarget = target,
@@ -358,12 +379,12 @@ object TodayTimelinePresentationBuilder {
                 TodayPastFeedCardModel(
                     id = "steps:today",
                     kind = TodayPastFeedCardModel.Kind.Steps,
-                    timestampLabel = timeFormatter(snapshot.now),
+                    timestampLabel = if (includeOvernightSummary) "Day total" else timeFormatter(snapshot.now),
                     sourceLabel = "Activity",
                     title = "$formattedSteps steps",
                     metricSummary = "Day total",
                     strainPoints = stepsStrain,
-                    takeaway = "Daily steps count toward today’s additive strain.",
+                    takeaway = "Daily steps count toward strain.",
 
                     detailTarget = TodayRingKind.Strain,
                 ),

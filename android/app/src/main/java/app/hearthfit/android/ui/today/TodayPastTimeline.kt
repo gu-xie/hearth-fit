@@ -54,6 +54,7 @@ internal fun TodayPastTimelineSection(
     onSelectCard: (TodayPastFeedCardModel) -> Unit,
     onQuickMerge: (TodayPastFeedCardModel) -> Unit,
     modifier: Modifier = Modifier,
+    heading: String = "EARLIER TODAY · RESETS MIDNIGHT",
 ) {
     if (presentation.pastFeedItems.isEmpty()) return
 
@@ -70,7 +71,7 @@ internal fun TodayPastTimelineSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "EARLIER TODAY · RESETS MIDNIGHT",
+                text = heading,
                 color = Brand.secondary,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,

@@ -7,11 +7,13 @@ struct TodayPastTimelineSection: View {
     let onSelectCard: (TodayPastFeedCardModel) -> Void
     let onQuickMerge: (String) -> Void
 
+    var heading = "EARLIER TODAY · RESETS MIDNIGHT"
+
     var body: some View {
         if !presentation.pastFeedItems.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text("EARLIER TODAY · RESETS MIDNIGHT")
+                    Text(heading)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .tracking(0.6)
                         .foregroundStyle(HealthV5Colors.secondary)

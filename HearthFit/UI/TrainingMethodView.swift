@@ -88,7 +88,7 @@ struct MethodPickerView: View {
                             HStack(spacing: 15) {
                                 if !type.isAccessibilitySize {
                                     SplitMark(method: method, scale: 1.6, spread: appeared || reduceMotion ? 1 : 0)
-                                        .animation(reduceMotion ? nil : .spring(duration: 0.46, bounce: 0.22).delay(0.10),
+                                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                                                    value: appeared)
                                 }
                                 VStack(alignment: .leading, spacing: 5) {

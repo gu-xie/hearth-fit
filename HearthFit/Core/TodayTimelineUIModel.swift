@@ -326,11 +326,24 @@ enum TodayTimelinePresentationBuilder {
         hrvSummary: String? = nil,
         rhrSummary: String? = nil,
         sleepStages: [TodayPastFeedSegment] = [],
+        dayWorkouts: [HealthWorkout] = [],
+        includeOvernightSummary: Bool = false,
         timeFormatter: (Date) -> String = TodayTimelinePresentationBuilder.defaultTimeText
     ) -> TodayTimelinePresentation {
         var cards: [TodayPastFeedCardModel] = []
 
+        if includeOvernightSummary, let sleep = historicalSleep, sleep.asleepMinutes > 0,
+           !snapshot.pastItems.contains(where: { $0.kind == .sleep }) {
+            let percent = Int((Double(sleep.asleepMinutes * 100) / Double(max(1, sleepGoalMinutes))).rounded())
+            cards.append(TodayPastFeedCardModel(
+                id: "sleep:overnight", kind: .sleep, timestampLabel: sleep.dateLabel, sourceLabel: sleep.source,
+                title: "Sleep · " + formatSleepSpaced(sleep.asleepMinutes),
+                metricSummary: "\(percent)% of \(formatGoalShort(sleepGoalMinutes))", strainPoints: 0,
+                takeaway: nil, segments: sleepStages, hourlyBars: [], mergeStatus: .none, detailTarget: .sleep, workoutID: nil
+            ))
+        }
         for item in snapshot.pastItems {
+            let workout = dayWorkouts.first { $0.id == item.importedWorkoutId }
             let roundedStrain = TodayStrainFormatter.roundTenth(item.strainContribution)
             let kind: TodayPastFeedCardModel.Kind
             let target: TodayRingKind
@@ -344,9 +357,9 @@ enum TodayTimelinePresentationBuilder {
                 segments = sleepStages
                 mergeStatus = .none
             case .importedWorkout:
-                kind = .cardioWorkout
+                kind = workout.map { WeekActivity(workout: $0).isStrength } == true ? .strengthSession : .cardioWorkout
                 target = .strain
-                segments = []
+                segments = TodayPastFeedSegment.zones(workout?.heartRateZones)
                 mergeStatus = .none
             case .hearthFitSession:
                 kind = .strengthSession
@@ -376,7 +389,7 @@ enum TodayTimelinePresentationBuilder {
                 title: item.kind == .sleep ? "Sleep · \(item.keyMetric)" : item.title,
                 metricSummary: item.keyMetric,
                 strainPoints: roundedStrain,
-                takeaway: nil,
+                takeaway: workout?.averageHeartRate.map { "Average heart rate · \(Int($0.rounded())) bpm" },
                 segments: segments,
                 hourlyBars: [],
                 mergeStatus: mergeStatus,
@@ -391,12 +404,12 @@ enum TodayTimelinePresentationBuilder {
             cards.append(TodayPastFeedCardModel(
                 id: "steps:today",
                 kind: .steps,
-                timestampLabel: timeFormatter(snapshot.now),
+                timestampLabel: includeOvernightSummary ? "Day total" : timeFormatter(snapshot.now),
                 sourceLabel: "Activity",
                 title: "\(formattedSteps) steps",
                 metricSummary: "Day total",
                 strainPoints: stepsStrain,
-                takeaway: "Daily steps count toward today’s additive strain.",
+                takeaway: "Daily steps count toward strain.",
                 segments: [],
                 hourlyBars: [],
                 mergeStatus: .none,

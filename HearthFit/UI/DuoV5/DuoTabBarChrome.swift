@@ -100,7 +100,7 @@ struct DuoAdaptiveTabShell<Destination: Hashable, Content: View>: View {
                         Text(title(destination))
                             .font(.system(size: labelSize, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+                            .minimumScaleFactor(0.6)
                             .allowsTightening(true)
                     }
                     .foregroundStyle(selected ? HealthV5Colors.accent : HealthV5Colors.control)

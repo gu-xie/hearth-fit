@@ -30,6 +30,11 @@ struct WeekActivityTests {
         #expect(summary.days.map(\.kind) == [.strength, .cardio, .light, .mixed, .rest, .ahead, .ahead])
         #expect(summary.days.map(\.minutes) == [50, 50, 28, 100, 0, 0, 0])
         #expect(summary.days[3].sessions.map(\.activity) == [.cardio, .fullBody])
+        let mixed = summary.days[3]
+        let feed = TodayTimelinePresentationBuilder.build(from: mixed.timeline,
+            historicalSleep: (440, "Overnight", "Health"), dayWorkouts: mixed.workouts, includeOvernightSummary: true)
+        #expect(feed.pastFeedItems.map(\.kind) == [.sleep, .cardioWorkout, .strengthSession, .steps])
+        #expect(feed.formattedStrainSum == TodayStrainFormatter.format(mixed.total))
         #expect(summary.activeDays == 4)
         #expect(summary.selectedDate == day(-1))
         for record in summary.days {
@@ -42,6 +47,28 @@ struct WeekActivityTests {
         #expect(live.days.first?.date == day(-3))
         #expect(live.selectedDate == day(0))
         #expect(live.days[3].kind == .cardio)
+    }
+
+    @Test func ringIdentitiesFollowClassifiedDaysSessionsAndTomorrowOnly() {
+        let imports = [workout(.run, -3), workout(.walk, -2), workout(.strength, -1, minute: 900), workout(.ride, -1)]
+        let week = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: imports,
+            readings: [day(0): WeekDayReadings(steps: 0)], nextSplit: .legs, calendar: calendar)
+        let rings = week.rings()
+        #expect(week.suggestion == .legs)
+        #expect(rings.map(\.activity) == [nil, .cardio, .cardio, .fullBody, .rest, .legs, nil])
+        #expect(rings.map(\.glyph) == ["—", "♥", "◌", "✦", "☾", "▲", "—"])
+        #expect(rings[3].captions.map(\.activity) == rings[3].day.sessions.map(\.activity))
+        #expect(rings[3].day.strengthActivity == .fullBody)
+        #expect(rings[3].day.cardioActivity == .cardio)
+        #expect(week.rings(showSuggestion: false).map(\.activity) == week.days.map(\.activity))
+        #expect(TrainingGroup.splitGroups.compactMap { WeekActivity(group: $0) } == [.push, .pull, .legs])
+        #expect(WeekActivity(group: .core) == nil)
+
+        // A recovery-driven recommendation must win even with a strength split queued.
+        let low = WeekActivitySummary(at: day(0), now: day(0), sessions: [], imports: imports,
+            readings: [day(0): WeekDayReadings(recovery: 30)], nextSplit: .legs, calendar: calendar)
+        #expect(low.rings()[5].activity == low.suggestion)
+        #expect(low.rings()[5].glyph == WeekActivity.rest.glyph)
     }
 
     @Test func thresholdsAndGaps() {
@@ -83,5 +110,19 @@ struct WeekActivityTests {
         #expect(WeekClassifier.suggest(history: history, recovery: 39, nextSplit: .legs) == .rest)
         #expect(WeekClassifier.suggest(history: Array(history.dropLast()), recovery: 82, nextSplit: .legs) == .legs)
         #expect(WeekClassifier.suggest(history: history + Array(repeating: .missing, count: 14), recovery: nil, nextSplit: .legs) == nil)
+    }
+}
+
+extension WeekActivityTests {
+    @Test func eightGrayscaleIdentitiesAndReadableThemePairs() {
+        let types = WeekActivity.allCases
+        #expect(Set(types.map(\.glyph)).count == 8)
+        for theme in [ThemePalette.light, ThemePalette.dark] {
+            for type in types {
+                for background in [theme.canvas, theme.surface, theme.raised] {
+                    #expect(theme[keyPath: type.token].contrastRatio(against: background) >= 4.5)
+                }
+            }
+        }
     }
 }

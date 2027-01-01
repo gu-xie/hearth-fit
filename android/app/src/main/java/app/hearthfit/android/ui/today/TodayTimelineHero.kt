@@ -400,7 +400,7 @@ internal object AndroidTodayTimelineAdapter {
         )
     }
 
-    private fun buildSleepSegments(healthUi: HealthV5UiState): List<TodayPastFeedSegment> {
+    fun buildSleepSegments(healthUi: HealthV5UiState): List<TodayPastFeedSegment> {
         val stages = healthUi.feedMeta?.sleepStages ?: return emptyList()
         val deep = stages.deepMinutes.coerceAtLeast(0).toDouble()
         val core = stages.coreMinutes.coerceAtLeast(0).toDouble()
@@ -426,6 +426,13 @@ internal object AndroidTodayTimelineAdapter {
 
 // MARK: - Circular Ring Primitive (Color-Blind Safe + Dashed Missing Track)
 
+internal class ScorecardRingGeometry(val diameter: Float) {
+    val scale = diameter / 46f
+    val radius = 19f * scale
+    val inset = 4f * scale
+    val stroke = 4.6f * scale
+}
+
 @Composable
 internal fun TodayCircularRingDial(
     model: TodayRingDisplayModel,
@@ -445,7 +452,7 @@ internal fun TodayCircularRingDial(
     ) {
         Canvas(modifier = Modifier.size(diameter)) {
             val strokePx = strokeWidth.toPx()
-            val inset = size.width * 4f / 46f
+            val inset = ScorecardRingGeometry(size.width).inset
             val arcSize = Size(size.width - 2 * inset, size.height - 2 * inset)
             val topLeft = Offset(inset, inset)
 

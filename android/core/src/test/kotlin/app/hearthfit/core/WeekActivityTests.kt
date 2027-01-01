@@ -43,6 +43,30 @@ class WeekActivityTests {
         assertEquals(WeekDayKind.Cardio, live.days[3].kind)
     }
 
+    @Test fun ringIdentitiesFollowClassifiedDaysSessionsAndTomorrowOnly() {
+        val imports = listOf(workout(HealthWorkout.Activity.run, -3), workout(HealthWorkout.Activity.walk, -2),
+            workout(HealthWorkout.Activity.strength, -1, 15), workout(HealthWorkout.Activity.ride, -1))
+        fun week(recovery: Int?) = WeekActivitySummary(today, now, emptyList(), imports = imports,
+            readings = mapOf(today to WeekDayReadings(steps = 0, recovery = recovery)), nextSplit = Split.legs,
+            zone = zone, weekFields = WeekFields.SUNDAY_START)
+        val summary = week(null)
+        val rings = summary.rings()
+        assertEquals(WeekActivity.Legs, summary.suggestion)
+        assertEquals(listOf(null, WeekActivity.Cardio, WeekActivity.Cardio, WeekActivity.FullBody,
+            WeekActivity.Rest, WeekActivity.Legs, null), rings.map { it.activity })
+        assertEquals(listOf("—", "♥", "◌", "✦", "☾", "▲", "—"), rings.map { it.glyph })
+        assertEquals(rings[3].day.sessions.map { it.activity }, rings[3].captions.map { it.activity })
+        assertEquals(WeekActivity.FullBody, rings[3].day.strengthActivity)
+        assertEquals(WeekActivity.Cardio, rings[3].day.cardioActivity)
+        assertEquals(summary.days.map { it.activity }, summary.rings(showSuggestion = false).map { it.activity })
+        assertEquals(listOf(WeekActivity.Push, WeekActivity.Pull, WeekActivity.Legs),
+            TrainingGroup.splitGroups.mapNotNull { WeekActivity.from(it) })
+        assertNull(WeekActivity.from(TrainingGroup.core))
+        val low = week(30)
+        assertEquals(low.suggestion, low.rings()[5].activity)
+        assertEquals(WeekActivity.Rest.glyph, low.rings()[5].glyph)
+    }
+
     @Test fun thresholdsAndGaps() {
         val lift = WeekSession(WeekActivity.Push, "Push", 30, 6.0)
         fun classify(strength: Double, cardio: Double) =

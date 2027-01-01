@@ -7,13 +7,25 @@ import java.time.temporal.WeekFields
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class WeekActivity(val title: String) {
-    Push("Push"), Pull("Pull"), Legs("Legs"), Upper("Upper"), Lower("Lower"),
-    FullBody("Full body"), Cardio("Cardio"), Rest("Rest");
+enum class WeekActivity(val title: String, val glyph: String) {
+    Push("Push", "↑"), Pull("Pull", "↙"), Legs("Legs", "▲"), Upper("Upper", "◇"), Lower("Lower", "▽"),
+    FullBody("Full body", "✦"), Cardio("Cardio", "♥"), Rest("Rest", "☾");
 
     val isStrength get() = this != Cardio && this != Rest
 
     companion object {
+        fun from(workout: HealthWorkout) = when (workout.activity) {
+            HealthWorkout.Activity.strength, HealthWorkout.Activity.core -> FullBody
+            else -> Cardio
+        }
+
+        fun from(group: TrainingGroup) = when (group) {
+            TrainingGroup.push -> from(Split.push)
+            TrainingGroup.pull -> from(Split.pull)
+            TrainingGroup.legs -> from(Split.legs)
+            TrainingGroup.core -> null // Core is tracked separately from split goals.
+        }
+
         fun from(split: Split) = when (split) {
             Split.push -> Push
             Split.pull -> Pull
@@ -56,6 +68,7 @@ data class WeekActivityDay(
     val sets: Int,
     val inProgress: Boolean = false,
     val future: Boolean = false,
+    val workouts: List<HealthWorkout> = emptyList(),
 ) {
     val strength = sessions.filter { it.activity.isStrength }.sumOf { it.strain }
     val cardio = sessions.filter { it.activity == WeekActivity.Cardio }.sumOf { it.strain } +
@@ -65,10 +78,12 @@ data class WeekActivityDay(
     val minutes = maxOf(readings.activeMinutes ?: 0, sessions.sumOf { it.minutes })
     val active = minutes > 0 || sets > 0 || total > 0
     val kind = WeekClassifier.classify(strength, cardio, minutes, sessions, readings, future)
+    val strengthActivity = sessions.firstOrNull { it.activity.isStrength }?.activity
+    val cardioActivity = WeekActivity.Cardio.takeIf { cardio > 0 }
     val activity = when (kind) {
         WeekDayKind.Rest -> WeekActivity.Rest
         WeekDayKind.Light, WeekDayKind.Cardio -> WeekActivity.Cardio
-        else -> sessions.firstOrNull { it.activity.isStrength }?.activity
+        else -> strengthActivity
     }
 }
 
@@ -133,6 +148,8 @@ class WeekActivitySummary(
 ) {
     val days: List<WeekActivityDay>
     val suggestion: WeekActivity?
+    val tomorrow = now.atZone(zone).toLocalDate().plusDays(1)
+    val lastTrainedDaysAgo: Int?
     val selectedDate: LocalDate
     val activeDays get() = days.count { it.active }
 
@@ -163,11 +180,11 @@ class WeekActivitySummary(
                     WeekSession(type, type.title, (session.elapsed / 60).roundToInt(), item.strainContribution)
                 } else {
                     val workout = workouts.firstOrNull { it.id == item.importedWorkoutId } ?: return@mapNotNull null
-                    val lifting = workout.activity == HealthWorkout.Activity.strength || workout.activity == HealthWorkout.Activity.core
+                    val type = WeekActivity.from(workout)
                     val walk = workout.activity == HealthWorkout.Activity.walk
                     WeekSession(
-                        if (lifting) WeekActivity.FullBody else WeekActivity.Cardio,
-                        if (lifting) "Strength" else workout.activity.name.replaceFirstChar { it.uppercaseChar() },
+                        type,
+                        if (type.isStrength) "Strength" else workout.activity.name.replaceFirstChar { it.uppercaseChar() },
                         (workout.duration / 60).roundToInt(), item.strainContribution, walk,
                     )
                 }
@@ -177,12 +194,17 @@ class WeekActivitySummary(
                 val type = WeekActivity.from(active.plan.split)
                 entries.add(WeekSession(type, type.title, 0, 0.0))
             }
-            WeekActivityDay(day, timeline, signals, entries, local.sumOf { it.workingSets.size }, running, future)
+            WeekActivityDay(day, timeline, signals, entries, local.sumOf { it.workingSets.size }, running, future, workouts)
         }
         days = dates.map(result::getValue)
         selectedDate = days.lastOrNull { it.active || it.inProgress }?.date ?: if (current) today else dates.last()
         suggestion = if (current) WeekClassifier.suggest(
             recent.map { result.getValue(it).kind }, readings[today]?.recovery, nextSplit,
         ) else null
+        lastTrainedDaysAgo = suggestion?.takeIf { it.isStrength }?.let { activity ->
+            recent.asReversed().indexOfFirst { date ->
+                result.getValue(date).sessions.any { it.activity == activity }
+            }.takeIf { it >= 0 }
+        }
     }
 }

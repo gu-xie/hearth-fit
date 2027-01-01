@@ -24,6 +24,14 @@ public enum LightPaletteProvisional {
         push: ThemeRGBA(hex: 0x0858A8),
         pull: ThemeRGBA(hex: 0x5E46B0),
         legs: ThemeRGBA(hex: 0x984B14),
+        activityPush: ThemeRGBA(hex: 0x0858A8),
+        activityPull: ThemeRGBA(hex: 0x5E46B0),
+        activityLegs: ThemeRGBA(hex: 0x984B14),
+        activityUpper: ThemeRGBA(hex: 0x07654B),
+        activityLower: ThemeRGBA(hex: 0x972458),
+        activityFullBody: ThemeRGBA(hex: 0x795000),
+        activityCardio: ThemeRGBA(hex: 0xA8243A),
+        activityRest: ThemeRGBA(hex: 0x45576B),
 
         // MARK: - Subtle Surfaces, Borders & Elevation
         surfaceHover: ThemeRGBA(hex: 0xF1F6FB),
