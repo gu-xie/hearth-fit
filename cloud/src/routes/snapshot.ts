@@ -2,7 +2,10 @@
 // device name, or progress counters into this store. A matching authenticated
 // response is required to load it, including after reload and in a new tab.
 export const SNAPSHOT_JS = `
-  function snapshot(scope, candidate, valid = () => true) {
+  function rememberDetail(details, entry) {
+    return [entry,...details.filter(d=>d.id!==entry.id)].slice(0,8);
+  }
+  function snapshot(scope, candidate, valid = () => true, detail) {
     if (!window.indexedDB) return Promise.resolve();
     return new Promise(resolve => {
       const open = indexedDB.open("hearth-dashboard", 1);
@@ -23,6 +26,13 @@ export const SNAPSHOT_JS = `
           if (!scope) { store.clear(); return; }
           if (old?.scope === scope) result = old;
           else if (old) store.clear();
+          // Append only to an already authenticated matching snapshot.
+          // A late detail cannot recreate storage after logout.
+          if (detail && result?.report.kind==="overview" &&
+              result.report.vault_revision===detail.revision && result.report.through===detail.through) {
+            result.report.details = rememberDetail(result.report.details,detail.entry);
+            store.put(result,"latest");
+          }
           // Compare and replace in the same transaction across all tabs.
           if (candidate && (!result || (candidate.synced > result.synced &&
               candidate.report.vault_revision >= result.report.vault_revision))) {

@@ -1,4 +1,5 @@
 import { connectRelay } from "../relaySocket";
+import { analyticsHeader, parseSelector } from "../analyticsReport";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import {
@@ -222,6 +223,11 @@ export function createVaultsRouter() {
     if (!vault) return c.json({ state: "unlinked" });
 
     const offset = c.req.header("X-Dashboard-Offset");
+    const selector = c.req.header(analyticsHeader);
+    const analytics = selector === undefined ? undefined : parseSelector(selector);
+    if (selector !== undefined && (!analytics || offset === undefined || c.req.header("X-Dashboard-Night") !== undefined)) {
+      return c.json({ code: "invalid_analytics" }, 400);
+    }
     if (offset !== undefined) {
       if (!c.req.url.startsWith("https://")) return c.json({ code: "https_required" }, 403);
       if (!/^-?\d{1,3}$/.test(offset) || +offset < -720 || +offset > 840) {
@@ -248,7 +254,9 @@ export function createVaultsRouter() {
       let data: { state: string; report?: unknown } | undefined;
       try {
         const response = await ns.get(ns.idFromName(vault.id)).fetch("https://internal/read", {
-          headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}) },
+          headers: { "X-Dashboard-Offset": offset, ...(night ? { "X-Dashboard-Night": night } : {}),
+            ...(c.req.header("X-Dashboard-Prefer") === "analytics-v2" ? { "X-Dashboard-Prefer": "analytics-v2" } : {}),
+            ...(analytics ? { [analyticsHeader]: JSON.stringify(analytics) } : {}) },
         });
         data = await response.json<{ state: string; report?: unknown }>();
       } catch { /* Still recheck authorization before permitting a snapshot. */ }
@@ -345,7 +353,9 @@ export function createVaultsRouter() {
     const ns = c.env.WEB_RELAY;
     if (!ns) return c.json({ code: "relay_unavailable" }, 503);
     const id = ns.idFromName(c.get("vaultAuth")!.vault.id);
-    return ns.get(id).fetch("https://internal/connect", { headers: { Upgrade: "websocket" } });
+    return ns.get(id).fetch("https://internal/connect", { headers: {
+      Upgrade: "websocket", ...(c.req.header("X-Analytics-Version") === "2" ? { "X-Analytics-Version": "2" } : {}),
+    } });
   });
 
   router.post("/self/heartbeat", requireVaultBearer, async (c) => {

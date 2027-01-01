@@ -25,8 +25,8 @@ function trendsPanel() {
   const max = Math.max(600,goal || 0,avg || 0,...rows.map(d=>(d.sleep || 0)+nap(d)));
   const reading = row("inspection","Select a night to inspect it");
   const list = card("Nights","Select a night to open");
-  const describe = d => dayName(d.date)+" · "+(d.sleep ? ms(d.sleep*minute) : "No data")+
-    (nap(d) ? " + "+ms(d.nap_ms)+" naps" : "")+
+  const describe = d => dayName(d.date)+" · "+(d.sleep ? ms(d.sleep*minute) : d.nap_ms ? "Nap only · "+ms(d.nap_ms) : "No data")+
+    (d.sleep && nap(d) ? " + "+ms(d.nap_ms)+" naps" : "")+
     (d.onset != null ? " · "+clock(d.onset*minute,0)+"–"+clock(d.wake*minute,0)+(d.zone_changed ? " · TZ" : "") : "");
   const inspect = d => { reading.textContent = describe(d); };
   inspect(rows.at(-1));
@@ -92,8 +92,8 @@ function trendsPanel() {
   for (const d of rows.reverse()) {
     const b = button("between night-row","",()=>openDay(d.date),d.date === date);
     b.disabled = !d.sleep && !d.nap_ms;
-    b.append(row("stack",strong(dayName(d.date)+(d.zone_changed ? " · TZ" : "")),text(d.headline || (d.sleep ? "Main sleep" : "No data"))),
-      row("stack",strong(d.sleep ? ms(d.sleep*minute) : "—"),text(d.source || (d.nap_ms ? "Other sleep" : ""))));
+    b.append(row("stack",strong(dayName(d.date)+(d.zone_changed ? " · TZ" : "")),text(d.sleep ? d.headline || "Main sleep" : d.nap_ms ? "Nap only · "+ms(d.nap_ms) : "No data")),
+      row("stack",strong(d.sleep ? ms(d.sleep*minute) : "—"),text(d.sleep ? d.source || "" : d.nap_ms ? "No overnight sleep" : "")));
     list.append(b);
   }
   right.append(list);

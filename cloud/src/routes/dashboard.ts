@@ -198,9 +198,10 @@ export const DASHBOARD_JS = `
       const night = view.sleepTab === "Trends" && view.supportsSchedule ? "trends" : view.night;
       const headers = {"X-Dashboard-Offset":String(-new Date().getTimezoneOffset())};
       if (night) headers["X-Dashboard-Night"] = night;
-      let data;
+      else headers["X-Dashboard-Prefer"] = "analytics-v2";
+      let data, response;
       try {
-        const response = await api("/api/v1/vaults/dashboard", {
+        response = await api("/api/v1/vaults/dashboard", {
           signal:controller.signal, cache:"no-store", headers
         });
         if (request !== controller) return;
@@ -255,6 +256,7 @@ export const DASHBOARD_JS = `
         if (!current && scope && data) {
           const saved = await snapshot(scope, undefined, () => request === controller);
           if (request !== controller) return;
+          if (saved?.report?.kind === "overview") return upgrade(response);
           if (saved) {
             synced = saved.synced;
             failedAt = Math.min(failedAt, Date.now() - 90000);
@@ -278,6 +280,7 @@ export const DASHBOARD_JS = `
         timer = setTimeout(load, Math.min(30000, 1000 * 2 ** failures++));
         return;
       }
+      if (data.report?.kind === "overview") return upgrade(response);
       clearBanner();
       if (data.report) {
         data.requestedNight = view.night;
@@ -308,8 +311,17 @@ export const DASHBOARD_JS = `
       catch { render({state:"connecting"}); }
       timer = setTimeout(load, 30000);
     }
+    function resume(event) { if (event.persisted) { stopped = false; load(); } }
+    function upgrade(response) {
+      clearView();
+      if (authEvents) authEvents.onmessage = null;
+      window.removeEventListener("pagehide", clearView);
+      window.removeEventListener("pageshow", resume);
+      window.removeEventListener("online", load);
+      startAnalytics(response);
+    }
     window.addEventListener("pagehide", clearView);
-    window.addEventListener("pageshow", event => { if (event.persisted) { stopped = false; load(); } });
+    window.addEventListener("pageshow", resume);
     window.addEventListener("online", load);
     load();
   }
