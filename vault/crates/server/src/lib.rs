@@ -374,7 +374,7 @@ mod tests {
         let aud = read_json(
             app.oneshot(
                 Request::builder()
-                    .uri("/api/v1/audit?date=2026-12-30")
+                    .uri("/api/v1/audit")
                     .header("authorization", format!("Bearer {owner_tok}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -383,6 +383,7 @@ mod tests {
             .unwrap(),
         )
         .await;
+        assert_eq!(aud["date"], "2026-12-30");
         assert_eq!(aud["raw_dual_minutes"].as_array().unwrap().len(), 3);
     }
 

@@ -1021,6 +1021,13 @@ struct ReportingDayQuery {
     date: Option<String>,
 }
 
+impl ReportingDayQuery {
+    fn reporting_date(self) -> String {
+        // Older dashboards omit the audit date. Keep their seeded day deterministic.
+        self.date.unwrap_or_else(|| "2026-12-30".to_string())
+    }
+}
+
 fn day_utc_window(date_str: &str) -> Option<(String, String)> {
     // Local CST (UTC-6) day window for the requested YYYY-MM-DD date.
     let day = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
@@ -1040,7 +1047,7 @@ async fn get_overview(
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
     };
 
-    let req_date = q.date.unwrap_or_else(|| "2026-12-30".to_string());
+    let req_date = q.reporting_date();
     let (day_start, day_end) = day_utc_window(&req_date).unwrap_or_else(|| {
         (
             "2026-12-30T06:00:00Z".to_string(),
@@ -1722,9 +1729,7 @@ async fn get_audit(
     State(state): State<AppState>,
     Query(q): Query<ReportingDayQuery>,
 ) -> impl IntoResponse {
-    let date = q
-        .date
-        .unwrap_or_else(|| (Utc::now() - Duration::hours(6)).date_naive().to_string());
+    let date = q.reporting_date();
     let Some((day_start, day_end)) = day_utc_window(&date) else {
         return json_err(
             StatusCode::BAD_REQUEST,
