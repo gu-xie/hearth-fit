@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -191,7 +192,10 @@ internal class AndroidTrainingSyncController(
      * Overlapping triggers coalesce into at most one follow-up pass so no foreground or
      * local-edit event is ever dropped while avoiding redundant parallel HTTP requests.
      */
-    suspend fun syncNow(trigger: TrainingSyncTrigger): Result<Long> {
+    suspend fun syncNow(trigger: TrainingSyncTrigger): Result<Long> =
+        withContext(Dispatchers.IO) { syncOnWorker(trigger) }
+
+    private suspend fun syncOnWorker(trigger: TrainingSyncTrigger): Result<Long> {
         val activeCoordinator = coordinator
         if (activeCoordinator == null) {
             val errMsg = initialError

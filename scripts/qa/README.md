@@ -153,3 +153,37 @@ To check the Mac upgrade from 0.2.1 through the phone relay build, run
 with binaries built from the release tag, `95aff752` and the candidate respectively.
 The relay build must preserve the entire v9 snapshot. The candidate upgrades to
 v11 and restarts once on the same isolated data directory.
+
+## Android foreground and unlock gate
+
+Use a dedicated, awake API 29+ emulator with no PIN, account, pairing or personal data.
+Set its display timeout above 15 minutes. Use the debug build and a JDK supported by
+the Android project. Put the SDK platform tools on PATH. Shut down that emulator
+after the gate, including on failure.
+
+```bash
+export ANDROID_SERIAL=emulator-5554
+scripts/qa/verify-android-unlock.sh
+```
+
+Pass `lock` or `soak` to run one phase. The default runs both. Each processes a
+fresh million sequential synthetic records through the production history loop,
+upload splitting, SQLite writes and encrypted checkpoints. A generated page source
+and a local sink stand in for Health Connect and the remote vault. The instrumentation
+checks record order and count. It enables fatal main-thread StrictMode disk and
+network checks after the initial activity draw. No release build or real data is needed.
+
+* Lock sends ten pairs of POWER events, dismisses the keyguard and verifies progress
+  stops while locked. Each resume must draw within 500 ms of the pre-resume callback.
+* Soak paces the import across 15 minutes with repeated touch scrolling. The mean
+  of the last eight PSS readings must stay within 16 MiB above the first eight
+  after two warm-up samples. At least 50 readings are required.
+* Both check for target, system server and System UI ANRs or process kills, a
+  maximum 700 ms interval between foreground Choreographer callbacks, and peak
+  sampled app PSS at most 200 MiB. Paused time is excluded.
+
+Reports go to `android/app/build/reports/unlock` or `QA_OUTPUT`. Memory files contain
+Unix seconds, total PSS, Java PSS, native PSS and RSS in KiB every 15 seconds.
+Five-second samples include used ART heap, cumulative GC counters and main-thread
+stack frames. The GC file contains ART collection messages when emitted by the
+system image. The ANR/kill count excludes normal instrumentation start and finish.

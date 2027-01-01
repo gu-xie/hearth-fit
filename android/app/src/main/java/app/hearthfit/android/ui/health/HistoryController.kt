@@ -104,6 +104,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
     }
 
     private suspend fun sync(credentials: VaultSyncCredentials, ticket: Long) {
+        app.imports.awaitScreen()
         val identity = credentials.identity
         val key = credentials.vaultPublicKeyHex
         val local = app.localHealthStore
@@ -141,6 +142,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 var lastSent = -1
                 HealthHistorySync(
                     source = adapter.historySource(),
+                    awaitScreen = app.imports::awaitScreen,
                     allowed = { local.allowsUpload(key) },
                     persist = { checkpoint -> active(ticket) { cache.save(identity, checkpoint) } },
                     upload = { batch -> client.uploadHealthBatch(batch).getOrThrow() },
@@ -164,7 +166,11 @@ internal class HistoryController(private val app: HearthFitApplication) {
             }
         }
         currentCoroutineContext().ensureActive()
-        client.readMergedHistory(cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone) {
+        app.imports.awaitScreen()
+        client.readMergedHistory(
+            cached, now.atZone(zone).toLocalDate(), app.healthSession.currentGoalMinutes, zone,
+            awaitScreen = app.imports::awaitScreen,
+        ) {
             active(ticket) {
                 cache.save(identity, it)
                 mutableState.value = state.value.copy(days = it.days, syncedAtMs = it.syncedAtMs)
