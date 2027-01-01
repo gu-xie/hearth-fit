@@ -1,3 +1,4 @@
+import { UpdateRelay } from "./updateRelay";
 import { PhoneRelay } from "./phoneRelay";
 import { isDashboardReport } from "./dashboardReport";
 import { STRICT_CSP } from "./security";
@@ -8,6 +9,7 @@ const offline = () => Response.json({ state: "offline" }, { headers });
 // One live Mac per vault. Only in-flight resolvers live here. Never use storage,
 // replay a response, or forward a browser request/header to the Mac.
 export class DashboardRelay {
+  private updates?: UpdateRelay;
   private phone?: PhoneRelay;
   private mac?: WebSocket;
   private pending = new Map<string, (response: Response) => void>();
@@ -43,6 +45,7 @@ export class DashboardRelay {
 
   async fetch(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path.startsWith("/updates/")) return (this.updates ??= new UpdateRelay()).fetch(request);
     if (path.startsWith("/phone/")) return (this.phone ??= new PhoneRelay()).fetch(request);
     if (path === "/connect" && request.headers.get("Upgrade") === "websocket") return this.connect();
     const mac = this.mac;

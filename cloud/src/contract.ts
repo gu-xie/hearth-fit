@@ -181,9 +181,25 @@ export interface VaultRegisterRequest {
 
 /** GET /api/v1/vaults/hub, web cookies only. */
 export interface VaultHubResponse {
-  vault: { id: string; name: string; version: string; online: boolean; last_seen_at: string | null;
+  vault: VaultHubStatus & { update: VaultUpdate; capabilities: { start_update: true } }
+    | VaultHubStatus & { update: VaultUpdate | null;
     capabilities: { start_update: false } } | null;
   devices: { id: string; name: string; platform: PhoneEcosystem; linked_at: string }[];
+}
+
+interface VaultHubStatus {
+  id: string;
+  name: string;
+  version: string;
+  online: boolean;
+  last_seen_at: string | null;
+}
+
+export interface VaultUpdate {
+  current_version: string;
+  available_version: string | null;
+  channel: "stable" | "pre-release";
+  offer: string | null;
 }
 
 /** Vault metadata stored by the control plane (no health data, no token hash). */

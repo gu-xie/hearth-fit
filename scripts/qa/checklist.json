@@ -2,6 +2,13 @@
   "schema_version": 1,
   "permanent_checks": [
     {
+      "id": "rc-perm-131-vault-updater",
+      "source": "#131 §12",
+      "name": "Mac update from tray and web preserves the vault",
+      "platforms": "Isolated Mac test vault, staging web hub and linked phones",
+      "description": "U1–U8. Verify automatic checks and manual installation, stable and pre-release filtering, refusal of tampering, unsigned, unstapled and older builds, same-origin primary-only live trigger, key and data preservation after a second restart, interrupted swap rollback and phone resumption with no lost writes. Require an actual signed staging candidate before release."
+    },
+    {
       "id": "rc-perm-pr94-recompute",
       "source": "PR #94 (#87)",
       "name": "Upgrade calorie & source recomputation (Fitbit 50m / 2.01 mi / ~615 kcal Total)",

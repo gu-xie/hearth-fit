@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import { Hono } from "hono";
 import {
   base64Decode,
@@ -13,7 +14,7 @@ import {
   toAccountDeviceView,
   toVaultSummary,
 } from "../store";
-import type { ApprovalActor, SealedEnrollmentEnvelope, VaultHubResponse } from "../types";
+import type { ApprovalActor, SealedEnrollmentEnvelope, VaultHubResponse, VaultUpdate, VaultSummary } from "../types";
 import type { AppEnv } from "./auth";
 import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
 
@@ -128,6 +129,23 @@ export function createVaultsRouter() {
       account: { user_id: user.id, google_sub: user.google_sub, email: user.email, display_name: user.display_name } });
   });
 
+  async function currentUpdate(c: Context<AppEnv>, v: VaultSummary) {
+    const ns = c.env.WEB_RELAY;
+    let update: VaultUpdate | null = null;
+    if (ns && v.online) {
+      try {
+        const route = await c.get("store").activeRoute(v.id);
+        if (route) {
+          const response = await ns.get(ns.idFromName("updates:" + route)).fetch("https://internal/updates/status");
+          if (response.ok) update = await response.json<VaultUpdate | null>();
+        }
+      } catch { /* Device management remains available during an updater outage. */ }
+    }
+    return update?.offer
+      ? { update, capabilities: { start_update: true as const } }
+      : { update, capabilities: { start_update: false as const } };
+  }
+
   router.get("/hub", requireSession, async (c) => {
     const { user, session } = c.get("session")!;
     if (session.kind !== "web") return c.json({ code: "web_session_required" }, 403);
@@ -139,7 +157,32 @@ export function createVaultsRouter() {
       .filter(d => d.vault_id === v.id && !d.revoked_at)
       .map(d => ({ id: d.id, name: d.display_name, platform: d.ecosystem, linked_at: d.created_at }));
     return c.json({ vault: { id: v.id, name: v.device_name, version: v.app_version, online: v.online,
-      last_seen_at: v.last_seen_at, capabilities: { start_update: false } }, devices } satisfies VaultHubResponse);
+      last_seen_at: v.last_seen_at, ...await currentUpdate(c, v) }, devices } satisfies VaultHubResponse);
+  });
+
+  router.post("/:id/update", requireSession, async (c) => {
+    const { user, session } = c.get("session")!;
+    if (session.kind !== "web" || c.req.header("origin") !== publicBaseUrl(c.env)) {
+      return c.json({code:"owner_session_required"}, 403);
+    }
+    if (new URL(c.req.url).search || (await c.req.text()).length !== 0) {
+      return c.json({code:"empty_request_required"}, 400);
+    }
+    const store = c.get("store");
+    const primary = await store.findPrimaryVaultForUser(user.id);
+    if (!primary || primary.id !== c.req.param("id")) return c.json({code:"vault_not_found"}, 404);
+    const ns = c.env.WEB_RELAY;
+    const route = await store.activeRoute(primary.id);
+    const offline = () => c.json({code:"vault_offline"}, 503);
+    if (!ns || !route || !(await toVaultSummary(primary, c.get("now")())).online) return offline();
+    try {
+      const result = await ns.get(ns.idFromName("updates:" + route)).fetch("https://internal/updates/start", {
+        method:"POST", headers:{"If-Match":c.req.header("If-Match") ?? ""},
+      });
+      if (result.status === 409) return c.json({code:"offer_changed"}, 409);
+      if (result.status !== 202) return offline();
+      return c.json({status:"requested"}, 202);
+    } catch { return offline(); }
   });
 
   router.post("/hub/devices/:id/revoke", requireSession, async (c) => {
@@ -249,6 +292,17 @@ export function createVaultsRouter() {
   // --------------------------------------------------------------------------
   // Vault-authenticated Self Routes (Bearer hfv_... ONLY)
   // --------------------------------------------------------------------------
+
+  router.get("/self/updates", requireVaultBearer, async (c) => {
+    if (!c.req.url.startsWith("https://") || c.req.header("Origin") !== undefined ||
+        c.req.header("Upgrade")?.toLowerCase() !== "websocket") return c.json({ code: "vault_socket_required" }, 403);
+    const ns = c.env.WEB_RELAY;
+    if (!ns) return c.json({ code: "relay_unavailable" }, 503);
+    const digest = await sha256Hex(c.req.header("authorization")!.replace(/^Bearer\s+/i, "").trim());
+    return ns.get(ns.idFromName("updates:" + digest)).fetch("https://internal/updates/connect", {
+      headers: { Upgrade: "websocket" },
+    });
+  });
 
   router.get("/self/phone", requireVaultBearer, async (c) => {
     if (!c.req.url.startsWith("https://") || c.req.header("Origin") !== undefined ||

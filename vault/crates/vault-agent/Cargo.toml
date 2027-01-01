@@ -35,6 +35,9 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+ring = "0.17"
+tempfile.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 tao = { version = "0.34", optional = true }
 tray-icon = { version = "0.21", optional = true }

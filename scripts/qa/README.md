@@ -62,7 +62,7 @@ One-time setup steps for real Google sign-in on staging:
 `scripts/qa/checklist.json` defines the permanent issue-agnostic regression matrix checked on every release candidate, including:
 
 - Core regression flows: pairing, encrypted sync, Today, Week, workouts, settings, and both themes (Dark & Light).
-- Real Google Sign-In lifecycle against isolated staging: link, matching code, approve, sync, revoke, sign out.
+- Real Google Sign-In lifecycle against isolated staging: sign in, auto-link, sync, revoke, sign out.
 - **Upgrade recomputation (#87 / PR #94):** After updating over an older build, an earlier-imported Fitbit-origin 50 min, 2.01 mi run with a small active-calories slice and ~615 kcal total recomputes on the next sync with no manual re-import while preserving user edits; displays ~615 kcal labeled `Total` (within 5%), source `Fitbit` (not raw package/bundle ID), and HR zones 1–5.
 - **Health read-set parity (#87 / PR #94):** `scripts/qa/verify-health-read-set.py` verifies that the Health permission read set shown/requested on iOS and Android matches `vault/contracts/health-read-set.json` (33 iOS read types / 26 Android read permissions, 0 write/share types, foreground-only routes).
 - **Today timeline & three-ring header (#91, active once #91 lands):**
@@ -115,7 +115,7 @@ allowlist identity supplied in `HEARTH_QA_SYNTHETIC_EMAIL` (a reserved
 Never supply an existing user or change an owner's allowlist for the gate.
 For a focused rerun with one approved device booted use
 `scripts/qa/run-autolink.sh ios` or `scripts/qa/run-autolink.sh android`.
-Run sequentially. The local broker uses a new identity per run and deletes it
+Set `HEARTH_QA_SIMULATOR="iPhone Duo"` for a focused Duo run. The full gate runs both Apple simulators and Android sequentially. The local broker uses a new identity per run and deletes it
 on shutdown. Only Google is simulated. The real S256 challenge binds the
 single-use callback, and the clients exchange it with the staging Worker.
 A synthetic in-memory Mac registers via loopback and serves encrypted sync.
@@ -127,3 +127,13 @@ Missing synthetic allowlist access prevents a passing D result. Also verify
 the Google account chooser separately with an authorized synthetic identity.
 Use `HEARTH_QA_RELEASE_CAPTURES` for the directory of synthetic release
 `account.png` and `today.png` captures from this candidate with defaults.
+
+When staging already serves another allowlist, upload an isolated version
+with the same code and a synthetic allowlist via Wrangler's secrets file.
+Give it zero percent of normal staging traffic. Supply its version in
+`HEARTH_QA_STAGING_WEB_VERSION` for the authenticated hub reads only.
+Restore the original deployment, including its secrets, after the run. Do not deploy unrelated changes during this split. The update test requires the relay and Worker to be on the same revision. Never override
+the active account's allowlist or use a production route for this gate.
+
+For the updater gate, follow [Mac updates](../../vault/docs/MAC_UPDATES.md).
+A test-key run cannot validate a distribution-signed, stapled installer.

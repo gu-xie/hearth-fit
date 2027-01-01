@@ -223,6 +223,28 @@ const ACCOUNT_UI_JS = `
         panel.append(el("h2", null, vault.name),
           el("p", null, (vault.online ? "Vault connected" : "Vault offline") + " · " + vault.version +
             (vault.last_seen_at ? " · Last seen " + new Date(vault.last_seen_at).toLocaleString() : "")));
+        const update = vault.update;
+        if (update) {
+          panel.append(el("p", null, (update.channel === "stable" ? "Stable" : "Pre-release") +
+            " channel · " + (update.available_version ? "Update available · " + update.available_version : "Installed " + update.current_version)));
+          if (vault.capabilities.start_update && update.offer) {
+            const install = el("button", {type:"button", className:"btn btn-primary"}, "Update vault");
+            install.onclick = async () => {
+              if (!window.confirm("Install version " + update.available_version + " and restart your Mac vault? Sync will resume automatically.")) return;
+              install.disabled = true;
+              try {
+                const result = await api("/api/v1/vaults/" + encodeURIComponent(vault.id) + "/update",
+                  {method:"POST", headers:{"If-Match":update.offer}});
+                if (!result.ok) throw Error();
+                install.textContent = "Update requested";
+              } catch {
+                install.textContent = "Couldn’t start update. Check your Mac and retry.";
+                install.disabled = false;
+              }
+            };
+            panel.append(install);
+          }
+        }
         panel.append(el("h2", null, "Linked devices"));
         if (!devices.length) panel.append(el("p", null, "Sign in with Google on your phone to connect it."));
         for (const device of devices) {

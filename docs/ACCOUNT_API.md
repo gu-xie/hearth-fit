@@ -361,6 +361,37 @@ When an already manually-paired phone signs in with Google and verifies that `va
 
 ---
 
+### 6.7 Mac updates (#131)
+
+The Mac opens a separate authenticated WebSocket at
+`/api/v1/vaults/self/updates` with its vault bearer, no browser Origin.
+At connect and on changes it sends a single text object with type
+`update_status`, `channel` (stable or pre-release), `current_version` and
+`available_version` (strict X.Y.Z or null). Only a newer version is eligible.
+State lives in the current socket's Durable Object and expires on disconnect.
+A new registration rotates the credential and isolates stale connections.
+
+The web hub's `vault.update` is null without a live report, otherwise it has
+the three status fields plus a nullable, short-lived opaque `offer`.
+`vault.capabilities.start_update` indicates whether the hub may present the
+action. The channel is selected on the Mac.
+
+### POST /api/v1/vaults/:id/update
+
+An allowlisted authenticated web session may request an update for its
+current primary only. Send the configured same-origin Origin, the current
+offer as the If-Match header, no query and an empty body. No mobile session,
+target version, channel, URL or arbitrary command is accepted. A successful
+request returns 202 with `{"status":"requested"}` and consumes the offer.
+A missing or changed offer returns 409. A disconnected Mac returns 503.
+Requests are never queued. Refresh the hub to see the installed version
+after restart.
+
+The only command forwarded is `{"type":"trigger_update"}`. The Mac independently
+rechecks the release, signature, installed version, channel, active account
+link and macOS trust requirements before installation. See
+[vault release and recovery](../vault/docs/MAC_UPDATES.md).
+
 ## 7. Setup order
 
 An offline install makes no account requests. Google sign-in remains available from Settings with existing data. With no vault, poll while foregrounded and rediscover on resume. With an offline Mac, retain local writes and retry. Keep the original phone identity through upgrades and drop any legacy address. A revoked device stays offline until the person chooses **Connect again**. See the permanent A–E checks in `scripts/qa`.

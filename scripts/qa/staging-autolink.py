@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STAGING = "https://staging-app.hearthfit.app"
 RUN = "qa-" + secrets.token_hex(12)
-VAULT = ROOT / "vault/target/debug/examples/staging_vault"
+TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "vault/target"))
+VAULT = TARGET / "debug/examples/staging_vault"
 WEB_EMAIL = os.environ.get("HEARTH_QA_SYNTHETIC_EMAIL")
 if WEB_EMAIL and not re.fullmatch(r"qa-[a-z0-9-]+@example\.invalid", WEB_EMAIL):
     raise ValueError("Only an allowlisted synthetic staging identity is permitted")
@@ -49,7 +50,14 @@ def check_hub(linked):
        VALUES('qa-{secrets.token_hex(12)}','{RUN}','web','{digest}','web',
        strftime('%Y-%m-%dT%H:%M:%fZ','now','+60 seconds'),datetime('now'))""")
     request = urllib.request.Request(STAGING + "/api/v1/vaults/hub")
+    request.add_header("User-Agent", "HearthFitQA/1.0")
     request.add_unredirected_header("Cookie", "__Host-hearthfit_session=" + cookie)
+    version = os.environ.get("HEARTH_QA_STAGING_WEB_VERSION")
+    if version:
+        if not re.fullmatch(r"[0-9a-f-]{36}", version):
+            raise ValueError("Expected staging Worker version")
+        request.add_unredirected_header("Cloudflare-Workers-Version-Overrides",
+                                        f'hearth-fit-account-staging="{version}"')
     with urllib.request.urlopen(request, timeout=10) as response:
         data = json.load(response)
     if (data["vault"] is not None) != linked or not isinstance(data["devices"], list):

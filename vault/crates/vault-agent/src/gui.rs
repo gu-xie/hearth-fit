@@ -7,6 +7,7 @@ use crate::storage::{
     launch_agent_plist_path, render_launch_agent_plist, VaultAiKeyStore, VaultPaths,
 };
 use crate::tunnel::run_tunnel_with_shutdown;
+use crate::update::{self, Channel};
 use anyhow::{Context, Result};
 use pulsebridge_core::db::Database;
 use pulsebridge_server::account::AccountLinkPhase;
@@ -106,7 +107,7 @@ fn resolve_bundled_static_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
     None
 }
 
-fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
+fn build_menu_snapshot(state: &AppState, port: u16, updates: &update::Status) -> MenuSnapshot {
     let menu = Menu::new();
     let paused = state.is_paused();
     let status_label = if paused {
@@ -221,6 +222,34 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
         None,
     ));
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::new(&updates.label, false, None));
+    if let Some(version) = &updates.available {
+        let _ = menu.append(&MenuItem::with_id(
+            MenuId::new("install_update"),
+            format!("Install update {version} and restart"),
+            !updates.busy,
+            None,
+        ));
+    }
+    let _ = menu.append(&MenuItem::with_id(
+        MenuId::new("check_updates"),
+        "Check for Updates",
+        !updates.busy,
+        None,
+    ));
+    for (id, title, channel) in [
+        ("stable", "Stable updates", Channel::Stable),
+        ("pre-release", "Pre-release updates", Channel::PreRelease),
+    ] {
+        let _ = menu.append(&CheckMenuItem::with_id(
+            MenuId::new(id),
+            title,
+            !updates.busy && updates.channel != channel,
+            updates.channel == channel,
+            None,
+        ));
+    }
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&MenuItem::with_id(
         MenuId::new(ID_QUIT),
         "Quit Hearth Fit Vault",
@@ -244,6 +273,7 @@ pub fn run_gui(
     control_plane_override: Option<String>,
     lan_only_override: bool,
 ) -> Result<()> {
+    update::startup()?;
     let first_run = !demo && paths.needs_first_run()?;
     paths.ensure_dir()?;
     let cfg = paths.load_config()?;
@@ -383,7 +413,17 @@ pub fn run_gui(
     let panel_account = state.account.clone();
     let mut tray_icon: Option<TrayIcon> = None;
     let mut ui_window: Option<UiWindow> = None;
-    let mut snapshot = build_menu_snapshot(&state, port);
+    let updater = update::start(&rt, state.clone(), &paths.root);
+    let mut changes = updater.status.clone();
+    let refresh = event_loop.create_proxy();
+    rt.spawn(async move {
+        while changes.changed().await.is_ok() {
+            if refresh.send_event(GuiEvent::RefreshMenu).is_err() {
+                break;
+            }
+        }
+    });
+    let mut snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
 
     let open_window = move |target: &EventLoopWindowTarget<GuiEvent>,
                             ui_window: &mut Option<UiWindow>,
@@ -448,6 +488,9 @@ pub fn run_gui(
                         .context("building tray icon")
                 }) {
                     tray_icon = Some(icon);
+                    if update::ready().is_err() {
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
@@ -457,7 +500,7 @@ pub fn run_gui(
                 target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
             Event::UserEvent(GuiEvent::RefreshMenu) => {
-                snapshot = build_menu_snapshot(&state, port);
+                snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
                 if let Some(ref tray) = tray_icon {
                     tray.set_menu(Some(Box::new(snapshot.menu.clone())));
                     let _ = tray.set_tooltip(Some(&snapshot.tooltip));
@@ -487,10 +530,18 @@ pub fn run_gui(
                 } else if id == ID_LOGIN {
                     let next = !is_launch_at_login_enabled();
                     let _ = set_launch_at_login(next);
-                    snapshot = build_menu_snapshot(&state, port);
+                    snapshot = build_menu_snapshot(&state, port, &updater.status.borrow());
                     if let Some(ref tray) = tray_icon {
                         tray.set_menu(Some(Box::new(snapshot.menu.clone())));
                     }
+                } else if id == "install_update" {
+                    updater.install();
+                } else if id == "check_updates" {
+                    updater.check();
+                } else if id == "stable" {
+                    updater.switch(Channel::Stable);
+                } else if id == "pre-release" {
+                    updater.switch(Channel::PreRelease);
                 } else if id == ID_QUIT {
                     let _ = shutdown_tx.send(true);
                     drop(tray_icon.take());
