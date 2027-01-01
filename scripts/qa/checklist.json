@@ -254,6 +254,13 @@
       "description": "Existing training data must survive. Verify there are no code or address fields."
     },
     {
+      "id": "rc-perm-137-pairing-handoff",
+      "source": "#137, #131 §14.6",
+      "name": "Linked Mac refuses manual pairing after upgrade and restart",
+      "platforms": "Isolated Mac vault and local account Worker",
+      "description": "Upgrade 0.2.1 with a paired phone and an unused code. Connect through the web handoff. Require 410 for manual initiation and completion, no new device or credential, and successful sync with the original token on both launches."
+    },
+    {
       "id": "rc-perm-131-upgrade",
       "source": "#131",
       "name": "Previously paired phones keep syncing",

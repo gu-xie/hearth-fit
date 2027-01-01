@@ -1,12 +1,12 @@
 //! Axum HTTP routes for Mac vault Google account linking, local confirmation, phone enrollment
-//! approval/denial, paired-phone v2 E2EE delegated approval/revocation, and control-plane
+//! denial, paired-phone v2 E2EE revocation, and control-plane
 //! intake/replacement callbacks.
 
-use crate::account::{AccountError, IncomingEnrollmentRequest};
+use crate::account::AccountError;
 use crate::control_plane::ControlPlaneError;
 use crate::routes::{
     authenticate_mandatory_e2ee_device, decode_mandatory_e2ee_v2, encode_mandatory_e2ee_v2,
-    json_err, reject_plaintext_e2ee_headers,
+    json_err, manual_pairing_retired, reject_plaintext_e2ee_headers, retired_pairing,
 };
 use crate::state::AppState;
 use axum::body::Bytes;
@@ -27,7 +27,7 @@ pub fn owner_routes() -> Router<AppState> {
         .route("/api/v1/account/confirm", post(post_account_confirm))
         .route(
             "/api/v1/account/enrollments/{request_id}/approve",
-            post(post_approve_enrollment),
+            post(retired_pairing),
         )
         .route(
             "/api/v1/account/enrollments/{request_id}/deny",
@@ -274,45 +274,6 @@ async fn post_account_confirm(
 }
 
 #[derive(Deserialize, Default)]
-struct ApproveEnrollmentReq {
-    #[serde(default)]
-    matching_code: Option<String>,
-}
-
-async fn post_approve_enrollment(
-    State(state): State<AppState>,
-    Path(request_id): Path<String>,
-    body: Bytes,
-) -> Response {
-    let req: ApproveEnrollmentReq = if body.is_empty() {
-        ApproveEnrollmentReq::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(v) => v,
-            Err(e) => return json_err(StatusCode::BAD_REQUEST, "invalid_json", e.to_string()),
-        }
-    };
-    match state
-        .account
-        .approve_enrollment(&request_id, req.matching_code.as_deref(), "mac_vault")
-        .await
-    {
-        Ok(outcome) => {
-            state.emit_event(
-                "device_paired",
-                serde_json::json!({ "device_id": outcome.device_id, "via": "account_approved" }),
-            );
-            state.emit_event(
-                "account_state_changed",
-                serde_json::json!({ "event": "enrollment_approved", "request_id": outcome.request_id }),
-            );
-            Json(outcome).into_response()
-        }
-        Err(e) => map_account_error(e),
-    }
-}
-
-#[derive(Deserialize, Default)]
 struct DenyEnrollmentReq {
     #[serde(default)]
     reason: Option<String>,
@@ -411,21 +372,12 @@ async fn post_drain_revocations(State(state): State<AppState>) -> Response {
 async fn post_incoming_enrollment_request(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(req): Json<IncomingEnrollmentRequest>,
 ) -> Response {
     if let Err(resp) = require_control_plane_or_owner_auth(&state, &headers) {
         return resp;
     }
-    match state.account.receive_enrollment_request(req) {
-        Ok(outcome) => {
-            state.emit_event(
-                "account_state_changed",
-                serde_json::json!({ "event": "enrollment_requested" }),
-            );
-            Json(outcome).into_response()
-        }
-        Err(e) => map_account_error(e),
-    }
+    // Only the outbound account poll can attest a live same-account phone session.
+    manual_pairing_retired()
 }
 
 #[derive(Deserialize)]
@@ -637,8 +589,6 @@ async fn device_list_pending_enrollments(
 struct PairedPhoneDecisionReq {
     decision: String, // "approve" | "deny"
     #[serde(default)]
-    matching_code: Option<String>,
-    #[serde(default)]
     reason: Option<String>,
 }
 
@@ -661,33 +611,7 @@ async fn device_decide_enrollment(
 
     let actor = format!("paired_phone:{}", dev.device_id);
     match req.decision.trim().to_ascii_lowercase().as_str() {
-        "approve" | "approved" => {
-            let Some(ref code) = req.matching_code else {
-                return json_err(
-                    StatusCode::BAD_REQUEST,
-                    "matching_code_required",
-                    "Paired-phone approval must include matching_code",
-                );
-            };
-            match state
-                .account
-                .approve_enrollment(&request_id, Some(code), &actor)
-                .await
-            {
-                Ok(outcome) => {
-                    state.emit_event(
-                        "device_paired",
-                        serde_json::json!({ "device_id": outcome.device_id, "via": actor }),
-                    );
-                    state.emit_event(
-                        "account_state_changed",
-                        serde_json::json!({ "event": "enrollment_approved", "request_id": outcome.request_id }),
-                    );
-                    encode_mandatory_e2ee_v2(&state, &dev, &peer_pub, "POST", &path, &outcome)
-                }
-                Err(e) => map_account_error(e),
-            }
-        }
+        "approve" | "approved" => manual_pairing_retired(),
         "deny" | "denied" => match state
             .account
             .deny_enrollment(&request_id, &actor, req.reason.as_deref())

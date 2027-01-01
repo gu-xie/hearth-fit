@@ -113,6 +113,20 @@ describe("PulseBridge Cloudflare Relay", () => {
     expect(stubFetchCalls).toEqual(["/api/v1/sync/push"]);
   });
 
+  it("never forwards manual pairing to a legacy vault", async () => {
+    const { env, stubFetchCalls } = createTestEnv();
+    for (const path of [
+      "/api/v1/devices/pair/init", "/api/v1/devices/pair/complete", "/api/v1/vaults/pair/init",
+      "/vault/pair?code=ABCD-2345", "/vault/pair/claim",
+    ]) {
+      expect(isPhoneSyncRoute(path)).toBe(false);
+      const response = await worker.fetch(new Request("https://pulsebridge.example" + path, { method: "POST" }), env);
+      expect(response.status).toBe(410);
+      expect(await response.json()).toEqual({ code: "manual_pairing_retired", error: expect.stringContaining("Google") });
+    }
+    expect(stubFetchCalls).toEqual([]);
+  });
+
   it("classifies canonical feed endpoints strictly under the phone E2EE sync path", () => {
     const canonicalPaths = [
       "/api/v1/sync/canonical/feed",

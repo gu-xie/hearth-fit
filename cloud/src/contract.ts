@@ -351,8 +351,8 @@ export interface VaultListApprovalRequestsResponse {
 /** `POST /api/v1/vaults/self/approval-requests/:requestId/approve` request body (Vault Bearer auth). */
 export interface VaultApproveRequestBody {
   relay_bearer_hash?: string;
-  approved_by: ApprovalActor;
-  approving_device_id?: string | null;
+  approved_by: "vault";
+  approving_device_id?: null;
   sealed_enrollment: SealedEnrollmentEnvelope;
 }
 

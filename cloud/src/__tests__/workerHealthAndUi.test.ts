@@ -85,11 +85,37 @@ describe("Worker Health, Meta, Session TTL, Built-in Account UI & Schema Isolati
     expect(expired.status).toBe(401);
   });
 
+  it("retires manual code issuance, polling and claims without issuing credentials", async () => {
+    const app = createApp({ oauthClient: makeOAuthClient(OWNER_IDENTITY) });
+    const env = makeEnv(db);
+    const { sessionCookieValue } = await signInWeb(app, env);
+    const origin = "https://app.hearthfit.app";
+    for (const [method, path] of [
+      ["GET", "/vault/pair"],
+      ["GET", "/vault/pair?code=ABCD-2345"],
+      ["POST", "/vault/pair"],
+      ["POST", "/vault/pair/claim"],
+      ["POST", "/api/v1/vaults/pair/init"],
+      ["GET", "/api/v1/vaults/pair/preview?code=ABCD-2345"],
+      ["POST", "/api/v1/vaults/pair/confirm"],
+      ["POST", "/api/v1/vaults/pair/poll"],
+      ["POST", "/api/v1/devices/pair/init"],
+      ["POST", "/api/v1/devices/pair/complete"],
+    ]) {
+      const res = await app.request(origin + path, {
+        method, headers: { origin, cookie: `${SECURE_SESSION_COOKIE_NAME}=${sessionCookieValue}` },
+      }, env);
+      expect(res.status, path).toBe(410);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ code: "manual_pairing_retired", error: expect.stringContaining("Google") });
+    }
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM vault_pairing_codes").first("n")).toBe(0);
+  });
+
   it("serves CSP-clean dashboard and account pages with zero inline scripts or styles", async () => {
     const app = createApp();
     const env = makeEnv(db);
 
-    expect((await app.request("https://app.hearthfit.app/vault/pair", {}, env)).status).toBe(303);
     for (const path of ["/", "/account"]) {
       const res = await app.request(`https://app.hearthfit.app${path}`, {}, env);
       expect(res.status).toBe(200);

@@ -119,6 +119,17 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
+  // Never accept an old QR link or let the static asset fallback serve a claim page.
+  for (const path of ["/vault/pair/*", "/api/v1/vaults/pair/*", "/api/v1/devices/pair/*"]) {
+    app.all(path, (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({
+        code: "manual_pairing_retired",
+        error: "Sign in with the same Google account on your phone and Mac to link automatically.",
+      }, 410);
+    });
+  }
+
   app.post("/phone/history-progress", bindRuntime, reportProgress);
   app.all("/phone/*", bindRuntime, routePhone);
   app.use("/api/v1/auth/*", bindRuntime);

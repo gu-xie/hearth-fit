@@ -1,3 +1,4 @@
+use crate::account::AccountLinkPhase;
 use crate::account_routes::{
     control_plane_routes as account_control_plane_routes, device_routes as account_device_routes,
     map_account_error, owner_routes as account_owner_routes,
@@ -23,6 +24,7 @@ use chrono::{DateTime, Duration, NaiveDate, Utc};
 use futures_util::stream::Stream;
 use hearth_dedupe::TriageStatus;
 use pulsebridge_compare::{compute_gps_comparison, compute_hr_agreement};
+use pulsebridge_core::db::Database;
 use pulsebridge_core::e2ee::{
     generate_pairing_code, generate_token_hex, normalize_pairing_code,
     open_authenticated_envelope, seal_authenticated_envelope, sha256_hex, E2eeEnvelope,
@@ -116,7 +118,10 @@ pub fn build_router(state: AppState) -> Router {
     let public_routes = Router::new()
         .route("/healthz", get(healthz))
         .route("/api/v1/healthz", get(healthz))
-        .route("/api/v1/devices/pair/complete", post(pair_complete));
+        .route("/api/v1/devices/pair/complete", post(pair_complete))
+        // Old QR links must not fall through to the dashboard SPA.
+        .route("/vault/pair", axum::routing::any(retired_pairing))
+        .route("/vault/pair/{*path}", axum::routing::any(retired_pairing));
 
     // 2. Phone sync router (device Bearer token + mandatory v2 authenticated E2EE over relay;
     //    training sync/conflict routes, canonical feed/triage/health routes, and account
@@ -128,6 +133,8 @@ pub fn build_router(state: AppState) -> Router {
     let owner_routes = Router::new()
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/devices/pair/init", post(pair_init))
+        .route("/api/v1/account/link/init", post(retired_pairing))
+        .route("/api/v1/account/link/poll", post(retired_pairing))
         .route("/api/v1/devices/{id}/revoke", post(revoke_device))
         .route("/api/v1/overview", get(get_overview))
         .route("/api/v1/triage", get(get_triage))
@@ -558,19 +565,51 @@ fn default_device_hint() -> String {
     "New Mobile Device".to_string()
 }
 
+pub(crate) async fn retired_pairing() -> Response {
+    manual_pairing_retired()
+}
+
+pub(crate) fn manual_pairing_retired() -> Response {
+    json_err(
+        StatusCode::GONE,
+        "manual_pairing_retired",
+        "Sign in with the same Google account on your phone and Mac to link automatically.",
+    )
+}
+
+// Keep the same lock through issuance or completion so a concurrent Google
+// handoff cannot commit between the link check and the device/session write.
+fn manual_pairing_db(state: &AppState) -> Result<std::sync::MutexGuard<'_, Database>, Response> {
+    let db = state.db.lock().map_err(|_| {
+        json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed")
+    })?;
+    let link = state.account.load_link_state_with_db(&db).map_err(|_| {
+        json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "link_state_unavailable",
+            "Cannot verify account link",
+        )
+    })?;
+    if link.phase != AccountLinkPhase::Unlinked || link.linked.is_some() {
+        return Err(manual_pairing_retired());
+    }
+    Ok(db)
+}
+
 async fn pair_init(
     State(state): State<AppState>,
     Json(req): Json<PairInitReq>,
 ) -> impl IntoResponse {
+    let db = match manual_pairing_db(&state) {
+        Ok(db) => db,
+        Err(response) => return response,
+    };
     let code = generate_pairing_code();
     let code_hash = sha256_hex(normalize_pairing_code(&code).as_bytes());
     let now = Utc::now();
     let expires_at = (now + Duration::minutes(5)).to_rfc3339();
     let vault_pub = state.e2ee.public_hex();
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
     if let Err(e) = db.conn().execute(
         "INSERT INTO pairing_sessions (code_hash, device_name_hint, vault_public_key_hex, expires_at, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -602,6 +641,10 @@ async fn pair_complete(
     State(state): State<AppState>,
     Json(req): Json<PairCompleteReq>,
 ) -> impl IntoResponse {
+    let db = match manual_pairing_db(&state) {
+        Ok(db) => db,
+        Err(response) => return response,
+    };
     let norm = normalize_pairing_code(&req.code);
     if norm.len() != 8 {
         return json_err(StatusCode::BAD_REQUEST, "invalid_code", "Pairing code must be 8 characters");
@@ -609,9 +652,6 @@ async fn pair_complete(
     let code_hash = sha256_hex(norm.as_bytes());
     let now = Utc::now();
 
-    let Ok(db) = state.db.lock() else {
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "lock_error", "DB lock failed");
-    };
     let session: Option<(String, Option<String>)> = db
         .conn()
         .query_row(

@@ -89,10 +89,19 @@ impl EncryptedSqlVault {
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Zeroizing<String>>, VaultError> {
+        let db = self.db.lock().map_err(|_| VaultError::LockPoisoned)?;
+        self.get_with_db(&db, key)
+    }
+
+    /// Read under the caller's database lock when a write depends on this secret.
+    pub fn get_with_db(
+        &self,
+        db: &Database,
+        key: &str,
+    ) -> Result<Option<Zeroizing<String>>, VaultError> {
         if key.is_empty() {
             return Err(VaultError::EmptyKey);
         }
-        let db = self.db.lock().map_err(|_| VaultError::LockPoisoned)?;
         let row: Option<(Vec<u8>, Vec<u8>)> = db
             .conn()
             .query_row(

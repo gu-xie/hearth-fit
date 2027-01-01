@@ -63,10 +63,7 @@ pub async fn dispatch_tunnel_request(
 
     // The old owner-token dashboard remains LAN/Tailscale only.
     if !(frame.path.starts_with("/api/v1/sync/")
-        || matches!(
-            frame.path.as_str(),
-            "/healthz" | "/api/v1/healthz" | "/api/v1/devices/pair/complete"
-        )
+        || matches!(frame.path.as_str(), "/healthz" | "/api/v1/healthz")
         || (frame.path.starts_with("/api/v1/workouts/")
             && frame.path.ends_with("/route")
             && frame.path.split('/').count() == 6))

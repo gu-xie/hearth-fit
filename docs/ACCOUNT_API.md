@@ -89,6 +89,8 @@ Derived from the approval request ID, device ID, phone X25519 public key (canoni
 - `vault_pubkey_x25519 = "ERERERERERERERERERERERERERERERERERERERERERE="`
 - Expected `match_code`: **`707-216`**
 
+After account linking, the Mac returns `410 manual_pairing_retired` for manual pairing initiation and completion, including codes generated before linking. The account Worker and legacy relay refuse code and QR claims, including `/vault/pair`. A local owner or paired phone cannot manually approve another phone. Existing device credentials continue to sync.
+
 The legacy matching value remains an internal compatibility check. Never display it or ask someone to approve enrollment. The first key is trusted through Google and the account service. Compromise of either could substitute keys on first join. Pin both identities afterwards. A changed key for the same active identity stops sync.
 
 ---

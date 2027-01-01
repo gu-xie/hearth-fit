@@ -23,34 +23,57 @@ extension XCUIApplication {
         XCTAssertTrue(buttons[id].waitForExistence(timeout: 5))
     }
 
+    private func revealSetupButton(_ id: String) -> XCUIElement {
+        let button = buttons[id]
+        for _ in 0..<8 where !button.exists || !button.isHittable { swipeUp() }
+        XCTAssertTrue(button.isHittable, "Could not reach \(id)")
+        return button
+    }
+
     func openSetupProfile() {
         let name = textFields["profile.name"]
-        XCTAssertTrue(name.exists || name.waitForExistence(timeout: 8))
+        if name.exists { return }
+
+        // Fresh installs now land on Today with defaults. Edit those defaults
+        // through Settings so each journey still gets its requested gym and plan.
+        let offline = buttons["onboarding.choice.offline"]
+        if offline.waitForExistence(timeout: 8) {
+            offline.tap()
+            let skip = buttons["onboarding.health.notNow"]
+            XCTAssertTrue(skip.waitForExistence(timeout: 5))
+            skip.tap()
+            openFullWorkoutIfOnDayRail()
+            buttons["settings"].tap()
+            XCTAssertTrue(navigationBars["Training settings"].waitForExistence(timeout: 6))
+            revealSetupButton("customizeTraining").tap()
+        }
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
     }
 
     func openTrainingChoices() {
-        let next = buttons["setup.next"]
-        if textFields["profile.name"].waitForExistence(timeout: 6) {
-            next.tap()
+        let goal = buttons["setup.goal.balanced"]
+        if !goal.exists {
+            openSetupProfile()
+            buttons["setup.next"].tap()
         }
-        XCTAssertTrue(buttons["setup.goal.balanced"].waitForExistence(timeout: 5))
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
     }
 
     func openGymChoices(days: Int = 1) {
         openTrainingChoices()
-        if days != 1 { buttons["setup.days.\(days)"].tap() }
+        let day = revealSetupButton("setup.days.\(days)")
+        if !day.isSelected { day.tap() }
         buttons["setup.next"].tap()
         let custom = buttons["setup.custom"]
         XCTAssertTrue(custom.exists || custom.waitForExistence(timeout: 6))
     }
 
     func openFullWorkoutIfOnDayRail() {
-        let fullView = buttons["today.workout.fullView"]
-        if fullView.exists || fullView.waitForExistence(timeout: 4) {
-            fullView.tap()
-        }
         let settings = buttons["settings"]
-        XCTAssertTrue(settings.exists || settings.waitForExistence(timeout: 8))
+        if !settings.exists && staticTexts["today.title"].waitForExistence(timeout: 8) {
+            revealSetupButton("today.workout.fullView").tap()
+        }
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
     }
 
     func finishSetupFromGym(requireReview: Bool = true, openFullView: Bool = true) {
@@ -70,6 +93,13 @@ extension XCUIApplication {
         }
         XCTAssertEqual(next.label, "Finish setup")
         next.tap()
+        let done = navigationBars["Training settings"].buttons["Done"]
+        if done.waitForExistence(timeout: 5) {
+            done.tap()
+            XCTAssertTrue(buttons["settings"].waitForExistence(timeout: 6))
+            if openFullView { return }
+            buttons["today.fullWorkout.back"].tap()
+        }
         if openFullView {
             openFullWorkoutIfOnDayRail()
         } else {

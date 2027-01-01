@@ -14,7 +14,7 @@ import {
   toAccountDeviceView,
   toVaultSummary,
 } from "../store";
-import type { ApprovalActor, SealedEnrollmentEnvelope, VaultHubResponse, VaultUpdate, VaultSummary } from "../types";
+import type { SealedEnrollmentEnvelope, VaultHubResponse, VaultUpdate, VaultSummary } from "../types";
 import type { AppEnv } from "./auth";
 import { isMacRedirect, isValidPkceVerifier, publicBaseUrl, resolveSessionFromRequest, requireSession, requireVaultBearer, VAULT_TOKEN_PREFIX } from "./auth";
 
@@ -435,29 +435,14 @@ export function createVaultsRouter() {
       );
     }
 
-    const approvedBy: ApprovalActor | null =
-      body.approved_by === "vault" || body.approved_by === "paired_device"
-        ? body.approved_by
-        : null;
-    if (!approvedBy) {
-      return c.json(
-        { error: "approved_by must be 'vault' or 'paired_device'", code: "invalid_request" },
-        400,
-      );
+    if (body.approved_by === "paired_device") {
+      return c.json({
+        code: "manual_pairing_retired",
+        error: "Sign in with the same Google account on your phone and Mac to link automatically.",
+      }, 410);
     }
-
-    const approvingDeviceId =
-      typeof body.approving_device_id === "string" && body.approving_device_id.trim()
-        ? body.approving_device_id.trim().slice(0, 128)
-        : null;
-    if (approvedBy === "paired_device" && !approvingDeviceId) {
-      return c.json(
-        {
-          error: "approving_device_id is required when approved_by is 'paired_device'",
-          code: "invalid_request",
-        },
-        400,
-      );
+    if (body.approved_by !== "vault" || body.approving_device_id != null) {
+      return c.json({ error: "Only the vault can approve enrollment", code: "invalid_request" }, 400);
     }
 
     const sealed = validateSealedEnrollment(body.sealed_enrollment, auth.vault.vault_pubkey_x25519);
@@ -475,8 +460,8 @@ export function createVaultsRouter() {
         vaultId: auth.vault.id,
         userId: auth.user.id,
         requestId,
-        approvedBy,
-        approvingDeviceId,
+        approvedBy: "vault",
+        approvingDeviceId: null,
         sealedEnrollment: sealed.envelope,
         claimExpiresAt,
         nowIso,
