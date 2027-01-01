@@ -355,6 +355,7 @@ final class TrainingSyncController {
     private(set) var trendsRefreshCount: Int = 0
     private(set) var lastTrigger: TrainingSyncTrigger?
     var onDeviceRevoked: (@MainActor () -> Void)?
+    var onSyncSucceeded: (@MainActor (SyncCredentials) async -> Void)?
 
     var isFailedClosed: Bool {
         queueFailure != nil || (coordinator?.isFailedClosed ?? false)
@@ -1052,6 +1053,9 @@ final class TrainingSyncController {
             }
             if Self.shouldRefreshTrends(for: trigger) {
                 _ = await refreshTrendsNow()
+            }
+            if let onSyncSucceeded, let creds = credentialsProvider?() {
+                await onSyncSucceeded(creds)
             }
         } catch let queueError as TrainingSyncQueueError {
             recordQueueFailure(queueError)

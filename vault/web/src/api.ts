@@ -1,5 +1,7 @@
 import type {
   AccountStatusResponse,
+  AiKeyMetadata,
+  AiKeysResponse,
   AuditResponse,
   ComparisonDetail,
   ComparisonSummary,
@@ -178,5 +180,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ paused }),
     }),
+  getAiKeys: () => req<AiKeysResponse>("/api/v1/ai-keys"),
+  saveAiKey: (provider: string, api_key: string) =>
+    req<{ ok: boolean; provider: AiKeyMetadata }>(
+      `/api/v1/ai-keys/${encodeURIComponent(provider)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ api_key }),
+      },
+    ),
+  deleteAiKey: (provider: string) =>
+    req<{ ok: boolean; provider: AiKeyMetadata }>(
+      `/api/v1/ai-keys/${encodeURIComponent(provider)}/delete`,
+      {
+        method: "POST",
+        body: "{}",
+      },
+    ),
   getDiagnostics: () => req<DiagnosticsResponse>("/api/v1/diagnostics"),
 };

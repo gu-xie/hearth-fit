@@ -1,7 +1,6 @@
 package app.hearthfit.android.live
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,12 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.AlertDialog
@@ -37,10 +38,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +71,7 @@ import app.hearthfit.android.ui.theme.Rule
 import app.hearthfit.core.StationNote
 import app.hearthfit.core.StrengthProfile
 import app.hearthfit.core.deleteStation
+import kotlinx.coroutines.launch
 
 private const val URL_AI_STUDIO_KEYS = "https://aistudio.google.com/api-keys"
 private const val URL_GEMINI_TERMS = "https://ai.google.dev/gemini-api/terms"
@@ -82,17 +86,28 @@ fun LiveSettingsSheet(
     val liveAccess = LocalLiveAccess.current
     rememberStoreRevision(store)
 
-    val configured by liveAccess.configuredFlow.collectAsState()
+    val metadata by liveAccess.metadataFlow.collectAsState()
+    val isCacheExpired by liveAccess.isCacheExpiredFlow.collectAsState()
+    val isPaired by liveAccess.isPairedFlow.collectAsState()
+    val linkNotice by liveAccess.linkNoticeFlow.collectAsState()
+
     val lifecycleOwner = LocalLifecycleOwner.current
     val uriHandler = LocalUriHandler.current
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
 
     var key by remember { mutableStateOf("") }
     var agreed by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
 
     val isUnder18 = store.log.strengthProfile?.age == StrengthProfile.AgeBand.under18
+
+    LaunchedEffect(liveAccess) {
+        liveAccess.refresh()
+        liveAccess.syncWithVault()
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -115,12 +130,22 @@ fun LiveSettingsSheet(
 
     fun saveKey() {
         focusManager.clearFocus()
-        if (liveAccess.save(key)) {
-            key = ""
-            agreed = false
-            message = "Key saved. Tap the waveform in Today, then Start Live to connect."
-        } else {
-            message = "Couldn’t store this key. Check the value and unlock your device."
+        val submitted = key
+        key = ""
+        agreed = false
+        busy = true
+        scope.launch {
+            val ok = liveAccess.saveKey(submitted)
+            busy = false
+            message = if (ok) {
+                if (liveAccess.isPaired) {
+                    "Key saved to your Mac vault. Tap the waveform in Today, then Start Live to connect."
+                } else {
+                    "Key saved. Tap the waveform in Today, then Start Live to connect."
+                }
+            } else {
+                liveAccess.lastError ?: "Couldn’t store this key. Check the value and unlock your device."
+            }
         }
     }
 
@@ -222,10 +247,82 @@ fun LiveSettingsSheet(
                     }
                 }
 
-                // Personal key
+                // One-line vault-wins notice (Rule 2b)
+                linkNotice?.let { noticeText ->
+                    Panel(padding = 14.dp) {
+                        Text(
+                            text = noticeText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Brand.text,
+                            modifier = Modifier.testTag("liveVaultWinsNotice"),
+                        )
+                    }
+                }
+
+                // Expired cache notice (Rule 3)
+                if (isCacheExpired) {
+                    Panel(padding = 14.dp) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.testTag("liveSettingsExpiredBanner"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = Brand.caution,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = VAULT_CACHE_EXPIRED_MESSAGE,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = Brand.caution,
+                            )
+                        }
+                    }
+                }
+
+                // AI Provider Key metadata display (Rule 7: provider, set/not set, last 4, updated)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IndexLabel("AI provider key")
+                    Panel(padding = 14.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetadataRow(label = "Provider", value = metadata.displayName)
+                            Rule()
+                            MetadataRow(
+                                label = "Status",
+                                value = when {
+                                    isCacheExpired -> "Expired"
+                                    metadata.configured -> "Set"
+                                    else -> "Not set"
+                                },
+                            )
+                            if (metadata.configured && !metadata.last4.isNullOrEmpty()) {
+                                Rule()
+                                MetadataRow(label = "Key ending", value = "••••${metadata.last4}")
+                            }
+                            metadata.updatedAtIso?.takeIf { it.isNotBlank() }?.let { updated ->
+                                Rule()
+                                MetadataRow(label = "Updated", value = updated)
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (isPaired) {
+                            "Your Mac vault is the source of truth. This device keeps a Keystore-encrypted cache refreshed on each sync and valid for 7 days offline."
+                        } else {
+                            "Offline mode keeps the key locally in Android Keystore. Linking to your Mac vault later syncs it over end-to-end encryption."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Brand.secondary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+
+                // Personal / Vault key entry
                 if (!isUnder18) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IndexLabel("Personal key")
+                        IndexLabel(if (isPaired) "Vault key" else "Personal key")
                         Panel(padding = 14.dp) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 OutlinedTextField(
@@ -243,7 +340,7 @@ fun LiveSettingsSheet(
                                     keyboardActions = KeyboardActions(
                                         onDone = {
                                             focusManager.clearFocus()
-                                            if (agreed && key.trim().isNotEmpty()) saveKey()
+                                            if (!busy && agreed && key.trim().isNotEmpty()) saveKey()
                                         },
                                     ),
                                     colors = OutlinedTextFieldDefaults.colors(
@@ -292,8 +389,12 @@ fun LiveSettingsSheet(
                                 }
 
                                 MainActionButton(
-                                    text = if (configured) "Replace key" else "Save key on this device",
-                                    enabled = agreed && key.trim().isNotEmpty(),
+                                    text = when {
+                                        metadata.configured -> "Replace key"
+                                        isPaired -> "Save key to Mac vault"
+                                        else -> "Save key on this device"
+                                    },
+                                    enabled = !busy && agreed && key.trim().isNotEmpty(),
                                     onClick = ::saveKey,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -302,7 +403,11 @@ fun LiveSettingsSheet(
                             }
                         }
                         Text(
-                            text = "Stored in Android Keystore on this device and accessible only when unlocked. Excluded from backup and log exports. Saving never opens the mic or contacts Google.",
+                            text = if (isPaired) {
+                                "Encrypted end-to-end to your Mac vault and cached in Android Keystore on this device when unlocked. Excluded from backup and log exports. Saving never opens the mic or contacts Google."
+                            } else {
+                                "Stored in Android Keystore on this device and accessible only when unlocked. Excluded from backup and log exports. Saving never opens the mic or contacts Google."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Brand.secondary,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -311,7 +416,7 @@ fun LiveSettingsSheet(
                 }
 
                 // Configured status & Forget key
-                if (configured) {
+                if (metadata.configured) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Panel(padding = 14.dp) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -326,7 +431,11 @@ fun LiveSettingsSheet(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Text(
-                                        text = "Key saved on this device",
+                                        text = if (isPaired) {
+                                            "Cached from your Mac vault"
+                                        } else {
+                                            "Key saved on this device"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                         color = Brand.text,
                                     )
@@ -334,6 +443,7 @@ fun LiveSettingsSheet(
                                 Rule()
                                 TextButton(
                                     onClick = { removing = true },
+                                    enabled = !busy,
                                     modifier = Modifier
                                         .defaultMinSize(minHeight = 44.dp)
                                         .testTag("forgetLiveKey"),
@@ -350,7 +460,11 @@ fun LiveSettingsSheet(
                             }
                         }
                         Text(
-                            text = "Forget removes the local copy. Revoke a lost key in AI Studio.",
+                            text = if (isPaired) {
+                                "Removing deletes the key from your Mac vault and clears every paired phone’s cache on its next sync. Revoke a lost key in AI Studio."
+                            } else {
+                                "Forget removes the local copy. Revoke a lost key in AI Studio."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Brand.secondary,
                             modifier = Modifier.padding(horizontal = 4.dp),
@@ -464,11 +578,18 @@ fun LiveSettingsSheet(
         AlertDialog(
             onDismissRequest = { removing = false },
             title = {
-                Text("Remove your key on this device?", color = Brand.text)
+                Text(
+                    if (isPaired) "Remove your key from your Mac vault?" else "Remove your key on this device?",
+                    color = Brand.text,
+                )
             },
             text = {
                 Text(
-                    "Forget removes the local copy stored in Android Keystore. You can add a key again later.",
+                    if (isPaired) {
+                        "Removing deletes the key from your Mac vault and clears every paired phone’s cache on its next sync."
+                    } else {
+                        "Forget removes the local copy stored in Android Keystore. You can add a key again later."
+                    },
                     color = Brand.secondary,
                 )
             },
@@ -478,14 +599,23 @@ fun LiveSettingsSheet(
                         removing = false
                         key = ""
                         agreed = false
-                        message = if (liveAccess.forget()) {
-                            "Key removed. Live Coach is off."
-                        } else {
-                            "Couldn’t remove the key. Unlock this device and retry."
+                        busy = true
+                        scope.launch {
+                            val ok = liveAccess.forgetKey()
+                            busy = false
+                            message = if (ok) {
+                                "Key removed. Live Coach is off."
+                            } else {
+                                liveAccess.lastError ?: "Couldn’t remove the key. Unlock this device and retry."
+                            }
                         }
                     },
                 ) {
-                    Text("Forget on this device", color = Brand.danger, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isPaired) "Remove from Mac vault" else "Forget on this device",
+                        color = Brand.danger,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             },
             dismissButton = {
@@ -494,6 +624,29 @@ fun LiveSettingsSheet(
                 }
             },
             containerColor = Brand.surface,
+        )
+    }
+}
+
+@Composable
+private fun MetadataRow(
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = Brand.secondary,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Brand.text,
         )
     }
 }

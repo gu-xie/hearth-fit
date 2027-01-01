@@ -62,6 +62,8 @@ internal class AndroidTrainingSyncController(
     val vaultIdentity: String? = null,
     private val initialError: String? = null,
     private val queueStoreOverride: TrainingSyncQueueStore? = null,
+    private val onSyncSucceeded: (suspend () -> Unit)? = null,
+    private val onDeviceRevoked: (() -> Unit)? = null,
 ) {
     val isConfigured: Boolean
         get() = transport != null
@@ -213,6 +215,13 @@ internal class AndroidTrainingSyncController(
                         _syncError.value = activeCoordinator.queueStore.queueError?.message
                             ?: err.message
                             ?: "Training sync failed"
+                        if (err is VaultSyncRevokedException) {
+                            onDeviceRevoked?.invoke()
+                        }
+                    }
+
+                    if (syncOutcome.isSuccess) {
+                        runCatching { onSyncSucceeded?.invoke() }
                     }
 
                     // Always attempt conflict inbox refresh when configured and queue is not quarantined.
@@ -390,6 +399,8 @@ internal class AndroidTrainingSyncController(
             queueStoreOverride: TrainingSyncQueueStore? = null,
             sleepGoalMinutesProvider: () -> Int = { DEFAULT_SLEEP_GOAL },
             zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
+            onSyncSucceeded: (suspend () -> Unit)? = null,
+            onDeviceRevoked: (() -> Unit)? = null,
         ): AndroidTrainingSyncController {
             if (credentials == null || !credentials.isValid) {
                 return AndroidTrainingSyncController(
@@ -472,6 +483,8 @@ internal class AndroidTrainingSyncController(
                     applyOnStoreThread = applyOnStoreThread,
                     vaultIdentity = "${credentials.baseUrl.trimEnd('/')}|${credentials.deviceId}",
                     queueStoreOverride = queueStoreOverride,
+                    onSyncSucceeded = onSyncSucceeded,
+                    onDeviceRevoked = onDeviceRevoked,
                 )
             }.getOrElse { err ->
                 AndroidTrainingSyncController(

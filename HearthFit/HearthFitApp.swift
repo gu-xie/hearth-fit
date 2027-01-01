@@ -5,7 +5,7 @@ import UIKit
 @main
 struct HearthFitApp: App {
     @State private var store: WorkoutStore
-    @State private var liveAccess = LiveAccess()
+    @State private var liveAccess: LiveAccess
     @State private var healthV5: HealthV5Store
     @State private var healthImport: AppleHealthImport
     @State private var trainingSync: TrainingSyncController
@@ -69,6 +69,9 @@ struct HearthFitApp: App {
             queueStore: TrainingSyncQueueStore.forLogURL(logFile.url)
         )
         #endif
+        let liveAccess = LiveAccess(
+            credentialsProvider: { VaultCredentialsStore.resolveActiveCredentials(store: credentialsStore) }
+        )
         let deviceName = UIDevice.current.name
         let accountVault = AccountVaultController(
             controlPlane: AccountControlPlaneClient(baseURL: AccountControlPlaneConfig.resolveBaseURL()),
@@ -80,7 +83,20 @@ struct HearthFitApp: App {
             pathMonitor: SystemReplicaPathMonitor(),
             deviceDisplayNameProvider: { deviceName }
         )
+        liveAccess.coordinator.onDeviceRevoked = { [weak accountVault] in
+            accountVault?.handleLocalDeviceRevoked()
+        }
+        accountVault.onVaultLinked = { [weak liveAccess] creds in
+            _ = await liveAccess?.onVaultLinked(credentials: creds)
+        }
+        accountVault.onVaultUnlinked = { [weak liveAccess] in
+            liveAccess?.clearVaultCache()
+        }
+        trainingSync.onSyncSucceeded = { [weak liveAccess] creds in
+            await liveAccess?.syncIfPaired(credentials: creds)
+        }
         _store = State(initialValue: store)
+        _liveAccess = State(initialValue: liveAccess)
         _healthV5 = State(initialValue: healthV5)
         _healthImport = State(initialValue: AppleHealthImport(trends: trainingSync, healthV5: healthV5))
         _trainingSync = State(initialValue: trainingSync)
@@ -447,6 +463,7 @@ struct RootView: View {
             let synced = await trainingSync.syncNow(trigger: .launch)
             if !synced && trainingSync.isConfigured {
                 await trainingSync.refreshTrendsNow()
+                await liveAccess.syncIfPaired()
             }
         }
         .onChange(of: scene, initial: true) {
@@ -455,6 +472,7 @@ struct RootView: View {
             replicaConnectivity.attach(to: healthV5)
             if scene == .active {
                 liveAccess.refresh()
+                Task { await liveAccess.syncIfPaired() }
                 if !store.expireRestIfNeeded() { store.syncRestActivity() }
                 store.replanForHealth()
                 refreshHealth()

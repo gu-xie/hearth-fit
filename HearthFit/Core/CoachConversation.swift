@@ -2,11 +2,12 @@ import Foundation
 import Observation
 
 enum LiveError: LocalizedError {
-    case locked, permission, audio, connection, timeout, idle, expired, interrupted, backlog
+    case locked, vaultCacheExpired, permission, audio, connection, timeout, idle, expired, interrupted, backlog
 
     var errorDescription: String? {
         switch self {
         case .locked: "Unlock this iPhone and check the key in Live Coach settings."
+        case .vaultCacheExpired: "Reconnect to your Mac vault to use Live Coach."
         case .permission: "Allow microphone access for Hearth Fit in iPhone Settings to talk."
         case .audio: "Audio is unavailable. Check the microphone and headphones, then try again."
         case .connection: "Couldn’t reach Gemini Live. Check your connection, API key, project billing and quota."

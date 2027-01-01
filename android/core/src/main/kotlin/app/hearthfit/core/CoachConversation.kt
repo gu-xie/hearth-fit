@@ -17,6 +17,7 @@ import java.util.UUID
 
 enum class LiveError(val errorDescription: String) {
     locked("Unlock this device and check the key in Live Coach settings."),
+    vaultCacheExpired("Reconnect to your Mac vault to use Live Coach."),
     permission("Allow microphone access for Hearth Fit in Settings to talk."),
     audio("Audio is unavailable. Check the microphone and headphones, then try again."),
     connection("Couldn’t reach Gemini Live. Check your connection, API key, project billing and quota."),

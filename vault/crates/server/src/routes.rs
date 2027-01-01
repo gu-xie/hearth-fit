@@ -2,6 +2,9 @@ use crate::account_routes::{
     control_plane_routes as account_control_plane_routes, device_routes as account_device_routes,
     map_account_error, owner_routes as account_owner_routes,
 };
+use crate::ai_keys_routes::{
+    device_routes as ai_keys_device_routes, owner_routes as ai_keys_owner_routes,
+};
 use crate::canonical_feed_routes::device_routes as canonical_device_routes;
 use crate::state::AppState;
 use crate::training_sync_routes::{
@@ -82,7 +85,7 @@ pub fn build_router(state: AppState) -> Router {
 
     let cors = CorsLayer::new()
         .allow_origin(allowed_origins)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
         .allow_headers([
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
@@ -108,7 +111,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/workouts/{origin_id}/route", post(attach_route))
         .merge(training_device_routes())
         .merge(canonical_device_routes())
-        .merge(account_device_routes());
+        .merge(account_device_routes())
+        .merge(ai_keys_device_routes());
 
     // 3. Owner admin & unified dashboard router (strictly guarded by require_owner_auth)
     let owner_routes = Router::new()
@@ -130,6 +134,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/events", get(sse_events))
         .merge(training_owner_routes())
         .merge(account_owner_routes())
+        .merge(ai_keys_owner_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_owner_auth,

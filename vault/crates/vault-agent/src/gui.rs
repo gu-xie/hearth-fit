@@ -5,7 +5,9 @@
 //! or denial of incoming phone enrollment requests with matching key codes (spec §8.1, §8.3–§8.5).
 
 use crate::account_tunnel::run_account_tunnel_with_shutdown;
-use crate::storage::{launch_agent_plist_path, render_launch_agent_plist, VaultPaths};
+use crate::storage::{
+    launch_agent_plist_path, render_launch_agent_plist, VaultAiKeyStore, VaultPaths,
+};
 use crate::tunnel::run_tunnel_with_shutdown;
 use anyhow::{Context, Result};
 use pulsebridge_core::db::Database;
@@ -272,6 +274,17 @@ fn build_menu_snapshot(state: &AppState, port: u16) -> MenuSnapshot {
         true,
         None,
     ));
+    if let Ok(providers) = state.ai_keys.list_metadata() {
+        if let Some(gemini) = providers.iter().find(|p| p.provider == "gemini") {
+            let label = if gemini.configured {
+                let tail = gemini.last4.as_deref().unwrap_or("••••");
+                format!("AI Key (Gemini): Set (…{tail})")
+            } else {
+                "AI Key (Gemini): Not set".to_string()
+            };
+            let _ = menu.append(&MenuItem::new(label, false, None));
+        }
+    }
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&MenuItem::with_id(
         MenuId::new(ID_PAUSE),
@@ -392,7 +405,8 @@ pub fn run_gui(
         resolved_control_plane,
         cfg.device_name.clone(),
         lan_only,
-    )?;
+    )?
+    .with_ai_key_store(Arc::new(VaultAiKeyStore::new(paths.clone())));
     let router = build_router(state.clone());
 
     let rt = Arc::new(tokio::runtime::Builder::new_multi_thread().enable_all().build()?);
@@ -464,6 +478,7 @@ pub fn run_gui(
                 if matches!(
                     evt.event.as_str(),
                     "account_state_changed"
+                        | "ai_keys_changed"
                         | "device_paired"
                         | "device_revoked"
                         | "vault_pause_changed"

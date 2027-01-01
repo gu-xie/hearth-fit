@@ -17,6 +17,19 @@ struct SettingsView: View {
     @State private var importError: String?
     @State private var confirmResetAll = false
 
+    private var liveCoachStatusText: String {
+        if liveAccess.isCacheExpired {
+            return "Reconnect vault"
+        }
+        if liveAccess.configured {
+            if let last4 = liveAccess.metadata.last4, !last4.isEmpty {
+                return "Set · ••••\(last4)"
+            }
+            return "Key saved"
+        }
+        return "Off"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -164,7 +177,7 @@ struct SettingsView: View {
                         HStack {
                             Label("Live Coach", systemImage: "waveform")
                             Spacer()
-                            Text(liveAccess.configured ? "Key saved" : "Off").foregroundStyle(Brand.secondary)
+                            Text(liveCoachStatusText).foregroundStyle(Brand.secondary)
                         }
                     }
                     .accessibilityIdentifier("liveSettings")

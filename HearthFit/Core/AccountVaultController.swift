@@ -115,6 +115,22 @@ final class AccountVaultController {
     private var lastReachability: ReplicaNetworkReachability?
     private var activeCredentials: SyncCredentials?
 
+    /// Hook invoked when this phone completes linking or pairing (Google approval, manual pairing,
+    /// existing-device attachment, or onboarding v2 #84). Used to reconcile AI provider keys.
+    var onVaultLinked: ((SyncCredentials) async -> Void)?
+    /// Hook invoked immediately when this phone is revoked, signed out, unlinked, or disconnected.
+    var onVaultUnlinked: (() -> Void)?
+
+    /// Entry point for onboarding v2 (#84) or external link flows to trigger post-link hooks.
+    func notifyVaultLinked(credentials: SyncCredentials) async {
+        await onVaultLinked?(credentials)
+    }
+
+    /// Alias entry point for onboarding v2 (#84).
+    func onPaired(credentials: SyncCredentials) async {
+        await onVaultLinked?(credentials)
+    }
+
     var isSignedIn: Bool { session != nil }
     var isPaired: Bool { activeCredentials != nil }
     var currentDeviceId: String? { activeCredentials?.deviceId ?? session?.linkedDeviceId }
@@ -620,6 +636,7 @@ final class AccountVaultController {
                 credentialsStore.clear()
                 activeCredentials = nil
                 trainingSync?.unpair()
+                onVaultUnlinked?()
                 var updated = currentSession
                 updated.linkedVaultId = nil
                 updated.linkedVaultName = nil
@@ -732,6 +749,7 @@ final class AccountVaultController {
                 accountLinked: true
             )
             statusMessage = "Google account attached to your existing Mac vault pairing."
+            await onVaultLinked?(credentials)
         } catch let authError as AccountAuthError {
             errorMessage = authError.localizedDescription
             let fp = (try? AccountKeyMatching.publicKeyFingerprint(credentials.vaultPubkeyHex)) ?? vault.verifiedFingerprint
@@ -1035,6 +1053,7 @@ final class AccountVaultController {
                 consecutivePollFailures = 0
                 automaticRenewalCount = 0
                 statusMessage = "Paired with \(pending.vault.deviceName) using end-to-end encryption."
+                await onVaultLinked?(credentials)
                 await refreshDevicesList()
                 return true
             } catch let keyError as AccountKeyError {
@@ -1061,6 +1080,7 @@ final class AccountVaultController {
         credentialsStore.clear()
         activeCredentials = nil
         trainingSync?.unpair()
+        onVaultUnlinked?()
 
         if var currentSession = session {
             currentSession.linkedVaultId = nil
@@ -1209,6 +1229,7 @@ final class AccountVaultController {
         credentialsStore.clear()
         activeCredentials = nil
         trainingSync?.unpair()
+        onVaultUnlinked?()
         pendingPeerApprovals = []
 
         if var currentSession = session {
@@ -1291,6 +1312,7 @@ final class AccountVaultController {
         pendingPeerApprovals = []
         accountSessionExpired = false
         trainingSync?.unpair()
+        onVaultUnlinked?()
         phase = .idle
 
         if remoteUnreachable {
@@ -1325,6 +1347,7 @@ final class AccountVaultController {
                 credentialsStore.clear()
                 activeCredentials = nil
                 trainingSync?.unpair()
+                onVaultUnlinked?()
                 phase = .idle
             } else {
                 // Manually paired phone that was never linked to the account stays unaffected.
@@ -1375,6 +1398,7 @@ final class AccountVaultController {
                 credentialsStore.clear()
                 activeCredentials = nil
                 trainingSync?.unpair()
+                onVaultUnlinked?()
                 pendingPeerApprovals = []
                 phase = .noVaultLinked
             } else {
@@ -1446,6 +1470,7 @@ final class AccountVaultController {
                 accountLinked: false
             )
             statusMessage = "Paired manually with end-to-end encryption."
+            await onVaultLinked?(credentials)
             return true
         } catch SyncClientError.vaultPubkeyMismatch {
             manualPairingState.markFingerprintMismatch()
@@ -1468,6 +1493,7 @@ final class AccountVaultController {
         credentialsStore.clear()
         activeCredentials = nil
         trainingSync?.unpair()
+        onVaultUnlinked?()
         pendingPeerApprovals = []
         phase = session != nil && primaryVault == nil ? .noVaultLinked : .idle
         statusMessage = "Disconnected from Mac vault. Local workouts stay on this iPhone."
@@ -1491,6 +1517,7 @@ final class AccountVaultController {
         pendingPeerApprovals = []
         accountSessionExpired = false
         trainingSync?.unpair()
+        onVaultUnlinked?()
         phase = .idle
         statusMessage = nil
         errorMessage = nil

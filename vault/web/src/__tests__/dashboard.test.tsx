@@ -466,4 +466,133 @@ describe("PulseBridge Web Dashboard", () => {
 
     openSpy.mockRestore();
   });
+
+  it("displays AI provider key metadata only (never the raw key) and supports save/rotate/remove", async () => {
+    let geminiMeta: {
+      provider: string;
+      display_name: string;
+      configured: boolean;
+      last4: string | null;
+      updated_at: string | null;
+      revision: number;
+      stored_in_keychain: boolean;
+    } = {
+      provider: "gemini",
+      display_name: "Google Gemini",
+      configured: false,
+      last4: null,
+      updated_at: null,
+      revision: 0,
+      stored_in_keychain: false,
+    };
+
+    const fakeKey = "FAKE_TEST_GEMINI_KEY_WEB_DASHBOARD_7890";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const json = (data: unknown) =>
+          new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+
+        if (url.includes("/api/v1/ai-keys/gemini/delete") && method === "POST") {
+          geminiMeta = {
+            ...geminiMeta,
+            configured: false,
+            last4: null,
+            updated_at: "2026-12-31T21:05:00Z",
+            revision: geminiMeta.revision + 1,
+          };
+          return json({ ok: true, provider: geminiMeta });
+        }
+        if (url.includes("/api/v1/ai-keys/gemini") && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}"));
+          const raw = String(body.api_key ?? "");
+          geminiMeta = {
+            ...geminiMeta,
+            configured: true,
+            last4: raw.slice(-4),
+            updated_at: "2026-12-31T21:00:00Z",
+            revision: geminiMeta.revision + 1,
+            stored_in_keychain: true,
+          };
+          // Never return api_key to web dashboard!
+          return json({ ok: true, provider: geminiMeta });
+        }
+        if (url.includes("/api/v1/ai-keys")) {
+          return json({ providers: [geminiMeta] });
+        }
+        if (url.includes("/api/v1/healthz")) {
+          return json({
+            ok: true,
+            service: "pulsebridge-vault",
+            version: "0.2.0",
+            paused: false,
+            keychain_active: true,
+            db_size_bytes: 102400,
+            vault_pubkey_x25519: "abcd".repeat(16),
+            relay: { mode: "local", relay_url: null, latency_ms: 12 },
+          });
+        }
+        if (url.includes("/api/v1/overview")) {
+          return json({
+            date: "2026-12-30",
+            unified: {
+              steps: 1000,
+              apple_steps: 1000,
+              fitbit_steps: 0,
+              distance_km: 1.0,
+              active_kcal: 50,
+              active_kcal_partial_coverage: false,
+              active_kcal_note: "",
+            },
+            policy: { version: 1, primary_watch_id: "apple_watch_ultra_3" },
+            counts: { pending_gps: 0, needs_review: 0, active_pairs: 0 },
+            workouts: [],
+          });
+        }
+        if (url.includes("/api/v1/triage")) return json({ needs_review_count: 0, pairs: [] });
+        if (url.includes("/api/v1/comparisons")) return json({ comparisons: [] });
+        if (url.includes("/api/v1/audit")) return json({ intervals: [], raw_dual_minutes: [] });
+        if (url.includes("/api/v1/policy")) return json({ current: null, history: [] });
+        if (url.includes("/api/v1/devices")) {
+          return json({ devices: [], verified_keys_count: 0, vault_pubkey_x25519: "abcd".repeat(16) });
+        }
+        if (url.includes("/api/v1/diagnostics")) return json({ sensitive_values_hidden: true, outbox_pending: 0, logs: [] });
+        return json({});
+      }),
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId("open-vault-drawer-btn")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId("open-vault-drawer-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-key-status-gemini")).toHaveTextContent("Not set");
+    });
+
+    fireEvent.change(screen.getByTestId("ai-key-gemini-input"), { target: { value: fakeKey } });
+    fireEvent.click(screen.getByTestId("ai-key-gemini-save-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-key-status-gemini")).toHaveTextContent("Set");
+      expect(screen.getByTestId("ai-key-meta-gemini")).toHaveTextContent("••••7890");
+      expect(screen.getByTestId("ai-key-meta-gemini")).toHaveTextContent("2026-12-31T21:00:00Z");
+    });
+
+    // Input is cleared and full key never appears anywhere in DOM
+    expect(screen.getByTestId("ai-key-gemini-input")).toHaveValue("");
+    expect(document.body.textContent ?? "").not.toContain(fakeKey);
+
+    fireEvent.click(screen.getByTestId("ai-key-gemini-delete-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-key-status-gemini")).toHaveTextContent("Not set");
+    });
+  });
 });

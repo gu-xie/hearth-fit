@@ -42,6 +42,10 @@ fn is_canonical_sync_path(path: &str) -> bool {
     path == "/api/v1/sync/canonical" || path.starts_with("/api/v1/sync/canonical/")
 }
 
+fn is_ai_keys_sync_path(path: &str) -> bool {
+    path == "/api/v1/sync/ai-keys" || path.starts_with("/api/v1/sync/ai-keys/")
+}
+
 pub async fn dispatch_tunnel_request(
     router: Router,
     frame: TunnelHttpRequestFrame,
@@ -71,9 +75,10 @@ pub async fn dispatch_tunnel_request(
         Err(_) => return json_error_frame(request_id, 400, "invalid HTTP method"),
     };
 
-    // Defense-in-depth enforcement on `/api/v1/sync/canonical/*` inside tunnel dispatch:
-    // reject owner/dashboard tokens and reject plaintext POST/PUT/PATCH before entering Axum.
-    if is_canonical_sync_path(&frame.path) {
+    // Defense-in-depth enforcement on `/api/v1/sync/canonical/*` and `/api/v1/sync/ai-keys*`
+    // inside tunnel dispatch: reject owner/dashboard tokens and reject plaintext mutations
+    // before entering Axum.
+    if is_canonical_sync_path(&frame.path) || is_ai_keys_sync_path(&frame.path) {
         if frame
             .headers
             .keys()
@@ -82,10 +87,10 @@ pub async fn dispatch_tunnel_request(
             return json_error_frame(
                 request_id,
                 403,
-                "Canonical sync routes reject owner/dashboard tokens",
+                "Device sync routes reject owner/dashboard tokens",
             );
         }
-        if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
+        if matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
             let has_e2ee_ct = frame.headers.iter().any(|(k, v)| {
                 k.eq_ignore_ascii_case("content-type") && v.starts_with(E2EE_CONTENT_TYPE)
             });
@@ -93,7 +98,7 @@ pub async fn dispatch_tunnel_request(
                 return json_error_frame(
                     request_id,
                     415,
-                    "Mandatory v2 E2EE envelope required on canonical sync routes",
+                    "Mandatory v2 E2EE envelope required on device sync routes",
                 );
             }
         }
