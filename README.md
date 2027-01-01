@@ -90,7 +90,7 @@ Time and starting weights are estimates. Exclusions and equipment can leave fewe
 These principles guide the family as the apps develop.
 
 - **Local-first.** You can plan, log and review workouts offline without an account. Phone sync with your Mac Vault stays end-to-end encrypted.
-- **Read-only web dashboard.** Health and workout summaries travel over TLS through Cloudflare and the Hearth relay. Both can read the summaries in transit. Dashboard summaries are not end-to-end encrypted.
+- **Read-only web dashboard.** Health and workout summaries travel over TLS through Cloudflare and the Hearth relay. Both can read the summaries in transit. Dashboard summaries are not end-to-end encrypted. The browser keeps one report in IndexedDB for the current session and linked vault. It shows the report’s age during an interruption. It never uploads the saved copy or stores credentials with it. Sign-out clears it, as does detection of session expiry, account change, revocation or unlink. The relay stores no reports.
 - **No subscription lock-in.** Core features are not rented month to month.
 - **Bring your own systems.** Live Coach connects directly to Google with your personal key. Google receives live audio and brief tool acknowledgments. Your project pays for API usage. For synced AI keys, the Mac Vault is the source of truth. Paired phones keep a 7-day device-only cache. The relay and web dashboard see only key metadata.
 - **You own your data.** Full export in open formats, and importers so you can bring history in and take it out again.

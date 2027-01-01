@@ -106,6 +106,66 @@ describe("account Worker and live read-only relay", () => {
     } finally { socket.close(); }
   });
 
+  it("shares a slow read across tabs beyond the former six-second cutoff", async () => {
+    const mac = (await open()).webSocket!;
+    mac.accept();
+    let sent = 0;
+    mac.addEventListener("message", e => {
+      sent++;
+      setTimeout(() => mac.send(JSON.stringify({
+        id:JSON.parse(String(e.data)).id, ...syntheticDashboard(),
+      })), 6200);
+    });
+    try {
+      const reports = await Promise.all([read(),read()]);
+      for (const report of reports) expect(await report.json()).toMatchObject({state:"online"});
+      expect(sent).toBe(1);
+    } finally { mac.close(1000); }
+  });
+
+  it("serves a live socket after discovery expires and recovers across replacement", async () => {
+    await fixture.db.prepare("UPDATE vaults SET last_seen_at = ?").bind(new Date(0).toISOString()).run();
+    const old = (await open()).webSocket!;
+    old.accept();
+    const seen = new Promise<void>(resolve => old.addEventListener("message", () => resolve()));
+    const slow = read();
+    await seen;
+    const mac = (await open()).webSocket!;
+    mac.accept();
+    expect(await (await slow).json()).toMatchObject({state:"offline"});
+    mac.addEventListener("message", e => mac.send(JSON.stringify({
+      id:JSON.parse(String(e.data)).id, ...syntheticDashboard(),
+    })));
+    try {
+      const res = await read();
+      expect(res.headers.get("X-Dashboard-Scope")).toMatch(/^[a-f0-9]{64}$/);
+      expect(await res.json()).toMatchObject({state:"online"});
+    } finally { mac.close(1000); }
+  });
+
+  it("projects 0.2.1 without legacy sleep labels and never sends it a night selector", async () => {
+    const mac = (await open()).webSocket!;
+    mac.accept();
+    const {report} = syntheticDashboard();
+    Object.assign(report.sources, {sleep:["legacy"],readiness:["legacy"]});
+    Object.assign(report.baselines, {sleep:report.baselines.strain});
+    mac.addEventListener("message", e => {
+      const frame = JSON.parse(String(e.data));
+      expect(frame.night).toBeUndefined();
+      mac.send(JSON.stringify({id:frame.id,state:"online",report}));
+    });
+    try {
+      const first = await read();
+      const result = await first.text();
+      expect(result).not.toContain("legacy");
+      expect(JSON.parse(result).state).toBe("online");
+      const night = await fixture.mf.dispatchFetch(path, {headers:{
+        cookie,"X-Dashboard-Offset":"0","X-Dashboard-Night":"latest",
+      }});
+      expect(await night.json()).toMatchObject({state:"online",report:{sleep_night:null}});
+    } finally { mac.close(); }
+  });
+
   it("clears an in-flight read on socket loss without replay or D1 writes", async () => {
     const connection = await open();
     const socket = connection.webSocket!;
