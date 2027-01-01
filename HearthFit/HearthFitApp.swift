@@ -274,7 +274,10 @@ struct HearthFitApp: App {
         WindowGroup {
             Group {
                 #if DEBUG
-                if let previewMode = HealthV5DebugLaunch.previewMode() {
+                if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("cardio=") }) {
+                    ReportDocument(fixture: String(argument.dropFirst(7)))
+                        .preferredColorScheme(argument.contains("light") ? .light : .dark)
+                } else if let previewMode = HealthV5DebugLaunch.previewMode() {
                     HealthV5DebugPreviewHost(mode: previewMode)
                 } else {
                     RootView()
@@ -462,6 +465,7 @@ struct RootView: View {
                 WelcomeView(log: store.log)
             }
         }
+        .modifier(CardioHost())
         // Keep the deadline independent of the selected tab and any open
         // movement preview. SwiftUI cancels this task on adjustment or skip.
         .task(id: store.log.active?.restUntil) {

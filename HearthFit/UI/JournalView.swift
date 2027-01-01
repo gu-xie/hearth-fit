@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct JournalView: View {
+    @Environment(CardioNavigation.self) private var cardio
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.calendar) private var calendar
@@ -470,6 +471,7 @@ struct JournalView: View {
                             .accessibilityAddTraits(isSelected ? .isSelected : [])
                         case .imported(let workout):
                             Button {
+                                if workout.activity.isCardio { cardio.open(workout, from: "journal"); return }
                                 selectedEntry = .imported(workout.id)
                                 if !inlineSelect {
                                     narrowSheetOpen = true

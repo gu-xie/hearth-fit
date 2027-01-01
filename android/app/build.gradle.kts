@@ -88,6 +88,11 @@ android {
         buildConfig = true
     }
 
+    sourceSets["main"].assets.srcDir("../../HearthFit/CardioReport.bundle")
+    if (project.hasProperty("cardioFixtures")) {
+        sourceSets["debug"].assets.srcDir("../../Tests/CardioReport/fixtures")
+    }
+
     androidResources {
         noCompress += listOf("mp4")
     }

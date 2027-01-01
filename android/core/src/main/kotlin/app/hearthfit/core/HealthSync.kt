@@ -54,6 +54,7 @@ data class HealthWorkout(
     val caloriesKind: CaloriesKind? = null,
     val caloriesLabel: String? = null,
     val autoRating: WorkoutAutoRating? = null,
+    val indoor: Boolean = false,
 ) {
     /**
      * These are product estimates for planning, never measured readiness.
@@ -365,6 +366,7 @@ interface WorkoutHealthClient {
 
 data class HealthSyncState(
     val workouts: List<HealthWorkout> = emptyList(),
+    val suppressed: List<HealthWorkout> = emptyList(),
     val lastRead: Instant? = null,
     val earliestReadDate: Instant? = null,
     val readPrompt: WorkoutReadPrompt? = null,
@@ -552,8 +554,7 @@ class HealthSync(
             val earliest = activeClient.earliestReadDate
             val postDiag = inspectClientDiagnostics(activeClient, includeMetrics)
             _state.update { current ->
-                current.copy(
-                    workouts = attached,
+                current.withDecisions(attached, store).copy(
                     earliestReadDate = earliest,
                     lastRead = timestamp,
                     readingIssue = null,
@@ -684,7 +685,8 @@ class HealthSync(
         } else {
             generation += 1
             _state.update { current ->
-                current.copy(workouts = current.workouts.map { it.removingMetrics() })
+                current.copy(workouts = current.workouts.map { it.removingMetrics() },
+                    suppressed = current.suppressed.map { it.removingMetrics() })
             }
         }
     }
@@ -713,6 +715,7 @@ class HealthSync(
             current.copy(
                 readPrompt = null,
                 workouts = emptyList(),
+                suppressed = emptyList(),
                 lastRead = null,
                 earliestReadDate = null,
                 readingIssue = null,
@@ -726,6 +729,7 @@ class HealthSync(
         _state.update { current ->
             current.copy(
                 workouts = emptyList(),
+                suppressed = emptyList(),
                 lastRead = null,
                 earliestReadDate = null,
                 readingIssue = null,
@@ -796,8 +800,11 @@ class HealthSync(
         }
 
         val file = ImportedWorkoutEditsStore(logFile = store.logURL, namespace = namespace)
-        val value = if (edits?.isEmpty == true) null else edits
         return try {
+            // Editing or clearing metadata must not reset an explicit import choice.
+            val value = (edits ?: ImportedWorkoutUserEdits())
+                .copy(decision = file.load()[file.key(id)]?.decision)
+                .takeUnless { it.isEmpty }
             file.save(value, id)
             _state.update { current ->
                 val updated = current.workouts.toMutableList()
@@ -828,7 +835,69 @@ class HealthSync(
      * regression fixture) so the next [refresh] backfills them in place.
      */
     fun seedStoredWorkouts(stored: List<HealthWorkout>) {
-        _state.update { it.copy(workouts = stored) }
+        _state.update { it.copy(workouts = stored, suppressed = emptyList()) }
+    }
+
+    private fun HealthSyncState.withDecisions(rows: List<HealthWorkout>, store: WorkoutStore): HealthSyncState {
+        val namespace = store.log.health?.reviewStoreID ?: return copy(workouts = rows, suppressed = emptyList())
+        val file = ImportedWorkoutEditsStore(store.logURL, namespace)
+        val visible = ImportDecision.counted(rows, file.load(), file::key)
+        val ids = visible.mapTo(mutableSetOf()) { it.id }
+        return copy(workouts = visible, suppressed = rows.filterNot { it.id in ids })
+    }
+
+    suspend fun reportSamples(workout: HealthWorkout, metrics: Boolean): CardioWorkoutSamples {
+        check(workouts.any { it.id == workout.id })
+        return checkNotNull(client).cardioDetailSamples(workout, metrics)
+    }
+
+    fun reportPair(w: HealthWorkout, store: WorkoutStore): Pair<HealthWorkout?, ImportDecision.Choice?> {
+        val (edits, file) = loadUserEdits(store)
+        if (file != null) {
+            val id = file.key(w.id)
+            for (other in (workouts + state.value.suppressed).filter(w::overlaps)) {
+                val peer = file.key(other.id)
+                if (edits[peer]?.decision?.deleted == true) continue
+                if (edits[id]?.decision?.peer == peer) return other to edits[id]?.decision?.choice
+                if (edits[peer]?.decision?.peer == id) {
+                    val c = edits[peer]?.decision?.choice
+                    return other to when (c) {
+                        ImportDecision.Choice.first -> ImportDecision.Choice.second
+                        ImportDecision.Choice.second -> ImportDecision.Choice.first
+                        else -> c
+                    }
+                }
+            }
+        }
+        return workouts.firstOrNull(w::overlaps) to null
+    }
+
+    fun decide(
+        w: HealthWorkout, store: WorkoutStore, peer: HealthWorkout? = null,
+        choice: ImportDecision.Choice? = null, deleted: Boolean? = null,
+    ): Boolean {
+        val rows = (workouts + state.value.suppressed).sortedByDescending { it.startedAt }
+        if (store.log.health?.importWorkouts != true || rows.none { it.id == w.id }) return false
+        val namespace = store.log.health?.reviewStoreID ?: UUID.randomUUID()
+        if (store.log.health?.reviewStoreID == null &&
+            !store.save { it.copy(health = it.health?.copy(reviewStoreID = namespace)) }) return false
+        val file = ImportedWorkoutEditsStore(store.logURL, namespace)
+        return try {
+            val edits = file.load()
+            val reverse = deleted == null && peer != null && edits[file.key(peer.id)]?.decision?.peer == file.key(w.id)
+            val owner = if (reverse) peer ?: w else w
+            val edit = edits[file.key(owner.id)] ?: ImportedWorkoutUserEdits()
+            val decision = when {
+                deleted != null -> (edit.decision ?: ImportDecision()).copy(deleted = deleted)
+                peer != null && w.overlaps(peer) && rows.any { it.id == peer.id } ->
+                    choice?.let { ImportDecision(peer = file.key(peer.id), choice = it) }
+                else -> return false
+            }
+            file.save(edit.copy(decision = decision?.takeUnless { it == ImportDecision() }), owner.id)
+            _state.update { it.withDecisions(rows, store) }
+            store.replanForHealth()
+            true
+        } catch (_: Exception) { false }
     }
 
     private fun loadUserEdits(
@@ -1001,8 +1070,7 @@ class HealthSync(
                     val earliest = activeClient.earliestReadDate
                     val postDiag = inspectClientDiagnostics(activeClient, includeMetrics = metrics)
                     _state.update { current ->
-                        current.copy(
-                            workouts = merged,
+                        current.withDecisions(merged, store).copy(
                             earliestReadDate = earliest,
                             lastRead = timestamp,
                             readingIssue = null,

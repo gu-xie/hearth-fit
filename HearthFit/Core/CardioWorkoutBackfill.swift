@@ -18,6 +18,7 @@ enum ImportedWorkoutEditableField: String, Codable, Hashable, CaseIterable, Send
 /// HealthKit / Health Connect snapshots so backfill and subsequent syncs never
 /// clobber manual edits.
 struct ImportedWorkoutUserEdits: Codable, Equatable, Sendable {
+    var decision: ImportDecision? = nil
     var editedFields: Set<ImportedWorkoutEditableField> = []
     var title: String?
     var activity: HealthWorkout.Activity?
@@ -27,7 +28,7 @@ struct ImportedWorkoutUserEdits: Codable, Equatable, Sendable {
     var review: WorkoutReview?
 
     var isEmpty: Bool {
-        editedFields.isEmpty
+        decision == nil && editedFields.isEmpty
             && title == nil
             && activity == nil
             && kilocalories == nil

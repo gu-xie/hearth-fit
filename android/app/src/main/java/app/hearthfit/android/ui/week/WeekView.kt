@@ -685,6 +685,7 @@ private fun DayDetail(
                     color = Brand.secondary,
                 )
             }
+            app.hearthfit.android.ui.CardioEntries(day.date, "week")
             val lifts = remember(counts) { Exercise.entries.filter { counts[it] != null } }
             if (lifts.isEmpty()) {
                 Text(

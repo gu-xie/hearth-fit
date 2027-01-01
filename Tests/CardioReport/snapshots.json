@@ -1,0 +1,850 @@
+{
+  "outdoor/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 5.00 mi",
+      "Avg pace 9:00 /mi",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +185 ftCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 9:23 121",
+      "2 9:07 129",
+      "3 8:56 132",
+      "4 8:38 143",
+      "5 8:56 121"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(255, 146, 161)"
+    ]
+  },
+  "outdoor/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 8.05 km",
+      "Avg pace 5:36 /km",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +56 mCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 5:50 114",
+      "2 5:50 132",
+      "3 5:40 125",
+      "4 5:40 135",
+      "5 5:33 130",
+      "6 5:22 150",
+      "7 5:22 129",
+      "8 5:33 119"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(168, 36, 58)"
+    ]
+  },
+  "indoor/393/dark/100": {
+    "metrics": [
+      "Duration 35:00",
+      "Distance 11.40 mi",
+      "Avg speed 19.5 mph",
+      "Active calories 392 kcal · active",
+      "Avg HR 141 bpm",
+      "Peak HR 170 bpm"
+    ],
+    "extras": [
+      "Cadence 88 rpm"
+    ],
+    "strain": [
+      "+35 from ride Classify & rate Before this ride 24 35 min × effort 5 (default) ÷ 5"
+    ],
+    "call": [
+      "Tomorrow ◇Strength Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 1:00 3%",
+      "Z2 114–132 9:00 26%",
+      "Z3 133–151 16:50 48%",
+      "Z4 152–170 8:10 23%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 18.6 118",
+      "2 19.1 135",
+      "3 19.9 145",
+      "4 20.7 154",
+      "5 19.4 138",
+      "6 20.1 138",
+      "7 18.9 151",
+      "8 19.5 162",
+      "9 20.0 150",
+      "10 20.5 140"
+    ],
+    "note": [],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Peloton · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(114, 221, 182)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(114, 221, 182)"
+    ]
+  },
+  "indoor/393/light/100": {
+    "metrics": [
+      "Duration 35:00",
+      "Distance 18.35 km",
+      "Avg speed 31.5 km/h",
+      "Active calories 392 kcal · active",
+      "Avg HR 141 bpm",
+      "Peak HR 170 bpm"
+    ],
+    "extras": [
+      "Cadence 88 rpm"
+    ],
+    "strain": [
+      "+35 from ride Classify & rate Before this ride 24 35 min × effort 5 (default) ÷ 5"
+    ],
+    "call": [
+      "Tomorrow ◇Strength Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 1:00 3%",
+      "Z2 114–132 9:00 26%",
+      "Z3 133–151 16:50 48%",
+      "Z4 152–170 8:10 23%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 29.9 112",
+      "2 29.9 129",
+      "3 30.8 133",
+      "4 30.8 142",
+      "5 32.0 148",
+      "6 33.3 152",
+      "7 33.3 154",
+      "8 31.1 131",
+      "9 31.1 134",
+      "10 32.4 145"
+    ],
+    "note": [],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Peloton · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(7, 101, 75)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(7, 101, 75)"
+    ]
+  },
+  "missing-hr/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 5.00 mi",
+      "Avg pace 9:00 /mi",
+      "Active calories 412 kcal · active",
+      "Avg HR —no data",
+      "Peak HR —no data"
+    ],
+    "extras": [],
+    "strain": [
+      "+27 from run RPE 3/10 Before this run 28 45 min × 3 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ◇Strength Non-binding suggestion ▲High"
+    ],
+    "zones": [],
+    "splits": [
+      "1 9:04",
+      "2 9:00",
+      "3 8:58",
+      "4 8:59",
+      "5 8:59"
+    ],
+    "note": [
+      "— No heart rate recorded by Fitbit for this workout."
+    ],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(114, 221, 182)",
+      "rgb(114, 221, 182)"
+    ]
+  },
+  "missing-hr/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 8.05 km",
+      "Avg pace 5:36 /km",
+      "Active calories 412 kcal · active",
+      "Avg HR —no data",
+      "Peak HR —no data"
+    ],
+    "extras": [],
+    "strain": [
+      "+27 from run RPE 3/10 Before this run 28 45 min × 3 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ◇Strength Non-binding suggestion ▲High"
+    ],
+    "zones": [],
+    "splits": [
+      "1 5:38",
+      "2 5:38",
+      "3 5:36",
+      "4 5:36",
+      "5 5:34",
+      "6 5:35",
+      "7 5:35",
+      "8 5:35"
+    ],
+    "note": [
+      "— No heart rate recorded by Fitbit for this workout."
+    ],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(7, 101, 75)",
+      "rgb(7, 101, 75)"
+    ]
+  },
+  "duplicate/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 5.00 mi",
+      "Avg pace 9:00 /mi",
+      "Active calories 452 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +185 ftCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 9:23 121",
+      "2 9:07 129",
+      "3 8:56 132",
+      "4 8:38 143",
+      "5 8:56 121"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [
+      "Keep both",
+      "Count Apple Health only",
+      "Count Peloton only",
+      "Link as one workout (counts once)"
+    ],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Apple Health · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(255, 146, 161)"
+    ]
+  },
+  "duplicate/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 8.05 km",
+      "Avg pace 5:36 /km",
+      "Active calories 452 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +56 mCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 5:50 114",
+      "2 5:50 132",
+      "3 5:40 125",
+      "4 5:40 135",
+      "5 5:33 130",
+      "6 5:22 150",
+      "7 5:22 129",
+      "8 5:33 119"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [
+      "Keep both",
+      "Count Apple Health only",
+      "Count Peloton only",
+      "Link as one workout (counts once)"
+    ],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Apple Health · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(168, 36, 58)"
+    ]
+  },
+  "long/393/dark/100": {
+    "metrics": [
+      "Duration 3:33:12",
+      "Distance 26.20 mi",
+      "Avg pace 8:08 /mi",
+      "Active calories 2,490 kcal · active",
+      "Avg HR 152 bpm",
+      "Peak HR 178 bpm"
+    ],
+    "extras": [
+      "Elev. gain +640 ftCadence 174 spm"
+    ],
+    "strain": [
+      "+298 from run RPE 7/10 Before this run 12 · +230 over target 80 213 min × 7 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ☾Rest Non-binding suggestion ▼Low"
+    ],
+    "zones": [
+      "Z1 95–113 0:00 0%",
+      "Z2 114–132 15:00 7%",
+      "Z3 133–151 86:04 40%",
+      "Z4 152–170 103:26 49%",
+      "Z5 171–190 8:41 4%"
+    ],
+    "splits": [
+      "1 8:22 124",
+      "2 8:16 130",
+      "3 8:13 139",
+      "4 8:10 140",
+      "5 8:08 140",
+      "6 8:06 145",
+      "7 8:09 144",
+      "8 8:05 146",
+      "9 8:02 149",
+      "10 8:04 147"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Apple Watch · Sun, Oct 11, 2026"
+    ],
+    "colors": [
+      "rgb(170, 185, 205)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)"
+    ]
+  },
+  "long/393/light/100": {
+    "metrics": [
+      "Duration 3:33:12",
+      "Distance 42.16 km",
+      "Avg pace 5:03 /km",
+      "Active calories 2,490 kcal · active",
+      "Avg HR 152 bpm",
+      "Peak HR 178 bpm"
+    ],
+    "extras": [
+      "Elev. gain +195 mCadence 174 spm"
+    ],
+    "strain": [
+      "+298 from run RPE 7/10 Before this run 12 · +230 over target 80 213 min × 7 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ☾Rest Non-binding suggestion ▼Low"
+    ],
+    "zones": [
+      "Z1 95–113 0:00 0%",
+      "Z2 114–132 15:00 7%",
+      "Z3 133–151 86:04 40%",
+      "Z4 152–170 103:26 49%",
+      "Z5 171–190 8:41 4%"
+    ],
+    "splits": [
+      "1 5:12 122",
+      "2 5:12 126",
+      "3 5:08 131",
+      "4 5:08 138",
+      "5 5:06 139",
+      "6 5:04 140",
+      "7 5:04 142",
+      "8 5:03 139",
+      "9 5:03 146",
+      "10 5:02 143"
+    ],
+    "note": [],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Apple Watch · Sun, Oct 11, 2026"
+    ],
+    "colors": [
+      "rgb(69, 87, 107)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)"
+    ]
+  },
+  "loading/393/dark/100": {
+    "metrics": [],
+    "extras": [],
+    "strain": [],
+    "call": [],
+    "zones": [],
+    "splits": [],
+    "note": [],
+    "route": 0,
+    "choices": [],
+    "skeleton": 33,
+    "footer": [],
+    "colors": []
+  },
+  "loading/393/light/100": {
+    "metrics": [],
+    "extras": [],
+    "strain": [],
+    "call": [],
+    "zones": [],
+    "splits": [],
+    "note": [],
+    "route": 0,
+    "choices": [],
+    "skeleton": 33,
+    "footer": [],
+    "colors": []
+  },
+  "offline/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 5.00 mi",
+      "Avg pace 9:00 /mi",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +185 ftCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 9:23 121",
+      "2 9:07 129",
+      "3 8:56 132",
+      "4 8:38 143",
+      "5 8:56 121"
+    ],
+    "note": [
+      "Offline · showing saved data from 7:58 AM Retry",
+      "Route map unavailable offline. Saved splits and heart rate remain available."
+    ],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(255, 146, 161)"
+    ]
+  },
+  "offline/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 8.05 km",
+      "Avg pace 5:36 /km",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Elev. gain +56 mCadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 5:50 114",
+      "2 5:50 132",
+      "3 5:40 125",
+      "4 5:40 135",
+      "5 5:33 130",
+      "6 5:22 150",
+      "7 5:22 129",
+      "8 5:33 119"
+    ],
+    "note": [
+      "Offline · showing saved data from 7:58 AM Retry",
+      "Route map unavailable offline. Saved splits and heart rate remain available."
+    ],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(168, 36, 58)"
+    ]
+  },
+  "calories-fallback/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 4.80 mi",
+      "Avg pace 9:23 /mi",
+      "Calories (total) 615 kcal · total",
+      "Avg HR 139 bpm",
+      "Peak HR 169 bpm"
+    ],
+    "extras": [],
+    "strain": [
+      "+45 from run RPE 5/10 Before this run 28 45 min × 5 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 2:20 5%",
+      "Z2 114–132 10:50 24%",
+      "Z3 133–151 23:50 53%",
+      "Z4 152–170 8:00 18%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 9:34 124",
+      "2 9:26 140",
+      "3 9:20 151",
+      "4 9:12 151",
+      "5 7:28 127"
+    ],
+    "note": [
+      "Active calories looked incomplete, so total calories are shown."
+    ],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Pixel Watch · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(255, 146, 161)"
+    ]
+  },
+  "calories-fallback/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 7.72 km",
+      "Avg pace 5:50 /km",
+      "Calories (total) 615 kcal · total",
+      "Avg HR 139 bpm",
+      "Peak HR 169 bpm"
+    ],
+    "extras": [],
+    "strain": [
+      "+45 from run RPE 5/10 Before this run 28 45 min × 5 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 2:20 5%",
+      "Z2 114–132 10:50 24%",
+      "Z3 133–151 23:50 53%",
+      "Z4 152–170 8:00 18%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 5:57 119",
+      "2 5:57 134",
+      "3 5:52 141",
+      "4 5:52 147",
+      "5 5:48 156",
+      "6 5:43 153",
+      "7 5:43 138",
+      "8 4:38 121"
+    ],
+    "note": [
+      "Active calories looked incomplete, so total calories are shown."
+    ],
+    "route": 1,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Pixel Watch · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(168, 36, 58)"
+    ]
+  },
+  "route-off/393/dark/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 5.00 mi",
+      "Avg pace 9:00 /mi",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Cadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 9:23 121",
+      "2 9:07 129",
+      "3 8:56 132",
+      "4 8:38 143",
+      "5 8:56 121"
+    ],
+    "note": [
+      "Route hidden. Allow route access in Health settings to show your map."
+    ],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(255, 146, 161)",
+      "rgb(170, 185, 205)",
+      "rgb(114, 221, 182)",
+      "rgb(105, 206, 255)",
+      "rgb(246, 197, 103)",
+      "rgb(255, 146, 161)",
+      "rgb(255, 146, 161)"
+    ]
+  },
+  "route-off/393/light/100": {
+    "metrics": [
+      "Duration 45:00",
+      "Distance 8.05 km",
+      "Avg pace 5:36 /km",
+      "Active calories 448 kcal · active",
+      "Avg HR 129 bpm",
+      "Peak HR 164 bpm"
+    ],
+    "extras": [
+      "Cadence 168 spm"
+    ],
+    "strain": [
+      "+36 from run RPE 4/10 Before this run 28 45 min × 4 RPE ÷ 5 · Raw load"
+    ],
+    "call": [
+      "Tomorrow ♥Cardio Non-binding suggestion ◆Moderate"
+    ],
+    "zones": [
+      "Z1 95–113 3:00 7%",
+      "Z2 114–132 30:00 67%",
+      "Z3 133–151 10:00 22%",
+      "Z4 152–170 2:00 4%",
+      "Z5 171–190 0:00 0%"
+    ],
+    "splits": [
+      "1 5:50 114",
+      "2 5:50 132",
+      "3 5:40 125",
+      "4 5:40 135",
+      "5 5:33 130",
+      "6 5:22 150",
+      "7 5:22 129",
+      "8 5:33 119"
+    ],
+    "note": [
+      "Route hidden. Allow route access in Health settings to show your map."
+    ],
+    "route": 0,
+    "choices": [],
+    "skeleton": 0,
+    "footer": [
+      "Recorded by Fitbit · Thu, Oct 15, 2026"
+    ],
+    "colors": [
+      "rgb(168, 36, 58)",
+      "rgb(69, 87, 107)",
+      "rgb(7, 101, 75)",
+      "rgb(8, 88, 168)",
+      "rgb(133, 77, 8)",
+      "rgb(168, 36, 58)",
+      "rgb(168, 36, 58)"
+    ]
+  }
+}

@@ -528,6 +528,8 @@ class HealthConnectAdapter(
 
                 val baseWorkout = HealthWorkout(
                     id = stableId,
+                    indoor = record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY ||
+                        record.exerciseType == ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
                     title = title,
                     activity = activity,
                     source = sourceName,
@@ -552,6 +554,11 @@ class HealthConnectAdapter(
                 }
             }
     }
+
+    // A foreground detail read must match the exact session, not just an overlapping time window.
+    suspend fun reportSession(w: HealthWorkout): ExerciseSessionRecord? =
+        readAllRecords(requireClient(), ExerciseSessionRecord::class, w.startedAt, w.endedAt)
+            .firstOrNull { stableUuidForRecord(it.metadata.id) == w.id }
 
     override suspend fun cardioDetailSamples(
         workout: HealthWorkout,

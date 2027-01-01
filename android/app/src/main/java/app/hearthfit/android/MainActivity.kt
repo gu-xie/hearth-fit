@@ -249,7 +249,10 @@ class MainActivity : ComponentActivity() {
             val activeSyncController by hearthApp.trainingSyncControllerFlow.collectAsState()
             val selectedAppearance by hearthApp.appearanceStore.appearance.collectAsState()
             val systemDark = isSystemInDarkTheme()
-            val darkTheme = appearanceOverride ?: selectedAppearance.resolvesDark(systemDark)
+            val fixture = if (BuildConfig.DEBUG && assets.list("")?.contains("fixtures.js") == true) {
+                intent.getStringExtra("cardio")
+            } else null
+            val darkTheme = fixture?.let { !it.contains("light") } ?: appearanceOverride ?: selectedAppearance.resolvesDark(systemDark)
 
             SideEffect {
                 applySystemBarsAndWindowBackground(darkTheme)
@@ -281,33 +284,35 @@ class MainActivity : ComponentActivity() {
                             debugTrendRepository = debugHealthBundle?.trendRepository,
                             vaultTrendRepository = resolvedSyncController.trendRepository,
                         )
-                        RootView(
-                            store = activeStore,
-                            liveAccess = activeLiveAccess,
-                            onRequestHealthPermissions = ::requestHealthPermissions,
-                            onRequestNotificationPermission = ::requestNotificationPermission,
-                            onExportJsonBackup = ::exportJsonBackup,
-                            onExportCsvSets = ::exportCsvSets,
-                            onPickImportJson = ::pickImportJson,
-                            onShareText = ::shareText,
-                            onStartGoogleSignIn = ::startGoogleSignIn,
-                            openTodaySignal = openTodaySignal,
-                            openTodayMorningSignal = openTodayMorningSignal,
-                            launchSignal = launchSignal,
-                            launchTab = launchTab,
-                            openHealthSettingsSignal = openHealthSettingsSignal,
-                            openVaultAccountSignal = openVaultAccountSignal,
-                            useApplicationHealthSession = !useDebugHealth,
-                            trendRepository = resolvedTrendRepository,
-                            conflictInbox = if (useDebugHealth) debugHealthBundle?.conflictInbox else null,
-                            trainingSyncController = if (!useDebugHealth) {
-                                resolvedSyncController
-                            } else {
-                                null
-                            },
-                            initialHealthUi = if (useDebugHealth) debugHealthBundle?.uiState else null,
-                            healthLaunchSignal = healthLaunchSignal,
-                        )
+                        app.hearthfit.android.ui.CardioHost(activeStore, fixture) {
+                            RootView(
+                                store = activeStore,
+                                liveAccess = activeLiveAccess,
+                                onRequestHealthPermissions = ::requestHealthPermissions,
+                                onRequestNotificationPermission = ::requestNotificationPermission,
+                                onExportJsonBackup = ::exportJsonBackup,
+                                onExportCsvSets = ::exportCsvSets,
+                                onPickImportJson = ::pickImportJson,
+                                onShareText = ::shareText,
+                                onStartGoogleSignIn = ::startGoogleSignIn,
+                                openTodaySignal = openTodaySignal,
+                                openTodayMorningSignal = openTodayMorningSignal,
+                                launchSignal = launchSignal,
+                                launchTab = launchTab,
+                                openHealthSettingsSignal = openHealthSettingsSignal,
+                                openVaultAccountSignal = openVaultAccountSignal,
+                                useApplicationHealthSession = !useDebugHealth,
+                                trendRepository = resolvedTrendRepository,
+                                conflictInbox = if (useDebugHealth) debugHealthBundle?.conflictInbox else null,
+                                trainingSyncController = if (!useDebugHealth) {
+                                    resolvedSyncController
+                                } else {
+                                    null
+                                },
+                                initialHealthUi = if (useDebugHealth) debugHealthBundle?.uiState else null,
+                                healthLaunchSignal = healthLaunchSignal,
+                            )
+                        }
                     }
                 }
             }

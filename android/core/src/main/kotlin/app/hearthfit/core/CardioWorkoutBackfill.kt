@@ -43,9 +43,10 @@ data class ImportedWorkoutUserEdits(
     val caloriesKind: CaloriesKind? = null,
     val caloriesLabel: String? = null,
     val review: WorkoutReview? = null,
+    val decision: ImportDecision? = null,
 ) {
     val isEmpty: Boolean
-        get() = editedFields.isEmpty() &&
+        get() = decision == null && editedFields.isEmpty() &&
             title == null &&
             activity == null &&
             kilocalories == null &&

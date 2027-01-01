@@ -207,6 +207,7 @@ struct WeekView: View {
                 Text(day.total == 1 ? "1 work set" : "\(day.total) work sets")
                     .font(.footnote.monospacedDigit()).foregroundStyle(Brand.secondary)
             }
+            CardioEntries(date: day.date, origin: "week")
             ForEach(Exercise.allCases.filter { counts[$0] != nil }) { lift in
                 Button {
                     preview = MovementRoutine(exercise: lift)

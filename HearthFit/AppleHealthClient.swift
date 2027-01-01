@@ -157,6 +157,7 @@ final class AppleHealthClient: WorkoutHealthClient {
                 kilocalories: resolvedCalories?.kilocalories,
                 caloriesKind: resolvedCalories?.kind,
                 caloriesLabel: resolvedCalories?.label,
+                indoor: sample.metadata?[HKMetadataKeyIndoorWorkout] as? Bool,
                 fromHearthFit: source.bundleIdentifier == bundle,
                 averageHeartRate: pulse?.averageQuantity()?.doubleValue(for: bpm),
                 maximumHeartRate: pulse?.maximumQuantity()?.doubleValue(for: bpm),
@@ -169,6 +170,26 @@ final class AppleHealthClient: WorkoutHealthClient {
             results.append(imported)
         }
         return results
+    }
+
+    // Only read previously authorized routes, and only when opening an import.
+    func reportRoute(for workout: HealthWorkout) async -> RouteAvailability {
+        guard let sample = await Self.fetchWorkout(uuid: workout.id, in: store) else { return .unavailable }
+        let linked = HKQuery.predicateForObjects(from: sample)
+        let query = HKSampleQueryDescriptor(predicates: [.workoutRoute(linked)], sortDescriptors: [])
+        do {
+            var points = [RouteCoordinatePoint]()
+            for route in try await query.result(for: store) {
+                for try await location in HKWorkoutRouteQueryDescriptor(route).results(for: store) {
+                    try Task.checkCancellation()
+                    points.append(.init(offsetSeconds: location.timestamp.timeIntervalSince(sample.startDate),
+                                        latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+                                        altitudeMeters: nil))
+                }
+            }
+            // HealthKit does not distinguish unreadable routes from absent routes.
+            return points.count > 1 ? .available(points.sorted { $0.offsetSeconds < $1.offsetSeconds }) : .requiresForegroundConsent
+        } catch { return .requiresForegroundConsent }
     }
 
     func cardioDetailSamples(for workout: HealthWorkout, includeMetrics: Bool) async throws -> CardioWorkoutSamples {
