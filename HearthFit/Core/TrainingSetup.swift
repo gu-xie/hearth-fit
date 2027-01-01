@@ -1,7 +1,7 @@
 import Foundation
 
 /// The setup screens edit a draft. Only finishing setup changes the saved log.
-struct TrainingSetup {
+struct TrainingSetup: Equatable {
     var goal: TrainingGoal
     var days: Int
     var minutes: Int
@@ -37,17 +37,30 @@ struct TrainingSetup {
         set { profile = newValue }
     }
 
+    // Welcome also edits existing profiles. Only a pristine log and an unchanged
+    // draft are defaults. Starter IDs are generated separately for each install.
+    private func isUntouchedFirstSetup(in log: TrainingLog) -> Bool {
+        guard log.selectedGymID == nil, log.setupGymID == nil, log.history.isEmpty,
+              self == TrainingSetup(log: log) else { return false }
+        var initial = TrainingLog()
+        guard initial.gyms.count == log.gyms.count else { return false }
+        for i in initial.gyms.indices { initial.gyms[i].id = log.gyms[i].id }
+        return !log.didCustomizeTrainingSettings(from: initial)
+    }
+
     func apply(to log: inout TrainingLog) throws {
         guard log.active == nil else { throw TrainingError.active }
         let profile = details.normalized
         guard Self.dayOptions.contains(days), [20, 30, 45, 60].contains(minutes),
               profile.isValid else { throw TrainingError.incompatibleFile }
+        let untouched = isUntouchedFirstSetup(in: log)
         try log.saveGym(gym)
         log.setGoal(goal)
         try log.setTrainingDays(days)
         log.minutes = minutes
         log.strengthProfile = profile == StrengthProfile() ? nil : profile
         log.startWithSuggestions = startWithSuggestions
+        if untouched { log.usesUntouchedDefaults = true }
     }
 }
 

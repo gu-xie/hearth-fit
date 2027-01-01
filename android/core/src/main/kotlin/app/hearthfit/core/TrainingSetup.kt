@@ -48,6 +48,18 @@ data class TrainingSetup(
 
     fun withDetails(details: StrengthProfile): TrainingSetup = copy(profile = details)
 
+    // Welcome also edits existing profiles. Only a pristine log and an unchanged
+    // draft are defaults. Starter IDs are generated separately for each install.
+    private fun isUntouchedFirstSetup(log: TrainingLog): Boolean {
+        if (log.selectedGymID != null || log.setupGymID != null || log.history.isNotEmpty() ||
+            this != TrainingSetup(log)
+        ) return false
+        val starters = Gym.starters
+        if (starters.size != log.gyms.size) return false
+        val initial = TrainingLog(gyms = starters.mapIndexed { i, gym -> gym.copy(id = log.gyms[i].id) })
+        return !log.didCustomizeTrainingSettings(initial)
+    }
+
     fun apply(log: TrainingLog): TrainingLog {
         if (log.active != null) throw TrainingException(TrainingError.active)
         val normalizedProfile = details.normalized
@@ -61,7 +73,8 @@ data class TrainingSetup(
             .copy(
                 minutes = minutes,
                 strengthProfile = if (normalizedProfile == StrengthProfile()) null else normalizedProfile,
-                startWithSuggestions = startWithSuggestions
+                startWithSuggestions = startWithSuggestions,
+                usesUntouchedDefaults = if (isUntouchedFirstSetup(log)) true else null,
             )
     }
 }
