@@ -157,7 +157,7 @@ struct AppleHealthBatch {
             let intervals = try observations.map { item -> AppleSleepInterval in
                 guard case .sleep(let stage) = item.payload else { throw AppleImportError.invalidSample }
                 return AppleSleepInterval(id: item.id, device: item.device, product: item.product, source: item.source,
-                                          start: item.start, end: item.end, zone: item.zone, stage: stage)
+                                          start: item.start, end: item.end, zone: item.zone, stage: stage, zoneSupplied: item.zoneSupplied)
             }
             rows = index.update(intervals, removing: removed)
             cursor.sleep = index

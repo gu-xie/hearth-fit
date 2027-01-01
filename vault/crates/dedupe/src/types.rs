@@ -757,6 +757,7 @@ pub enum SleepStageKind {
     Core,
     Deep,
     Unspecified,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1019,9 +1019,12 @@ mod tests {
                 .unwrap();
         }
 
-        // 2. Open at latest schema (v9): one-time backfill migration runs automatically!
+        // 2. Open at latest schema: one-time backfill migration runs automatically!
         let mut db = Database::open_file(&db_path, &key).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 9);
+        assert_eq!(
+            db.schema_version().unwrap(),
+            crate::db::LATEST_SCHEMA_VERSION
+        );
 
         #[allow(clippy::type_complexity)]
         let (

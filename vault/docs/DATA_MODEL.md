@@ -115,3 +115,9 @@ Maintained as explicit normalization and compatibility tables across `crates/ded
 1. **Canonical normalization** (HealthKit/Health Connect enum + `is_indoor` → canonical subtype, preserving `strength_traditional`, `strength_functional`, and `strength_core` for Vault analytics and Hearth Fit mapping).
 2. **Pairing & multi-source clustering compatibility** (explicit subtype compatibility matrix within the 15-minute window; fallback `other` never auto-merges with mismatched activities).
 3. **Legacy export mapping** (retained only for historical schema compatibility; outbound OS health writes are disabled after the read-only cutover).
+
+### Schema v10 — sleep reports
+
+Two nullable flags on `raw_sleep_sessions` record whether start and end offsets were supplied independently. Explicit zero means UTC. For v9 rows with null flags, nonzero offsets remain recorded and ambiguous zeros fall back to the request offset. Phones resolve missing offsets using the device zone at each instant. Canonical day selection still uses the summary offset. The migration adds time indexes for the existing sample tables and leaves historical rows intact.
+
+New phone uploads mark unknown intervals with `unknown: true` alongside the legacy `unspecified` wire value. The upgraded vault stores these as `unknown` in `stages_json`. Unmarked unspecified sleep remains asleep. Historical merged values cannot be separated retrospectively. Reports are derived at read time using only the reconciled winner, with no materialized copy that could survive a correction or deletion.

@@ -5,12 +5,13 @@ struct AppleVaultTransport: Sendable {
     let credentials: SyncCredentials
     var send: PairedVaultTrendsClient.Transport = { try await URLSession.shared.data(for: $0) }
 
-    func perform(path: String, body: Data? = nil) async throws -> Data {
+    func perform(path: String, body: Data? = nil, query: [URLQueryItem] = []) async throws -> Data {
         guard VaultEndpointPolicy.isAllowedBaseURL(credentials.baseURL),
               !credentials.deviceToken.isEmpty else { throw AppleImportError.rejected }
         let method = body == nil ? "GET" : "POST"
         let media = "application/vnd.pulsebridge.e2ee+json"
-        var request = URLRequest(url: credentials.baseURL.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
+        let base = credentials.baseURL.appending(path: path)
+        var request = URLRequest(url: query.isEmpty ? base : base.appending(queryItems: query), cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
         request.setValue("Bearer " + credentials.transportBearer, forHTTPHeaderField: "Authorization")
         request.setValue("1", forHTTPHeaderField: "x-pulsebridge-e2ee")

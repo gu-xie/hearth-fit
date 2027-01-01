@@ -90,6 +90,7 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
     let start: Date
     let end: Date
     let zoneIdentifier: String
+    let zoneSupplied: Bool?
     let manual: Bool?
     let payload: StoredPayload
 
@@ -102,6 +103,7 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
         self.start = observation.start
         self.end = observation.end
         self.zoneIdentifier = observation.zone.identifier
+        self.zoneSupplied = observation.zoneSupplied
         self.manual = observation.manual
         switch observation.payload {
         case .quantity(let value):
@@ -148,7 +150,8 @@ struct StoredLocalHealthObservation: Codable, Equatable, Sendable {
             end: end,
             zone: TimeZone(identifier: zoneIdentifier) ?? .current,
             manual: manual,
-            payload: obsPayload
+            payload: obsPayload,
+            zoneSupplied: zoneSupplied
         )
     }
 }
@@ -208,6 +211,7 @@ struct LocalHealthStoreData: Codable, Sendable {
     var observationsByKind: [String: [String: StoredLocalHealthObservation]] = [:]
     var tombstonesByKind: [String: Set<String>] = [:]
     var vaultProgress: [String: LocalHealthVaultUploadProgress] = [:]
+    var cachedSleep: CachedSleep?
 
     var totalObservationCount: Int {
         observationsByKind.values.reduce(0) { $0 + $1.count }
@@ -349,7 +353,7 @@ struct LocalHealthStoreData: Codable, Sendable {
                 start: obs.start,
                 end: obs.end,
                 zone: TimeZone(identifier: obs.zoneIdentifier) ?? calendar.timeZone,
-                stage: stage
+                stage: stage, zoneSupplied: obs.zoneSupplied
             )
         }
         let nights = AppleNight.group(intervals)
