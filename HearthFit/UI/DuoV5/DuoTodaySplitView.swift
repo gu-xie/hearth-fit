@@ -239,11 +239,9 @@ struct DuoTodaySplitView: View {
                                     }
                                 }
                             )
-                            .padding(.trailing, WorkoutStartLayout.clearance)
                             .background(HealthV5Colors.canvas)
                         }
                     }
-                    .workoutStartPane()
                     .blocksWorkoutStart(ratingWorkoutID != nil || localWhyMetric != nil)
                     .frame(width: leadingWidth)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -351,6 +349,7 @@ struct DuoTodaySplitView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("duo.today.trailing")
+                    .workoutStartPane()
                 }
                 .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

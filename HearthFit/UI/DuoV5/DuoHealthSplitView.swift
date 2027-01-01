@@ -66,7 +66,6 @@ struct DuoHealthSplitView: View {
                     .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .workoutStartPane()
                 .frame(width: leadingWidth)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .accessibilityIdentifier("duo.health.leading")
@@ -101,6 +100,7 @@ struct DuoHealthSplitView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .accessibilityIdentifier("duo.health.trailing")
+                .workoutStartPane()
             }
             .frame(maxWidth: HealthV5Layout.duoMaxWidth, maxHeight: .infinity, alignment: .top)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

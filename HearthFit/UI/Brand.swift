@@ -254,7 +254,6 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var type
     private let spacing: CGFloat
     private let leadingFraction: CGFloat
-    private let workoutStart: Bool
     private let header: (Bool) -> Header
     private let leading: (Bool) -> Leading
     private let trailing: (Bool) -> Trailing
@@ -262,14 +261,12 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
     init(
         spacing: CGFloat = 14,
         leadingFraction: CGFloat = 0.45,
-        workoutStart: Bool = false,
         @ViewBuilder header: @escaping (Bool) -> Header,
         @ViewBuilder leading: @escaping (Bool) -> Leading,
         @ViewBuilder trailing: @escaping (Bool) -> Trailing
     ) {
         self.spacing = spacing
         self.leadingFraction = leadingFraction
-        self.workoutStart = workoutStart
         self.header = header
         self.leading = leading
         self.trailing = trailing
@@ -278,14 +275,12 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
     init(
         spacing: CGFloat = 14,
         leadingFraction: CGFloat = 0.45,
-        workoutStart: Bool = false,
         @ViewBuilder header: @escaping () -> Header,
         @ViewBuilder leading: @escaping (Bool) -> Leading,
         @ViewBuilder trailing: @escaping (Bool) -> Trailing
     ) {
         self.spacing = spacing
         self.leadingFraction = leadingFraction
-        self.workoutStart = workoutStart
         self.header = { _ in header() }
         self.leading = leading
         self.trailing = trailing
@@ -310,7 +305,6 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.bottom, 20)
                         }
-                        .workoutStartPane(enabled: workoutStart)
                         .frame(width: leadingWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
                         Rectangle()
@@ -343,7 +337,6 @@ struct DuoSplitPane<Header: View, Leading: View, Trailing: View>: View {
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
                 }
-                .workoutStartPane(enabled: workoutStart)
             }
         }
         .pageSurface()

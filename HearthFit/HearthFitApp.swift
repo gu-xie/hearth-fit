@@ -15,8 +15,13 @@ struct HearthFitApp: App {
 
     init() {
         #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture") {
+        if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture"),
+           ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil {
             setenv("HEARTH_UI_TEST_STORE", UUID().uuidString, 1)
+            setenv("HEARTH_TEST_LIVE_ACTIVITY", "disabled", 1)
+            if ProcessInfo.processInfo.arguments.contains("-workout-start-light") {
+                setenv("HEARTH_TEST_APPEARANCE", "light", 1)
+            }
         }
         #endif
         Self.configureOpaqueTabBar()
@@ -41,6 +46,9 @@ struct HearthFitApp: App {
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture") {
                     try log.addWorkoutStartHistory(gym: setup.gym)
+                    if ProcessInfo.processInfo.arguments.contains("-workout-start-weights") {
+                        log.startWithSuggestions = false
+                    }
                 }
                 #endif
             }
@@ -448,6 +456,7 @@ struct RootView: View {
 
     @State private var tab: Tab = .today
     @State private var showingWorkoutStart = false
+    @State private var emptyWorkoutStart: Date?
     @State private var keyboardVisible = false
     @State private var privacyShield = PrivacyShield()
     @State private var replicaConnectivity = ReplicaConnectivityController()
@@ -501,6 +510,10 @@ struct RootView: View {
                             Group {
                                 if let session = store.log.active {
                                     ActiveWorkoutView(session: session)
+                                } else if let emptyWorkoutStart {
+                                    EmptyWorkoutView(gym: gym, startedAt: emptyWorkoutStart) {
+                                        self.emptyWorkoutStart = nil
+                                    }
                                 } else if let summary = store.completedSummarySession {
                                     WorkoutSummarySheet(session: summary)
                                 } else {
@@ -517,8 +530,9 @@ struct RootView: View {
                             DuoHealthSplitView()
                         }
                     }
-                    .workoutStartButton(visible: store.log.active == nil && !keyboardVisible && !showingWorkoutStart) {
-                        guard store.log.active == nil else { return }
+                    .workoutStartButton(visible: store.log.active == nil && emptyWorkoutStart == nil
+                        && !keyboardVisible && !showingWorkoutStart) {
+                        guard store.log.active == nil, emptyWorkoutStart == nil else { return }
                         showingWorkoutStart = true
                     }
                 }
@@ -528,11 +542,16 @@ struct RootView: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                     keyboardVisible = false
                 }
-                .sheet(isPresented: $showingWorkoutStart) {
-                    WorkoutStartSheet(gym: gym)
-                }
+                .modifier(WorkoutStartPresentation(isPresented: $showingWorkoutStart, gym: gym) {
+                    guard store.log.active == nil, emptyWorkoutStart == nil else { return }
+                    store.dismissCompletedSummary()
+                    emptyWorkoutStart = store.coachDate
+                    showingWorkoutStart = false
+                    tab = .today
+                })
                 .onChange(of: store.log.active?.id) { _, id in
-                    if showingWorkoutStart, id != nil {
+                    if id != nil, showingWorkoutStart || emptyWorkoutStart != nil {
+                        emptyWorkoutStart = nil
                         showingWorkoutStart = false
                         tab = .today
                     }

@@ -2547,7 +2547,7 @@ final class WorkoutStore {
 
     /// Build from the picker's selections only after confirmation. Invalid
     /// selections and failed writes leave the existing Today draft intact.
-    func startCustomWorkout(_ selection: [Exercise], weights: [Exercise: Double]) {
+    func startCustomWorkout(_ selection: [Exercise], weights: [Exercise: Double], startedAt: Date? = nil) {
         guard log.active == nil, activeDayPlanOverride != .cardio, let fullBodyPlanner else { return }
         do {
             var plan = try fullBodyPlanner.makePlan(
@@ -2555,7 +2555,7 @@ final class WorkoutStore {
                 history: log.history, goal: log.effectiveGoal
             )
             plan.isCustom = true
-            beginWorkout(plan)
+            beginWorkout(plan, startedAt: startedAt)
         } catch {
             message = error.localizedDescription
         }
@@ -2618,8 +2618,8 @@ final class WorkoutStore {
         }
     }
 
-    private func beginWorkout(_ plan: WorkoutPlan) {
-        if save({ try $0.begin(plan, at: now()) }) {
+    private func beginWorkout(_ plan: WorkoutPlan, startedAt: Date? = nil) {
+        if save({ try $0.begin(plan, at: startedAt ?? now()) }) {
             // Starting from a guide can remove Today and its sheet together.
             completedSummarySessionID = nil
             draftSheetCount = 0

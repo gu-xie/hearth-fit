@@ -22,6 +22,7 @@ struct WeekView: View {
             let week = TrainingWeek(log: store.log, at: date, calendar: calendar)
             content(week: week, summary: summary(at: date, now: now), now: now)
         }
+        .workoutStartPane()
         .blocksWorkoutStart(editing || choosingMethod || detail != nil || preview != nil)
         .sheet(isPresented: $editing) { TargetEditor(goals: store.log.weeklyGoal) }
         .sheet(isPresented: $choosingMethod) { MethodPickerView() }
@@ -87,7 +88,7 @@ struct WeekView: View {
         let today = calendar.startOfDay(for: now)
         let hidden = hiddenDate == today.timeIntervalSince1970
         let models = summary.rings(showSuggestion: !hidden)
-        return DuoSplitPane(spacing: 12, leadingFraction: 0.52, workoutStart: true) { wide in
+        return DuoSplitPane(spacing: 12, leadingFraction: 0.52) { wide in
             if wide || selected == nil {
                 PageHeader("Week") {
                     if let first = week.days.first, let last = week.days.last {
