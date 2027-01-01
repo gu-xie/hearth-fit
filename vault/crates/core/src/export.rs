@@ -707,7 +707,8 @@ pub fn export_full_vault(db: &Database) -> Result<FullVaultExport> {
     let engine = load_dedupe_engine(db)?;
     let dedupe_engine_state = engine.state_snapshot().clone();
     let canonical_workouts = engine.canonical_workouts().to_vec();
-    let reconciled_passive_intervals = engine.reconcile_passive();
+    let reconciled_passive_intervals =
+        crate::dedupe_bridge::passive_intervals(db, &dedupe_engine_state, None)?;
     let reconciled_sleep_sessions = engine.reconcile_sleep();
     let canonical_triage_items = engine.triage_items().to_vec();
     let orphaned_reviews: Vec<OrphanedReview> = dedupe_engine_state
