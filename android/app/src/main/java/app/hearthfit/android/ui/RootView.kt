@@ -107,7 +107,6 @@ import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.VaultConflictInbox
 import app.hearthfit.android.ui.health.VaultHealthRepository
 import app.hearthfit.android.ui.health.WhyBottomSheet
-import app.hearthfit.android.ui.health.formatVaultConflictChoice
 import app.hearthfit.android.ui.health.resolveTriagePairIds
 import app.hearthfit.android.ui.health.reviewWorkout
 import app.hearthfit.android.ui.health.trends90WithBaselines
@@ -1034,9 +1033,9 @@ internal fun RootView(
                 )
                 val chosenLabel = when (choice) {
                     VaultChoice.KeepAccepted ->
-                        "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
+                        "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel}"
                     VaultChoice.ApplyIncoming ->
-                        "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
+                        "${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}"
                 }
                 if (inbox != null) {
                     runCatching { inbox.resolve(conflict, choice) }

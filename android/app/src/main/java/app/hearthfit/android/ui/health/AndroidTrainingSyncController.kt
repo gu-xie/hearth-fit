@@ -588,23 +588,14 @@ internal class AndroidTrainingSyncController(
 private fun UnifiedConflict.toVaultConflictProjection(localId: String?): VaultConflict = VaultConflict(
     id = id,
     pair = "Duplicate workout decision",
-    accepted = reviewLabel(first.rawSummary),
-    incoming = reviewLabel(second.rawSummary),
-    acceptedDevice = deviceLabel(syncConflict?.acceptedName, first.deviceId, localId, "First device"),
-    incomingDevice = deviceLabel(syncConflict?.incomingName, second.deviceId, localId, "Second device"),
+    accepted = first.label,
+    incoming = second.label,
+    acceptedDevice = first.deviceId,
+    incomingDevice = second.deviceId,
+    acceptedName = syncConflict?.acceptedName ?: "This phone".takeIf { first.deviceId == localId },
+    incomingName = syncConflict?.incomingName ?: "This phone".takeIf { second.deviceId == localId },
     status = "open",
 )
-
-private fun deviceLabel(name: String?, id: String, localId: String?, fallback: String): String =
-    name?.takeIf { it != id && it.matches(Regex("[\\p{L}][\\p{L}0-9 .’'()-]{0,39}")) &&
-        !it.matches(Regex("[a-fA-F0-9-]{16,}")) } ?: if (id == localId) "This phone" else fallback
-
-private fun reviewLabel(raw: String) = when (raw) {
-    "pair", "Merge" -> "Merge"
-    "keep_separate", "Keep separate" -> "Keep separate"
-    "undo", "Undo" -> "Undo decision"
-    else -> "Review workout"
-}
 
 private fun TrainingSyncConflictRecord.toUnifiedConflict(): UnifiedConflict {
     val kind = if (entityType == "triage_decision") {

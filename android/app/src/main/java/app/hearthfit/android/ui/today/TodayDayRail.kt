@@ -141,7 +141,6 @@ import app.hearthfit.android.ui.health.UnifiedWorkout
 import app.hearthfit.android.ui.health.VaultChoice
 import app.hearthfit.android.ui.health.VaultConflict
 import app.hearthfit.android.ui.health.WhyTopic
-import app.hearthfit.android.ui.health.formatVaultConflictChoice
 import app.hearthfit.android.ui.health.mergeWorkout
 import app.hearthfit.android.ui.health.offlineCacheBannerMessage
 import app.hearthfit.android.ui.health.rememberHealthColors
@@ -1664,10 +1663,10 @@ internal fun TodayDayRail(
                 if (firstVault != null) {
                     HealthV5Copy.pmConflictStopA11yLabel(
                         title = "Possible duplicate workout",
-                        firstDevice = firstVault.acceptedDevice,
-                        firstChoice = formatVaultConflictChoice(firstVault.accepted),
-                        secondDevice = firstVault.incomingDevice,
-                        secondChoice = formatVaultConflictChoice(firstVault.incoming),
+                        firstDevice = firstVault.acceptedDeviceLabel,
+                        firstChoice = firstVault.acceptedLabel,
+                        secondDevice = firstVault.incomingDeviceLabel,
+                        secondChoice = firstVault.incomingLabel,
                     )
                 } else if (firstLocal != null) {
                     val choices = firstLocal.conflict?.choices.orEmpty()
@@ -2753,19 +2752,19 @@ private fun InlineAlertsExpansionList(
             ) {
                 Text("Possible duplicate workout", style = HealthType.sectionHeading, color = Brand.danger)
                 Text(
-                    text = "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)} vs ${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}",
+                    text = "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel} vs ${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}",
                     style = HealthType.caption,
                     color = Brand.secondary,
                 )
                 WrapRow(spacing = HealthLayout.space2, lineSpacing = HealthLayout.space2) {
                     ActionChip(
-                        text = if (resolving) "Saving…" else "Keep ${conflict.acceptedDevice}",
+                        text = if (resolving) "Saving…" else "Keep ${conflict.acceptedDeviceLabel}",
                         onClick = { onResolveVaultConflict(conflict, VaultChoice.KeepAccepted) },
                         style = ActionChipStyle.Primary,
                         enabled = !resolving,
                     )
                     ActionChip(
-                        text = "Keep ${conflict.incomingDevice}",
+                        text = "Keep ${conflict.incomingDeviceLabel}",
                         onClick = { onResolveVaultConflict(conflict, VaultChoice.ApplyIncoming) },
                         style = ActionChipStyle.Secondary,
                         enabled = !resolving,

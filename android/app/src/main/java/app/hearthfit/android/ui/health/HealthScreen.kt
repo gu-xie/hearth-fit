@@ -1933,8 +1933,8 @@ private fun whyLabelFor(state: HealthV5UiState, topic: WhyTopic): String = when 
 
 private fun overviewConflictSummary(state: HealthV5UiState): String {
     state.vaultConflicts.firstOrNull()?.let { conflict ->
-        val a = "${conflict.acceptedDevice}: ${formatVaultConflictChoice(conflict.accepted)}"
-        val b = "${conflict.incomingDevice}: ${formatVaultConflictChoice(conflict.incoming)}"
+        val a = "${conflict.acceptedDeviceLabel}: ${conflict.acceptedLabel}"
+        val b = "${conflict.incomingDeviceLabel}: ${conflict.incomingLabel}"
         return "$a vs $b. Choose how to count these recordings."
     }
     state.core.conflicts.firstOrNull()?.let { workout ->
