@@ -1,6 +1,9 @@
 package app.hearthfit.core
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -379,6 +382,56 @@ class TrainingSyncPr62FixesTest {
             ),
         )
         return store to file
+    }
+
+    @Test
+    fun syncSnapshotWaitsForQueuedLocalEdits() = runTest {
+        val store = WorkoutStore(LocalLog(File(folder.root, "async.json")), syncWrites = this)
+        val queued = mutableListOf<Int>()
+        store.onLogCommitted = { _, next -> queued.add(next.minutes) }
+        assertTrue(store.save { it.copy(minutes = 30) })
+        assertTrue(store.save { it.copy(minutes = 45) })
+        assertTrue(queued.isEmpty())
+        val snapshot = async(start = CoroutineStart.UNDISPATCHED) { store.snapshotForSync() }
+        assertFalse(snapshot.isCompleted)
+        assertEquals(45, snapshot.await().minutes)
+        assertEquals(listOf(30, 45), queued)
+
+        assertTrue(store.save { it.copy(minutes = 30) })
+        store.onLogCommitted = { _, _ -> error("Edit crossed a pairing boundary") }
+        store.snapshotForSync()
+        assertEquals(listOf(30, 45), queued)
+    }
+
+    @Test
+    fun localCommitWinsIfLogChangesDuringBackgroundMerge() {
+        val (store, file) = createSeededStore("concurrent")
+        val before = store.log
+        var commits = 0
+        store.onLogCommitted = { _, _ -> commits++ }
+        assertTrue(store.save { it.copy(minutes = 30) })
+        val payload = FullTrainingSyncPullPayload(
+            currentRevision = 1,
+            sinceRevision = 0,
+            dayPlanOverrides = listOf(SyncedDayPlanOverrideRecord(
+                baseInstant.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(),
+                DayPlanKind.rest, revision = 1,
+            )),
+        )
+        val failure = runCatching {
+            store.mergeTrainingPull(before, payload, emptyMap(), emptySet()) { it() }
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException)
+        assertEquals(30, store.log.minutes)
+        assertNull(store.log.dayPlanOverride)
+        assertEquals(store.log, LocalLog(file).load())
+        assertFalse(folder.root.listFiles().orEmpty().any { it.name.endsWith(".tmp") })
+
+        store.applySyncedTrainingPull(payload)
+        assertEquals(DayPlanKind.rest, store.log.dayPlanOverride?.kind)
+        assertEquals(30, store.log.minutes)
+        assertEquals(1, commits)
+        assertEquals(store.log, LocalLog(file).load())
     }
 
     private fun buildBenchPlan(gym: Gym, setCount: Int = 2): WorkoutPlan = WorkoutPlan(

@@ -1,5 +1,6 @@
 package app.hearthfit.android.ui.health
 
+import app.hearthfit.android.platform.DailySeries
 import app.hearthfit.android.platform.LocalHealthConnectStoreData
 import app.hearthfit.android.platform.RawSleepSessionDto
 import java.time.Instant
@@ -19,6 +20,7 @@ private fun String.millis() = Instant.parse(this).toEpochMilli()
 // Reuse the app's existing overlap selection. The presentation never feeds readiness or upload.
 internal fun LocalHealthConnectStoreData.localSleepDays(
     now: Instant, goal: Int, zone: ZoneId = ZoneId.systemDefault(),
+    signals: ((Long, Long, (LocalHealthConnectStoreData) -> Unit) -> Unit)? = null,
 ): List<CanonicalSleepDayDetail> {
     val records = sleep.values.filterNot { it.deleted }.mapNotNull { raw ->
         val start = raw.startTimeIso.millis() / SLEEP_MINUTE
@@ -29,7 +31,6 @@ internal fun LocalHealthConnectStoreData.localSleepDays(
             raw.stages.size, raw.deviceKind == "watch" || raw.stages.isNotEmpty())
     }
     fun SleepRecord.wake() = Instant.parse(sleep.getValue(id).endTimeIso).atZone(zone)
-    val samples = localSleepSamples()
     val devices = mutableMapOf<LocalDate, String>()
     return sleepEntries(records).groupBy { it.primary.wake().toLocalDate() }.toSortedMap().map { (date, entries) ->
         val main = entries.filter {
@@ -59,7 +60,12 @@ internal fun LocalHealthConnectStoreData.localSleepDays(
             return session.copy(report = report.copy(
                 otherRecordings = others, splitGapMs = gap,
                 differentSourceMajority = prior.count { it != raw.deviceId } * 2 > prior.size,
-                vitals = if (entry == main) samples.inWindow(session, raw.deviceId) else null,
+                vitals = if (entry == main) {
+                    val stats = NightSignals(session)
+                    if (signals == null) stats.add(this@localSleepDays)
+                    else signals(session.startMs, session.endMs, stats::add)
+                    stats.vitals(raw.deviceId)
+                } else null,
             ))
         }
         val day = CanonicalSleepDayDetail(date.toString(), main?.let(::detail), entries.filter { it != main }.map(::detail))
@@ -79,52 +85,88 @@ private fun RawSleepSessionDto.session(date: LocalDate, minutes: Int) = Canonica
     startOffsetSupplied = startZoneOffset != null, endOffsetSupplied = endZoneOffset != null,
 )
 
-private data class Point(
-    val time: Long, val device: String, val source: String, val metric: String, val value: Double,
-    val paired: Boolean = false,
-)
+/** Keep five-minute heart-rate bins and summary statistics, never a history-wide point list. */
+private class NightSignals(private val session: CanonicalSleepSessionDetail) {
+    private class Bin {
+        var count = 0
+        var sum = 0.0
+        var first = Long.MAX_VALUE
+        var last = Long.MIN_VALUE
+        fun add(time: Long, value: Double) {
+            count++
+            sum += value
+            first = minOf(first, time)
+            last = maxOf(last, time)
+        }
+    }
 
-private fun LocalHealthConnectStoreData.localSleepSamples() = buildList {
-    for (r in hr.values) if (!r.deleted) for (p in r.samples) {
-        add(Point(p.recordedAtIso.millis(), r.deviceId, deviceClass(r.deviceKind), "heart_rate", p.bpm.toDouble()))
+    private class Summary(val source: String, val device: String) {
+        var count = 0
+        var sum = 0.0
+        var min = Double.POSITIVE_INFINITY
+        var max = Double.NEGATIVE_INFINITY
+        var paired = true
+        var median: DailySeries? = null
+        val bins = sortedMapOf<Long, Bin>()
     }
-    for (r in hrv.values) if (!r.deleted && r.method in setOf("rmssd", "sdnn")) {
-        add(Point(r.recordedAtIso.millis(), r.deviceId, deviceClass(r.deviceKind), r.method, r.value ?: continue))
-    }
-    for (r in vitals.values) {
-        if (r.deleted || r.metric !in setOf("oxygen_saturation", "respiratory_rate", "skin_temperature")) continue
-        if (r.metric == "skin_temperature" && r.valueKind != "delta") continue
-        val baseline = vitals[r.originRecordId.substringBefore(":delta:") + ":baseline"]
-        val paired = baseline != null && !baseline.deleted && baseline.deviceId == r.deviceId &&
-            baseline.valueKind == "baseline" && baseline.value != null && baseline.metric == r.metric
-        add(Point(r.startTimeIso.millis(), r.deviceId, deviceClass(r.deviceKind), r.metric, r.value ?: continue, paired))
-    }
-}.sortedBy { it.time }
 
-private fun List<Point>.inWindow(s: CanonicalSleepSessionDetail, device: String): SleepVitals {
-    val from = binarySearch { if (it.time < s.startMs) -1 else 1 }.inv()
-    val through = binarySearch { if (it.time < s.endMs) -1 else 1 }.inv()
-    val readings = subList(from, through).groupBy { it.metric }.mapValues { (metric, points) ->
-        val devices = points.groupBy { it.device }
-        val selected = devices[device] ?: devices.toSortedMap().values.maxBy { it.size }
-        val values = selected.map { it.value }.sorted()
-        val value = if (metric == "sdnn" || metric == "rmssd")
-            (values[values.lastIndex / 2] + values[values.size / 2]) / 2 else values.average()
+    private val measurements = mutableMapOf<String, MutableMap<String, Summary>>()
+
+    private fun sample(time: Long, device: String, kind: String, metric: String, value: Double, paired: Boolean = false) {
+        if (time !in session.startMs until session.endMs) return
+        val byDevice = measurements.getOrPut(metric) { sortedMapOf() }
+        val stats = byDevice.getOrPut(device) { Summary(deviceClass(kind), device) }
+        stats.count++
+        stats.sum += value
+        stats.paired = stats.paired && paired
+        when (metric) {
+            "heart_rate" -> {
+                stats.min = minOf(stats.min, value)
+                stats.max = maxOf(stats.max, value)
+                val width = 5 * SLEEP_MINUTE
+                val bin = session.startMs + (time - session.startMs) / width * width
+                stats.bins.getOrPut(bin, ::Bin).add(time, value)
+            }
+            "rmssd", "sdnn" -> {
+                val series = stats.median ?: DailySeries().also { stats.median = it }
+                series.add(value, false)
+            }
+        }
+    }
+
+    fun add(data: LocalHealthConnectStoreData) {
+        for (r in data.hr.values) if (!r.deleted) for (p in r.samples) {
+            sample(p.recordedAtIso.millis(), r.deviceId, r.deviceKind, "heart_rate", p.bpm.toDouble())
+        }
+        for (r in data.hrv.values) if (!r.deleted && (r.method == "rmssd" || r.method == "sdnn")) {
+            sample(r.recordedAtIso.millis(), r.deviceId, r.deviceKind, r.method, r.value ?: continue)
+        }
+        for (r in data.vitals.values) {
+            if (r.deleted || r.metric !in setOf("oxygen_saturation", "respiratory_rate", "skin_temperature")) continue
+            if (r.metric == "skin_temperature" && r.valueKind != "delta") continue
+            val baseline = data.vitals[r.originRecordId.substringBefore(":delta:") + ":baseline"]
+            val paired = baseline != null && !baseline.deleted && baseline.deviceId == r.deviceId &&
+                baseline.valueKind == "baseline" && baseline.value != null && baseline.metric == r.metric
+            sample(r.startTimeIso.millis(), r.deviceId, r.deviceKind, r.metric, r.value ?: continue, paired)
+        }
+    }
+
+    fun vitals(device: String) = SleepVitals(measurements.mapValues { (metric, devices) ->
+        val selected = devices[device] ?: devices.values.maxBy { it.count }
+        val value = selected.median?.median() ?: selected.sum / selected.count
         val kind = when {
             metric != "skin_temperature" -> metric
-            selected.all { it.paired } -> "skin_change_from_baseline"
+            selected.paired -> "skin_change_from_baseline"
             else -> "recorded_skin_change"
         }
-        val reading = SleepVital(selected.first().source, selected.first().device != device, value, kind)
+        val reading = SleepVital(selected.source, selected.device != device, value, kind)
         if (metric != "heart_rate") return@mapValues reading
-        val width = 5 * SLEEP_MINUTE
         var previous: Long? = null
-        val series = selected.groupBy { s.startMs + (it.time - s.startMs) / width * width }.map { (time, bin) ->
-            val gap = previous?.let { bin.first().time - it > 15 * SLEEP_MINUTE } ?: false
-            previous = bin.last().time
-            SleepHeartPoint(time, bin.map { it.value }.average(), gap)
+        val series = selected.bins.map { (time, bin) ->
+            val gap = previous?.let { bin.first - it > 15 * SLEEP_MINUTE } ?: false
+            previous = bin.last
+            SleepHeartPoint(time, bin.sum / bin.count, gap)
         }
-        reading.copy(minimum = values.first(), maximum = values.last(), series = series)
-    }
-    return SleepVitals(readings, emptyMap())
+        reading.copy(minimum = selected.min, maximum = selected.max, series = series)
+    }, emptyMap())
 }
