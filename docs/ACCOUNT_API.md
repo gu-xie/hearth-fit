@@ -13,8 +13,7 @@ The Hearth Fit Account Control Plane is a standalone Cloudflare Worker (`hearth-
 2. Server-side hashed sessions (14-day TTL) for browser (`__Host-hearthfit_session` host-only cookie) and mobile (`Authorization: Bearer hfs_...`).
 3. Mac Vault account linking (8-character, 10-minute, single-use hashed code) and enforcement of exactly one active primary vault per account.
 4. Phone vault discovery, approval-request brokering (with Vault-sealed v2 E2EE enrollment), existing-device attachment, and revocation coordination.
-
-5. Read-only dashboard summaries from the linked Mac over an outbound WSS connection. The browser uses HTTPS. Cloudflare and the relay can read these summaries in transit. Phone sync remains end-to-end encrypted.
+5. Read-only web dashboard summaries from the linked Mac. They travel over TLS (WSS from the Mac, HTTPS to the browser) through Cloudflare and the Hearth relay. Both can read the summaries in transit. The summaries are not end-to-end encrypted. Phone sync stays end-to-end encrypted.
 
 **What the control plane never persists**
 - Zero health values, workouts, sleep sessions, HRV, heart rate, or training logs.

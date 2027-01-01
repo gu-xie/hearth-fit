@@ -83,9 +83,10 @@ Time and starting weights are estimates. Exclusions and equipment can leave fewe
 
 These principles guide the family as the apps develop.
 
-- **Local-first.** Your training log and health history stay on your devices and, when enabled, your own encrypted Mac mini Vault (`vault/`). You can plan, log and review workouts offline, with no third-party workout server or account.
+- **Local-first.** You can plan, log and review workouts offline without an account. Phone sync with your Mac Vault stays end-to-end encrypted.
+- **Read-only web dashboard.** Health and workout summaries travel over TLS through Cloudflare and the Hearth relay. Both can read the summaries in transit. Dashboard summaries are not end-to-end encrypted.
 - **No subscription lock-in.** Core features are not rented month to month.
-- **Bring your own systems.** Live Coach connects directly to Google with a personal key in the device-only Keychain. Google receives live audio and brief tool acknowledgments. Your project pays for API usage.
+- **Bring your own systems.** Live Coach connects directly to Google with your personal key. Google receives live audio and brief tool acknowledgments. Your project pays for API usage. For synced AI keys, the Mac Vault is the source of truth. Paired phones keep a 7-day device-only cache. The relay and web dashboard see only key metadata.
 - **You own your data.** Full export in open formats, and importers so you can bring history in and take it out again.
 - **Open source.** Licensed AGPL-3.0, like Hearth Mail and Hearth Money.
 
@@ -97,7 +98,7 @@ These principles guide the family as the apps develop.
 4. **Exercise preferences.** One tap marks an exercise Preferred, Neutral, Deprioritize, or Exclude, with an optional short tag or note. Excluded exercises never appear. Filtering related movements for an injury comes later.
 5. **Effort, warm-ups, and progression.** Exercises are tiered as Heavy Compound, Secondary Compound, or Isolation. Heavy compounds get automatic warm-up ramp sets and progressive loading schemes (ramp or pyramid, top set plus back-off, double progression) instead of flat straight sets. Reps in reserve or RPE per set, plate math.
 6. **Native iPhone experience.** Fast set logging, rest timer on the Lock Screen and in the Dynamic Island, haptics, full offline use. Apple Watch live logging is deferred to Phase 2.
-7. **Data ownership.** On-device storage paired with an optional user-owned local Mac mini Vault (`vault/`) as the encrypted system of record for combined training and health history—with no Hearth account or hosted third-party server. The private iCloud replica is off by default and covers only native Hearth Fit training data. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
+7. **Data ownership.** On-device storage paired with an optional user-owned local Mac mini Vault (`vault/`) as the encrypted system of record for combined training and health history. Local use requires no account. The private iCloud replica is off by default and covers only native Hearth Fit training data. Open JSON backup and restore, CSV set export, future importers for other workout apps and optional own-key coaching.
 8. **Analytics and read-only health.** Weekly sets per muscle, strength trends, multi-source deduplicated workouts (`hearth-dedupe`), and opt-in read-only Apple Health and Health Connect history (sleep, HRV with separate baselines per method and device, and resting heart rate—with zero writes to OS health stores and missing data never shown as zero).
 
 ## Documents
