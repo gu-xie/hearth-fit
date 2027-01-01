@@ -51,6 +51,9 @@ struct HearthFitApp: App {
         #else
         let healthV5 = HealthV5Store(defaults: Self.healthV5Defaults)
         #endif
+        if let saved = Self.healthV5Defaults.object(forKey: SleepGoal.key) as? Int {
+            healthV5.snapshot.bedtime.sleepGoal = HealthV5SleepGoal(minutes: saved)
+        }
         #if DEBUG
         let credentialsStore = Self.vaultCredentialsStore
         #if targetEnvironment(simulator)
@@ -319,6 +322,9 @@ struct HearthFitApp: App {
             .environment(store)
             .environment(liveAccess)
             .environment(healthV5)
+            .onChange(of: healthV5.snapshot.bedtime.sleepGoal.minutes) { _, minutes in
+                Self.healthV5Defaults.set(minutes, forKey: SleepGoal.key)
+            }
             .environment(trainingSync)
             .environment(healthImport)
             .environment(accountVault)
@@ -500,6 +506,10 @@ struct RootView: View {
         .overlay(alignment: .top) { StagingLinkResult() }
         #endif
         .modifier(CardioHost())
+        .modifier(SleepHost())
+        .onChange(of: healthV5.snapshot.bedtime.sleepGoal.minutes) {
+            healthImport.refreshSleep()
+        }
         // Keep the deadline independent of the selected tab and any open
         // movement preview. SwiftUI cancels this task on adjustment or skip.
         .task(id: store.log.active?.restUntil) {

@@ -11,6 +11,7 @@ if [[ -n "${DERIVED_DATA_PATH:-}" ]]; then
     build+=(-derivedDataPath "$DERIVED_DATA_PATH")
 fi
 tests=(
+    -only-testing:HearthFitUITests/SleepReportUITests
     -only-testing:HearthFitUITests/AccountSignInUITests
     -only-testing:HearthFitUITests/TodayDayRailUITests/testLaunchHasNoModalOnFirstRunAndReturningDayRail
     -only-testing:HearthFitUITests/WeekRingsUITests

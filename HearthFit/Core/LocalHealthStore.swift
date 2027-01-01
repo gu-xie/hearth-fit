@@ -342,7 +342,7 @@ struct LocalHealthStoreData: Codable, Sendable {
         return min(max(75.0 - 200.0 * (lastNightBpm - baselineBpm) / baselineBpm, 0.0), 100.0)
     }
 
-    private func buildDailySleepMinutes(calendar: Calendar) -> [Date: Int] {
+    func appleNights(calendar: Calendar) -> [AppleNight] {
         let intervals: [AppleSleepInterval] = observations(for: .sleepAnalysis).compactMap { obs in
             guard case .sleep(let stage) = obs.payload else { return nil }
             return AppleSleepInterval(
@@ -356,7 +356,11 @@ struct LocalHealthStoreData: Codable, Sendable {
                 stage: stage, zoneSupplied: obs.zoneSupplied
             )
         }
-        let nights = AppleNight.group(intervals)
+        return AppleNight.group(intervals)
+    }
+
+    private func buildDailySleepMinutes(calendar: Calendar) -> [Date: Int] {
+        let nights = appleNights(calendar: calendar)
         var sleepByDay: [Date: Int] = [:]
         for night in nights {
             guard let asleepMs = night.duration(inBed: false), asleepMs > 0 else { continue }

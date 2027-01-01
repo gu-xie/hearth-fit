@@ -163,6 +163,7 @@ struct DuoTodaySplitView: View {
                                     selectedCard = nil; selectedRingDetail = .recovery
                                 },
                                 onSelectRing: { ring in
+                                    if ring == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
                                     withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                                         selectedCard = nil; selectedRingDetail = ring
                                     }
@@ -195,6 +196,7 @@ struct DuoTodaySplitView: View {
                                     TodayPastTimelineSection(
                                         presentation: presentation,
                                         onSelectCard: { card in
+                                            if card.kind == .sleep { healthV5.sleepDestination = SleepDestination(origin: "Today"); return }
                                             withAnimation(HealthV5Motion.animation(reduceMotion: reduceMotion)) {
                                                 if case .pendingDuplicate = card.mergeStatus {
                                                     selectedRingDetail = nil
@@ -613,7 +615,7 @@ struct DuoTodaySplitView: View {
         case .readiness:
             selectedInspector = .readiness
         case .sleep:
-            selectedInspector = .sleep
+            healthV5.sleepDestination = SleepDestination(origin: "Today")
         case .triage:
             selectedInspector = .triage
         case .postWorkout:

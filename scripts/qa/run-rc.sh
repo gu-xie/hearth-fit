@@ -347,6 +347,7 @@ if [[ "${RUN_IOS}" -eq 1 ]]; then
         if [[ "${SIM_NAME}" == "iPhone Duo" ]]; then
           UI_TESTS="-only-testing:HearthFitUITests/AccountSignInUITests -only-testing:HearthFitUITests/DuoHealthV5UITests -only-testing:HearthFitUITests/WeekRingsUITests -only-testing:HearthFitUITests/CardioWorkoutDetailUITests"
         fi
+        UI_TESTS+=" -only-testing:HearthFitUITests/SleepReportUITests"
         # shellcheck disable=SC2086
         run_step "iOS XCUITest (${SIM_NAME})" "ios-uitest-${SLUG}" \
           bash -c "cd '${REPO_ROOT}' && HEARTH_ACCOUNT_URL='${ACCOUNT_URL}' xcodebuild -jobs 2 -parallel-testing-enabled NO -project HearthFit.xcodeproj -scheme HearthFit -configuration Debug -destination 'platform=iOS Simulator,id=${SIM_UDID}' ${UI_TESTS} test" \

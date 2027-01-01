@@ -81,6 +81,7 @@ final class AppleHealthImport {
         if ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
            let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             history.restore(using: credentials)
+            restoreSleep(credentials)
         }
     }
 
@@ -88,11 +89,13 @@ final class AppleHealthImport {
         guard ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
               let credentials = VaultCredentialsStore.resolveActiveCredentials() else { return }
         history.restore(using: credentials)
+        restoreSleep(credentials)
         startRefresh()
     }
 
     func vaultUnlinked() {
         history.clear()
+        localHealthStore.cachedSleep = nil
         stop()
         UserDefaults.standard.removeObject(forKey: "appleVaultImport")
         localHealthStore.consent.vaultUpload = .none
@@ -265,6 +268,8 @@ final class AppleHealthImport {
         enabled = false
         localReadEnabled = false
         generation = UUID()
+        sleepTask?.cancel()
+        healthV5?.sleepHistory = SleepHistory()
         refreshTask?.cancel()
         refreshTask = nil
         reportTask?.cancel()
@@ -306,7 +311,61 @@ final class AppleHealthImport {
         else { refreshHistory() }
     }
 
+    private var sleepTask: Task<Void, Never>?
+
+    private func restoreSleep(_ credentials: SyncCredentials) {
+        guard let healthV5 else { return }
+        guard let cache = localHealthStore.cachedSleep,
+              let feed = try? cache.response(for: credentials.vaultPubkeyHex) else {
+            healthV5.sleepHistory = SleepHistory()
+            return
+        }
+        healthV5.sleepHistory = SleepHistory(feed, now: healthV5.currentDate, calendar: healthV5.calendar,
+            goal: healthV5.snapshot.bedtime.sleepGoal.minutes, syncedAt: cache.syncedAt, offline: true)
+    }
+
+    func refreshSleep() {
+        guard ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil, let healthV5 else { return }
+        sleepTask?.cancel()
+        let date = healthV5.currentDate
+        let calendar = healthV5.calendar
+        let goal = healthV5.snapshot.bedtime.sleepGoal.minutes
+        guard let credentials = VaultCredentialsStore.resolveActiveCredentials() else {
+            if localReadEnabled {
+                let local = localHealthStore
+                sleepTask = Task {
+                    let result = await Task.detached(priority: .utility) {
+                        local.sleepHistory(now: date, calendar: calendar, goal: goal)
+                    }.value
+                    guard !Task.isCancelled, VaultCredentialsStore.resolveActiveCredentials() == nil else { return }
+                    healthV5.sleepHistory = result
+                }
+            }
+            return
+        }
+        if localHealthStore.cachedSleep?.vault != credentials.vaultPubkeyHex {
+            healthV5.sleepHistory = SleepHistory()
+        }
+        sleepTask = Task {
+            do {
+                let cache = try await AppleVaultTransport(credentials: credentials)
+                    .fetchSleepDetail(through: date, calendar: calendar, goal: SleepGoal(minutes: goal))
+                guard !Task.isCancelled,
+                      VaultCredentialsStore.resolveActiveCredentials()?.vaultPubkeyHex == credentials.vaultPubkeyHex,
+                      let feed = try cache.response(for: credentials.vaultPubkeyHex) else { return }
+                // Merge into the live store, including any imports made while the request was in flight.
+                localHealthStore.cachedSleep = cache
+                try? localPersistence.save(localHealthStore)
+                healthV5.sleepHistory = SleepHistory(feed, now: date, calendar: calendar, goal: goal, syncedAt: cache.syncedAt)
+            } catch {
+                guard !Task.isCancelled, VaultCredentialsStore.resolveActiveCredentials()?.vaultPubkeyHex == credentials.vaultPubkeyHex else { return }
+                restoreSleep(credentials)
+            }
+        }
+    }
+
     func refreshHistory() {
+        refreshSleep()
         if ProcessInfo.processInfo.environment["HEARTH_UI_TEST_STORE"] == nil,
            let credentials = VaultCredentialsStore.resolveActiveCredentials() {
             // Reading the account's merged history does not grant permission
@@ -354,8 +413,10 @@ final class AppleHealthImport {
             guard !Task.isCancelled else { return }
             publishProgress(force: true, finishedQueue: true)
             history.refresh(using: AppleVaultTransport(credentials: credentials))
+            refreshSleep()
             await trends.refreshTrendsNow()
         } else if localReadEnabled {
+            refreshSleep()
             healthV5?.applyLocalHealthStore(localHealthStore)
         }
     }

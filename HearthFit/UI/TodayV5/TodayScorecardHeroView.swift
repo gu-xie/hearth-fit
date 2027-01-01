@@ -32,6 +32,7 @@ extension TodayPastFeedSegment.Tone {
         case .sleepDeep: HealthV5Colors.sleepDeep
         case .sleepCore: HealthV5Colors.sleepCore
         case .sleepRem: HealthV5Colors.sleepRem
+        case .sleepUnspecified: HealthV5Colors.secondary
         case .sleepAwake: HealthV5Colors.sleepAwake
         case .zone1: HealthV5Colors.secondary
         case .zone2: HealthV5Colors.success
@@ -70,9 +71,21 @@ enum TodayTimelineLiveAdapter {
 
         // 1. Last night's primary sleep (always item #1 when present).
         var sleepSegments: [TodayPastFeedSegment] = []
-        let primarySleep = snapshot.primarySleepSelection?.primary
-        let asleep = primarySleep?.asleepMinutes ?? daily?.sleepMinutes
-        if let primary = primarySleep, primary.asleepMinutes > 0 {
+        let hasHistory = !healthV5.sleepHistory.days.isEmpty
+        let primarySleep = hasHistory ? nil : snapshot.primarySleepSelection?.primary
+        let latest = healthV5.sleepHistory.latest
+        let current = latest?.date == healthV5.sleepHistory.days.last?.id
+        let asleep = hasHistory ? (current ? latest?.minutes : nil) : primarySleep?.asleepMinutes ?? daily?.sleepMinutes
+        if let latest {
+            sleepSegments = latest.summarySegments
+            let label = latest.date == healthV5.sleepHistory.days.last?.id ? "Last night" : SleepText.date(latest.date)
+            cards.append(TodayPastFeedCardModel(
+                id: "sleep:overnight", kind: .sleep, timestampLabel: label, sourceLabel: latest.source,
+                title: "Sleep · " + TodayTimelinePresentationBuilder.formatSleepSpaced(latest.minutes),
+                metricSummary: "\(latest.goalPercent)% of goal", strainPoints: 0, takeaway: latest.headline,
+                segments: sleepSegments, hourlyBars: [], mergeStatus: .none, detailTarget: .sleep, workoutID: nil
+            ))
+        } else if let primary = primarySleep, primary.asleepMinutes > 0 {
             sleepSegments = buildSleepSegments(from: primary)
             let pct = Int((Double(primary.asleepMinutes) / Double(max(goalMinutes, 1)) * 100.0).rounded())
             let goalShort = TodayTimelinePresentationBuilder.formatGoalShort(goalMinutes)
@@ -94,7 +107,7 @@ enum TodayTimelineLiveAdapter {
             ))
         }
 
-        if primarySleep == nil, let asleep, asleep > 0, !needsPerm {
+        if latest == nil, primarySleep == nil, let asleep, asleep > 0, !needsPerm {
             cards.append(TodayPastFeedCardModel(
                 id: "sleep:overnight", kind: .sleep, timestampLabel: "Last night", sourceLabel: "Health",
                 title: "Sleep · " + TodayTimelinePresentationBuilder.formatSleepSpaced(asleep),
@@ -249,7 +262,9 @@ enum TodayTimelineLiveAdapter {
         let historicalRecovery = window.readiness.points.last { $0.value != nil && ($0.day ?? .distantFuture) < dayStart }.flatMap { point in
             point.value.map { (score: Int($0.rounded()), dateLabel: point.label + (isOffline ? " · Cached" : " · Latest reading")) }
         }
-        let historicalSleep = window.sleepHours.points.last { ($0.value ?? 0) > 0 && ($0.day ?? .distantFuture) < dayStart }.flatMap { point in
+        let historicalSleep = hasHistory ? latest.map {
+            (asleepMinutes: $0.minutes, dateLabel: SleepText.date($0.date), source: $0.source)
+        } : window.sleepHours.points.last { ($0.value ?? 0) > 0 && ($0.day ?? .distantFuture) < dayStart }.flatMap { point in
             point.value.map { (asleepMinutes: Int(($0 * 60).rounded()), dateLabel: point.label + (isOffline ? " · Cached" : " · Latest reading"), source: "Overnight sleep") }
         }
 
@@ -320,7 +335,7 @@ enum TodayTimelineLiveAdapter {
         guard total > 0 else { return [] }
         let raw: [(String, Double, TodayPastFeedSegment.Tone)] = [
             ("Deep", deep / total, .sleepDeep),
-            ("Core", core / total, .sleepCore),
+            ("Core / Light", core / total, .sleepCore),
             ("REM", rem / total, .sleepRem),
             ("Awake", awake / total, .sleepAwake),
         ]

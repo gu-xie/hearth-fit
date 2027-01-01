@@ -327,9 +327,9 @@ final class HealthV5DrilldownUITests: XCTestCase {
             "-healthv5-skip-setup",
             "-healthv5-tab", "health",
             "-healthv5-state", "normal",
-            "-healthv5-route", "sleep"
+            "-healthv5-route", "sleep", "-sleep-fixture", "normal", "-healthv5-clock", "2026-10-15T16:00"
         ])
-        XCTAssertTrue(sleepApp.staticTexts["Primary sleep session"].waitForExistence(timeout: 6))
+        XCTAssertTrue(sleepApp.staticTexts["sleep.headline"].waitForExistence(timeout: 6))
         let jargonPredicate = NSPredicate(
             format: "label CONTAINS[c] 'stages first' OR label CONTAINS[c] 'tie-breaker' OR label CONTAINS[c] '§10.8'"
         )
@@ -448,10 +448,10 @@ final class HealthV5DrilldownUITests: XCTestCase {
             "-healthv5-skip-setup",
             "-healthv5-tab", "health",
             "-healthv5-state", "normal",
-            "-healthv5-route", "sleep"
+            "-healthv5-route", "sleep", "-sleep-fixture", "normal", "-healthv5-clock", "2026-10-15T16:00"
         ])
-        XCTAssertTrue(sleepApp.staticTexts["Sleep"].waitForExistence(timeout: 6))
-        XCTAssertEqual(sleepApp.staticTexts["healthv5.detail.subtitle"].label, "Last night")
+        XCTAssertTrue(sleepApp.staticTexts["sleep.date"].waitForExistence(timeout: 6))
+        XCTAssertTrue(sleepApp.staticTexts["sleep.date"].label.contains("15"))
         sleepApp.terminate()
 
         let vitalsApp = launchApp(extraArgs: [
