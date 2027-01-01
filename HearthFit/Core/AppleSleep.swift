@@ -11,6 +11,7 @@ struct AppleSleepInterval: Codable, Equatable, Sendable {
     let end: Date
     let zone: TimeZone
     let stage: String
+    var zoneSupplied: Bool? = nil
 }
 
 struct AppleNight: Equatable {
@@ -41,7 +42,7 @@ struct AppleNight: Equatable {
         var through: Date?
         var total: TimeInterval = 0
         for interval in intervals {
-            if inBed ? interval.stage != "in_bed" : ["awake", "in_bed"].contains(interval.stage) { continue }
+            if inBed ? interval.stage != "in_bed" : ["awake", "in_bed", "unknown"].contains(interval.stage) { continue }
             let from = max(through ?? interval.start, interval.start)
             total += max(0, interval.end.timeIntervalSince(from))
             through = max(from, interval.end)
@@ -95,19 +96,27 @@ struct AppleSleepIndex: Codable, Equatable, Sendable {
 extension AppleNight {
     func row(revision: Int64) -> [String: Any] {
         let stages: [[String: Any]] = intervals.filter { $0.stage != "in_bed" }.map {
-            ["stage": $0.stage == "asleep" ? "unspecified" : $0.stage,
-             "start_ms": $0.start.healthMilliseconds, "end_ms": $0.end.healthMilliseconds]
+            var stage: [String: Any] = [
+                "stage": ["asleep", "unknown"].contains($0.stage) ? "unspecified" : $0.stage,
+                "start_ms": $0.start.healthMilliseconds, "end_ms": $0.end.healthMilliseconds
+            ]
+            if $0.stage == "unknown" { stage["unknown"] = true }
+            return stage
         }
         var item: [String: Any] = [
             "origin_record_id": first.id, "device_id": first.device, "originating_app": first.source,
             "start_ms": first.start.healthMilliseconds, "end_ms": end.healthMilliseconds,
-            "tz_name": first.zone.identifier,
-            "start_zone_offset_sec": first.zone.secondsFromGMT(for: first.start),
-            "end_zone_offset_sec": first.zone.secondsFromGMT(for: end),
             "source_revision": revision, "stages": stages,
             // An in-bed-only session has no recorded asleep intervals. The vault excludes it from totals.
             "asleep_duration_ms": duration(inBed: false) ?? 0
         ]
+        if first.zoneSupplied == true {
+            item["tz_name"] = first.zone.identifier
+            item["start_zone_offset_sec"] = first.zone.secondsFromGMT(for: first.start)
+        }
+        if let last = intervals.last(where: { $0.end == end }), last.zoneSupplied == true {
+            item["end_zone_offset_sec"] = last.zone.secondsFromGMT(for: end)
+        }
         item["in_bed_duration_ms"] = duration(inBed: true)
         item["device_kind"] = first.product
         return item

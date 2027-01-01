@@ -29,13 +29,13 @@ const days = list(record({
   hrv: list(record({ series: Number.isInteger, method: label, source: label, value: Number.isFinite })),
 }));
 
-export const isDashboardReport = record({
+const overview = {
   vault_revision: Number.isInteger,
-  selected: v => v === null || Number.isInteger(v),
-  days: v => Array.isArray(v) && v.length === 90 && days(v),
-  sources: record({ readiness: labels, sleep: labels, resting: labels, strain: labels, steps: labels }),
+  selected: (v: unknown) => v === null || Number.isInteger(v),
+  days: (v: unknown) => Array.isArray(v) && v.length === 90 && days(v),
+  sources: record({ readiness: labels, resting: labels, strain: labels, steps: labels }),
   baselines: record({
-    readiness: baseline, sleep: baseline, resting: baseline, strain: baseline, steps: baseline,
+    readiness: baseline, resting: baseline, strain: baseline, steps: baseline,
     hrv: list(record({ series: Number.isInteger, median: optionalNumber, days_needed: Number.isInteger })),
   }),
   workouts: list(record({
@@ -44,4 +44,28 @@ export const isDashboardReport = record({
     distance: optionalNumber, energy: optionalNumber, avg: optionalNumber,
     peak: optionalNumber, gain: optionalNumber,
   })),
+};
+
+const offset: Check = v => v === null || (typeof v === "number" && Number.isInteger(v) && Math.abs(v) <= 18 * 3600);
+const stage = record({
+  start_ms: Number.isSafeInteger, end_ms: Number.isSafeInteger,
+  stage: v => typeof v === "string" && ["awake","rem","core","deep","unspecified","unknown"].includes(v),
 });
+const night = record({
+  start_ms: Number.isSafeInteger, end_ms: Number.isSafeInteger,
+  start_zone_offset_sec: offset, end_zone_offset_sec: offset, stages: list(stage),
+});
+const sleepNight: Check = value => {
+  if (value === null) return true;
+  if (!night(value)) return false;
+  const row = value as { start_ms: number; end_ms: number; stages: { start_ms: number; end_ms: number }[] };
+  let last = row.start_ms;
+  for (const s of row.stages) {
+    if (s.start_ms !== last || s.end_ms <= s.start_ms) return false;
+    last = s.end_ms;
+  }
+  return last === row.end_ms && row.end_ms > row.start_ms;
+};
+
+export const isDashboardReport = record(overview);
+export const isNightReport = record({ ...overview, sleep_night: sleepNight });

@@ -9,6 +9,7 @@ pub mod health_read_set;
 pub mod health_read_set_store;
 pub mod health_summary;
 pub mod migration;
+pub mod sleep_report;
 pub mod sync_conflicts;
 pub mod types;
 pub mod vault;

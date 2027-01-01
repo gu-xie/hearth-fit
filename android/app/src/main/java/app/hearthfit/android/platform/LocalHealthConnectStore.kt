@@ -1,5 +1,6 @@
 package app.hearthfit.android.platform
 
+import app.hearthfit.android.ui.health.CachedSleep
 import android.content.Context
 import app.hearthfit.android.ui.health.DEFAULT_SLEEP_GOAL
 import app.hearthfit.android.ui.health.HealthDay
@@ -91,6 +92,7 @@ internal data class LocalHealthConnectStoreData(
     @SerialName("schema_version") val schemaVersion: Int = LOCAL_HEALTH_STORE_SCHEMA_VERSION,
     val consent: LocalHealthUploadConsent = LocalHealthUploadConsent(),
     val sleep: Map<String, RawSleepSessionDto> = emptyMap(),
+    val cachedSleep: CachedSleep? = null,
     val hrv: Map<String, RawHrvSampleDto> = emptyMap(),
     val rhr: Map<String, RawRhrSampleDto> = emptyMap(),
     val vitals: Map<String, RawVitalSampleDto> = emptyMap(),
@@ -368,6 +370,10 @@ internal class LocalHealthConnectStore(
         sleepGoalMinutes = sleepGoalMinutes,
         zoneId = zoneId,
     )
+
+    fun cacheSleep(snapshot: CachedSleep) = synchronized(lock) {
+        writeLocked(readLocked().copy(cachedSleep = snapshot))
+    }
 
     fun clear() = synchronized(lock) {
         if (file.exists()) {

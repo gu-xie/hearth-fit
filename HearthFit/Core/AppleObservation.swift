@@ -13,6 +13,7 @@ struct AppleObservation: Sendable {
     let zone: TimeZone
     let manual: Bool?
     let payload: Payload
+    var zoneSupplied: Bool? = nil
 
     enum Payload: Sendable {
         case quantity(Double)
@@ -48,7 +49,9 @@ extension AppleObservation {
         device = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         start = sample.startDate
         end = sample.endDate
-        zone = (sample.metadata?[HKMetadataKeyTimeZone] as? String).flatMap(TimeZone.init(identifier:)) ?? .current
+        let recordedZone = (sample.metadata?[HKMetadataKeyTimeZone] as? String).flatMap(TimeZone.init(identifier:))
+        zone = recordedZone ?? .current
+        zoneSupplied = recordedZone != nil
         manual = sample.metadata?[HKMetadataKeyWasUserEntered] as? Bool
         payload = try Self.readPayload(kind, sample)
     }
@@ -66,7 +69,7 @@ extension AppleObservation {
             case .asleepDeep: return .sleep("deep")
             case .asleepREM: return .sleep("rem")
             case .asleepUnspecified: return .sleep("asleep")
-            default: throw AppleImportError.invalidSample
+            default: return .sleep("unknown")
             }
         case let workout as HKWorkout:
             let activeKcal = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?

@@ -145,6 +145,7 @@ pub enum SleepStageKind {
     Core,
     Deep,
     Unspecified,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,6 +614,7 @@ fn build_sleep_session_summary(date: NaiveDate, entry: &SleepEntryInput) -> Slee
         for seg in &stages {
             let dur = (seg.end_ms - seg.start_ms).max(0);
             match seg.stage {
+                SleepStageKind::Unknown => {}
                 SleepStageKind::Awake => totals.awake_ms = totals.awake_ms.saturating_add(dur),
                 SleepStageKind::Rem => totals.rem_ms = totals.rem_ms.saturating_add(dur),
                 SleepStageKind::Core => totals.core_ms = totals.core_ms.saturating_add(dur),
