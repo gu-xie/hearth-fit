@@ -326,6 +326,7 @@ struct HealthButton: View {
             }
         }
         .accessibilityIdentifier("appleHealth")
+        .blocksWorkoutStart(showing)
         .sheet(isPresented: $showing) { HealthSettingsView() }
     }
 

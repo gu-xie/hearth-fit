@@ -234,6 +234,7 @@ struct TodayDayRailView: View {
         } message: {
             Text(HealthV5Copy.cardioRecordNotice)
         }
+        .blocksWorkoutStart(accountSheetMode != nil || showingCardioRecordNotice)
         .sheet(item: $accountSheetMode) { mode in
             AccountVaultSheet(initialMode: mode)
         }

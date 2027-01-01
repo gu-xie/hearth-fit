@@ -81,7 +81,7 @@ struct JournalView: View {
             let wide = bounds.size.width >= 720 && type <= .xxLarge
             Group {
                 if wide {
-                    DuoSplitPane(spacing: 10, leadingFraction: 0.44) {
+                    DuoSplitPane(spacing: 10, leadingFraction: 0.44, workoutStart: true) {
                         VStack(alignment: .leading, spacing: 8) {
                             headerRow(hasHistory: hasHistory)
                             if searching {
@@ -151,6 +151,7 @@ struct JournalView: View {
                             emptyHistoryState
                         }
                     }
+                    .workoutStartPane()
                     .scrollDismissesKeyboard(.interactively)
                     .refreshable { await store.health.refresh(in: store) }
                 }
@@ -166,6 +167,7 @@ struct JournalView: View {
                 handleLayoutChange(nowWide: wideWidth && nextType <= .xxLarge, activeSelection: activeSelection)
             }
         }
+        .blocksWorkoutStart(narrowSheetOpen || hasActiveEditor || focused)
         .sheet(item: narrowSheetBinding) { target in
             JournalDetail(
                 target: target,

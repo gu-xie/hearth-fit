@@ -712,6 +712,7 @@ struct HealthActivityLoadDetailView: View {
                 }
             }
         }
+        .blocksWorkoutStart(effortWorkoutID != nil)
         .sheet(
             isPresented: Binding(
                 get: { effortWorkoutID != nil },
@@ -1173,6 +1174,7 @@ struct HealthWorkoutDetailView: View {
                 }
             }
         }
+        .blocksWorkoutStart(effortWorkoutID != nil)
         .sheet(
             isPresented: Binding(
                 get: { effortWorkoutID != nil },

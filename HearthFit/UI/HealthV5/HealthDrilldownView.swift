@@ -52,6 +52,7 @@ struct HealthDrilldownView: View {
                                     .frame(maxWidth: 640)
                                     .frame(maxWidth: .infinity)
                             }
+                            .workoutStartPane()
                             .background(HealthV5Colors.canvas.ignoresSafeArea())
                         }
                     }
@@ -101,6 +102,7 @@ struct HealthDrilldownView: View {
                 }
             }
         }
+        .blocksWorkoutStart(accountSheetMode != nil || effortWorkoutID != nil || healthV5.activeWhyMetric != nil)
         .sheet(
             isPresented: Binding(
                 get: { effortWorkoutID != nil },

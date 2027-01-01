@@ -239,9 +239,12 @@ struct DuoTodaySplitView: View {
                                     }
                                 }
                             )
+                            .padding(.trailing, WorkoutStartLayout.clearance)
                             .background(HealthV5Colors.canvas)
                         }
                     }
+                    .workoutStartPane()
+                    .blocksWorkoutStart(ratingWorkoutID != nil || localWhyMetric != nil)
                     .frame(width: leadingWidth)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .accessibilityElement(children: .contain)

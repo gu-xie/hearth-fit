@@ -66,6 +66,7 @@ struct DuoHealthSplitView: View {
                     .padding(.bottom, HealthV5Layout.bottomClearanceTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .workoutStartPane()
                 .frame(width: leadingWidth)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .accessibilityIdentifier("duo.health.leading")

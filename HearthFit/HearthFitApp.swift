@@ -14,6 +14,11 @@ struct HearthFitApp: App {
     @State private var onboarding: OnboardingV2Store
 
     init() {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture") {
+            setenv("HEARTH_UI_TEST_STORE", UUID().uuidString, 1)
+        }
+        #endif
         Self.configureOpaqueTabBar()
         let defaults = Self.healthV5Defaults
         let appearanceStore = AppAppearanceStore(defaults: defaults)
@@ -33,6 +38,11 @@ struct HearthFitApp: App {
                 setup.minutes = 45
                 setup.gym = Gym(name: "Home Gym", equipment: Set(Equipment.allCases), unit: .lb)
                 try setup.apply(to: &log)
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("-workout-start-fixture") {
+                    try log.addWorkoutStartHistory(gym: setup.gym)
+                }
+                #endif
             }
         }
         #endif
@@ -437,6 +447,8 @@ struct RootView: View {
     }
 
     @State private var tab: Tab = .today
+    @State private var showingWorkoutStart = false
+    @State private var keyboardVisible = false
     @State private var privacyShield = PrivacyShield()
     @State private var replicaConnectivity = ReplicaConnectivityController()
     @State private var restCompleted = 0
@@ -483,25 +495,46 @@ struct RootView: View {
                     title: \.title,
                     symbol: \.symbol
                 ) { destination in
-                    switch destination {
-                    case .today:
-                        Group {
-                            if let session = store.log.active {
-                                ActiveWorkoutView(session: session)
-                            } else if let summary = store.completedSummarySession {
-                                WorkoutSummarySheet(session: summary)
-                            } else {
-                                DuoTodaySplitView(gym: gym)
+                    Group {
+                        switch destination {
+                        case .today:
+                            Group {
+                                if let session = store.log.active {
+                                    ActiveWorkoutView(session: session)
+                                } else if let summary = store.completedSummarySession {
+                                    WorkoutSummarySheet(session: summary)
+                                } else {
+                                    DuoTodaySplitView(gym: gym)
+                                }
                             }
+                        case .week:
+                            WeekView()
+                        case .muscles:
+                            MusclesView()
+                        case .journal:
+                            JournalView { tab = .today }
+                        case .health:
+                            DuoHealthSplitView()
                         }
-                    case .week:
-                        WeekView()
-                    case .muscles:
-                        MusclesView()
-                    case .journal:
-                        JournalView { tab = .today }
-                    case .health:
-                        DuoHealthSplitView()
+                    }
+                    .workoutStartButton(visible: store.log.active == nil && !keyboardVisible && !showingWorkoutStart) {
+                        guard store.log.active == nil else { return }
+                        showingWorkoutStart = true
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    keyboardVisible = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardVisible = false
+                }
+                .sheet(isPresented: $showingWorkoutStart) {
+                    WorkoutStartSheet(gym: gym)
+                }
+                .onChange(of: store.log.active?.id) { _, id in
+                    if showingWorkoutStart, id != nil {
+                        showingWorkoutStart = false
+                        tab = .today
                     }
                 }
             } else {

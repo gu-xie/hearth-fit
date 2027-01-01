@@ -132,6 +132,7 @@ struct TodayWorkoutControlsView: View {
                 activeMode = store.minutes <= 20 ? .quick : .normal
             }
         }
+        .blocksWorkoutStart(swapTarget != nil || prefTarget != nil)
         .sheet(item: $swapTarget) { exercise in
             TodayExerciseSwapSheet(
                 exercise: exercise,

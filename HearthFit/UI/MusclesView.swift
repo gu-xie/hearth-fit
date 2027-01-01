@@ -20,7 +20,7 @@ struct MusclesView: View {
             let feelings = store.log.recentFeelings(at: now, including: store.recoveryActivities)
             let latest = latestActivity(at: now, including: activities, linked: matches.linked)
             let muscles = order.sorted(levels: levels, latest: latest)
-            DuoSplitPane(spacing: 10, leadingFraction: 0.49) {
+            DuoSplitPane(spacing: 10, leadingFraction: 0.49, workoutStart: true) {
                 PageHeader("Muscles") {
                     Button {
                         showMethod = true
@@ -78,6 +78,7 @@ struct MusclesView: View {
                 }
             }
         }
+        .blocksWorkoutStart(showMap || selected != nil || showMethod || showTrends)
         .sheet(isPresented: $showMap) { EnlargedRecoveryMap().presentationDetents([.large]) }
         .sheet(item: $selected) { muscle in
             MuscleHistory(muscle: muscle)
