@@ -7,6 +7,17 @@ struct HealthMatches {
     let standalone: [HealthWorkout]
 
     init(sessions: [TrainingSession], imports: [HealthWorkout]) {
+        if imports.contains(where: { $0.canonicalID != nil || $0.pendingSource != nil }) {
+            let sessionIDs = Set(sessions.map(\.id))
+            let pairs = imports.compactMap { workout -> (UUID, HealthWorkout)? in
+                guard let key = workout.linkedSessionID, sessionIDs.contains(key) else { return nil }
+                return (key, workout)
+            }
+            linked = Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+            let paired = Set(pairs.map { $0.1.id })
+            standalone = imports.filter { !paired.contains($0.id) }
+            return
+        }
         guard !sessions.isEmpty, !imports.isEmpty else {
             linked = [:]
             standalone = imports

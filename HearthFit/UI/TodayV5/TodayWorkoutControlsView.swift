@@ -762,7 +762,7 @@ struct TodayWorkoutControlsView: View {
                 topLoad: adjusted,
                 light: activeMode == .light,
                 scheme: store.log.loadingScheme(for: exercise),
-                history: store.log.history,
+                history: store.displayLog.history,
                 goal: store.log.effectiveGoal
             )
         }
@@ -772,7 +772,7 @@ struct TodayWorkoutControlsView: View {
             topLoad: nil,
             light: activeMode == .light,
             scheme: store.log.loadingScheme(for: exercise),
-            history: store.log.history,
+            history: store.displayLog.history,
             goal: store.log.effectiveGoal
         )
     }

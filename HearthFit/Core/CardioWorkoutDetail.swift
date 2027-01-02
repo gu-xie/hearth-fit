@@ -909,7 +909,7 @@ enum CardioWorkoutDetailBuilder {
     ) -> CardioWorkoutDetail {
         let rawSourceId = workout.rawSource ?? workout.source
         let preferredSource = workout.rawSource?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedSourceName = WorkoutSourceName.resolve(
+        let resolvedSourceName = workout.canonicalID != nil ? workout.source : WorkoutSourceName.resolve(
             identifier: rawSourceId,
             hkSourceName: samples.hkSourceName ?? (workout.rawSource != nil ? workout.source : nil),
             deviceName: samples.sourceDeviceName,

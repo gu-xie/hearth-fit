@@ -239,7 +239,7 @@ enum TodayTimelineBuilder {
 
         let todaysSessions = sessions.filter { session in
             guard !session.completed.isEmpty else { return false }
-            let anchor = session.finishedAt ?? session.startedAt
+            let anchor = matches.linked[session.id]?.startedAt ?? session.finishedAt ?? session.startedAt
             return anchor >= dayStart && anchor < dayEnd
         }
 
@@ -260,7 +260,7 @@ enum TodayTimelineBuilder {
 
         for session in todaysSessions {
             let rating = WorkoutAutoRater.rate(session: session)
-            let strain = rating.strainContribution
+            let strain = matches.linked[session.id]?.canonicalStrain ?? rating.strainContribution
             totalStrain += strain
             hasStrainSignal = true
 
@@ -270,7 +270,7 @@ enum TodayTimelineBuilder {
                 endTime: session.finishedAt,
                 kind: .hearthFitSession,
                 title: session.plan.split.rawValue,
-                sourceName: "Hearth Fit",
+                sourceName: matches.linked[session.id]?.canonicalID == nil ? "Hearth Fit" : matches.linked[session.id]?.source ?? "Hearth Fit",
                 keyMetric: formatSessionKeyMetric(session),
                 strainContribution: strain,
                 sessionId: session.id,
@@ -280,11 +280,11 @@ enum TodayTimelineBuilder {
 
         for workout in todaysImports {
             let rating = workout.autoRating ?? WorkoutAutoRater.rate(workout: workout, maxHeartRate: maxHeartRate)
-            let strain = rating.strainContribution
+            let strain = workout.canonicalStrain ?? rating.strainContribution
             totalStrain += strain
             hasStrainSignal = true
 
-            let sourceName = WorkoutSourceName.resolve(
+            let sourceName = workout.canonicalID != nil ? workout.source : WorkoutSourceName.resolve(
                 identifier: workout.rawSource ?? workout.source,
                 hkSourceName: workout.rawSource != nil ? workout.source : nil
             )

@@ -480,6 +480,8 @@ enum TodayTimelinePresentationBuilder {
         cards: [TodayPastFeedCardModel],
         hasStepsSignal: Bool,
         historicalStrain: (value: Double, label: String)? = nil,
+        useReplica: Bool = false,
+        strainMilli: Int? = nil,
         wakeTime: String? = nil,
         recoveryState: TodayRingState,
         sleepState: TodayRingState,
@@ -501,7 +503,8 @@ enum TodayTimelinePresentationBuilder {
         // 1. Exact strain sum invariant: strainRingTotal is strictly the sum of displayed past-feed cards.
         let hasStrainActivity = cards.contains(where: { $0.strainPoints > 0 }) || hasStepsSignal
         let rawCardSum = cards.reduce(0.0) { $0 + TodayStrainFormatter.roundTenth($1.strainPoints) }
-        let strainRingTotal: Double? = hasStrainActivity ? TodayStrainFormatter.roundTenth(rawCardSum) : nil
+        let strainRingTotal: Double? = useReplica ? strainMilli.map { Double($0) / 1000 }
+            : (hasStrainActivity ? TodayStrainFormatter.roundTenth(rawCardSum) : nil)
 
         func emptyNightRing(_ kind: TodayRingKind) -> TodayRingDisplayModel {
             TodayRingDisplayModel(kind: kind, title: kind.title, centerValue: "–", subtitle: TodaySleep.missing,

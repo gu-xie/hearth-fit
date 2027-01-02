@@ -32,63 +32,10 @@ private struct HistoryFixture: Sendable {
         return (try JSONEncoder().encode(envelope), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 
-    func reader(incomplete: Bool = false) -> VaultHistoryReader {
-        let transport = AppleVaultTransport(credentials: credentials()) { request in
-            let url = try #require(request.url)
-            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            let format = VaultTrendsDateFormat.self
-            #expect(request.httpMethod == "GET")
-            var response: [String: Any] = ["vault_revision": 8, "read_only_health": true]
-            if url.path.hasSuffix("/feed") {
-                let winner: [String: Any] = [
-                    "id": "winner-1", "start_ms": 1_798_718_400_000 as Int64, "duration_ms": 1800000,
-                    "subtype": "walking", "primary_source_label": "Health Connect",
-                    "source_keys": ["apple_health", "health_connect"], "attached_reviews": ["ignored"]
-                ]
-                response["canonical_workouts"] = [winner, winner]
-                response["earliest_history_date"] = "2026-01-01"
-            } else {
-                let start = try #require(query.first { $0.name == "from" }?.value)
-                let end = try #require(query.first { $0.name == "through" }?.value)
-                var date = try #require(format.parseDay(start, calendar: calendar))
-                let last = try #require(format.parseDay(end, calendar: calendar))
-                response["from"] = start
-                response["through"] = end
-                response["tz_offset_minutes"] = 0
-                response["sleep_goal_hours"] = 8
-                response["is_estimate"] = true
-                var days: [[String: Any]] = []
-                while date <= last {
-                    let key = format.formatDay(date, calendar: calendar)
-                    var row: [String: Any] = ["date": key]
-                    if url.path.hasSuffix("/trends") {
-                        row["steps"] = key < "2026-12-25" ? 1000 : 2000
-                    } else {
-                        #expect(url.path.hasSuffix("/health/sleep"))
-                        row["naps"] = []
-                        if key == "2026-01-01" {
-                            let session: [String: Any] = ["start_ms": date.healthMilliseconds,
-                                "end_ms": date.healthMilliseconds + 900000, "asleep_duration_ms": 900000]
-                            row["main_sleep"] = session
-                            row["naps"] = [session]
-                        }
-                    }
-                    days.append(row)
-                    date = calendar.date(byAdding: .day, value: 1, to: date)!
-                }
-                #expect((1...90).contains(days.count))
-                if incomplete && start == "2026-01-01" { days.removeLast() }
-                response["days"] = days
-            }
-            return try respond(request, with: response)
-        }
-        return VaultHistoryReader(transport: transport, calendar: calendar)
-    }
 }
 
 @MainActor private final class ReportClock {
     var date = Date(timeIntervalSince1970: 1_800_000_000)
-    var importing = false
 }
 
 struct VaultHistoryTests {
@@ -122,61 +69,6 @@ struct VaultHistoryTests {
         #expect(night.vitals?.missing["oxygen_saturation"] != nil)
         #expect(SleepHistory(response, now: date.addingTimeInterval(-21600),
                              calendar: fixture.calendar, goal: 480).latest == nil)
-    }
-
-    @Test func fullYearUsesCanonicalWinnersAndRetainsOldSleep() async throws {
-        let fixture = HistoryFixture()
-        let end = try #require(VaultTrendsDateFormat.parseDay("2026-12-31", calendar: fixture.calendar))
-        let snapshot = try await fixture.reader().read(through: end)
-        #expect(snapshot.days.count == 365)
-        #expect(Set(snapshot.days.map(\.id)).count == 365)
-        #expect(snapshot.days.first?.id == "2026-12-31")
-        #expect(snapshot.days.last?.id == "2026-01-01")
-        #expect(snapshot.days.filter { $0.summary.steps == 2000 }.count == 7)
-        #expect(snapshot.days.last?.mainSleep?.asleepDurationMs == 900000)
-        #expect(snapshot.days.last?.naps.count == 1)
-        #expect(snapshot.days.flatMap(\.workouts).map(\.primarySourceLabel) == ["Health Connect"])
-        await #expect(throws: VaultTrendsError.invalidResponse) {
-            try await fixture.reader(incomplete: true).read(through: end)
-        }
-    }
-
-    @Test @MainActor func offlineSnapshotIsAuthenticatedScopedAndClearedOnRevocation() async throws {
-        let fixture = HistoryFixture()
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let cache = VaultHistoryCache(file: folder.appending(path: "test.sealed"))
-        let end = try #require(VaultTrendsDateFormat.parseDay("2026-12-31", calendar: fixture.calendar))
-        let snapshot = try await fixture.reader().read(through: end)
-        try cache.save(snapshot, using: fixture.credentials())
-        let bytes = try Data(contentsOf: cache.file)
-        #expect(bytes.range(of: Data("Health Connect".utf8)) == nil)
-        #expect(bytes.range(of: Data("2026-01-01".utf8)) == nil)
-        #expect(throws: (any Error).self) { try cache.load(using: HistoryFixture().credentials()) }
-        let clock = ReportClock()
-        let store = VaultHistoryStore(cache: cache, reports: VaultReportRefresh(now: { clock.date }))
-        store.restore(using: fixture.credentials())
-        let offline = AppleVaultTransport(credentials: fixture.credentials()) { _ in throw URLError(.notConnectedToInternet) }
-        _ = await store.refresh(using: offline).value
-        #expect(store.snapshot == snapshot)
-        #expect(store.unavailable)
-        let revoked = AppleVaultTransport(credentials: fixture.credentials()) { request in
-            (Data(), HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!)
-        }
-        var revokedCalled = false
-        store.onRevoked = { revokedCalled = true }
-        clock.date.addTimeInterval(VaultReportRefresh.interval)
-        _ = await store.refresh(using: revoked).value
-        #expect(revokedCalled)
-        #expect(store.snapshot == nil)
-        #expect(!FileManager.default.fileExists(atPath: cache.file.path))
-        try cache.save(snapshot, using: fixture.credentials())
-        store.restore(using: fixture.credentials())
-        let pending = store.refresh(using: fixture.reader().transport)
-        store.clear()
-        _ = await pending.value
-        #expect(store.snapshot == nil)
-        #expect(!FileManager.default.fileExists(atPath: cache.file.path))
     }
 
     @Test func progressOnlyGoesToAccountPhoneAndContainsCountsOnly() async throws {
@@ -407,7 +299,12 @@ private actor BusyRelay {
         return try fixture.respond(request, with: ["read_only_health": true, "ignored_stale": 1])
     }
     let cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
-    let next = try await cursor.sending([], removed: [UUID()], kind: .stepCount,
+    let id = UUID()
+    await #expect(throws: BatchTransportError.busy) {
+        try await cursor.sending([], removed: [id], kind: .stepCount, sourceRevision: 1, using: transport)
+    }
+    #expect(await relay.calls == 1)
+    let next = try await cursor.sending([], removed: [id], kind: .stepCount,
                                         sourceRevision: 1, using: transport)
     #expect(await relay.calls == 2)
     #expect(next.anchor == nil)
@@ -442,6 +339,10 @@ private actor BusyRelay {
             source: "test", start: Date(timeIntervalSince1970: Double(i)),
             end: Date(timeIntervalSince1970: Double(i + 1)), zone: .gmt, manual: false, payload: .quantity(1))
     }
+    await #expect(throws: BatchTransportError.busy) {
+        try await resumed.uploading(page, removed: [], kind: .stepCount, anchor: Data([2]), sourceRevision: 1, using: transport)
+    }
+    #expect(await relay.calls == 1)
     let next = try await resumed.uploading(page, removed: [], kind: .stepCount, anchor: Data([2]),
                                           sourceRevision: 1, using: transport)
     #expect(await relay.calls == 2)
@@ -475,7 +376,7 @@ private actor BusyRelay {
     let fixture = HistoryFixture()
     let relay = BusyRelay()
     let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
-        if await relay.next() <= 4 {
+        if await relay.next() == 1 {
             return (Data(), HTTPURLResponse(url: try #require(request.url), statusCode: 503,
                                             httpVersion: nil, headerFields: nil)!)
         }
@@ -511,7 +412,7 @@ private actor BusyRelay {
     await drain()
     #expect(importer.started == 1)
     #expect(importer.ledger.windows.isEmpty)
-    #expect(await relay.calls == 4)
+    #expect(await relay.calls == 1)
     #expect(importer.retry.nextDelay(draw: 1) == .seconds(5))
     await drain()
     #expect(importer.ledger.windows.count == lanes.count)
@@ -551,7 +452,14 @@ private actor BusyRelay {
     var cursor = AppleCursor.fullHistory(bound: nil, previous: nil)
     cursor.history = HistoryProgress(total: 0)
     cursor.acknowledge(anchor: Data([1]), count: 7, kind: .stepCount)
-    let resumed = try await cursor.uploading([], removed: [UUID()], kind: .stepCount, anchor: Data([2]),
+    let id = UUID()
+    for _ in 0..<3 {
+        await #expect(throws: BatchTransportError.busy) {
+            try await cursor.uploading([], removed: [id], kind: .stepCount, anchor: Data([2]),
+                                       sourceRevision: 1, using: transport)
+        }
+    }
+    let resumed = try await cursor.uploading([], removed: [id], kind: .stepCount, anchor: Data([2]),
                                              sourceRevision: 1, using: transport)
     let expected = "Relay unavailable, will retry"
     #expect(status.messages == [expected, expected, expected, nil])
@@ -576,11 +484,10 @@ private actor ReportRequests {
 }
 
 extension VaultHistoryTests {
-    @Test @MainActor func sleepSharesOneReadAndBacksOffAfterRelayErrors() async throws {
+    @Test @MainActor func sleepSharesOneReadAndAllowsImmediateRefreshAfterRelayErrors() async throws {
         let fixture = HistoryFixture()
         let clock = ReportClock()
         let reports = VaultReportRefresh(now: { clock.date })
-        reports.importing = { clock.importing }
         let requests = ReportRequests()
         let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
             await requests.record(request)
@@ -593,62 +500,12 @@ extension VaultHistoryTests {
                 if case .failure = $0 { failures += 1 }
             }
         }
-        clock.importing = true
-        for _ in 0..<100 { _ = await appear().value }
-        #expect(await requests.paths.isEmpty)
-        clock.importing = false
         let callers = (0..<50).map { _ in appear() }
         #expect(Set(callers).count == 1)
         for caller in callers { #expect(await caller.value == false) }
         #expect(failures == 1)
         #expect(await requests.paths == ["sleep"])
-        clock.date.addTimeInterval(299)
-        _ = await appear().value
-        #expect(await requests.paths.count == 1)
-        clock.date.addTimeInterval(1)
         _ = await appear().value
         #expect(await requests.paths.count == 2)
-        clock.date.addTimeInterval(599)
-        _ = await appear().value
-        #expect(await requests.paths.count == 2)
-        clock.date.addTimeInterval(1)
-        _ = await appear().value
-        #expect(await requests.paths.count == 3)
-    }
-
-    @Test @MainActor func historyStopsBetweenReportsAndCoalescesOnResume() async throws {
-        let fixture = HistoryFixture()
-        let clock = ReportClock()
-        let reports = VaultReportRefresh(now: { clock.date })
-        reports.importing = { clock.importing }
-        let requests = ReportRequests()
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let store = VaultHistoryStore(cache: VaultHistoryCache(file: folder.appending(path: "history")), reports: reports)
-        let source = fixture.reader().transport
-        let transport = AppleVaultTransport(credentials: fixture.credentials()) { request in
-            await requests.record(request)
-            if await requests.paths == ["feed", "trends"] {
-                await MainActor.run { clock.importing = true }
-            }
-            return try await source.send(request)
-        }
-        clock.importing = true
-        for _ in 0..<100 { _ = await store.refresh(using: transport).value }
-        #expect(await requests.paths.isEmpty)
-        clock.importing = false
-        _ = await store.refresh(using: transport).value
-        #expect(await requests.paths == ["feed", "trends"])
-        #expect(!store.unavailable && store.snapshot == nil)
-        clock.importing = false
-        let callers = (0..<50).map { _ in store.refresh(using: transport) }
-        #expect(Set(callers).count == 1)
-        for caller in callers { #expect(await caller.value) }
-        let paths = await requests.paths
-        #expect(paths.filter { $0 == "feed" }.count == 2)
-        #expect(paths.contains("sleep"))
-        #expect(store.snapshot != nil)
-        for _ in 0..<20 { _ = await store.refresh(using: transport).value }
-        #expect(await requests.paths == paths)
     }
 }

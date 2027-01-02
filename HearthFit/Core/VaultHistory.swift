@@ -38,204 +38,162 @@ struct VaultHistory: Codable, Equatable, Sendable {
     let days: [HistoryDay]
 }
 
-struct VaultHistoryReader: Sendable {
-    let transport: AppleVaultTransport
-    var calendar = Calendar(identifier: .gregorian)
-    var reports: VaultReportRefresh?
-
-    private struct Feed: Decodable {
-        let vaultRevision: Int64
-        let readOnlyHealth: Bool
-        let canonicalWorkouts: [HistoryWorkout]
-        let earliestHistoryDate: String?
-    }
-
-    private struct SleepPage: Decodable {
-        struct Day: Decodable {
-            let date: String
-            let mainSleep: HistorySleep?
-            let naps: [HistorySleep]
-        }
-        let vaultRevision: Int64
-        let readOnlyHealth: Bool
-        let from: String
-        let through: String
-        let days: [Day]
-    }
-
-    private func day(_ date: Date) -> String {
-        VaultTrendsDateFormat.formatDay(date, calendar: calendar)
-    }
-
-    func read(through now: Date, cached: VaultHistory? = nil) async throws -> VaultHistory {
-        let today = calendar.startOfDay(for: now)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let feedData = try await transport.perform(path: "/api/v1/sync/canonical/feed", query: [
-            URLQueryItem(name: "date", value: day(today)),
-            URLQueryItem(name: "tz_offset_minutes", value: String(calendar.timeZone.secondsFromGMT(for: today) / 60))
-        ])
-        let feed = try decoder.decode(Feed.self, from: feedData)
-        guard feed.readOnlyHealth else { throw VaultTrendsError.invalidResponse }
-        if let cached, cached.revision == feed.vaultRevision, cached.through == day(today),
-           cached.timeZone == calendar.timeZone.identifier { return cached }
-
-        // The feed's health summary is daily, but canonical_workouts already
-        // covers every date. Never union it with local HealthKit workouts.
-        var seen = Set<String>()
-        let workouts = Dictionary(grouping: feed.canonicalWorkouts.filter { seen.insert($0.id).inserted }) {
-            day($0.start)
-        }
-        var first = today
-        if let raw = feed.earliestHistoryDate {
-            guard let date = VaultTrendsDateFormat.parseDay(raw, calendar: calendar) else {
-                throw VaultTrendsError.invalidResponse
-            }
-            first = min(first, date)
-        } else {
-            // Older vaults lack a cross-device lower bound. Preserve the full
-            // known window and at least the existing 90-day trends view.
-            first = min(cached?.days.last?.date ?? today, calendar.date(byAdding: .day, value: -89, to: today)!)
-        }
-        if let oldest = feed.canonicalWorkouts.map(\.start).min() {
-            first = min(first, calendar.startOfDay(for: oldest))
-        }
-
-        var result: [HistoryDay] = []
-        var revision: Int64? = feed.vaultRevision
-        var end = today
-        while end >= first {
-            try Task.checkCancellation()
-            let start = max(first, calendar.date(byAdding: .day, value: -89, to: end)!)
-            let query = [
-                URLQueryItem(name: "from", value: day(start)),
-                URLQueryItem(name: "through", value: day(end)),
-                URLQueryItem(name: "tz_offset_minutes", value: String(calendar.timeZone.secondsFromGMT(for: end) / 60))
-            ]
-            try await reports?.checkIdle()
-            let trendsData = try await transport.perform(path: PairedVaultTrendsClient.canonicalPath, query: query)
-            let trends = try JSONDecoder().decode(VaultTrendsResponse.self, from: trendsData)
-            try await reports?.checkIdle()
-            let sleepData = try await transport.perform(path: "/api/v1/sync/canonical/health/sleep", query: query)
-            let sleep = try decoder.decode(SleepPage.self, from: sleepData)
-            let count = (calendar.dateComponents([.day], from: start, to: end).day ?? 0) + 1
-            guard trends.readOnlyHealth, sleep.readOnlyHealth,
-                  trends.from == day(start), trends.through == day(end),
-                  sleep.from == trends.from, sleep.through == trends.through,
-                  trends.days.count == count, sleep.days.count == count else { throw VaultTrendsError.invalidResponse }
-            // Another device can write during paging. Don't reuse such a
-            // snapshot on the next refresh, even if the feed hasn't changed.
-            if trends.vaultRevision != revision || sleep.vaultRevision != revision { revision = nil }
-            for index in trends.days.indices.reversed() {
-                let date = calendar.date(byAdding: .day, value: index, to: start)!
-                let summary = trends.days[index]
-                let sessions = sleep.days[index]
-                guard summary.date == day(date), sessions.date == summary.date else {
-                    throw VaultTrendsError.invalidResponse
-                }
-                let items = (workouts[summary.date] ?? []).sorted { $0.startMs > $1.startMs }
-                guard !summary.isEmpty || sessions.mainSleep != nil || !sessions.naps.isEmpty || !items.isEmpty else { continue }
-                result.append(HistoryDay(date: date, summary: summary, mainSleep: sessions.mainSleep,
-                                         naps: sessions.naps, workouts: items))
-            }
-            end = calendar.date(byAdding: .day, value: -1, to: start)!
-        }
-        return VaultHistory(revision: revision, through: day(today), timeZone: calendar.timeZone.identifier, days: result)
-    }
-}
-
-/// The device's ThisDeviceOnly Keychain secret never leaves the phone.
-/// Use a domain-separated key bound to the pairing, independent of token rotation.
-struct VaultHistoryCache {
-    let file: URL
-    static let application = Self(file: URL.applicationSupportDirectory.appending(path: "MergedHistory/v1.sealed"))
-
-    private func key(_ credentials: SyncCredentials) -> SymmetricKey {
-        HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: credentials.devicePrivateKey.rawRepresentation),
-                              salt: Data(credentials.vaultPubkeyHex.lowercased().utf8),
-                              info: Data(("hearthfit.history.v1:" + credentials.deviceId).utf8), outputByteCount: 32)
-    }
-
-    func load(using credentials: SyncCredentials) throws -> VaultHistory {
-        let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
-        let bytes = try AES.GCM.open(box, using: key(credentials))
-        return try JSONDecoder().decode(VaultHistory.self, from: bytes)
-    }
-
-    func save(_ history: VaultHistory, using credentials: SyncCredentials) throws {
-        var directory = file.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var flags = URLResourceValues()
-        flags.isExcludedFromBackup = true
-        try directory.setResourceValues(flags)
-        let box = try AES.GCM.seal(JSONEncoder().encode(history), using: key(credentials))
-        guard let bytes = box.combined else { throw CocoaError(.coderInvalidValue) }
-        try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    }
-
-    func clear() { try? FileManager.default.removeItem(at: file) }
-}
-
-@Observable @MainActor
+@MainActor @Observable
 final class VaultHistoryStore {
-    private let cache: VaultHistoryCache
     private(set) var snapshot: VaultHistory?
+    private(set) var projection: ReplicaProjection?
+    private var replacements: [UUID: UUID] = [:]
+    func selection(_ id: UUID) -> UUID { replacements[id] ?? id }
+    private(set) var sessions: [TrainingSession] = []
+    private(set) var workouts: [HealthWorkout] = []
     private(set) var unavailable = false
     private(set) var refreshing = false
-    private var generation = UUID()
-    private var scope: String?
+    private var location: ReplicaLocation?
+    private var replica: ReplicaChannel?
     private let reports: VaultReportRefresh
+    private weak var store: WorkoutStore?
+    private weak var health: HealthV5Store?
+    private weak var sync: TrainingSyncController?
     var onRevoked: (() -> Void)?
 
-    init(cache: VaultHistoryCache = .application, reports: VaultReportRefresh = VaultReportRefresh()) {
-        self.cache = cache
-        self.reports = reports
+    init(store: WorkoutStore, health: HealthV5Store?, sync: TrainingSyncController) {
+        self.store = store
+        self.health = health
+        self.sync = sync
+        reports = sync.reports
     }
 
     func restore(using credentials: SyncCredentials) {
-        let next = credentials.vaultPubkeyHex + ":" + credentials.deviceId + ":" +
-            E2EECrypto.hexEncode(credentials.devicePrivateKey.publicKey.rawRepresentation)
-        guard next != scope else { return }
-        if scope != nil { clear() }
-        scope = next
-        snapshot = try? cache.load(using: credentials)
+        let next = ReplicaLocation(credentials)
+        if location?.account == next.account, replica != nil { return }
+        if location?.account != next.account, location != nil { clear() }
+        location = next
+        store?.pairedHistory = self
+        if let health, !health.usesCanonicalReplica {
+            health.clearReplica()
+            health.usesCanonicalReplica = true
+        }
+        do {
+            let database = try CanonicalReplica(next.open())
+            replica = ReplicaChannel(database)
+            if let sync, let store {
+                let pending = sync.pendingSessionIDs
+                try database.enqueue(store.log.history.filter { pending.contains($0.id) }, ecosystem: "hearth_fit")
+            }
+            try publish(database, view: database.read(), offline: true)
+            unavailable = false
+            let legacy = URL.applicationSupportDirectory.appending(path: "MergedHistory/v1.sealed")
+            if FileManager.default.fileExists(atPath: legacy.path) { try FileManager.default.removeItem(at: legacy) }
+        } catch { unavailable = true }
     }
 
     func clear() {
-        generation = UUID()
-        scope = nil
         reports.reset(.history)
+        replica?.access { $0.db.close() }
+        replica = nil
+        projection = nil
+        replacements = [:]
+        sessions = []
+        workouts = []
+        store?.pairedHistory = nil
+        health?.clearReplica()
         refreshing = false
-        unavailable = false
         snapshot = nil
-        cache.clear()
+        do {
+            try location?.destroy()
+            unavailable = false
+        } catch { unavailable = true }
+        location = nil
+    }
+
+    func changedSessions(_ before: [TrainingSession], _ after: [TrainingSession]) {
+        guard let replica else { return }
+        let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+        let new = Set(after.map(\.id))
+        do {
+            try replica.access { database in
+                try database.enqueue(after.filter { old[$0.id] != $0 }, ecosystem: "hearth_fit",
+                                     removing: old.keys.filter { !new.contains($0) })
+                try publishWorkouts(database)
+            }
+        } catch { unavailable = true }
+    }
+
+    func ingest(_ rows: [AppleObservation], removed: [UUID]) throws {
+        guard let replica else { throw ReplicaFailure.closed }
+        try replica.access { database in
+            try database.enqueue(rows.compactMap(\.pendingWorkout), ecosystem: "apple_health", removing: removed)
+            try publishWorkouts(database)
+        }
+    }
+
+    private func publishWorkouts(_ replica: CanonicalReplica) throws {
+        var imports = try replica.pending(HealthWorkout.self, ecosystem: "apple_health")
+        var training = try replica.pending(TrainingSession.self, ecosystem: "hearth_fit")
+        let local = Dictionary(uniqueKeysWithValues: (store?.log.history ?? []).map { ($0.id, $0) })
+        for row in projection?.records ?? [] {
+            guard let workout = row.workout else { continue }
+            let existing = workout.sessionKey.flatMap(UUID.init(uuidString:)).flatMap { local[$0] }
+            let session = workout.session(local: existing)
+            if let session { training.append(session) }
+            imports.append(workout.display(id: row.id, session: session?.id))
+        }
+        sessions = training.sorted { $0.startedAt > $1.startedAt }
+        workouts = imports.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    private func publish(_ replica: CanonicalReplica, view: ReplicaProjection?, offline: Bool) throws {
+        projection = view
+        replacements = Dictionary(uniqueKeysWithValues: try replica.db.query("SELECT old,target FROM aliases") {
+            (ReplicaSources.selection($0.string(0)), ReplicaSources.selection($0.string(1)))
+        })
+        try publishWorkouts(replica)
+        guard let projection else { return }
+        snapshot = projection.history()
+        health?.applyReplica(projection, offline: offline)
+    }
+
+    func selection(_ screen: ReplicaProjection.Screen, through date: Date) -> ReplicaSelection {
+        let ids = projection.flatMap { view in
+            try? replica?.access { try $0.workoutIDs(view, screen: screen, through: date) }
+        }
+        return ReplicaSelection(projection, screen: screen, through: date, sessions: sessions,
+                                workouts: workouts, indexedIDs: ids)
+    }
+
+    func refreshCurrent() async {
+        if let credentials = VaultCredentialsStore.resolveActiveCredentials() {
+            _ = await refresh(using: AppleVaultTransport(credentials: credentials)).value
+        }
     }
 
     @discardableResult
     func refresh(using transport: AppleVaultTransport) -> Task<Bool, Never> {
         restore(using: transport.credentials)
-        let token = generation
-        let date = reports.now()
-        let reader = VaultHistoryReader(transport: transport, reports: reports)
-        let request = VaultReportRefresh.Request(scope: scope, date: date, calendar: reader.calendar)
+        guard let replica else { return Task { false } }
+        let request = VaultReportRefresh.Request(scope: location?.account, date: reports.now(), calendar: .current)
         return reports.refresh(.history, request: request) { [self] in
             refreshing = true
-            defer { if generation == token { refreshing = false } }
+            defer { if self.replica === replica { refreshing = false } }
             do {
-                let history = try await reader.read(through: date, cached: snapshot)
+                let view = try await replica.pull(transport, prior: projection)
                 try Task.checkCancellation()
-                if snapshot != history {
-                    try cache.save(history, using: transport.credentials)
-                    snapshot = history
+                guard self.replica === replica else { throw CancellationError() }
+                if view.revision != projection?.revision || view.zone != projection?.zone {
+                    try replica.access { try publish($0, view: view, offline: false) }
+                } else if health?.snapshot.connection == .offline || health?.sleepHistory.offline == true {
+                    health?.applyReplica(view, offline: false)
                 }
                 unavailable = false
             } catch {
                 try Task.checkCancellation()
+                guard self.replica === replica else { throw CancellationError() }
                 if case SyncClientError.deviceRevoked = error {
                     clear()
                     onRevoked?()
-                } else if !(error is CancellationError) {
+                } else {
                     unavailable = true
+                    health?.markVaultTrendsFailed(SyncCopy.vault)
                 }
                 throw error
             }

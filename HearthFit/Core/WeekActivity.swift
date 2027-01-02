@@ -59,6 +59,8 @@ struct WeekDayReadings {
     var sleepMinutes: Int?
     var recovery: Int?
     var planned = false
+    var canonicalLoad: Double?
+    var authoritative = false
 }
 
 struct WeekSession: Equatable, Sendable {
@@ -112,8 +114,12 @@ struct WeekActivityDay: Identifiable {
         strength = sessions.filter { $0.activity.isStrength }.reduce(0) { $0 + $1.strain }
         // Only training draws arcs. Keep the full additive load for strain and calories.
         cardio = sessions.filter { $0.activity == .cardio }.reduce(0) { $0 + $1.strain }
-        total = strength + (sessions.filter { !$0.activity.isStrength }.reduce(0) { $0 + $1.strain }
-            + Double(max(0, readings.steps ?? 0)) / 1000)
+        if readings.authoritative {
+            total = readings.canonicalLoad ?? 0
+        } else {
+            total = strength + sessions.filter { !$0.activity.isStrength }.reduce(0) { $0 + $1.strain }
+                + Double(max(0, readings.steps ?? 0)) / 1000
+        }
         minutes = max(readings.activeMinutes ?? 0, sessions.reduce(0) { $0 + $1.minutes })
         if future {
             kind = .ahead
@@ -173,10 +179,11 @@ struct WeekActivitySummary {
 
     init(at date: Date, now: Date, sessions: [TrainingSession], active: TrainingSession? = nil,
          imports: [HealthWorkout], readings: [Date: WeekDayReadings] = [:], nextSplit: Split,
-         unit: DistanceUnit = .miles, calendar: Calendar = .current) {
+         unit: DistanceUnit = .miles, calendar: Calendar = .current, rolling: Bool = false) {
         let today = calendar.startOfDay(for: now)
         tomorrow = calendar.date(byAdding: .day, value: 1, to: today)
-        let start = calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
+        let start = rolling ? calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: date))!
+            : calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
         let dates = (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
         let current = dates.contains(today)
         let recent = current ? (0..<WeekClassifier.historyDays).compactMap {
@@ -184,16 +191,17 @@ struct WeekActivitySummary {
         }.reversed().map { $0 } : []
         let range = Set(dates + recent)
         let all = sessions + [active].compactMap { $0 }
-        let byDay = Dictionary(grouping: all) { calendar.startOfDay(for: $0.finishedAt ?? $0.startedAt) }
+        let byDay = Dictionary(grouping: all) { calendar.startOfDay(for: rolling ? $0.startedAt : ($0.finishedAt ?? $0.startedAt)) }
         let visible = HealthWorkout.visible(imports, at: now)
-        let standalone = HealthMatches(sessions: all, imports: visible).standalone
+        let standalone = rolling ? visible : HealthMatches(sessions: all, imports: visible).standalone
         let byStart = Dictionary(grouping: standalone) { calendar.startOfDay(for: $0.startedAt) }
         var result: [Date: WeekActivityDay] = [:]
         for day in range {
             let future = day > today
             let local = future ? [] : byDay[day, default: []]
             let workouts = future ? [] : byStart[day, default: []]
-            let signals = future ? WeekDayReadings() : readings[day, default: WeekDayReadings()]
+            var signals = future ? WeekDayReadings() : readings[day, default: WeekDayReadings()]
+            signals.authoritative = rolling
             let timeline = TodayTimelineBuilder.build(now: day == today ? now : day, sessions: local,
                 importedWorkouts: workouts, stepsToday: signals.steps, unit: unit, calendar: calendar)
             var entries = timeline.pastItems.compactMap { item -> WeekSession? in

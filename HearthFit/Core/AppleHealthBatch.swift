@@ -237,15 +237,7 @@ extension AppleCursor {
                                              cursor: &candidate, sourceRevision: sourceRevision)
             ImportTiming.encode.record(since: encodeStart, count: batch.count)
             do {
-                for attempt in 0...3 {
-                    do {
-                        try await batch.send(using: transport)
-                        break
-                    } catch BatchTransportError.busy where attempt < 3 {
-                        // Retry the same stable batch ID with a fresh seal.
-                        try await Task.sleep(for: BackfillRetry.delay(milliseconds: 250 << attempt))
-                    }
-                }
+                try await batch.send(using: transport)
             } catch BatchTransportError.tooLarge where limit > 1 {
                 limit /= 2
                 continue

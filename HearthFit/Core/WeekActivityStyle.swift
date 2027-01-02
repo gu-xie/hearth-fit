@@ -71,7 +71,10 @@ struct WeekRingModel {
         return day.sets > 0 ? "\(day.sets) sets" : "—"
     }
     var metric: String { day.trainingSessions.count > 1 ? "\(day.trainingSessions.count) sessions" : amount }
-    var strain: String { "\(TodayStrainFormatter.format(day.total)) of \(TodayStrainFormatter.format(day.target)) strain" }
+    var strain: String {
+        if day.readings.authoritative && day.readings.canonicalLoad == nil { return "– strain" }
+        return "\(TodayStrainFormatter.format(day.total)) of \(TodayStrainFormatter.format(day.target)) strain"
+    }
     var spoken: String {
         var parts = [day.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())]
         if let suggestion {

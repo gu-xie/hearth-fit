@@ -7,6 +7,10 @@ struct HealthSettingsView: View {
     @Environment(WorkoutStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     private var connection: HealthSync { store.health }
+    private var appleCount: Int {
+        guard let history = store.pairedHistory else { return connection.workouts.count }
+        return history.projection?.counts["apple_health"] ?? 0
+    }
     private var settings: HealthSettings { store.log.health ?? HealthSettings() }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -350,7 +354,7 @@ struct HealthSettingsView: View {
 
     private func historyStatus(lastRead: Date) -> some View {
         Section("Workout history") {
-            let count = connection.workouts.count
+            let count = appleCount
             LabeledContent("Imported", value: "\(count) " + (count == 1 ? "workout" : "workouts"))
                 .accessibilityIdentifier("healthImportedCount")
             LabeledContent("Last checked", value: lastRead.formatted(date: .abbreviated, time: .shortened))
@@ -359,7 +363,7 @@ struct HealthSettingsView: View {
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .accessibilityIdentifier("healthReadLimit")
             }
-            if connection.workouts.isEmpty {
+            if appleCount == 0 {
                 Text("No workouts are visible. Check that you have workouts in Health and that Hearth Fit can read them.")
                     .font(.footnote).foregroundStyle(Brand.secondary)
                     .accessibilityIdentifier("healthNoWorkouts")
@@ -380,6 +384,10 @@ struct SetupHealthCheck: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var type
     private var connection: HealthSync { store.health }
+    private var appleCount: Int {
+        guard let history = store.pairedHistory else { return connection.workouts.count }
+        return history.projection?.counts["apple_health"] ?? 0
+    }
     private var enabled: Bool { store.log.health?.importWorkouts == true }
     private var needsAction: Bool { !enabled || connection.readPrompt == .needed }
 
@@ -455,17 +463,17 @@ struct SetupHealthCheck: View {
         }
         if connection.readPrompt == .needed { return "Review workout access to resume import" }
         if connection.lastRead == nil { return "Workout access hasn’t been checked yet" }
-        let count = connection.workouts.count
+        let count = appleCount
         if count == 0 { return "No workouts visible" }
         return "\(count) \(count == 1 ? "workout" : "workouts") visible · Read only"
     }
 
     private var detail: String {
-        if enabled, !needsAction, !connection.busy, (connection.workouts.isEmpty || connection.readingIssue != nil) {
+        if enabled, !needsAction, !connection.busy, (appleCount == 0 || connection.readingIssue != nil) {
             return "Your history may be empty or access may be off. Check Health → profile → Apps and Services → Hearth Fit. You can finish setup either way."
         }
         if enabled, let issue = connection.reviewIssue { return issue }
-        if enabled, !connection.workouts.isEmpty {
+        if enabled, appleCount > 0 {
             return store.log.health?.useForRecovery == false
                 ? "Review workouts in Journal. Using them for planning is off in Options."
                 : "Use your training days to guide the plan. You can edit reviews in Journal."
@@ -492,7 +500,7 @@ struct HealthButton: View {
                         .frame(width: 38, height: 38)
                         .background(Brand.accent.opacity(0.12), in: Plate())
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Apple Health").font(.subheadline.weight(.semibold))
+                        Text(store.pairedHistory == nil ? "Apple Health" : "Workout sources").font(.subheadline.weight(.semibold))
                         Text(subtitle).font(.footnote).foregroundStyle(Brand.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -511,6 +519,11 @@ struct HealthButton: View {
     }
 
     private var subtitle: String {
+        if let history = store.pairedHistory {
+            guard let counts = history.projection?.counts else { return "No synced workouts yet" }
+            return counts.keys.sorted().map { "\(ReplicaSources.label($0)) \(counts[$0, default: 0].formatted())" }
+                .joined(separator: " · ")
+        }
         if !store.health.available { return "Unavailable on this device" }
         if store.health.readingIssue != nil || store.health.reviewIssue != nil { return "Check workout history" }
         if store.log.health?.importWorkouts == true {
