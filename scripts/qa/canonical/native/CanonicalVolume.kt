@@ -18,7 +18,13 @@ internal fun CanonicalReplica.exportVolume(files: File) {
     check(head.zone == home.zone.id && head.revision == 242L)
     val periods = listOf("journal_30d" to TrainingJourney.Period.month,
         "journal_12m" to TrainingJourney.Period.year, "journal_all" to TrainingJourney.Period.all)
-    val totals = periods.associate { it.first to LongArray(3) }
+    val indexes = periods.associate { (name, period) -> name to checkNotNull(journal(period).journal) }
+    val dates = indexes.mapValues { it.value.sections.associateBy { section -> section.day }.toMutableMap() }
+    val totals = periods.associate { (name, period) ->
+        val summary = indexes.getValue(name).journey(period, today, WeekFields.ISO)
+        name to longArrayOf(summary.entries.size.toLong(), summary.days.toLong(),
+            kotlin.math.round(summary.elapsed * 1000).toLong())
+    }
     fun sink(role: String) = GZIPOutputStream(File(files, "$role.body.gz").outputStream().buffered()).bufferedWriter()
     sink("android_store").use { store ->
         sink("android_model").use { model ->
@@ -68,22 +74,20 @@ internal fun CanonicalReplica.exportVolume(files: File) {
                 val rows = persisted("workout", day)
                 val selected = rows.associate { it.id to mutableListOf<String>() }
                 val date = LocalDate.parse(day)
-                for ((name, period) in periods) {
-                    val result = screen(ReplicaScreen.journal(period), partition = date)
-                    val journey = result.journey(period, "", WeekFields.ISO)
-                    val byId = result.workouts.associateBy { "health." + it.uuid.toString().uppercase() }
-                    check(journey.entries.size == byId.size)
-                    val raw = rows.associateBy { it.id }
-                    val displayed = result.rows.associateBy { it.id }
-                    for (entry in journey.entries) {
-                        val workout = byId.getValue(entry.id)
-                        check(raw.getValue(workout.id).data == displayed.getValue(workout.id).data)
-                        selected.getValue(workout.id).add(name)
+                val raw = rows.associateBy { it.id }
+                for ((name, index) in indexes) {
+                    val section = dates.getValue(name).remove(date) ?: continue
+                    val displayed = index.readDay(date)
+                    check(displayed.size == section.size && displayed.sumOf { it.data.active_ms } == section.activeMs)
+                    check(displayed.sumOf { it.data.sets.size } == section.sets)
+                    check(displayed.count { it.entry().workout.fromHearthFit } == section.locals)
+                    check(displayed.zipWithNext().all { (a,b) -> a.data.start_ms >= b.data.start_ms })
+                    for (workout in displayed) {
+                        check(workout.data == Json.decodeFromString<V1Workout>(raw.getValue(workout.id).data))
+                        val names = selected.getValue(workout.id)
+                        check(name !in names)
+                        names.add(name)
                     }
-                    val sum = totals.getValue(name)
-                    sum[0] += journey.entries.size.toLong()
-                    sum[1] += journey.days.toLong()
-                    sum[2] += kotlin.math.round(journey.elapsed * 1000).toLong()
                 }
                 for (row in rows) {
                     val names = selected.getValue(row.id)
@@ -95,6 +99,7 @@ internal fun CanonicalReplica.exportVolume(files: File) {
                     emit(row, names)
                 }
             }
+            check(dates.values.all { it.isEmpty() })
             check(week.isEmpty() && muscle.isEmpty() && current.isEmpty() && position() == head)
         }
     }

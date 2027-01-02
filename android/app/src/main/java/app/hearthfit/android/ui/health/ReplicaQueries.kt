@@ -29,6 +29,7 @@ internal class ReplicaView(
     val rows: List<ReplicaItem>,
     val pending: List<ReplicaWorkout>,
     val totals: JournalTotals? = null,
+    val journal: JournalSections? = null,
 ) {
     val workouts by lazy {
         (rows.filter { it.kind == "workout" }.map { ReplicaWorkout(it.id, Json.decodeFromString(it.data)) } +

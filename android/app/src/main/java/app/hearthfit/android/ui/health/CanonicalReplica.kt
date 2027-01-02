@@ -98,7 +98,14 @@ internal class CanonicalReplica(internal val db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX pending_time ON outbox(time_ms)")
                 db.version = 1
             }
-            check(db.version == 1)
+            if (db.version == 1) {
+                db.execSQL("""CREATE TABLE journal_sections(day TEXT PRIMARY KEY, workouts INTEGER NOT NULL,
+                    active_ms INTEGER NOT NULL, sets INTEGER NOT NULL, local INTEGER NOT NULL) WITHOUT ROWID""")
+                db.execSQL("CREATE TABLE changed_dates(day TEXT PRIMARY KEY) WITHOUT ROWID")
+                indexSections(false)
+                db.version = 2
+            }
+            check(db.version == 2)
         }
     }
 
@@ -132,7 +139,11 @@ internal class CanonicalReplica(internal val db: SupportSQLiteDatabase) {
 
     /** An identical replay is harmless. Never let an old response advance a newer cursor. */
     fun applyPage(expected: ReplicaPosition, body: String): ReplicaPosition {
-        val bytes = body.encodeToByteArray(throwOnInvalidSequence = true)
+        // ART's reporting CharsetEncoder builds an intermediate UTF-16
+        // buffer for every page. The platform UTF-8 encoder substitutes '?'
+        // for lone surrogates. Check such pages with the strict encoder.
+        val bytes = body.encodeToByteArray()
+        if (bytes.indexOf(63.toByte()) >= 0) body.encodeToByteArray(throwOnInvalidSequence = true)
         val digest = MessageDigest.getInstance("SHA-256").apply {
             update(Json.encodeToString(expected).encodeToByteArray())
         }.digest(bytes)
@@ -206,6 +217,7 @@ internal class CanonicalReplica(internal val db: SupportSQLiteDatabase) {
             createIndexes()
             db.execSQL("DELETE FROM origins")
         } else {
+            changedDates()
             db.execSQL("DELETE FROM origins WHERE workout IN (SELECT id FROM draft WHERE kind='workout')")
             db.execSQL("DELETE FROM records WHERE (kind,id) IN (SELECT kind,id FROM draft WHERE value IS NULL)")
             db.execSQL("INSERT OR REPLACE INTO records SELECT * FROM draft WHERE value IS NOT NULL")
@@ -214,6 +226,7 @@ internal class CanonicalReplica(internal val db: SupportSQLiteDatabase) {
         db.execSQL("""INSERT OR IGNORE INTO origins
             SELECT json_extract(s.value,'$.ecosystem'),json_extract(s.value,'$.origin_record_id'),d.id
             FROM $source AS d,json_each(d.value,'$.sources') AS s WHERE d.kind='workout'""")
+        indexSections(changes)
         db.query("SELECT old,new FROM moves ORDER BY seq").use {
             while (it.moveToNext()) {
                 val old = it.getString(0)
