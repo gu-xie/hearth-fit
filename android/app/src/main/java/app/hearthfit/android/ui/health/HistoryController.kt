@@ -149,8 +149,9 @@ internal class HistoryController(private val app: HearthFitApplication) {
             ?: SyncRun(System.currentTimeMillis(), manual = requested)
         if (manual) mutableState.value = previous.copy(run = run, result = null)
         job = app.applicationScope.launch {
+            val timeline = HistoryRefresh()
             try {
-                sync(credentials, ticket) { update ->
+                sync(credentials, ticket, timeline) { update ->
                     active(ticket) {
                         run = update(run)
                         if (state.value.failure == null || requested) {
@@ -174,7 +175,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
             } catch (error: Exception) {
                 active(ticket) {
                     val now = System.currentTimeMillis()
-                    val failure = state.value.failure.failed(error, now)
+                    val failure = state.value.failure.failed(error, now).copy(recentRead = error === timeline.readFailure)
                     mutableState.value = state.value.copy(
                         failure = failure, paused = state.value.paused || failure.visible(now),
                         result = if (requested) RefreshResult(now, null) else state.value.result,
@@ -195,6 +196,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
     private suspend fun sync(
         credentials: VaultSyncCredentials,
         ticket: Long,
+        refresh: HistoryRefresh,
         updateRun: ((SyncRun) -> SyncRun) -> Unit,
     ) {
         awaitForeground()
@@ -258,12 +260,11 @@ internal class HistoryController(private val app: HearthFitApplication) {
             }
             if (types.isNotEmpty()) updateRun { it.copy(indexingSince = null) }
             else if (state.value.run?.manual == true) throw SecurityException()
-            var uploaded = false
             var needsFlush = state.value.queuedTypes.isNotEmpty()
             val saved = cache.checkpoint(identity)
             // A process may have stopped after the final recent receipt but
             // before the merged page was saved.
-            var interrupted = saved.cursors.values.any { !it.scanned }
+            if (saved.cursors.values.any { !it.scanned }) refresh.requireRecent()
             active(ticket) { mutableState.value = state.value.copy(receipts = saved.cursors.mapValues { it.value.counts }) }
             var lastSent = -1
             HealthHistorySync(
@@ -279,7 +280,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 upload = { batch ->
                     val ack = client.uploadHealthBatch(batch).getOrThrow()
                     val count = ack.verifiedFor(batch).accepted.toInt()
-                    uploaded = true
+                    refresh.requireRecent()
                     updateRun { it.acknowledged(count, System.currentTimeMillis()) }
                     ack
                 },
@@ -294,9 +295,7 @@ internal class HistoryController(private val app: HearthFitApplication) {
                         needsFlush = false
                         app.syncPendingLocalHealthToVault()?.getOrThrow()
                     }
-                    if ((uploaded || interrupted) && state.value.queuedTypes.isEmpty()) download(recentOnly = true)
-                    interrupted = false
-                    uploaded = false
+                    if (state.value.queuedTypes.isEmpty()) refresh.recentReady { download(recentOnly = true) }
                 },
                 onWindow = { done, total, type ->
                     updateRun {
@@ -319,8 +318,42 @@ internal class HistoryController(private val app: HearthFitApplication) {
                 zone = zone,
             ).run(saved, types, limited, now)
         }
-        download(recentOnly = false)
+        refresh.finish { download(recentOnly = false) }
     }
 
     private val VaultSyncCredentials.identity: String get() = "$deviceId/$vaultPublicKeyHex"
+}
+
+/** One pass. A recent timeline read may be unavailable even when the vault
+ * accepts uploads. Only receipts advance the import. Keep its first read
+ * error for the normal sync UI once the snapshot and change drain close. */
+internal class HistoryRefresh {
+    private var pending = false
+    var readFailure: IOException? = null
+        private set
+
+    fun requireRecent() {
+        pending = true
+    }
+
+    suspend fun recentReady(download: suspend () -> Unit) {
+        if (!pending || readFailure != null) return
+        try {
+            download()
+            pending = false
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            val unavailable = error is VaultOfflineException ||
+                (error is VaultHttpException && (error.status == 404 || error.isTransientSyncFailure()))
+            if (!unavailable) throw error
+            readFailure = error
+        }
+    }
+
+    suspend fun finish(download: suspend () -> Unit) {
+        currentCoroutineContext().ensureActive()
+        readFailure?.let { throw it }
+        // A healthy recent read only fetched the first page of merged history.
+        download()
+    }
 }

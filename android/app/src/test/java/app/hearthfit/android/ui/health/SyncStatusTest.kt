@@ -22,6 +22,15 @@ class SyncStatusTest {
         assertTrue(status.detail!!.contains("2"))
     }
 
+    @Test fun deferredReadIsVisibleAfterUploadEvenWhenTrainingSucceeds() {
+        val failure = null.failed(VaultOfflineException(), 50).copy(recentRead = true)
+        val state = HistoryState(failure = failure, result = RefreshResult(50, null))
+        val status = syncStatus(state, 52, trainingSuccess = Instant.ofEpochMilli(51))
+        assertTrue(status.caution)
+        assertEquals(SyncCopy.vault, status.title)
+        assertEquals(SyncCopy.vaultDetail, status.detail)
+    }
+
     @Test fun exactProgressAndBoundaries() {
         val run = SyncRun(0, 64, 100).acknowledged(9380, 0).acknowledged(3100, 10_000)
         assertEquals("12,480 records · 64% of windows · 310/s · about 1 min left", run.line(10_000, false))
