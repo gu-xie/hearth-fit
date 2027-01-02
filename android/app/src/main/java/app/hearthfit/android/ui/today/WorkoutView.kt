@@ -169,7 +169,6 @@ private sealed class WorkoutSheet {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WorkoutView(
-    startButton: @Composable () -> Unit,
     clock: Clock,
     gym: Gym,
     healthUi: HealthV5UiState = HealthV5UiState(),
@@ -182,6 +181,7 @@ internal fun WorkoutView(
     onDismissMorningReminder: () -> Unit = {},
     onOpenBodyDetails: () -> Unit = {},
     onOpenReviewQueue: () -> Unit = {},
+    startButton: @Composable () -> Unit = {},
 ) {
     val store = LocalWorkoutStore.current
     val actions = LocalAppActions.current
